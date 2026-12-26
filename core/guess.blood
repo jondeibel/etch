@@ -1,0 +1,110 @@
+/// First pictures for data nobody has asked a question about yet.
+namespace core
+
+/// Up to four specs that suit the shape of the data, the most telling first.
+pub fn first_specs(d: data.Data) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in d.sets {
+        if s.link is .Some(l) {
+            if s.rows == 0 || out.len() > 0 { continue }
+            if l.of is .Some(of) {
+                let n = d.sets[of].rows
+                let paint = if few_groups(d.sets[of], 2, 8, l.key) is .Some(c) { " color=${d.sets[of].cols[c].name}" } else { "" }
+                if of == same_set(d, s.name) {
+                    if n <= 60 { out.push("${d.sets[of].name} dot tree") }
+                } else { out.push("${d.sets[of].name} ${if n <= 40 { "box layers" } else { "dot web" }}$paint\n${s.name} arrow") }
+            } else { if s.rows <= 60 { out.push("${s.name} arrow") } }
+        }
+    }
+    let at = main_set(d)
+    let .Some(k) = at else { return out }
+    let s = d.sets[k]
+    let nest = ""
+    for i in 0..s.cols.len() { if lower(s.cols[i].name) == "parent" { nest = s.cols[i].name.clone() } }
+    let nums: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Num && measures(s.cols[i], s.rows)]
+    let named: Option<u64> = .None
+    for i in 0..s.cols.len() { if named.is_none() && s.cols[i].kind == .Text && s.cols[i].name != nest && kinds_in(s.cols[i], 50) * 2 > std.num.min(s.rows, 80) { named = .Some(i) } }
+    let time: Option<u64> = .None
+    for i in 0..s.cols.len() { if time.is_none() && s.cols[i].kind == .Time { time = .Some(i) } }
+    for i in 0..s.cols.len() { if time.is_none() && (s.cols[i].kind == .Time || (s.cols[i].kind == .Num && lower(s.cols[i].name) == "year" && kinds_in(s.cols[i], 4) > 3)) { time = .Some(i) } }
+    let group = few_groups(s, 2, 12, 9999)
+    let own = "${s.name} "
+    if nest != "" && nums.len() > 0 {
+        let label = if named is .Some(i) { " label=${s.cols[i].name}" } else { "" }
+        out.push("${own}box pack size=${s.cols[nums[0]].name} in=$nest$label")
+    }
+    let (lon, lat) = ("", "")
+    for c in s.cols { let n = lower(c.name); if one_of(n, ["longitude", "lon", "lng"]) { lon = c.name.clone() }; if one_of(n, ["latitude", "lat"]) { lat = c.name.clone() } }
+    if lon != "" && lat != "" { out.push("${own}dot x=$lon y=$lat") }
+    if time is .Some(t) {
+        let by = if group is .Some(g) { " color=${s.cols[g].name}" } else { "" }
+        // One reading per date stands as it is; several are averaged.
+        if nums.len() > 0 {
+            let y = s.cols[nums[0]].name
+            let several = kinds_in(s.cols[t], s.rows) * (if group is .Some(g) { kinds_in(s.cols[g], 40) } else { 1 }) < s.rows
+            out.push("${own}line x=${s.cols[t].name} y=${if several { "avg($y)" } else { y.clone() }}$by")
+        } else { out.push("${own}bar x=month(${s.cols[t].name})") }
+    }
+    if s.rows <= 30 && named.is_some() && nums.len() > 0 && nest == "" {
+        if named is .Some(i) { out.push("${own}bar y=${s.cols[i].name} x=${s.cols[nums[0]].name}") }
+    } else {
+        if group is .Some(g) { out.push(if nums.len() > 0 { "${own}bar y=${s.cols[g].name} x=median(${s.cols[nums[0]].name})" } else { "${own}bar y=${s.cols[g].name}" }) }
+    }
+    if nums.len() > 1 && nest == "" { out.push("${own}dot x=${s.cols[nums[1]].name} y=${s.cols[nums[0]].name}${if few_groups(s, 2, 8, 9999) is .Some(g) { " color=${s.cols[g].name}" } else { "" }}") }
+    if out.len() < 3 && nums.len() > 0 && s.rows > 20 { out.push("${own}bar x=bin(${s.cols[nums[0]].name})") }
+    if out.len() == 0 {
+        for i in 0..s.cols.len() { if out.len() == 0 { out.push(if s.cols[i].kind == .Num { "${own}bar x=bin(${s.cols[i].name})" } else { "${own}bar y=${s.cols[i].name} top 20" }) } }
+    }
+    while out.len() > 4 { let _ = out.try_pop() }
+    out
+}
+
+/// The number of the set a self-linking set such as `parent` rows belongs to, or a number no set has.
+priv fn same_set(d: data.Data, name: str) -> u64 {
+    for i in 0..d.sets.len() { if d.sets[i].name == name { return i } }
+    d.sets.len()
+}
+
+/// The set with the most rows that isn't only links.
+priv fn main_set(d: data.Data) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..d.sets.len() {
+        let s = d.sets[i]
+        if s.rows == 0 || (s.link.is_some() && d.sets.len() > 1) { continue }
+        if best is .Some(b) { if s.rows <= d.sets[b].rows { continue } }
+        best = .Some(i)
+    }
+    best
+}
+
+/// How many different values a column holds, counted up to `most`.
+priv fn kinds_in(c: data.Col, most: u64) -> u64 {
+    if c.kind == .Text {
+        let seen: Map<str, u64> = Map.new()
+        for t in c.texts { if t != "" { seen.ensure(t.clone(), 0) }; if seen.len() >= most { break } }
+        return seen.len()
+    }
+    let seen: Map<u64, u64> = Map.new()
+    for x in c.nums { if !std.f64.is_nan(x) { seen.ensure(x.to_bits(), 0) }; if seen.len() >= most { break } }
+    seen.len()
+}
+
+/// A text column that splits the rows into a few groups, fewest first.
+priv fn few_groups(s: data.Set, least: u64, most: u64, not: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let k = most + 1
+    for i in 0..s.cols.len() {
+        if s.cols[i].kind != .Text || i == not { continue }
+        let n = kinds_in(s.cols[i], most + 1)
+        if n >= least && n < k && n * 2 <= std.num.max(s.rows, 4) { k = n; best = .Some(i) }
+    }
+    best
+}
+
+/// False for ids, codes, positions and years, which are numbers but not amounts.
+priv fn measures(c: data.Col, rows: u64) -> bool {
+    let n = lower(c.name)
+    if one_of(n, ["id", "index", "key", "year", "at", "row", "col", "zip", "code", "depth", "latitude", "longitude", "lat", "lon", "lng", "from", "to", "source", "target", "parent", "month", "day", "week", "hour"]) || n.ends_with("_id") || n.ends_with(" id") { return false }
+    // A handful of whole numbers over many rows is a code for a group, such as 1 and 2.
+    kinds_in(c, 9) > (if rows > 40 { 8 } else { 1 })
+}

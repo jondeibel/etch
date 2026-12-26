@@ -12,7 +12,7 @@ test "words come in any order and names with spaces need no quotes" {
     let l = s[0].layers[0]
     assert l.set == .Some(0)
     assert l.mark == .Dot
-    assert l.top == 10
+    assert l.tops.len() == 1 && l.tops[0].n == 10 && l.tops[0].by.is_some()
     assert l.filter.is_some()
     let .Some(c) = l.chan(.X) else { assert false; return }
     assert c.vals[0] is .Name("Release Date")
@@ -46,4 +46,40 @@ test "complaints name the line, the word and the fix" {
     assert wrong[0].contains("line 1") && wrong[0].contains("`color`")
     assert wrong[1].contains("bar ring")
     assert wrong[2].contains("`sum`")
+}
+
+test "two semicolons break a line, and one space after them isn't an indent" {
+    let wrong: Vec<str> = []
+    let s = read_one("cars box layers ;; calls arrow ;;   line x=a y=b", mut wrong)
+    assert wrong.len() == 0
+    assert s[0].layers.len() == 2
+    assert s[0].layers[1].kids.len() == 1
+}
+
+test "steps change, add to or replace the picture above" {
+    let wrong: Vec<str> = []
+    let s = read_one("line x=Release Date y=Horsepower color=c where Horsepower>1\n> \"One\" focus=GOOG\n> \"Two\" where Horsepower>5\nrule x=2008-01-01 \"Note\"\n> bar y=c x=last(Horsepower) \"Three\"\n> \"Four\" color=d", mut wrong)
+    assert wrong.len() == 0
+    assert s.len() == 1 && s[0].shots.len() == 4
+    assert s[0].shots[0].caption == "One" && s[0].shots[2].caption == "Three"
+    let all = steps_of(s[0])
+    assert all[0].len() == 1 && all[0][0].has(.Focus) && all[0][0].has(.X)
+    assert all[1].len() == 2 && !all[1][0].has(.Focus)
+    let .Some(f) = all[1][0].filter.clone() else { assert false; return }
+    assert f is .Two { op: .And, .. }
+    assert all[2].len() == 1 && all[2][0].mark == .Bar
+    assert all[3][0].mark == .Bar && all[3][0].has(.Color)
+}
+
+test "lists in filters and which column top cuts" {
+    let wrong: Vec<str> = []
+    let s = read_one("dot x=a y=b where sex=M,F and Horsepower>5 color=c top 3 Horsepower by sum(b) top 2 by avg(c)", mut wrong)
+    assert wrong.len() == 0
+    let l = s[0].layers[0]
+    assert l.has(.Color)
+    assert l.tops.len() == 2 && l.tops[0].of.is_some() && l.tops[1].of.is_none()
+    let .Some(f) = l.filter.clone() else { assert false; return }
+    let .Two { op, a, .. } = f else { assert false; return }
+    assert op == .And
+    assert a.view() is .Two { op: .Or, .. }
 }

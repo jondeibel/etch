@@ -1,0 +1,78 @@
+/// Pictures that move: steps that tell a story, and `play=` that runs through time.
+namespace core
+
+/// What must stay still while frames change: scales, sizes and colours. Filled by looking at every frame first, then obeyed.
+pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub tints: Map<str, Span> }
+@derive(Copy) pub struct Span { pub lo: f64, pub hi: f64 }
+
+pub fn Hold.new() -> Hold { Hold { looking: true, x: no_span(), y: no_span(), tints: Map.new() } }
+priv fn no_span() -> Span { Span { lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY } }
+pub fn Span.wider(s: Span, lo: f64, hi: f64) -> Span { Span { lo: std.f64.min(s.lo, lo), hi: std.f64.max(s.hi, hi) } }
+
+/// Notes the range of an axis while looking, or puts the noted one in its place.
+pub fn hold_axis(mut ax: Axis, mut h: Hold, side_x: bool) {
+    if ax.kind != .Amount && ax.kind != .Time { return }
+    if h.looking {
+        if side_x { h.x = h.x.wider(ax.lo, ax.hi) } else { h.y = h.y.wider(ax.lo, ax.hi) }
+        return
+    }
+    let s = if side_x { h.x } else { h.y }
+    if s.lo < s.hi { ax.lo = s.lo; ax.hi = s.hi }
+}
+
+/// One moment of a picture that plays: what the clock says and the rows each layer shows then.
+pub struct Moment { pub at: str, pub rows: Vec<Option<Vec<u32>>> }
+
+priv const MOST_FRAMES: u64 = 240
+
+/// Every moment `play=` runs through, or an empty list when no layer plays.
+pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
+    let near: Option<u64> = .None
+    let words: Map<str, f64> = Map.new()
+    let own: Vec<Option<(Vec<u32>, Vec<str>)>> = []
+    let shown = ""
+    for l in layers {
+        let set = set_for(d, l, near)
+        if near.is_none() && l.mark != .Arrow { near = .Some(set) }
+        let .Some(c) = l.chan(.Play) else { own.push(.None); continue }
+        let row: Vec<u32> = Vec.from_fn(d.sets[set].rows, { i => i.to_u32() })
+        let sc = Scope { set, items: Items { fld: Vec.filled(row.len(), 0), row: move row }, fields: [] }
+        let no_run = Run { part: [], ord: [] }
+        if l.filter is .Some(f) {
+            let v = eval(d, sc, f, .None, no_run)?
+            let keep: Vec<bool> = [x == 1.0 || (v.kind == .Num && x > 0.0) for x in v.nums]
+            keep_items(mut sc.items, keep)
+        }
+        let v = eval(d, sc, c.vals[0], .None, no_run)?
+        shown = v.title.clone()
+        let when: Vec<str> = [if std.f64.is_nan(x) { "" } else { say(v, x) } for x in v.nums]
+        for i in 0..when.len() { if when[i] != "" { words.insert(when[i].clone(), v.nums[i]) } }
+        own.push(.Some((sc.items.row.clone(), when)))
+    }
+    if words.len() == 0 { return [] }
+    let clock = words.entries()
+    clock.sort_by({ a, b => order(a.1, b.1) })
+    if clock.len() > MOST_FRAMES { fail .Say { text: "`play=` would run through ${clock.len()} moments; make them coarser, such as `play=year(${shown})` or `play=month(${shown})`" } }
+    let place_of: Map<str, u64> = Map.new()
+    for k in 0..clock.len() { place_of.insert(clock[k].0.clone(), k) }
+    let out: Vec<Moment> = [Moment { at: c.0.clone(), rows: [] } for c in clock]
+    for j in 0..layers.len() {
+        let .Some(o) = own[j] else { for m in mut out { m.rows.push(.None) }; continue }
+        // A line grows through time; everything else shows one moment.
+        let grows = layers[j].mark == .Line || layers[j].mark == .Area
+        let lists: Vec<Vec<u32>> = Vec.from_fn(clock.len(), { _ => Vec.new<u32>() })
+        for i in 0..o.0.len() {
+            let .Some(k) = place_of.lookup(o.1[i]) else { continue }
+            if grows { for q in k..clock.len() { lists[q].push(o.0[i]) } } else { lists[k].push(o.0[i]) }
+        }
+        for k in 0..clock.len() { out[k].rows.push(.Some(std.mem.replace(mut lists[k], []))) }
+    }
+    out
+}
+
+/// The same layers without their clock, marked so that things keep their identity by name from frame to frame.
+pub fn stopped(layers: [Layer]) -> Vec<Layer> {
+    let out: Vec<Layer> = layers.to_vec()
+    for i in 0..out.len() { if out[i].has(.Play) { out[i].live = true; out[i].chans.retain({ c => c.key != .Play }) } }
+    out
+}

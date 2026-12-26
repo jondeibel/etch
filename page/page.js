@@ -353,7 +353,7 @@ const haloOf = p => (p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
 
 const top = {
   tabs: el('div', 'tabs'), title: el('h1'), sub: el('p', 'sub'), legend: el('div', 'legend'), ramp: el('div', 'ramp'),
-  stage: el('div', 'stage'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
+  stage: el('div', 'stage'), player: el('div', 'player'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
 }
 top.tabs.setAttribute('role', 'tablist')
 top.said.setAttribute('aria-live', 'polite')
@@ -374,7 +374,7 @@ top.stage.tabIndex = 0
 top.stage.setAttribute('role', 'group')
 
 let picture = { wide: [], narrow: [], data: '', spec: '' }
-let at = 0, narrow = false, now = null, nodes = [], leaving = [], scale = 1
+let at = 0, beat = 0, narrow = false, now = null, nodes = [], leaving = [], scale = 1
 let canCall = false
 
 function paint(n, rgb, o) {
@@ -458,7 +458,7 @@ const ease = k => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2)
 const easeOut = k => 1 - (1 - k) ** 3
 let motion = null
 
-function show(scene, how) {
+function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   const s = prepare(scene), first = !now
   drop()
   const old = [...nodes, ...leaving]
@@ -483,7 +483,7 @@ function show(scene, how) {
   const paths = nodes.reduce((c, n) => c + (n.was && n.p.p ? 1 : 0), 0), fine = paths > 150 ? 16 : 48
   let i = 0
   for (const n of nodes) {
-    const goal = colourOf(n.p), o = n.p.it.o ?? 1, m = n.was
+    const goal = colourOf(n.p), o = (n.p.it.o ?? 1) * dim(n.p), m = n.was
     if (n.e) group[n.p.layer].push(n.e)
     if (n.head) group[n.p.layer].push(n.head)
     rest(n)
@@ -506,31 +506,31 @@ function show(scene, how) {
     } else if (moving) { paint(n, goal, 0); fresh.push([n, o]) }
     else paint(n, goal, o)
   }
-  for (const m of moves) m.wait = i > 1 ? m.wait / i * 70 : 0
+  for (const m of moves) m.wait = i > 1 && !steady ? m.wait / i * 70 : 0
   for (const m of old) if (moving && !used.has(m) && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
   layers.main.append(ghosts)
   for (const [name, list] of Object.entries(group)) layers[name].append(...list)
   layers.front.append(crossline)
-  const tall = moving && motion ? Math.max(motion.h, s.h) : moving ? Math.max(shownHeight, s.h) : s.h
+  const tall = Math.max(floor, moving && motion ? Math.max(motion.h, s.h) : moving ? Math.max(shownHeight, s.h) : s.h)
   fit(tall)
   if (!moving) { motion = null; crowd.hidden = true; settled(); return }
   top.stage.setAttribute('aria-busy', 'true')
   const flying = heavy ? [leaving.filter(n => !n.e), nodes.filter(n => !n.e)] : null
   crowd.hidden = !heavy
   if (heavy) swarm(flying, 1)
-  const run = motion = { moves, fresh, h: tall, gone: 1, start: performance.now(), curve: interrupted ? easeOut : ease }
+  const run = motion = { moves, fresh, h: tall, gone: 1, start: performance.now(), curve: steady ? k => k : interrupted ? easeOut : ease }
   const tick = t => {
     const ms = t - run.start
     let live = false
     for (const m of moves) {
-      const k = clamp((ms - m.wait) / TIME, 0, 1)
+      const k = clamp((ms - m.wait) / time, 0, 1)
       if (k < 1) live = true
       if (!m.done) step(m, k === 1 ? 1 : run.curve(k))
       if (k === 1 && !m.done) { m.done = true; if (m.n.e) edges(m.n); rest(m.n) }
     }
     run.gone = 1 - clamp(ms / 130, 0, 1)
     ghosts.setAttribute('opacity', n2(run.gone))
-    const come = clamp((ms - TIME * 0.65) / (TIME * 0.45), 0, 1)
+    const come = clamp((ms - time * 0.65) / (time * 0.45), 0, 1)
     if (come !== run.come) for (const [n, o] of fresh) paint(n, n.rgb, o * come)
     run.come = come
     if (heavy) swarm(flying, run.gone)
@@ -549,10 +549,16 @@ function show(scene, how) {
       layers.front.append(crossline)
       crowd.hidden = true
     }
-    fit(s.h)
+    fit(Math.max(s.h, floor))
     settled()
   }
   run.frame = requestAnimationFrame(tick)
+}
+/** While a picture plays, a pinned thing stays bright and the rest stands back. */
+let spot = null
+function dim(p) {
+  if (!spot || p.layer === 'back' || p.layer === 'front') return 1
+  return spot.tone ? (p.it.c === spot.tone ? 1 : 0.15) : p.who === spot.id || (p.it.ends && p.it.ends.includes(spot.id)) ? 1 : 0.15
 }
 const inks = new WeakMap()
 function swarm([old, fresh], gone) {
@@ -678,7 +684,7 @@ function around(s, id) {
 
 /** Shows `want` at full strength over a faded picture. The fading is one layer's opacity, so it costs the same with 3,000 marks as with 3. */
 function light() {
-  if (!now || motion) return
+  if (!now || motion || playing) return
   const pick = pinned || (hovered && !hovered.cross ? hovered : null)
   const key = pick && (pick.tone ? 'tone ' + pick.tone : 'id ' + pick.id) + (pinned ? ' pinned' : '')
   mark(pick)
@@ -800,7 +806,7 @@ function hover(h) {
   light()
 }
 function point(e) {
-  if (!now || motion) return
+  if (!now || motion || playing) return
   const r = top.stage.getBoundingClientRect(), x = (e.x - r.left) / scale, y = (e.y - r.top) / scale
   const c = crossUnder(x, y)
   if (c) { top.stage.classList.toggle('can', !!lineNear(x, y)); hover(c); return }
@@ -924,7 +930,7 @@ top.stage.addEventListener('pointerdown', e => {
   if (e.pointerType === 'touch') { pointer = { x: e.clientX, y: e.clientY }; point(pointer) }
 })
 document.addEventListener('click', e => {
-  if (!now || motion || e.target.closest('button, textarea, a, .panel')) return
+  if (!now || motion || playing || e.target.closest('button, input, textarea, a, .panel, .player')) return
   let want = null
   if (top.stage.contains(e.target)) {
     const r = top.stage.getBoundingClientRect(), x = (e.clientX - r.left) / scale, y = (e.clientY - r.top) / scale
@@ -1113,31 +1119,136 @@ function fillMore() {
   top.more.append(panel)
 }
 
-function draw(how) {
+// ---- Pictures that play: steps with captions, or the moments of `play=`
+
+let playing = false, floor = 0, next = 0, told = null
+const stepsOf = v => (v && v.steps && v.steps.length ? v.steps : null)
+const sceneOf = v => (stepsOf(v) ? v.steps[beat].scene : v.scene)
+const icon = d => { const s = svg('svg'), p = svg('path'); s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('aria-hidden', 'true'); p.setAttribute('d', d); s.append(p); return s }
+const PLAY = 'M5 3.2v9.6L13 8Z', PAUSE = 'M4.5 3.5h2.4v9H4.5ZM9.1 3.5h2.4v9H9.1Z', AGAIN = 'M8 3a5 5 0 1 0 4.9 6h-1.6A3.5 3.5 0 1 1 8 4.5c1 0 1.8.4 2.5 1L8.7 7.3H13V3l-1.4 1.4A5 5 0 0 0 8 3Z'
+const button = el('button', 'play'), track = el('input', 'track'), clock = el('output', 'clock'), marks = el('div', 'marks')
+track.type = 'range'; track.min = 0; track.step = 1
+const rail = el('div', 'rail')
+rail.append(marks, track)
+top.player.append(button, rail, clock)
+// The moment also stands large behind the marks, where the eyes already are.
+const ghost = el('div', 'ghost')
+ghost.setAttribute('aria-hidden', 'true')
+top.stage.prepend(ghost)
+
+/** Steps with captions wait to be read; moments follow each other without a stop. */
+function pace(list, i) {
+  const s = list[i], after = list[i + 1]
+  const run = s.at && after && after.at && after.say === s.say
+  if (run) { const n = list.filter(q => q.at && q.say === s.say).length, ms = clamp(9000 / n, 110, 900); return { time: ms, wait: ms, flat: true } }
+  return { time: 700, wait: 1500 + 330 * (s.say || '').split(/\s+/).length, flat: false }
+}
+function drawPlayer(list) {
+  top.player.hidden = !list
+  if (!list) { ghost.textContent = ''; return }
+  const last = list.length - 1, s = list[beat]
+  if (told !== list) {
+    told = list
+    track.max = last
+    clock.style.minWidth = Math.max(...list.map((q, i) => (q.at || `${i + 1} of ${list.length}`).length)) + 'ch'
+    // A mark for every caption; moments run together into one stretch.
+    marks.replaceChildren(...list.flatMap((q, i) => (i === 0 || q.say !== list[i - 1].say || !q.at ? [i] : [])).map(i => { const m = el('i'); m.style.left = (last ? i / last * 100 : 0) + '%'; return m }))
+    marks.hidden = marks.children.length < 2 || list.length > 60 && list.every(q => q.at)
+  }
+  track.value = beat
+  track.style.setProperty('--at', (last ? beat / last * 100 : 0) + '%')
+  ghost.textContent = s.at
+  clock.textContent = s.at || `${beat + 1} of ${list.length}`
+  track.setAttribute('aria-label', 'Step')
+  track.setAttribute('aria-valuetext', [s.at, s.say].filter(Boolean).join(': '))
+  const what = playing ? 'Pause' : beat === last ? 'Play again' : 'Play'
+  if (button.dataset.what !== what) { button.dataset.what = what; button.setAttribute('aria-label', what); button.title = what; button.replaceChildren(icon(playing ? PAUSE : beat === last ? AGAIN : PLAY)) }
+}
+function to(i, how) {
+  const list = stepsOf(views()[at])
+  if (!list) return
+  beat = clamp(i, 0, list.length - 1)
+  draw('move', how)
+}
+function forward() {
+  const list = stepsOf(views()[at])
+  if (!playing || !list) return
+  if (beat >= list.length - 1) { stop(); return }
+  const p = pace(list, beat), begun = performance.now()
+  to(beat + 1, p)
+  const q = pace(list, beat)
+  // The next moment starts from the clock, not from when this one was drawn, so a slow frame doesn't add up.
+  next = setTimeout(forward, Math.max(0, (beat === list.length - 1 ? p.time : p.flat && q.flat ? p.time : p.time + q.wait) - (performance.now() - begun)))
+}
+function play() {
+  const list = stepsOf(views()[at])
+  if (!list) return
+  playing = true
+  spot = pinned
+  layers.over.replaceChildren(); layers.main.style.opacity = ''; hideTip()
+  if (beat === list.length - 1) to(0, { time: 350 })
+  drawPlayer(list)
+  next = setTimeout(forward, pace(list, beat).flat ? 350 : 900)
+}
+function stop() {
+  clearTimeout(next)
+  if (!playing) return
+  playing = false
+  const had = spot
+  spot = null
+  drawPlayer(stepsOf(views()[at]))
+  if (had && now) { if (motion) { cancelAnimationFrame(motion.frame); motion = null } pinned = had; show(now.scene, 'cut') }
+  drawMore()
+}
+button.addEventListener('click', () => (playing ? stop() : play()))
+track.addEventListener('input', () => { stop(); to(+track.value, { time: 200 }) })
+
+/** Every caption keeps its room, so the picture under them never jumps. */
+function drawSub(view, scene) {
+  const list = stepsOf(view), says = list ? [...new Set(list.map(s => s.say).filter(Boolean))] : []
+  top.sub.classList.toggle('telling', says.length > 1)
+  if (says.length < 2) { setText(top.sub, scene.sub); return }
+  top.sub.hidden = false
+  if (top.sub.dataset.for !== says.join('\n')) { top.sub.dataset.for = says.join('\n'); top.sub.replaceChildren(...says.map(t => el('span', '', t))) }
+  const say = list[beat].say
+  for (const e of top.sub.children) { const on = e.textContent === say; e.classList.toggle('on', on); e.setAttribute('aria-hidden', String(!on)) }
+}
+
+let legendOf = ''
+function draw(how, pacing) {
   const list = views()
   at = clamp(at, 0, Math.max(0, list.length - 1))
   const view = list[at]
-  if (!view) { now = null; for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'more']) top[k].hidden = true; return }
-  const scene = view.scene
+  if (!view) { now = null; for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; return }
+  const steps = stepsOf(view)
+  beat = steps ? clamp(beat, 0, steps.length - 1) : 0
+  floor = steps ? steps.reduce((h, s) => Math.max(h, s.scene.h || 0), 0) : 0
+  const scene = sceneOf(view)
   top.stage.hidden = false
   setText(top.lost, '')
-  drawTabs()
-  setText(top.title, scene.title); setText(top.sub, scene.sub)
+  if (!pacing) drawTabs()
+  setText(top.title, scene.title); drawSub(view, scene)
   document.title = scene.title || view.name || 'Picture'
   top.stage.setAttribute('aria-label', `${scene.title || view.name}. Arrow keys move through it, Enter keeps a choice.`)
-  drawLegend(scene)
-  show(scene, how)
-  drawMore()
+  const legend = JSON.stringify([scene.legend, scene.ramp, mode])
+  if (!pacing || legend !== legendOf) { legendOf = legend; drawLegend(scene) }
+  drawPlayer(steps)
+  show(scene, how, pacing)
+  if (!playing) drawMore()
 }
 function go(i) {
   if (i === at) return
+  stop()
   at = i
+  beat = 0
   draw('move')
 }
 function load(p, how) {
+  stop()
   const name = (views()[at] || {}).name
   picture = p
   at = Math.max(0, views().findIndex(v => v.name === name))
+  beat = 0
   draw(how)
 }
 
@@ -1188,7 +1299,7 @@ async function redraw(data, spec, swap) {
   if (working) return
   working = true
   reply = ''
-  if (swap) { top.stage.hidden = true; top.title.hidden = top.sub.hidden = top.legend.hidden = top.ramp.hidden = top.more.hidden = top.tabs.hidden = true }
+  if (swap) { top.stage.hidden = true; top.player.hidden = top.title.hidden = top.sub.hidden = top.legend.hidden = top.ramp.hidden = top.more.hidden = top.tabs.hidden = true }
   else { top.stage.classList.add('busy'); const b = top.more.querySelector('.go'); if (b) b.disabled = true }
   let p, trouble = ''
   try {
@@ -1201,7 +1312,7 @@ async function redraw(data, spec, swap) {
   if (p && p.check && !/^OK\b/.test(p.check)) reply = p.check
   if (trouble) reply = trouble
   if (p && p.wide && p.wide.length) { draft = reply ? spec : null; load(p, swap ? 'cut' : 'move') }
-  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
+  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
   else { draft = spec; drawMore() }
 }
 window.addEventListener('message', e => {
@@ -1229,7 +1340,7 @@ window.addEventListener('message', e => {
 // ---- Start
 
 readTheme()
-for (const e of [top.tabs, top.title, top.sub, top.legend, top.ramp, top.stage, top.more, top.lost, top.said, top.tip]) page.append(e)
+for (const e of [top.tabs, top.title, top.sub, top.legend, top.ramp, top.stage, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = p } catch { /* No picture yet: the host's tool-input brings one. */ }

@@ -61,11 +61,34 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     y_ticks.set(0.0, 200.0)
     let named = frame.y.kind == .Band
     let left = if mini || is_map(frame) || frame.y.kind == .Nothing { 0.0 } else { if named { std.f64.min(widest(y_ticks.ticks(40.0), "label"), at.w * 0.34) + 10.0 } else { widest(y_ticks.ticks(40.0), "tick") + 8.0 } }
+    if pal.hold is .Some(h) {
+        if h.looking { let q = h.clone(); q.left = std.f64.max(q.left, left); pal.hold = .Some(move q) } else { left = std.f64.max(left, h.left) }
+    }
     let quiet = !mini && values_on_bars(ws, frame, count)
     let measure_x = quiet && ws.any({ w => w.r.mark == .Bar && !w.up })
     // Around a centre line only thickness means anything, so there is no scale to read.
     let measure_y = (quiet && ws.any({ w => w.r.mark == .Bar && w.up })) || ws.any({ w => w.r.pile == .Center && w.up && w.piled })
     if measure_y { left = 0.0 }
+    // Bars that carry their own numbers need no round scale, only room for the numbers past their ends.
+    let pads: (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    if quiet && (measure_x || measure_y) {
+        let w = ws[0]
+        let nums = if measure_x { w.x.view_of() } else { w.y.view_of() }
+        let (lo, hi) = range_of(nums.to_vec())
+        lo = std.f64.min(lo, 0.0)
+        hi = std.f64.max(hi, 0.0)
+        if hi > lo {
+            if pal.hold.is_none() { if measure_x { frame.x.lo = lo; frame.x.hi = hi } else { frame.y.lo = lo; frame.y.hi = hi } }
+            let m = if measure_x { w.r.x.clone() } else { w.r.y.clone() }
+            let wide: f64 = 0.0
+            for i in 0..w.r.n {
+                let t = if w.r.label is .Some(l) { say(l, l.nums[i]) } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
+                wide = std.f64.max(wide, width_of(t, "label") + 8.0)
+            }
+            wide = std.f64.min(wide, at.w * 0.3)
+            pads = if measure_x { (if lo < 0.0 { wide } else { 0.0 }, if hi > 0.0 { wide } else { 0.0 }, 0.0, 0.0) } else { (0.0, 0.0, if lo < 0.0 { 16.0 } else { 0.0 }, if hi > 0.0 { 16.0 } else { 0.0 }) }
+        }
+    }
     let map0 = is_map(frame)
     let foot = if mini || map0 || frame.x.kind == .Nothing || measure_x { 0.0 } else { 20.0 }
     let x_title = !mini && !map0 && !measure_x && frame.x.title != "" && frame.x.kind == .Amount
@@ -104,8 +127,8 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         let y0 = at.y + head + r.to_f64() * (ph_all + row_gap) + (if count > 1 { HEAD } else { 0.0 })
         let pan = Panel { box: place.Rect { x: x0, y: y0, w: pw, h: ph }, x: frame.x.clone(), y: frame.y.clone(), level: if count > 1 { p.to_f64() } else { -1.0 } }
         if own_x { let (lo, hi) = panel_range(ws, p, count); pan.x.lo = lo; pan.x.hi = hi }
-        pan.x.set(x0, x0 + pw)
-        if frame.y.kind == .Band { pan.y.set(y0, y0 + ph) } else { pan.y.set(y0 + ph, y0) }
+        pan.x.set(x0 + pads.0, x0 + pw - pads.1)
+        if frame.y.kind == .Band { pan.y.set(y0, y0 + ph) } else { pan.y.set(y0 + ph - pads.2, y0 + pads.3) }
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
         let last_row = p + cols >= count
         if !mini && !map { frame_lines(pan, ws, c == 0, last_row || own_x, measure_x, measure_y, left, at, mut o, mut s) }
@@ -174,9 +197,9 @@ priv fn end_room(ws: [Drawn], f: Frame, w: f64) -> f64 {
     if f.x.kind != .Time && f.x.kind != .Amount { return 0.0 }
     let room: f64 = 0.0
     for l in ws {
-        if bands(l) { let t = band_ends(l); for q in t { room = std.f64.max(room, std.f64.min(width_of(q.name, "label"), 150.0) + 12.0) }; continue }
+        if bands(l) { let t = band_ends(l); for q in t { room = std.f64.max(room, std.f64.min(width_of(q.name, "label"), 165.0) + 17.0) }; continue }
         if l.r.mark != .Line || l.runs < 2 || l.runs > 40 { continue }
-        for name in run_names(l) { room = std.f64.max(room, std.f64.min(width_of(name, "label"), 140.0) + 12.0) }
+        for name in run_names(l) { room = std.f64.max(room, std.f64.min(width_of(name, "label"), 140.0) + 17.0) }
     }
     if room > w * 0.3 { 0.0 } else { room }
 }
@@ -251,7 +274,7 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         for i in 0..names.len() {
             if first_col && i % every == 0 { o.text(b.x - 10.0, p.y.pos(names[i].at), cut(names[i].text, left - 8.0, "label"), "end", "label", "", "") }
             let dots = ws.any({ w => w.r.mark == .Dot || w.r.mark == .Rule })
-            if dots && slot < 60.0 { grid.push("M${px(b.x)} ${px(p.y.pos(names[i].at))}H${px(b.x + b.w)}") }
+            if dots && slot < 60.0 && p.x.kind != .Nothing { grid.push("M${px(b.x)} ${px(p.y.pos(names[i].at))}H${px(b.x + b.w)}") }
         }
     }
     if (p.y.kind == .Amount || p.y.kind == .Time) && !no_y {
@@ -396,10 +419,11 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
 
 priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mini: bool, mut o: Out) {
     let b = p.box
-    let n = idx.len().to_f64()
+    let n = std.f64.max(idx.len().to_f64(), w.crowd)
     let base = if mini { 2.5 } else { if n <= 60.0 { 5.5 } else { if n <= 250.0 { 4.5 } else { if n <= 900.0 { 3.5 } else { 2.5 } } } }
     let most: f64 = 0.0
     if w.r.size is .Some(z) { most = std.f64.max(range_of(z.nums).1, 0.0) }
+    if w.most > 0.0 { most = w.most }
     let r_max = std.f64.clamp(std.f64.sqrt(b.w * b.h / std.f64.max(n, 1.0)) * 0.42, 7.0, 30.0)
     let rs: Vec<f64> = Vec.from_fn(w.r.n, { i => dot_size(w.r.size, i, most, r_max, base) })
     // Dots down a list of names leave the room beside them to the links.
@@ -431,6 +455,10 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     let order_by: Vec<u64> = idx.to_vec()
     if w.r.size.is_some() { order_by.sort_by({ a, b2 => order(rs[b2], rs[a]) }) }
     if w.r.focus.len() > 0 { order_by.sort_by({ a, b2 => order(w.r.focus[a], w.r.focus[b2]) }) }
+    // While a picture plays, names that come and go distract, so only the biggest keep theirs.
+    let least: f64 = 0.0
+    if w.r.live && w.r.size.is_some() && order_by.len() > 14 { least = rs[order_by[13]] }
+    let names: Vec<(f64, f64, str, u64)> = []
     let faint = if w.r.size.is_some() { 0.75 } else { if n > 1500.0 { 0.45 } else { if n > 250.0 { 0.7 } else { 1.0 } } }
     // A mark on top of bars of the same colour would vanish into them.
     let on_bars = w.r.color.is_none() && w.r.focus.len() == 0 && ws.any({ q => q.r.mark == .Bar && q.r.at != w.r.at && q.r.color.is_none() })
@@ -449,13 +477,16 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
             if w.r.focus.len() > 0 && !picked { continue }
             let t = say(l, l.nums[i]).replace("\n", ", ")
             if t == "" || t == "missing" { continue }
-            if r > 14.0 && width_of(t, "inside") < r * 2.0 - 4.0 { o.text(xs[i], ys[i], t, "middle", "inside", w.r.ids[i], hue(w, i)) } else {
+            if r < least && !picked { continue }
+            if r > 14.0 && width_of(t, "inside") < r * 2.0 - 4.0 { names.push((xs[i], ys[i], t, i)) } else {
                 o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], (if picked { 1e6 } else { 0.0 }) + r * 10.0 + far_out(xs[i], ys[i], b))
             }
         } else {
             if odd.contains(i) { let t = tell(d, w.r, i).0; if t != "" { o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], far_out(xs[i], ys[i], b)) } }
         }
     }
+    // Names inside big dots go over the small dots lying on them.
+    for q in names { o.text(q.0, q.1, q.2, "middle", "inside", w.r.ids[q.3], hue(w, q.3)) }
 }
 
 /// Radius by area, so twice the value is twice the ink. Missing sizes draw nothing.
@@ -550,9 +581,10 @@ priv fn end_labels(ws: [Drawn], p: Panel, room: f64, mut o: Out) {
             let x = p.x.pos(w.x[i])
             let c = hue(w, i)
             let far = p.box.x + p.box.w
-            if x < far - 3.0 || std.f64.abs(put[j] - at[j]) > 5.0 { o.path("M${px(x + 3.0)} ${px(at[j])}L${px(far + 6.0)} ${px(put[j])}", Look { c: "axis", sw: 1.0, o: 0.7 }) }
-            o.dot(x, at[j], 3.5, Look { c: c.clone() })
-            o.text(far + 9.0, put[j], cut(names[ks[j]], room - 10.0, "label"), "start", if c == "other" { "note" } else { "label" }, "", "")
+            // The dot beside a name moves with it, so a nudged name never sits next to another line's end.
+            if x < far - 3.0 || std.f64.abs(put[j] - at[j]) > 1.0 { o.path("M${px(x)} ${px(at[j])}L${px(far + 7.0)} ${px(put[j])}", Look { c: c.clone(), sw: 1.0, o: 0.6 }) }
+            o.dot(far + 7.0, put[j], 3.5, Look { c: c.clone() })
+            o.text(far + 14.0, put[j], cut(names[ks[j]], room - 14.0, "label"), "start", if c == "other" { "note" } else { "label" }, "", "")
         }
     }
 }
@@ -734,6 +766,8 @@ priv fn draw_joins(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         let ay = a.y + a.h / 2.0
         let bx = b.x + b.w / 2.0
         let by = b.y + b.h / 2.0
+        // Arcs leave from the edge of a dot, not from under it.
+        if upright { ax += a.w / 2.0; bx += b.w / 2.0 } else { if level { ay = a.y; by = b.y } }
         let sw = if w.r.size is .Some(z) { std.f64.clamp(z.nums[i] / most * 6.0, 0.6, 6.0) } else { 1.0 }
         let tip = o.tell(d, w.r, i)
         let far = std.f64.abs(bx - ax)

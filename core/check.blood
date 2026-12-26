@@ -15,16 +15,94 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     }
     if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s) } }; return }
     if r.x2.is_some() && x.kind == .Time { stretch(d, r, x, mut s); return }
-    if r.x2.is_some() || r.y2.is_some() { return }
+    if r.y2 is .Some(far) { span_fact(d, r, y, far, mut s); return }
+    if r.x2 is .Some(far) { span_fact(d, r, x, far, mut s); return }
     if is_place(x.title) { add(mut s.facts, "${number(r.n.to_f64())} places."); return }
     if r.sorted && r.mark == .Line { return }
     if x.title == "" || y.title == "" { return }
     let sweeps = r.mark == .Line || r.mark == .Area
     if x.kind == .Time && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
-    if x.kind == .Num && y.kind == .Num && r.mark == .Dot { together(r, x, y, mut s); return }
+    if x.kind == .Num && y.kind == .Num && r.mark == .Dot { together(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
     let sideways = r.mark == .Bar && !grows_up(r)
+    if r.mark == .Bar && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
     if y.kind == .Num && !sideways { rank_fact(d, r, y, mut s) } else { if x.kind == .Num { rank_fact(d, r, x, mut s) } }
+}
+
+/// Whether two axes are the two ends of a link; true when the first is where it starts.
+priv fn from_first(a: str, b: str) -> Option<bool> {
+    for p in [("from", "to"), ("origin", "destination"), ("origin", "dest"), ("source", "target"), ("source", "destination"), ("src", "dst"), ("caller", "callee"), ("sender", "receiver")] {
+        if lower(a) == p.0 && lower(b) == p.1 { return .Some(true) }
+        if lower(a) == p.1 && lower(b) == p.0 { return .Some(false) }
+    }
+    .None
+}
+
+/// Each group's rows, in the order the groups first appear, with the group's name.
+priv fn named_groups(d: data.Data, r: Ready, skip: str) -> Vec<(str, Vec<u64>)> {
+    let at: Map<str, u64> = Map.new()
+    let out: Vec<(str, Vec<u64>)> = []
+    for i in 0..r.n {
+        let parts: Vec<str> = []
+        who_one(mut parts, r.by, i, skip)
+        who_one(mut parts, r.color, i, skip)
+        who_one(mut parts, r.each, i, skip)
+        if parts.len() == 0 { return [] }
+        let name = std.text.join(parts, ", ")
+        let k = at.ensure(name.clone(), 0)
+        if k == out.len() { out.push((name, [])) }
+        out[k].1.push(i)
+        if out.len() > 40 { return [] }
+    }
+    out
+}
+
+/// Totals of whole bars when colours split them, since the eye reads the whole bar first.
+priv fn whole_bars(r: Ready, v: Vals, along: Vals, mut s: Said) {
+    if along.kind != .Text && along.kind != .Time && along.step == 0.0 { return }
+    let at: Map<u64, u64> = Map.new()
+    let sums: Vec<(str, f64)> = []
+    for i in 0..r.n {
+        if std.f64.is_nan(v.nums[i]) || std.f64.is_nan(along.nums[i]) { continue }
+        let k = at.ensure(along.nums[i].to_bits(), 0)
+        if k == sums.len() { sums.push((say(along, along.nums[i]), 0.0)) }
+        sums[k].1 += v.nums[i]
+    }
+    if sums.len() < 2 || sums.len() == r.n { return }
+    sums.sort_by({ a, b => order(b.1, a.1) })
+    let all: f64 = 0.0
+    for q in sums { all += q.1 }
+    let few: Vec<str> = ["${sums[i].0} ${say(v, sums[i].1)}" for i in 0..std.num.min(sums.len(), 6)]
+    add(mut s.facts, "Whole bars: ${std.text.join(few, ", ")}${if sums.len() > 6 { ", ${sums.len() - 6} more; ${sums[sums.len() - 1].0} lowest at ${say(v, sums[sums.len() - 1].1)}" } else { "" }}.")
+    if sums[0].1 > sums[1].1 && all > 0.0 { s.lead("${sums[0].0} is highest at ${say(v, sums[0].1)} (${fixed(sums[0].1 / all * 100.0, 0)}%), then ${sums[1].0} ${say(v, sums[1].1)}") }
+}
+
+/// The widest and narrowest of a set of ranges.
+priv fn span_fact(d: data.Data, r: Ready, v: Vals, far: Vals, mut s: Said) {
+    if v.kind != .Num { return }
+    let wide = r.n
+    let thin = r.n
+    for i in 0..r.n {
+        let w = std.f64.abs(far.nums[i] - v.nums[i])
+        if std.f64.is_nan(w) { continue }
+        if wide == r.n || w > std.f64.abs(far.nums[wide] - v.nums[wide]) { wide = i }
+        if thin == r.n || w < std.f64.abs(far.nums[thin] - v.nums[thin]) { thin = i }
+    }
+    if wide == r.n || wide == thin { return }
+    add(mut s.facts, "Widest range: ${who(d, r, wide, v.title)}, ${say(v, v.nums[wide])} to ${say(far, far.nums[wide])}; narrowest: ${who(d, r, thin, v.title)}, ${say(v, v.nums[thin])} to ${say(far, far.nums[thin])}.")
+}
+
+/// The calls of a sequence in the order they are drawn, so a wrong order shows at once.
+pub fn steps(d: data.Data, r: Ready, mut s: Said) {
+    let .Some(k) = d.sets[r.set].link else { return }
+    let q = d.sets[r.set]
+    let out: Vec<str> = []
+    for i in 0..std.num.min(r.n, 14) {
+        let j = r.row[i].to_u64()
+        let t = if r.label is .Some(l) { " ${say(l, l.nums[i])}" } else { "" }
+        out.push("${i + 1} ${cell(q.cols[k.from], j)} > ${cell(q.cols[k.to], j)}$t")
+    }
+    add(mut s.facts, "Order: ${std.text.join(out, "; ")}${if r.n > 14 { "; ${r.n - 14} more" } else { "" }}.")
 }
 
 priv fn is_place(title: str) -> bool { let t = lower(title); t.starts_with("longitude") || t == "lon" || t == "lng" }
@@ -58,7 +136,7 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
         }
     }
     for v in r.ins { if !std.f64.is_nan(v.nums[i]) { parts.push(v.levels[v.nums[i].to_u64()].clone()) } }
-    if r.on(true) is .Some(x) { if r.on(false) is .Some(y) { if x.title == "To" && y.title == "From" || x.title == "From" && y.title == "To" { let a = if x.title == "From" { x } else { y }; let b = if x.title == "From" { y } else { x }; return "${say(a, a.nums[i])} to ${say(b, b.nums[i])}" } } }
+    if r.on(true) is .Some(x) { if r.on(false) is .Some(y) { if from_first(x.title, y.title) is .Some(k) { let a = if k { x } else { y }; let b = if k { y } else { x }; return "${say(a, a.nums[i])} to ${say(b, b.nums[i])}" } } }
     who_one(mut parts, r.x, i, skip)
     who_one(mut parts, r.y, i, skip)
     who_one(mut parts, r.by, i, skip)
@@ -94,15 +172,26 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let mid = if idx.len() > 2 { ", then $second ${say(v, v.nums[idx[1]])}" } else { "" }
     let last = who(d, r, low, v.title)
     let tied = v.nums[idx[1]] == v.nums[top]
+    // Things drawn by their size are large or small; values on an axis are high or low.
+    let sized = r.size.is_some() && r.on(true).is_none() && r.on(false).is_none()
+    let most = if sized { "largest" } else { "highest" }
+    let least = if sized { "smallest" } else { "lowest" }
     let lead = if tied {
         let k: u64 = 0
         for i in idx { if v.nums[i] == v.nums[top] { k += 1 } }
-        if k == 2 { "$first and $second are tied for highest at ${say(v, v.nums[top])}$part" } else { "$k are tied for highest at ${say(v, v.nums[top])}$part, $first among them" }
-    } else { "$first is highest at ${say(v, v.nums[top])}$part" }
+        if k == 2 { "$first and $second are tied for $most at ${say(v, v.nums[top])}$part" } else { "$k are tied for $most at ${say(v, v.nums[top])}$part, $first among them" }
+    } else { "$first is $most at ${say(v, v.nums[top])}$part" }
     let lows: u64 = 0
     for i in idx { if v.nums[i] == v.nums[low] { lows += 1 } }
-    let floor = if lows == 1 { "$last is lowest at ${say(v, v.nums[low])}" } else { "$lows share the lowest, ${say(v, v.nums[low])}" }
+    let floor = if lows == 1 { "$last is $least at ${say(v, v.nums[low])}" } else { "$lows share the $least, ${say(v, v.nums[low])}" }
     add(mut s.facts, "$head$lead${if tied { "" } else { mid }}; $floor.")
+    // A record set by a handful of rows is worth less than one set by hundreds.
+    if !adds && !r.single {
+        let many: Vec<f64> = [r.count[i].to_f64() for i in idx]
+        many.sort_by({ a, b => order(a, b) })
+        let usual = quantile(many, 0.5)
+        for i in [top, low] { if r.count[i].to_f64() * 4.0 <= usual && r.count[i] < 10 { add(mut s.look, "${who(d, r, i, v.title)} rests on only ${r.count[i]} ${if r.count[i] == 1 { "row" } else { "rows" }} (the middle group has ${number(usual)})") } }
+    }
     if v.nums[top] == v.nums[low] { s.lead("All ${idx.len()} are equal at ${say(v, v.nums[top])}"); return }
     let binned = if r.on(true) is .Some(x) { x.step > 0.0 } else { false }
     if binned && v.counted && !tied { s.lead("$first is the most common, with ${say(v, v.nums[top])} of ${say(v, sum)}"); return }
@@ -163,6 +252,18 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
         add(mut s.facts, "${named[k]}: ${say(y, y.nums[e.0])} $at ${say(x, x.nums[e.0])} to ${say(y, y.nums[e.1])} $at ${say(x, x.nums[e.1])}${if change == "" { "" } else { ", $change" }}; peak ${say(y, y.nums[e.2])} $at ${say(x, x.nums[e.2])}.")
     }
     if list.len() > 4 { add(mut s.facts, if list.len() == 5 { "One more line ends lower." } else { "${list.len() - 4} more lines end lower." }) }
+    // Whoever is in focus is what the picture is about.
+    if r.focus.len() > 0 {
+        let hot: Vec<u64> = [k for k in 0..list.len() if r.focus[list[k].0] == 1.0]
+        if hot.len() == 1 && hot[0] < list.len() {
+            let q = list[hot[0]]
+            let c = grew(y, y.nums[q.0], y.nums[q.1])
+            let t = "${named[hot[0]]} went from ${say(y, y.nums[q.0])} $at ${say(x, x.nums[q.0])} to ${say(y, y.nums[q.1])} $at ${say(x, x.nums[q.1])}${if c == "" { "" } else { ", $c" }}, with a peak of ${say(y, y.nums[q.2])} $at ${say(x, x.nums[q.2])}"
+            if hot[0] > 3 { add(mut s.facts, "$t.") }
+            s.lead(t)
+            return
+        }
+    }
     if !dated { return }
     let e = list[0]
     if list.len() == 1 {
@@ -219,7 +320,7 @@ pub fn correlation(a: [f64], b: [f64]) -> f64 {
     if aa <= 0.0 || bb <= 0.0 { 0.0 } else { ab / std.f64.sqrt(aa * bb) }
 }
 
-priv fn together(r: Ready, x: Vals, y: Vals, mut s: Said) {
+priv fn together(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let gone: u64 = 0
     for i in 0..r.n { if std.f64.is_nan(y.nums[i]) || std.f64.is_nan(x.nums[i]) { gone += 1 } }
     if gone > 0 { add(mut s.look, "$gone of ${r.n} dots have a missing value and aren't drawn") }
@@ -230,6 +331,18 @@ priv fn together(r: Ready, x: Vals, y: Vals, mut s: Said) {
     let t = if a < 0.2 { "Hardly any straight-line link between ${soft(x.title)} and ${soft(y.title)}" } else { "${y.title} $way as ${soft(x.title)} rises${if a < 0.5 { ", but only loosely" } else { "" }}" }
     add(mut s.facts, "$t (correlation ${fixed(c, 2)}).")
     s.lead("$t (correlation ${fixed(c, 2)})")
+    let sets = named_groups(d, r, "")
+    if sets.len() < 2 || sets.len() > 10 || sets.len() * 3 > r.n { return }
+    let out: Vec<str> = []
+    for q in sets {
+        let a1: Vec<f64> = [x.nums[i] for i in q.1 if std.f64.is_finite(x.nums[i])]
+        let b1: Vec<f64> = [y.nums[i] for i in q.1 if std.f64.is_finite(y.nums[i])]
+        if a1.len() == 0 || b1.len() == 0 { continue }
+        a1.sort_by({ a, b => order(a, b) })
+        b1.sort_by({ a, b => order(a, b) })
+        out.push("${q.0} ${say(x, quantile(a1, 0.5))} and ${say(y, quantile(b1, 0.5))} (${q.1.len()})")
+    }
+    add(mut s.facts, "Medians of ${soft(x.title)} and ${soft(y.title)}: ${std.text.join(out, "; ")}.")
 }
 
 /// Who the links gather around.
@@ -268,7 +381,7 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let .Some(yv) = r.on(false) else { return with_by(d, r, xt.title, [], "") }
     let yt = yv.to_owned()
     if r.mark == .Cell {
-        if xt.title == "To" && yt.title == "From" || xt.title == "From" && yt.title == "To" { return if r.color is .Some(c) { "${c.title} from each to each" } else { set } }
+        if from_first(xt.title, yt.title).is_some() { return if r.color is .Some(c) { "${c.title} between each pair" } else { set } }
         let of = if r.color is .Some(c) { if c.kind == .Num { c.title.clone() } else { set } } else { set }
         if xt.title == "Week" && yt.title == "Day of the week" { return "$of by day" }
         return with_by(d, r, of, [yt, xt], "")

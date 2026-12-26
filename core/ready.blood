@@ -45,6 +45,8 @@ pub struct Ready {
     pub ids: Vec<str>
     /// Rows behind each item, for pictures nested inside it.
     pub rows: Vec<Vec<u32>>
+    /// One frame of a picture that plays, where a row's number says nothing about which thing it is.
+    pub live: bool = false
 }
 
 priv fn names_in(e: Expr, mut out: Vec<str>) {
@@ -147,6 +149,19 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let l = src.clone()
     let set = set_for(d, l, near)
     let all: Vec<u32> = if within is .Some(w) { w.to_vec() } else { Vec.from_fn(d.sets[set].rows, { i => i.to_u32() }) }
+    // `focus=GOOG` names a value; a column of that name would win.
+    for i in 0..l.chans.len() {
+        if l.chans[i].key != .Focus { continue }
+        let vals: Vec<Expr> = [if e is .Name(n) { if reach(d, set, n).is_none() && lower(n) != "field" { Expr.Quote(n.clone()) } else { e.clone() } } else { e.clone() } for e in l.chans[i].vals]
+        l.chans[i].vals = move vals
+    }
+    // A line at a fixed date or a note at a fixed spot is one thing, however many rows there are.
+    if (l.mark == .Rule || l.mark == .Text) && all.len() > 1 {
+        let names: Vec<str> = []
+        for c in l.chans { for v in c.vals { names_in(v, mut names) }; if c.to is .Some(t) { names_in(t, mut names) } }
+        let counts = l.chans.any({ c => agg_chan(c) || window_chan(c) })
+        if names.len() == 0 && !counts { all = [all[0]]; l.filter = .None; l.tops = [] }
+    }
     let sc = Scope { set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
     let no_run = Run { part: [], ord: [] }
     if l.filter is .Some(f) {
@@ -181,7 +196,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if !hx && !hy && !(l.place == .Ring || l.polar) { fail .Say { text: "`${lower(show_mark(l.mark))}` needs `x=` or `y=`" } }
     }
     pre_agg(d, sc, mut l, mut say_to)?
-    if l.top > 0 { keep_top(d, mut sc, l, mut say_to)? }
+    if l.tops.len() > 0 { keep_top(d, mut sc, l, mut say_to)? }
 
     let grouped = l.chans.any({ c => c.key != .Sort && agg_chan(c) })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
@@ -226,6 +241,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }
                 .From => { r.from = .Some(v) }
                 .To => { r.to = .Some(v) }
+                .Play => {}
                 .Focus => {
                     if v.kind == .Flag { r.focus = v.nums.clone() } else {
                         let want: Vec<str> = [lower(expr_name(e)) for e in c.vals]
@@ -251,6 +267,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     if plain_order { r.sorted = true; r.sort = .Some(numbers([k.to_f64() for k in r.row], "")) }
     if l.chan(.Y) is .Some(c) { if c.vals[0] is .Call { f, .. } { r.smooth = f == "fit" || f == "smooth" } }
+    r.live = l.live
     r.ids = ids_of(d, r)
     r
 }
@@ -311,23 +328,29 @@ priv fn pre_agg(d: data.Data, sc: Scope, mut l: Layer, mut say_to: Said) fails {
     add(mut say_to.guess, "about $per rows share each spot, so ${if v.title == "" { "values" } else { v.title }} is the ${if f == "sum" { "total" } else { "average" }} (write `avg()`, `sum()` or `median()` to choose)")
 }
 
-/// Keeps the rows behind the N largest categories, or the N largest rows when nothing groups them.
+/// Keeps the rows behind the N largest categories, or the N largest rows when nothing groups them. Several cuts each look at all the rows, so their order doesn't matter.
 priv fn keep_top(d: data.Data, mut sc: Scope, l: Layer, mut say_to: Said) fails { Fault } {
+    let keep: Vec<bool> = Vec.filled(sc.items.row.len(), true)
+    for t in l.tops { cut_top(d, sc, l, t, mut keep, mut say_to)? }
+    keep_items(mut sc.items, keep)
+}
+
+priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<bool>, mut say_to: Said) fails { Fault } {
     let no_run = Run { part: [], ord: [] }
     let cat: Option<Vals> = .None
-    let measure: Option<Expr> = l.top_by.clone()
-    for k in [Key.X, Key.Y, Key.By, Key.Color, Key.Label] {
+    if t.of is .Some(e) { cat = .Some(as_levels(eval(d, sc, e, .None, no_run)?)) }
+    let measure: Option<Expr> = t.by.clone()
+    for k in [Key.X, Key.Y, Key.Color, Key.Size, Key.By, Key.Label] {
         let .Some(c) = l.chan(k) else { continue }
         if agg_chan(c) || window_chan(c) || c.vals.len() > 1 { if measure.is_none() && !window_chan(c) { measure = .Some(c.vals[0].clone()) }; continue }
         let v = eval(d, sc, c.vals[0], .None, no_run)?
         if v.kind == .Text { if cat.is_none() { cat = .Some(move v) } } else { if measure.is_none() && v.kind == .Num { measure = .Some(c.vals[0].clone()) } }
     }
-    if measure.is_none() { if l.chan(.Size) is .Some(s) { measure = .Some(s.vals[0].clone()) } }
     let m = measure ?? Expr.Call { f: "count", args: [] }
     let of: Vec<u32> = Vec.from_fn(sc.items.row.len(), { i => i.to_u32() })
     if cat is .Some(v) { of = Vec.filled(sc.items.row.len(), 0); split(mut of, v) }
     let gs = groups_of(of)
-    if gs.first.len() <= l.top { return }
+    if gs.first.len() <= t.n { return }
     let e = if has_agg(m) { m.clone() } else {
         let probe = eval(d, sc, m, .None, no_run)?
         Expr.Call { f: if probe.adds { "sum" } else { "max" }, args: [m.clone()] }
@@ -336,11 +359,9 @@ priv fn keep_top(d: data.Data, mut sc: Scope, l: Layer, mut say_to: Said) fails 
     let idx: Vec<u64> = Vec.from_fn(gs.first.len(), { i => i })
     idx.sort_by({ a, b => order(v.nums[b], v.nums[a]) })
     let keep: Vec<bool> = Vec.filled(gs.first.len(), false)
-    for k in 0..l.top { if !std.f64.is_nan(v.nums[idx[k]]) { keep[idx[k]] = true } }
-    let by_item: Vec<bool> = [keep[g.to_u64()] for g in gs.of]
-    let what = if cat is .Some(c) { soft(c.title) } else { "rows" }
-    add(mut say_to.look, "shows the top ${l.top} of ${gs.first.len()} $what by ${soft(v.title)}")
-    keep_items(mut sc.items, by_item)
+    for k in 0..t.n { if !std.f64.is_nan(v.nums[idx[k]]) { keep[idx[k]] = true } }
+    for i in 0..gs.of.len() { if !keep[gs.of[i].to_u64()] { keep_row[i] = false } }
+    add(mut say_to.look, "shows the top ${t.n} of ${gs.first.len()} ${if cat is .Some(c) { "values of ${soft(c.title)}" } else { "rows" }} by ${soft(v.title)}")
 }
 
 /// Which run each item belongs to: the lines of a line chart, the layers of a stack.
@@ -354,7 +375,10 @@ pub fn series_of(r: Ready, panels: bool) -> Vec<u32> {
 
 priv fn ids_of(d: data.Data, r: Ready) -> Vec<str> {
     let name = d.sets[r.set].name
-    if r.single { return ["$name:$k" for k in r.row] }
+    if r.single && r.live {
+        let c = d.sets[r.set].cols[name_col(d.sets[r.set])]
+        if c.kind == .Text { let seen: Map<str, u64> = Map.new(); return Vec.from_fn(r.n, { i => let t = "$name/${c.texts[r.row[i].to_u64()]}"; let k = seen.lookup(t) ?? 0; seen.insert(t.clone(), k + 1); if k > 0 { "$t#$k" } else { t } }) }
+    } else { if r.single { return ["$name:$k" for k in r.row] } }
     let seen: Map<str, u64> = Map.new()
     Vec.from_fn(r.n, { i =>
         let s = name.clone()

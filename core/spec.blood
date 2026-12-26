@@ -2,7 +2,7 @@
 namespace core
 
 @derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -20,6 +20,9 @@ pub enum Expr {
 /// `to` is the far end of `from..to`. Several `vals` show several columns as if they were one.
 pub struct Chan { pub key: Key, pub vals: Vec<Expr>, pub to: Option<Expr>, pub down: bool }
 
+/// `top 10 origin by sum(count)`: how many to keep, of which column, by what.
+pub struct Top { pub n: u64, pub of: Option<Expr>, pub by: Option<Expr> }
+
 pub struct Layer {
     pub at: u64
     pub depth: u64
@@ -29,17 +32,22 @@ pub struct Layer {
     pub pile: Pile = .Auto
     pub chans: Vec<Chan>
     pub filter: Option<Expr> = .None
-    pub top: u64 = 0
-    pub top_by: Option<Expr> = .None
+    pub tops: Vec<Top> = []
     pub quote: str = ""
     pub polar: bool = false
     pub rail: bool = false
     pub down: Option<bool> = .None
     pub free: bool = false
     pub kids: Vec<Layer>
+    /// False when the line named no mark, as in a story step that only changes something.
+    pub marked: bool = true
+    /// One frame of a picture that plays.
+    pub live: bool = false
 }
 
-pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer> }
+/// One step of a story, written `> "caption" changes`. A fresh one starts from its own layers, any other from the picture before the steps.
+pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer> }
+pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [] }
 
 pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
     for c in l.chans { if c.key == k { return .Some(c) } }
@@ -304,15 +312,25 @@ priv fn compare(mut f: Feed) -> Expr fails { Fault } {
     }
     let .Some(o) = op else { return a }
     f.i += 1
+    // Any of a list for `=`, none of it for `!=`.
+    let join = if o == .Ne { Op.And } else { Op.Or }
     let list = f.is_sym("(") || f.is_sym("[")
-    if !list { return .Two { op: o, a: Box.new(move a), b: Box.new(plus(mut f)?) } }
+    if !list {
+        let all = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }
+        // `region=EU,US`: another value follows unless the comma leads to the next `key=`.
+        while (o == .Eq || o == .Ne || o == .Has) && f.is_sym(",") && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t != .Sym && !(f.i + 2 < f.toks.len() && one_of(f.toks[f.i + 2].s, ["=", "!=", "<", ">", "<=", ">="])) {
+            f.i += 1
+            all = .Two { op: join, a: Box.new(move all), b: Box.new(Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }) }
+        }
+        return all
+    }
     f.i += 1
     let out: Option<Expr> = .None
     while !(f.eat(")") || f.eat("]")) {
         if f.done() { fail .Say { text: "a list is never closed" } }
         let one = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }
         f.eat(",")
-        out = match move out { .Some(p) => .Some(.Two { op: .Or, a: Box.new(move p), b: Box.new(move one) }), .None => .Some(move one) }
+        out = match move out { .Some(p) => .Some(.Two { op: join, a: Box.new(move p), b: Box.new(move one) }), .None => .Some(move one) }
     }
     let .Some(all) = move out else { fail .Say { text: "an empty list matches nothing" } }
     all
@@ -395,6 +413,9 @@ priv fn key_of(w: str) -> Option<Key> {
         "source" => .Some(.From)
         "to" => .Some(.To)
         "target" => .Some(.To)
+        "play" => .Some(.Play)
+        "animate" => .Some(.Play)
+        "frame" => .Some(.Play)
         _ => .None
     }
 }
@@ -431,7 +452,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "pack", "layers", "web", "tree", "ring", "grid", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "pack", "layers", "web", "tree", "ring", "grid", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
@@ -448,7 +469,7 @@ priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
     Chan { key, vals, to, down }
 }
 
-priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str]) -> Layer fails { Fault } {
+priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose: bool) -> Layer fails { Fault } {
     let l = Layer { at, depth, chans: [], kids: [] }
     let marked = false
     while !f.done() {
@@ -474,16 +495,21 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str]) -> Layer fails { Fa
                 continue
             }
             if w == "top" { f.i += 2 } else {
-                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to"]
+                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
         if w == "where" { l.filter = .Some(any_of(mut f)?); continue }
         if w == "top" {
             if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
-            l.top = std.num.max(f.toks[f.i].n, 1.0).to_u64()
+            let cut = Top { n: std.num.max(f.toks[f.i].n, 1.0).to_u64(), of: .None, by: .None }
             f.i += 1
-            if f.is_word("by") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") { f.i += 1; l.top_by = .Some(plus(mut f)?) }
+            if !f.done() && f.toks[f.i].t == .Word && !f.is_word("by") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") {
+                let s = lower(f.toks[f.i].s)
+                if one_name(s, names) || (mark_of(s).is_none() && !words().contains(s) && set_of(s, sets).is_none()) { cut.of = .Some(plus(mut f)?) }
+            }
+            if f.is_word("by") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") { f.i += 1; cut.by = .Some(plus(mut f)?) }
+            l.tops.push(move cut)
             continue
         }
         if mark_of(w) is .Some(m) {
@@ -521,10 +547,12 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str]) -> Layer fails { Fa
         if set_of(raw, sets) is .Some(k) { l.set = .Some(k); continue }
         let how = recipe(w)
         if how != "" { fail .Say { text: "there is no `$raw`; write it with pieces: $how" } }
+        if one_name(w, names) { fail .Say { text: "`$raw` is a column, so give it a key, such as `color=$raw` or `label=$raw`" } }
         let all = words()
         for s in sets { all.push(s.clone()) }
         fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule" }
     }
+    if loose { l.marked = marked; return l }
     if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule" } }
     if !marked {
         if l.has(.From) || l.has(.To) { l.mark = .Arrow } else {
@@ -533,6 +561,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str]) -> Layer fails { Fa
     }
     l
 }
+
+priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w }) }
 
 pub fn set_of(w: str, sets: [str]) -> Option<u64> {
     let want = lower(w)
@@ -570,15 +600,36 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<S
     let out: Vec<Sheet> = []
     let flat: Vec<Layer> = []
     let now = Sheet { name: "", title: "", sub: "", text: "", layers: [] }
+    let shot: Option<Shot> = .None
     let no: u64 = 0
-    let src = text.replace(";;", "\n")
+    let src = text.replace(";; ", "\n").replace(";;", "\n")
     for line in src.lines() {
         no += 1
         let body = line.trim()
+        if body.starts_with(">") && !body.starts_with(">=") {
+            close(mut now, mut shot, nest(std.mem.replace(mut flat, [])))
+            now.text.push("$body\n")
+            let next = Shot { caption: "", fresh: false, change: .None, layers: [] }
+            let toks = try { lex(body[1..body.len()], odd)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); [] } }
+            if toks.len() > 0 && toks[0].t == .Quote { next.caption = toks[0].s.clone(); let _ = try toks.remove(0) }
+            if toks.len() > 0 {
+                let feed = Feed { toks: move toks, i: 0 }
+                try {
+                    let l = layer(mut feed, no, 0, sets, names, true)?
+                    if next.caption == "" { next.caption = l.quote.clone(); if l.mark != .Rule && l.mark != .Text { l.quote = "" } }
+                    if !l.marked { next.change = .Some(move l) } else {
+                        next.fresh = l.mark != .Rule && l.mark != .Text
+                        flat.push(move l)
+                    }
+                } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
+            }
+            shot = .Some(move next)
+            continue
+        }
         if body.starts_with("---") {
-            now.layers = nest(std.mem.replace(mut flat, []))
+            close(mut now, mut shot, nest(std.mem.replace(mut flat, [])))
             let name = body.replace("-", " ").trim()
-            if now.layers.len() > 0 || now.title != "" {
+            if now.layers.len() > 0 || now.shots.len() > 0 || now.title != "" {
                 out.push(std.mem.replace(mut now, Sheet { name, title: "", sub: "", text: "", layers: [] }))
             } else { now.name = name }
             continue
@@ -595,9 +646,60 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<S
             continue
         }
         let feed = Feed { toks: move toks, i: 0 }
-        try { flat.push(layer(mut feed, no, depth, sets)?) } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
+        try { flat.push(layer(mut feed, no, depth, sets, names, false)?) } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
     }
-    now.layers = nest(move flat)
-    if now.layers.len() > 0 || out.len() == 0 { out.push(move now) }
+    close(mut now, mut shot, nest(move flat))
+    if now.layers.len() > 0 || now.shots.len() > 0 || out.len() == 0 { out.push(move now) }
+    out
+}
+
+/// Hands the layers read since the last marker to the step they belong to, or to the picture itself.
+priv fn close(mut now: Sheet, mut shot: Option<Shot>, move layers: Vec<Layer>) {
+    match std.mem.replace(mut shot, .None) {
+        .None => { now.layers = layers }
+        .Some(s) => { let done = move s; done.layers = layers; now.shots.push(move done) }
+    }
+}
+
+/// The layers of each step after the first, worked out from the picture the story starts with.
+pub fn steps_of(sh: Sheet) -> Vec<Vec<Layer>> {
+    let out: Vec<Vec<Layer>> = []
+    let base = sh.layers.clone()
+    for s in sh.shots {
+        if s.fresh || base.len() == 0 { base = s.layers.clone(); out.push(base.clone()); continue }
+        let now = base.clone()
+        if s.change is .Some(c) { now = changed(base, c) }
+        for l in s.layers { now.push(l.clone()) }
+        out.push(move now)
+    }
+    out
+}
+
+/// `change` laid over a picture: its keys replace the same keys, its filter narrows, its words take over.
+priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
+    let out: Vec<Layer> = base.to_vec()
+    let lead: u64 = 0
+    while lead + 1 < out.len() && (out[lead].mark == .Rule || out[lead].mark == .Text) { lead += 1 }
+    let set = out[lead].set
+    for i in 0..out.len() {
+        if i != lead && (out[i].set != set || out[i].mark == .Rule || out[i].mark == .Text || out[i].mark == .Arrow) { continue }
+        for c in change.chans {
+            let had = out[i].has(c.key)
+            if !had && i != lead && c.key != .Focus && c.key != .Play { continue }
+            out[i].chans.retain({ q => q.key != c.key })
+            out[i].chans.push(c.clone())
+        }
+        if change.filter is .Some(f) {
+            let both = match out[i].filter.clone() { .Some(g) => Expr.Two { op: .And, a: Box.new(move g), b: Box.new(f.clone()) }, .None => f.clone() }
+            out[i].filter = .Some(move both)
+        }
+        if change.tops.len() > 0 { out[i].tops = change.tops.clone() }
+        if change.pile != .Auto { out[i].pile = change.pile }
+        if i == lead {
+            if change.place != .Free { out[i].place = change.place }
+            if change.polar { out[i].polar = true }
+            if change.down.is_some() { out[i].down = change.down }
+        }
+    }
     out
 }

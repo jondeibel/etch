@@ -2,7 +2,10 @@
 namespace core
 
 /// One view, laid out for one width. `made` marks an alternative Splat suggests that the agent didn't write.
-pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool }
+/// `steps` is empty for a still picture. Otherwise the page plays them in order, and `scene` is the first.
+pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool, pub steps: Vec<Step> = [] }
+/// `say` is the caption. `at` is what the clock shows when the step is one moment of many.
+pub struct Step { pub say: str, pub at: str, pub scene: str }
 /// `check` is the text the agent reads. `ok` is false when the picture would mislead or a line couldn't be used; `views` still holds what could be drawn.
 pub struct Answer { pub ok: bool, pub check: str, pub views: Vec<View> }
 
@@ -70,36 +73,86 @@ priv fn ends_layer(d: data.Data, arrows: [Ready], mut s: Said) -> Ready {
 }
 
 priv struct Drew { priv scene: str, priv said: Said, priv title: str }
+/// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
+priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>> }
 
-priv fn sheet(d: data.Data, sh: Sheet, w: f64, mut pal: Palette) -> Drew {
+priv fn sheet(d: data.Data, c: Cast, w: f64, mut pal: Palette) -> Drew {
     let s = Said.new()
     let o = Out.new(w)
     let rs: Vec<Ready> = []
     let near: Option<u64> = .None
-    for l in sh.layers {
+    for i in 0..c.layers.len() {
+        let l = c.layers[i]
+        let within: Option<view [u32]> = if i < c.rows.len() { if c.rows[i] is .Some(q) { .Some(q.view_of()) } else { .None } } else { .None }
         try {
-            let r = ready(d, l, near, .None, mut s)?
+            let r = ready(d, l, near, within, mut s)?
             if r.mark != .Arrow && near.is_none() { near = .Some(r.set) }
-            if r.n == 0 { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } else { rs.push(move r) }
+            if r.n == 0 { if within.is_none() { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } } else { rs.push(move r) }
         } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
     }
     let rail = rs.any({ r => r.rail })
     // A path through time makes no claim about how its two sides move together.
     let path = rs.any({ r => r.sorted && r.mark == .Line })
+    for r in rs { if rail && r.mark == .Arrow { steps(d, r, mut s) } }
     for r in rs { if !(rail && r.mark == .Arrow) && !(path && r.mark == .Dot) { facts(d, r, mut s) } }
-    let title = if sh.title != "" { sh.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
+    let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
     let shown: Vec<str> = []
     for r in rs { shown.push(shows(d, r)) }
-    let h = compose(d, move rs, sh.layers, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
+    let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
     o.h = h + 4.0
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
     o.settle(page)
     if o.hidden > 0 { add(mut s.look, "${o.hidden} names hidden for lack of room (hover shows them)") }
-    let sub = if sh.sub != "" || sh.title != "" { sh.sub.clone() } else { s.first.clone() }
+    let sub = if c.own_words { s.first.clone() } else { c.sub.clone() }
     s.facts.reverse()
-    s.facts.push("drew ${std.text.join(shown, "; ")}")
+    if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
     s.facts.reverse()
     Drew { scene: o.json(title, sub), said: s, title }
+}
+
+/// Everything one view shows, step by step, and what to tell the agent about it.
+priv struct Film { priv steps: Vec<Step>, priv check: str, priv title: str, priv wrong: Vec<str> }
+
+priv fn tell_all(mut check: str, s: Said) {
+    for f in s.facts { check.push("$f\n") }
+    if s.guess.len() > 0 { check.push("Guessed: ${std.text.join(s.guess, "; ")}.\n") }
+    if s.look.len() > 0 { check.push("Look: ${std.text.join(s.look, "; ")}.\n") }
+}
+
+/// Draws one step; a layer with `play=` makes it run through every moment.
+priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film: Film) {
+    let clock = try { moments(d, c.layers)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
+    let base = Cast { layers: stopped(c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [] }
+    if clock.len() < 2 {
+        let r = sheet(d, base, w, mut pal)
+        if film.title == "" { film.title = r.title.clone() }
+        if k == 0 { tell_all(mut film.check, r.said) } else {
+            film.check.push("> ${if c.sub != "" { c.sub.clone() } else { "step ${k + 1}" }}: ${if r.said.first != "" { r.said.first.clone() } else { std.text.join(r.said.facts, " ") }}.\n")
+            if r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
+        }
+        for t in r.said.wrong { film.wrong.push(t.clone()) }
+        film.steps.push(Step { say: if c.own_words { r.said.first.clone() } else { c.sub.clone() }, at: "", scene: r.scene.clone() })
+        return
+    }
+    // Everything at once first, so names get their colours by the whole story and not by its first moment.
+    let _ = sheet(d, base, w, mut pal)
+    pal.hold = .Some(Hold.new())
+    base.own_words = false
+    for m in clock { base.rows = m.rows.clone(); let _ = sheet(d, base, w, mut pal) }
+    if pal.hold is .Some(h) { let q = h.clone(); q.looking = false; pal.hold = .Some(move q) }
+    film.check.push("Plays ${clock.len()} moments, ${clock[0].at} to ${clock[clock.len() - 1].at}, on the same scales.\n")
+    for i in 0..clock.len() {
+        base.rows = clock[i].rows.clone()
+        let r = sheet(d, base, w, mut pal)
+        if film.title == "" { film.title = r.title.clone() }
+        if i == 0 || i == clock.len() - 1 {
+            film.check.push("${clock[i].at}: ${std.text.join(r.said.facts.slice(1, r.said.facts.len()), " ")}\n")
+            if i > 0 && r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
+        }
+        if i == 0 { for t in r.said.wrong { film.wrong.push(t.clone()) } }
+        film.steps.push(Step { say: c.sub.clone(), at: clock[i].at.clone(), scene: r.scene.clone() })
+    }
+    pal.hold = .None
 }
 
 /// "406 cars as dots": what one layer put on the page.
@@ -110,11 +163,29 @@ priv fn shows(d: data.Data, r: Ready) -> str {
     let rows: u64 = 0
     for c in r.count { rows += c.to_u64() }
     let one = if n == 1 { if marks == "boxes" { "box" } else { marks[0..marks.len() - 1].clone() } } else { marks }
-    if rows == n { "$n $one from $name" } else { "$n $one from ${commas("$rows")} $name" }
+    let zones = ""
+    if r.ins.len() > 0 && r.ins[0].title != "Group" {
+        let k = distinct(r.ins[0])
+        let names = if k <= 8 { ": ${std.text.join(r.ins[0].levels, ", ")}" } else { "" }
+        zones = " in $k groups$names"
+    }
+    if rows == n { "$n $one from $name$zones" } else { "$n $one from ${commas("$rows")} rows of $name$zones" }
 }
 
 /// Draws every view in `spec` for a page `w` pixels wide. An empty spec describes the data and draws a first picture.
 pub fn draw(d: data.Data, spec: str, w: f64) -> Answer {
+    if spec.trim() == "" {
+        let ideas = first_specs(d)
+        let a = draw_spec(d, std.text.join(ideas, "\n---\n"), w)
+        let check = "OK\n${data.describe(d)}"
+        for n in d.notes { check.push("Note: $n\n") }
+        if ideas.len() > 0 { check.push("Shown as a start:\n${std.text.join(ideas, "\n---\n")}\n") }
+        return Answer { ok: true, check, views: a.views }
+    }
+    draw_spec(d, spec, w)
+}
+
+priv fn draw_spec(d: data.Data, spec: str, w: f64) -> Answer {
     let wrong: Vec<str> = []
     let sets: Vec<str> = [s.name.clone() for s in d.sets]
     let names: Vec<str> = []
@@ -123,20 +194,27 @@ pub fn draw(d: data.Data, spec: str, w: f64) -> Answer {
     let pal = Palette { known: Map.new() }
     let views: Vec<View> = []
     let check = ""
-    let ok = wrong.len() == 0
     let k: u64 = 0
     for sh in sheets {
         k += 1
-        let r = sheet(d, sh, w, mut pal)
-        if r.said.wrong.len() > 0 { ok = false }
-        let name = if sh.name != "" { sh.name.clone() } else { if r.title != "" { r.title.clone() } else { "View $k" } }
+        let film = Film { steps: [], check: "", title: "", wrong: [] }
+        if sh.layers.len() > 0 {
+            shoot(d, Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [] }, 0, w, mut pal, mut film)
+        }
+        let scripts = steps_of(sh)
+        for i in 0..scripts.len() {
+            let cap = sh.shots[i].caption
+            shoot(d, Cast { title: sh.title.clone(), sub: cap.clone(), own_words: cap == "", layers: scripts[i].clone(), rows: [] }, film.steps.len(), w, mut pal, mut film)
+        }
+        for t in film.wrong { if !wrong.contains(t) { wrong.push(t.clone()) } }
+        if film.steps.len() == 0 { continue }
+        let name = if sh.name != "" { sh.name.clone() } else { if film.title != "" { film.title.clone() } else { "View $k" } }
         if sheets.len() > 1 { check.push("[$name]\n") }
-        for f in r.said.facts { check.push("$f\n") }
-        if r.said.guess.len() > 0 { check.push("Guessed: ${std.text.join(r.said.guess, "; ")}.\n") }
-        if r.said.look.len() > 0 { check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
-        for t in r.said.wrong { wrong.push(t.clone()) }
-        views.push(View { name, spec: sh.text.clone(), scene: r.scene.clone(), made: false })
+        check.push(film.check)
+        let first = film.steps[0].scene.clone()
+        views.push(View { name, spec: sh.text.clone(), scene: first, made: false, steps: if film.steps.len() > 1 { film.steps.clone() } else { [] } })
     }
+    let ok = wrong.len() == 0
     let head = if ok { "OK\n" } else { "WRONG\n${std.text.join(wrong, "\n")}\n" }
     Answer { ok, check: "$head$check", views }
 }

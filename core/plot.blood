@@ -11,6 +11,9 @@ pub struct Drawn {
     pub x2: Vec<f64>
     pub y: Vec<f64>
     pub y2: Vec<f64>
+    /// The largest size in any frame, or 0 when nothing plays.
+    pub most: f64 = 0.0
+    pub crowd: f64 = 0.0
     /// Series of each item, in legend order, and how many there are.
     pub run: Vec<u32>
     pub runs: u64
@@ -269,6 +272,16 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
     matrix(d, mut out, mut ax, mut ay)
     fit_axis(mut ax, out, true, fill)
     fit_axis(mut ay, out, false, fill)
+    if pal.hold is .Some(h) {
+        let q = h.clone()
+        hold_axis(mut ax, mut q, true)
+        hold_axis(mut ay, mut q, false)
+        for i in 0..out.len() {
+            let z = if out[i].r.size is .Some(z) { range_of(z.nums).1 } else { 0.0 }
+            if q.looking { q.size = std.f64.max(q.size, z); q.crowd = std.f64.max(q.crowd, out[i].r.n.to_f64()) } else { out[i].crowd = q.crowd; if z > 0.0 { out[i].most = q.size } }
+        }
+        pal.hold = .Some(move q)
+    }
     (out, Frame { x: ax, y: ay })
 }
 
@@ -415,7 +428,7 @@ priv fn step_of(v: Option<Vals>, at: [f64]) -> f64 {
 }
 
 /// Colours stay with their names across every layer and view that uses them.
-pub struct Palette { pub known: Map<str, Paint> }
+pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None }
 
 pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
     let .Some(c) = r.color else { return one_paint(if r.mark == .Rule || r.mark == .Text { "ink" } else { if r.mark == .Arrow { "axis" } else { if r.smooth { "ink" } else { "s1" } } }) }
@@ -431,6 +444,13 @@ pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut 
     let every = full_levels(d, r.set, c.title)
     let made = paint_of(v, weight, every, r.mark == .Line && v.levels.len() <= 8 && !as_name && false)
     if made.folded > 0 { add(mut s.guess, "colours for the 7 largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
+    if p.hold is .Some(h) {
+        if made.job == .Amount || made.job == .Side {
+            if h.looking { let was = h.tints.lookup(key) ?? Span { lo: made.lo, hi: made.hi }; let now = was.wider(made.lo, made.hi); let q = h.clone(); q.tints.insert(key.clone(), now); p.hold = .Some(move q) } else {
+                if h.tints.lookup(key) is .Some(t) { made.lo = t.lo; made.hi = t.hi }
+            }
+        }
+    }
     p.known.insert(key, made.clone())
     made
 }
