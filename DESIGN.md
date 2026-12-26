@@ -12,10 +12,11 @@ What it is judged on, in this order: correct, easy to understand, beautiful, wal
 | `place/` | `place` | Pure layout maths: treemap, layers, web, tree, ring, label fitting |
 | `core/` | `core` | The language, scales, the engine, readability rules, the check, scene JSON |
 | `app/` | `app` | Command line and MCP server |
+| `geo/` | `geo` | Outlines of countries and states, and the map projections |
 | `page/` | (JS) | Draws a scene, hover, follow, view switching |
 | `gallery/` | | Test data, specs, expected facts |
 
-`data`, `place` and `core` do no I/O (`caps: []`). Everything is native: T3 Code's page rules block WebAssembly, so the page asks the server for new views and carries its first scenes inside itself.
+`data`, `place`, `geo` and `core` do no I/O (`caps: []`). Everything is native: T3 Code's page rules block WebAssembly, so the page asks the server for new views and carries its first scenes inside itself.
 
 ## Data (`namespace data`)
 
@@ -57,7 +58,7 @@ packages box pack=lines in=group color=group label=name
 ```
 
 - **Marks:** `dot bar line area box cell arrow text rule`
-- **Where:** `x= y=` a value; `in=` inside frames (repeat to nest); `each=` one small picture per value; words `pack= layers web tree ring grid polar`; `stack` (default for bars and areas), `group`, `fill`, `mirror`
+- **Where:** `x= y=` a value; `in=` inside frames (repeat to nest); `each=` one small picture per value; words `layers web tree pack ring grid map swarm polar rail`; `stack` (default for bars and areas), `group`, `fill`, `mirror`
 - **Look:** `color= size= label= sort= focus= `
 - **Values:** a column, a path (`team.region`), `count() sum() avg() median() min() max()`, `share() cum() rank()`, `bin()`, `year() quarter() month() week() weekday() day() hour()`, `log()`, arithmetic, `"text"`. An aggregate groups by the other plain values on the line.
 - **Filter:** `where price>100 and region=EU`, `top 10 by lines`
@@ -67,6 +68,30 @@ packages box pack=lines in=group color=group label=name
 - A line in quotes is the title. `---` starts another view of the same data; views become tabs.
 
 Rules that come from how agents fail with these languages (arXiv 2610.01873): every channel is a named key with one meaning everywhere; Splat owns all spacing; every guess is reported; anything unknown or unsupported is an error that names the nearest valid thing, never a silent drop or a lookalike.
+
+## Stories, ways and cuts
+
+- **Story steps:** a line starting with `>` is a step: an optional caption, then only what changes from the picture above. Its `where` replaces the condition on the same column and keeps the rest. A first picture that shows nothing the steps don't is left out. A step with a new mark starts a new picture. `play=year` makes the steps itself, on scales that hold still.
+- **Ways:** `core/ways.blood` rewrites the spec into other honest pictures of the same rows (bars, share, line, table, blocks, map) and offers them beside the title. They are drawn up front, so switching never asks the server.
+- **Cuts:** dragging over a picture compares or filters. Filtering calls the page tool `redraw` with `only`, a condition that is added to every line.
+
+## What Splat decides by itself
+
+- **Log scale** for at least 12 plain dots that are all above zero, span 1,000 times or more and mostly sit in the lowest 3% of the range. `x=0+v` keeps it even.
+- **Yes and no** columns: yes has the first colour, no is grey, and the legend says "Critical / Not critical".
+- **Lists in boxes:** a lone nested `text` or `cell` line with `y=` or `label=` becomes rows with the name left and the value right, and the box is sized to fit.
+- **Schedules:** `arrow` between bars with a start and an end leaves the end of one and enters the start of the next.
+- **Lanes:** several bar lines over the same names sit side by side instead of on top of each other.
+- **Adding up:** totals and shares are only claimed for columns that can be added. Rates, averages, ages, scores and the like can't (`core/values.blood`).
+- **Refusals:** a line with one point per series and other pictures that would mislead come back as `WRONG` with what to write instead.
+
+## Maps
+
+`geo/shapes.blood` holds 534 outlines from Natural Earth 1:50m (public domain): countries, and the states of the largest ones. `node geo/build.mjs COUNTRIES STATES` makes it again from the two GeoJSON files.
+
+- `map` places `cell`, `dot` and `arrow` by name. Names of states give the states of that country; countries within 80 degrees of longitude give that part of the world; anything else gives the whole world. Names that aren't found are listed under `Look`.
+- Dots with longitude and latitude get land behind them.
+- An outline used by several scenes is sent once: the page data has a list `paths`, and an item's `d` is then a number in it.
 
 ## Readability rules, enforced in code
 
@@ -110,7 +135,7 @@ Look: 61 names hidden because they don't fit.
 
 ## Core API
 
-`core.draw(data, spec, width) -> Answer { ok, check, views }`, each view `{ name, spec, scene, made }`. `made: true` marks an alternative Splat suggests; the page offers those as quiet one-click choices beside the agent's own tabs. The app calls `draw` twice, for 720 and 360 wide, and embeds both.
+`core.draw(data, spec, width, only="") -> Answer { ok, check, views }`, each view `{ name, spec, scene, made }`. `made: true` marks an alternative Splat suggests; the page offers those as quiet one-click choices beside the agent's own tabs. The app calls `draw` twice, for 720 and 360 wide, and embeds both.
 
 ## T3 Code page rules (read from the installed app)
 
