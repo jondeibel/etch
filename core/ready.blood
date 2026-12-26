@@ -160,7 +160,10 @@ priv fn shares_and_order(d: data.Data, sc: Scope, l: Layer, g: Option<view Group
         split(mut whole, at)
         if r.each is .Some(e) { split(mut whole, e) }
         let seen: Set<u32> = Set.new()
-        if !whole.all({ k => seen.insert(k) }) && !(sc.fields.len() > 1) { run.whole = whole; run.of = if at.title == "" { "bar" } else { at.title.clone() } }
+        let split_up = !whole.all({ k => seen.insert(k) })
+        if split_up && !(sc.fields.len() > 1) { run.whole = whole; run.of = if at.title == "" { "bar" } else { at.title.clone() } }
+        // One colour per bar splits none of them: each is a share of everything.
+        if !split_up && r.mark == .Bar && r.each.is_none() && at.kind == .Text { run.whole = Vec.filled(r.n, 0) }
     }
     if run.whole.len() == 0 && r.color is .Some(c) { if c.kind == .Text && r.each.is_none() && r.by.is_none() && c.title != at.title { run.of = c.title.clone() } }
     if at.kind != .Text { return }
@@ -339,7 +342,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     // `log(a,b,c)` and `sum(a,b,c)` do the same to each of several columns.
     for i in 0..l.chans.len() {
         if l.chans[i].vals.len() != 1 { continue }
-        let many: Vec<Expr> = if l.chans[i].vals[0] is .Call { f, args } { if args.len() > 1 && one_of(f, ["log", "abs", "sqrt", "sum", "avg", "median", "first", "last", "sd", "unique", "p10", "p25", "p75", "p90", "cum", "norm", "change", "year", "quarter", "month", "week", "weekday", "day", "hour", "date"]) && args.all({ a => a is .Name(_) }) { [Expr.Call { f: f.clone(), args: [a.clone()] } for a in args] } else { [] } } else { [] }
+        let many: Vec<Expr> = if l.chans[i].vals[0] is .Call { f, args } { if args.len() > 1 && one_of(f, ["log", "abs", "sqrt", "sum", "avg", "median", "min", "max", "first", "last", "sd", "unique", "p10", "p25", "p75", "p90", "cum", "norm", "change", "year", "quarter", "month", "week", "weekday", "day", "hour", "date"]) && args.all({ a => a is .Name(_) || a is .Quote(_) }) { [Expr.Call { f: f.clone(), args: [a.clone()] } for a in args] } else { [] } } else { [] }
         if many.len() > 0 { l.chans[i].vals = move many }
     }
     // A line at a fixed date or a note at a fixed spot is one thing, however many rows there are.
@@ -488,7 +491,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             if sc.fields.len() > 1 && c.vals.len() == sc.fields.len() {
                 // `y=from,to` lists places; the same place in either column is one place.
                 let v = eval_chan(d, sc, c, .None, no_run)?
-                if v.kind == .Text { split(mut of, v); by_name = true }
+                // The same day in either of two date columns is one day, too.
+                split(mut of, v)
+                if v.kind == .Text || v.kind == .Time { by_name = true }
                 continue
             }
             for e in c.vals { split(mut of, eval(d, sc, e, .None, no_run)?) }
@@ -512,7 +517,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         let named_color = if l.chan(.Color) is .Some(c) { c.vals.len() > 1 || c.vals[0] is .Name(_) || !shares_name(l, c) } else { true }
         let runs_by = if named_color || pass == 0 { r.clone() } else { Ready { color: .None, ..r.clone() } }
         let run = if pass == 0 { Run { part: [], ord: [] } } else { Run { part: series_of(runs_by, true), ord: if r.x is .Some(x) { x.nums.clone() } else { if r.y is .Some(y) { y.nums.clone() } else { [] } }, fld: if sc.fields.len() > 1 { [sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })] for i in 0..n] } else { [] } } }
-        if pass == 1 && sc.fields.len() > 1 && r.color.is_none() { let p = run.part.clone(); if p.len() == n { split(mut p, numbers([sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })].to_f64() for i in 0..n], "")); run.part = p } }
+        if pass == 1 && sc.fields.len() > 1 && !by_name && r.color.is_none() { let p = run.part.clone(); if p.len() == n { split(mut p, numbers([sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })].to_f64() for i in 0..n], "")); run.part = p } }
         if pass == 1 && l.chans.any({ c => window_chan(c) }) { shares_and_order(d, sc, l, g, mut r, mut run)? }
         for c in l.chans {
             if window_chan(c) != (pass == 1) { continue }
@@ -528,6 +533,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             if c.vals.len() == 1 && c.to.is_none() { share_of_whole(c.vals[0], mut v) }
             // Around a circle a number names its slice.
             if l.polar && l.mark == .Bar && c.key == .X && v.kind == .Num { v = as_levels(v) }
+            // Around a circle every day or week has a slice of its own; dots over such slices sit in their middle.
+            if l.polar && (l.mark == .Bar || l.mark == .Dot || l.mark == .Cell) && c.key == .X && v.kind == .Time { v = as_levels(v); v.ordered = true }
             // `x=-days` turns the axis round; the numbers still read as they are.
             if (c.key == .X || c.key == .Y) && c.vals.len() == 1 && l.mark != .Bar && l.mark != .Area && v.kind == .Num && v.unit != .Year { if c.vals[0] is .Two { op, a, b: _ } { if op == .Sub && a.view() is .Num(k) && k == 0.0 && v.nums.all({ q => std.f64.is_nan(q) || q <= 0.0 }) { v.flip = true } } }
             if v.kind == .Num && (c.key == .X || c.key == .Y) && l.mark == .Bar && c.vals.len() == 1 && names_things(d, set, l, c.vals[0]) { v = as_levels(v); v.ordered = false }

@@ -54,6 +54,8 @@ pub fn Axis.pos(x: Axis, v: f64) -> f64 {
 /// Makes room for these numbers and rounds the ends to whole ticks.
 pub fn Axis.fit(mut x: Axis, nums: [f64], zero: bool, exact: bool, reach: bool) {
     let (lo, hi) = range_of([n for n in nums if !x.log || n > 0.0])
+    // Numbers that differ only in how they were rounded are one number, and a scale between them would have no end of ticks.
+    if x.kind != .Time && hi - lo <= std.f64.max(std.f64.abs(lo), std.f64.abs(hi)) * 1e-11 { hi = lo }
     if x.log {
         x.lo = std.f64.pow(10.0, std.f64.floor(std.f64.log10(lo) + 1e-9))
         x.hi = std.f64.pow(10.0, std.f64.ceil(std.f64.log10(hi) - 1e-9))
@@ -128,7 +130,8 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
             let top = std.f64.max(std.f64.abs(x.lo), std.f64.abs(x.hi))
             let (unit, mark): (f64, str) = if top >= 1e12 { (1.0, "") } else { if top >= 1e9 { (1e9, "B") } else { if top >= 1e6 { (1e6, "M") } else { (1e3, "K") } } }
             let k = std.f64.ceil(x.lo / step - 1e-6)
-            while k * step <= x.hi + step * 1e-6 {
+            let most = k + 400.0
+            while k * step <= x.hi + step * 1e-6 && k < most && k + 1.0 > k {
                 let v = k * step
                 let shown = if x.both || x.like.flip { std.f64.abs(v) } else { v }
                 let t = if big && mark != "" && parts_of(like.unit) == 0 { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {

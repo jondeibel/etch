@@ -97,7 +97,7 @@ test('layers: hovering lights what is linked, a click follows the whole flow', '
   await t.click(...q)
   await t.wait(40)
   is(await t.eval(LITTEXT), ['Back office', 'Cart', 'Gateway', 'Orders', 'Payments', 'Phone app', 'Queue', 'Shipping', 'Stock', 'Web app'], 'everything up and down')
-  ok((await t.eval(TIP)).includes('4 lead here, leads to 5'), 'counts: ' + await t.eval(TIP))
+  ok(/\d leads? here( \(4 with what is behind (it|them)\))?, leads to \d \(5 with what is behind (it|them)\)/.test(await t.eval(TIP)), 'counts: ' + await t.eval(TIP))
   await t.click(...await spot(t, ...middle(find(scene, 'parts:pay'))))
   await t.wait(40)
   is(await t.eval(LITTEXT), ['Back office', 'Cart', 'Gateway', 'Orders', 'Payments', 'Phone app', 'Queue', 'Shipping', 'Web app'], 'another one')

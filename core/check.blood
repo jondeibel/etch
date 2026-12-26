@@ -212,6 +212,20 @@ priv fn whole_bars(r: Ready, v: Vals, along: Vals, mut s: Said) {
         let top = a.clone()
         for k in 0..sums.len() { if sums[k].1 > top.1 { top = sums[k].clone() } }
         let c = grew(v, a.1, z.1)
+        // Up one day and down the next: the first and the last day say nothing, the sum of all does.
+        let days = at.keys()
+        let turn: Vec<u64> = Vec.from_fn(sums.len(), { i => i })
+        turn.sort_by({ p, q => order(std.f64.from_bits(days[p]), std.f64.from_bits(days[q])) })
+        let hops: Vec<f64> = [std.f64.abs(sums[turn[i]].1 - sums[turn[i - 1]].1) for i in 1..turn.len()]
+        hops.sort_by({ p, q => order(p, q) })
+        if sums.len() >= 8 && std.f64.abs(z.1 - a.1) < quantile(hops, 0.5) * 2.0 {
+            let all: f64 = 0.0
+            for q in sums { all += q.1 }
+            let t = "${say(v, all)} in all from ${a.0} to ${z.0}, at most ${say(v, top.1)} ${when_word(along, true)} ${top.0}"
+            add(mut s.facts, "All together: $t.")
+            s.lead(t)
+            return
+        }
         let way = "${say(v, a.1)} ${when_word(along, true)} ${a.0} to ${say(v, z.1)} ${when_word(along, true)} ${z.0}${if c == "" { "" } else { ", $c" }}"
         add(mut s.facts, "All together: $way; peak ${say(v, top.1)} ${when_word(along, true)} ${top.0}.")
         s.lead("$way")
@@ -447,7 +461,8 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
     if v.title.starts_with("Rank by ") && idx.len() > 1 {
         idx.sort_by({ a, b => order(v.nums[a], v.nums[b]) })
-        let t = "${who(d, r, idx[0], v.title)} is first, then ${who(d, r, idx[1], v.title)}"
+        let even = idx.count({ i => v.nums[i] == v.nums[idx[0]] })
+        let t = if even > 2 { "$even share first place, ${who(d, r, idx[0], v.title)} among them" } else { if even == 2 { "${who(d, r, idx[0], v.title)} and ${who(d, r, idx[1], v.title)} share first place" } else { "${who(d, r, idx[0], v.title)} is first, then ${who(d, r, idx[1], v.title)}" } }
         add(mut s.facts, "${v.title}: $t${if idx.len() > 2 { "; ${who(d, r, idx[idx.len() - 1], v.title)} is last of ${idx.len()}" } else { "" }}.")
         s.lead(t)
         return
@@ -498,7 +513,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let lows: u64 = 0
     for i in idx { if v.nums[i] == v.nums[low] { lows += 1 } }
     let floor = if v.nums[top] <= 0.0 && v.nums[low] < 0.0 && !tied { "$first is nearest zero at ${say_at(v, top)}" } else { if lows == 1 { if both_ways(r).is_some() { "$last share the least, ${say_at(v, low)}" } else { "$last is $least at ${say_at(v, low)}" } } else { "$lows share the $least, ${say_at(v, low)}" } }
-    add(mut s.facts, "$head$lead${if tied { "" } else { mid }}; $floor.")
+    add(mut s.facts, if v.nums[top] == v.nums[low] && both_ways(r).is_none() { "${head}all ${idx.len()} are equal at ${say_at(v, top)}." } else { "$head$lead${if tied { "" } else { mid }}; $floor." })
     // A record set by a handful of rows is worth less than one set by hundreds.
     if !adds && !r.single {
         let many: Vec<f64> = [r.count[i].to_f64() for i in idx]
@@ -617,7 +632,16 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     for k in 0..told {
         let e = list[k]
         if e.0 == e.1 { add(mut s.facts, "${named[k]}: only ${say_at(y, e.0)} $at ${say_at(x, e.0)}."); continue }
-        let change = if dated && !restless(x, y, runs, runs[e.0]) { grew(y, y.nums[e.0], y.nums[e.1]) } else { "" }
+        let shaky = dated && restless(x, y, runs, runs[e.0])
+        if shaky && y.counted && y.adds {
+            let all: f64 = 0.0
+            for i in 0..r.n { if runs[i] == runs[e.0] && !std.f64.is_nan(y.nums[i]) { all += y.nums[i] } }
+            let t = "${say(y, all)} in all from ${say_at(x, e.0)} to ${say_at(x, e.1)}, at most ${say_at(y, e.2)} $at ${say_at(x, e.2)}"
+            add(mut s.facts, "${named[k]}: $t.")
+            if list.len() == 1 { s.lead(t) }
+            continue
+        }
+        let change = if dated && !shaky { grew(y, y.nums[e.0], y.nums[e.1]) } else { "" }
         // A low in the middle is news; one at an end was already said.
         let dip = ""
         if lows.lookup(runs[e.0].to_u64()) is .Some(j) { if y.nums[j] < y.nums[e.0] && y.nums[j] < y.nums[e.1] { dip = ", low ${say_at(y, j)} $at ${say_at(x, j)}" } }
@@ -681,7 +705,9 @@ priv fn restless(x: Vals, y: Vals, runs: [u32], k: u32) -> bool {
     ids.sort_by({ a, b => order(x.nums[a], x.nums[b]) })
     let hops: Vec<f64> = [std.f64.abs(y.nums[ids[i]] - y.nums[ids[i - 1]]) for i in 1..ids.len()]
     hops.sort_by({ a, b => order(a, b) })
-    std.f64.abs(y.nums[ids[ids.len() - 1]] - y.nums[ids[0]]) < quantile(hops, 0.5) * 2.0
+    // One ticket today and two tomorrow is no doubling.
+    let hop = if y.counted { let t: f64 = 0.0; for h in hops { t += h }; std.f64.max(t / hops.len().to_f64(), 1.0) } else { quantile(hops, 0.5) }
+    std.f64.abs(y.nums[ids[ids.len() - 1]] - y.nums[ids[0]]) < hop * 2.0
 }
 
 /// What a line is called: what splits it from the others.

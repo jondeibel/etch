@@ -183,15 +183,26 @@ priv fn ends_layer(d: data.Data, arrows: [Ready], mut s: Said) -> Ready {
     }
     let list = names.keys()
     let n = list.len()
+    if n == 0 {
+        let sets: Vec<str> = ["`${q.name} arrow`" for q in d.sets if q.link.is_some() && q.rows > 0]
+        add(mut s.wrong, "line ${a.at}: `${d.sets[a.set].name}` holds no links${if sets.len() > 0 { "; write ${std.text.join(sets, " or ")}" } else { ", so say which columns they go between: `arrow from=A to=B`" }}")
+    }
     Ready { at: 0, set: a.set, mark: .Box, place: a.place, pile: .Auto, polar: false, rail: a.rail, free: false, down: a.down, quote: "", n, ins: [], focus: [], row: Vec.filled(n, 0), count: Vec.filled(n, 1), single: false, ids: ["name/$t" for t in list], rows: [], label: .Some(from_texts(list, "Name")) }
 }
 
 priv const CROWD: u64 = 60
 /// `top 60` links among thousands of things: the things none of them touches would bury the ones that matter, so they are left out.
-priv fn drop_unlinked(d: data.Data, layers: [Layer], mut rs: Vec<Ready>, mut s: Said) {
+priv fn drop_unlinked(d: data.Data, layers: [Layer], played: bool, mut rs: Vec<Ready>, mut s: Said) {
     let held: Map<u64, Set<u32>> = Map.new()
-    for r in rs {
-        if r.mark != .Arrow { continue }
+    let asked = false
+    for now in rs {
+        if now.mark != .Arrow { continue }
+        let r = now.clone()
+        for l in layers { if l.at == r.at {
+            if l.filter.is_some() { asked = true }
+            // While links appear one by one, the things that later ones touch are there from the start.
+            if played { let quiet = Said.new(); try { r = ready(d, l, .None, .None, mut quiet)? } catch { Fault.Say { .. } => {} } }
+        } }
         if !layers.any({ l => l.at == r.at && (l.tops.len() > 0 || l.filter.is_some()) }) { return }
         let .Some(k) = d.sets[r.set].link else { return }
         let .Some(of) = k.of else { return }
@@ -202,10 +213,13 @@ priv fn drop_unlinked(d: data.Data, layers: [Layer], mut rs: Vec<Ready>, mut s: 
     }
     for i in 0..rs.len() {
         let r = rs[i]
-        if (r.mark != .Dot && r.mark != .Box) || !r.single || r.n <= CROWD { continue }
+        if (r.mark != .Dot && r.mark != .Box) || !r.single { continue }
+        // `calls where kind=sync` is about those calls, so what they don't touch goes, unless the boxes were picked by hand.
+        let few = r.n <= CROWD
+        if few && (!asked || layers.any({ l => l.at == r.at && (l.filter.is_some() || l.tops.len() > 0 || l.has(.Focus) || l.has(.X) || l.has(.Y)) })) { continue }
         let .Some(own) = held.lookup(r.set) else { continue }
         let keep: Vec<u32> = [j for j in r.row if own.contains(j)]
-        if keep.len() == 0 || keep.len() * 2 > r.n { continue }
+        if keep.len() == 0 || keep.len() == r.n || (!few && keep.len() * 2 > r.n) { continue }
         let (at, n, set) = (r.at, r.n, r.set)
         for l in layers {
             if l.at != at { continue }
@@ -323,8 +337,33 @@ priv fn same_lines(r: Ready, mut s: Said) {
     for p in who.keys() { let t = who.lookup(p) ?? ""; if t.contains(", ") { add(mut s.look, "$t have the same values, so their lines cover each other") } }
 }
 
+/// Two spellings of one name split what belongs together, which nobody sees who only looks at the picture.
+priv fn told_apart(rs: [Ready], mut s: Said) {
+    for r in rs { for one in [r.color.clone(), r.x.clone(), r.y.clone(), r.each.clone(), r.by.clone()] {
+        let .Some(v) = one else { continue }
+        if v.kind != .Text || v.levels.len() < 2 || v.levels.len() > 2000 || v.title == "" { continue }
+        let at: Map<str, str> = Map.new()
+        let twins: Vec<str> = []
+        for t in v.levels { let k = lower(t.trim()).replace("  ", " "); if at.lookup(k) is .Some(old) { if twins.len() < 3 { twins.push("`$old` and `$t`") } } else { at.insert(k, t.clone()) } }
+        if twins.len() > 0 { add(mut s.look, "${std.text.join(twins, ", ")} differ only in how they are written and count as different ${soft(several(v.title))}") }
+    } }
+}
+
 /// A share is shown in percent, so the ranges, limits and targets written as fractions on the same axis are too.
 priv fn in_percent(mut rs: Vec<Ready>) {
+    // `rule y=50%` over numbers in percent, or over scores up to 100, is at 50.
+    for side_x in [true, false] {
+        if !rs.any({ r => if r.on(side_x) is .Some(v) { !v.pct && !v.part && v.kind == .Num && (v.unit == .Percent || (v.as_is && in_hundreds(.Num(0.0), v))) } else { false } }) { continue }
+        for r in mut rs {
+            let .Some(v) = r.on(side_x) else { continue }
+            if !v.pct { continue }
+            let far = if side_x { r.x2.clone() } else { r.y2.clone() }
+            let one = times_100(v, "")
+            one.pct = false
+            let two: Option<Vals> = if far is .Some(q) { .Some(if q.pct { times_100(q, "") } else { q.clone() }) } else { .None }
+            if side_x { r.x = .Some(one); r.x2 = two } else { r.y = .Some(one); r.y2 = two }
+        }
+    }
     for side_x in [true, false] {
         let name: Option<str> = .None
         for r in rs { if r.on(side_x) is .Some(v) { if v.part { name = .Some(v.title.clone()) } } }
@@ -347,6 +386,10 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let s = Said.new()
     if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
     let o = Out.new(w)
+    // How a column in this picture was read, when some of its cells didn't fit in.
+    let used: Vec<str> = []
+    for l in c.layers { for k in l.chans { for v in k.vals { names_in(v, mut used) }; if k.to is .Some(t) { names_in(t, mut used) } }; if l.filter is .Some(f) { names_in(f, mut used) } }
+    for n in d.notes { if (n.contains(" is read as text because ") || n.contains(" read as plain numbers in ")) && used.any({ u => lower(n).starts_with("${lower(u)} ") }) { add(mut s.look, if n.ends_with(".") { n[0..n.len() - 1].clone() } else { n.clone() }) } }
     let rs: Vec<Ready> = []
     let near: Option<u64> = .None
     for i in 0..c.layers.len() {
@@ -367,7 +410,8 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
             break
         } }
     }
-    drop_unlinked(d, c.layers, mut rs, mut s)
+    drop_unlinked(d, c.layers, c.rows.len() > 0, mut rs, mut s)
+    told_apart(rs, mut s)
     in_percent(mut rs)
     years_on_dates(mut rs)
     for r in rs { same_lines(r, mut s); lone_root(d, r, mut s) }
@@ -393,8 +437,12 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
     o.settle(page)
     if o.hidden > 0 { add(mut s.look, if o.hidden == 1 { "1 name hidden for lack of room (hover shows it)" } else { "${o.hidden} names hidden for lack of room (hover shows them)" }) }
+    let lost = o.middles.count({ m => m.0 < -1.0 || m.1 < -1.0 || m.0 > o.w + 1.0 || m.1 > o.h + 1.0 })
+    if lost > 0 { add(mut s.look, "$lost of ${o.middles.len()} marks lie outside the picture and can't be seen") }
     if o.clipped > 0 { add(mut s.look, if o.clipped == 1 { "1 name cut short (hover shows all of it)" } else { "${o.clipped} names cut short (hover shows all of each)" }) }
     let sub = if c.own_words { s.first.clone() } else { if s.apart == c.sub { "" } else { c.sub.clone() } }
+    // Under a title of the agent's own, bars without an axis still need to say what their numbers are.
+    if sub == "" && c.title != "" && o.unsaid != "" && !lower(c.title).contains(lower(o.unsaid)) { sub = o.unsaid.clone() }
     s.facts.reverse()
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
     if clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }

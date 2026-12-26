@@ -867,6 +867,7 @@ function flow(s, id) {
     }
     return seen.size - seeds.length
   }
+  const next = (seeds, out) => new Set(seeds.flatMap(a => (s.linked.get(a) || []).filter(p => p.it.ends[out ? 0 : 1] === a).map(p => p.it.ends[out ? 1 : 0])).filter(b => !seeds.includes(b))).size
   far.set(id, 0)
   if (start.length) {
     const [a, b] = start[0].it.ends
@@ -877,7 +878,8 @@ function flow(s, id) {
   const seeds = [id, ...(s.byId.get(id) || []).flatMap(p => inside(s, p)).map(p => p.who).filter(w => w !== undefined)]
   for (const w of seeds) far.set(w, 0)
   const all = [...new Set(seeds)]
-  counts[0] = walk(all, false); counts[1] = walk(all, true)
+  // First what is linked directly, which is what the arrows show, then everything along the way.
+  counts[0] = walk(all, false); counts[1] = walk(all, true); counts.push(next(all, false), next(all, true))
   return { far, counts }
 }
 function around(s, id) {
@@ -1072,8 +1074,9 @@ function readTip(h) {
   }
   if (follow && follow[0] + follow[1]) {
     const words = []
-    if (follow[0]) words.push(`${follow[0]} lead here`.replace(/^1 lead /, '1 leads '))
-    if (follow[1]) words.push(`leads to ${follow[1]}`)
+    const [far0, far1, near0, near1] = follow, all = (n, m) => m > n ? ` (${m} with what is behind ${n === 1 ? 'it' : 'them'})` : ''
+    if (near0) words.push(`${near0} lead here${all(near0, far0)}`.replace(/^1 lead /, '1 leads '))
+    if (near1) words.push(`leads to ${near1}${all(near1, far1)}`)
     list.push(el('p', '', words.join(', ')))
   }
   if (!list.length) { hideTip(); return }

@@ -188,7 +188,7 @@ priv fn type_col(move name: str, cells: Vec<Span>, r: Raw, euro: bool, tabbed: b
     if as_flags(name, cells, r) is .Some(c) { return c }
     if as_clock(name, cells, r) is .Some(c) { return c }
     if as_times(name, cells, r, mut notes) is .Some(c) { return c }
-    if as_measures(name, cells, r) is .Some(c) { return c }
+    if as_measures(name, cells, r, mut notes) is .Some(c) { return c }
     note_nearly(name, cells, r, mut notes)
     Col { name: move name, kind: .Text, nums: [], texts: all_texts(cells, r) }
 }
@@ -272,12 +272,14 @@ priv const TIGHT: [str; 58] = [
 ]
 
 /// `58 m²`, `12.5km`, `1.2M`: numbers that all carry the same unit, or K, M and B for thousands and up.
-priv fn as_measures(name: str, cells: Vec<Span>, r: Raw) -> Option<Col> {
+priv fn as_measures(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) -> Option<Col> {
     let nums = Vec.with_capacity<f64>(cells.len())
     let unit: str = ""
     let big = false
     let bare = false
     let present: u64 = 0
+    let with_unit: u64 = 0
+    let first = ""
     for s in cells {
         let t = cell(r, s)
         if blank(t) { nums.push(nan()); continue }
@@ -306,9 +308,16 @@ priv fn as_measures(name: str, cells: Vec<Span>, r: Raw) -> Option<Col> {
             if !spaced && !TIGHT.any({ q => std.text.eq_ignore_ascii_case(q, u) }) { return .None }
             unit = u.clone()
         }
+        with_unit += 1
+        if first == "" { first = t.trim().clone() }
         nums.push(l.x)
     }
-    if present < 2 || (big && unit != "") || (unit == "" && !big) || (bare && !big) { return .None }
+    if present < 2 || (big && unit != "") || (unit == "" && !big) { return .None }
+    if bare && !big {
+        // `142ms` among plain milliseconds is the same number with its unit left on. A single letter more often makes a code, as in 12a.
+        if unit.len() < 2 || !TIGHT.any({ q => std.text.eq_ignore_ascii_case(q, unit) }) { return .None }
+        notes.push("$name has a unit on ${count(with_unit)} of ${count(present)} values (\"$first\"), read as plain numbers in $unit.")
+    }
     .Some(Col { name: name.clone(), kind: .Num, nums: move nums, texts: [], unit: if big { money_of(cells, r) } else { unit } })
 }
 

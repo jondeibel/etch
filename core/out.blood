@@ -25,10 +25,14 @@ pub struct Out {
     /// The value behind a legend name that was reworded, by its colour.
     pub raws: Vec<(str, str)>
     pub hidden: u64
+    /// The middles of all marks with a tooltip, to see at the end that none lies outside the picture.
+    pub middles: Vec<(f64, f64)> = []
     /// Names that end in "…" because their place was too small.
     pub clipped: u64 = 0
     /// The picture lies on a map.
     pub land: bool
+    /// What the numbers written on bars measure, when no axis says it.
+    pub unsaid: str = ""
     pub shown: u64
     /// The least room to the left of a plot, so plots under each other line up.
     pub inset: f64 = 0.0
@@ -96,6 +100,7 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
         if x1 <= x0 || y1 <= y0 { return }
         r = place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
+    if l.tip > 0 { o.middles.push((r.x + r.w / 2.0, r.y + r.h / 2.0)) }
     o.open("rect")
     o.items.push(",\"x\":${px(r.x)},\"y\":${px(r.y)},\"w\":${px(r.w)},\"h\":${px(r.h)}")
     if l.r > 0.0 { o.items.push(",\"r\":${px(l.r)}") }
@@ -104,6 +109,7 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
 
 pub fn Out.dot(mut o: Out, x: f64, y: f64, r: f64, l: Look) {
     if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return }
+    if l.tip > 0 { o.middles.push((x, y)) }
     o.open("dot")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"r\":${px(r)}")
     o.look(l)
@@ -190,6 +196,7 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
     let got = place.fit(wants, o.solid, page)
     // Those that must show take the spot that covers least, and whatever label was there gives way.
     let forced: Vec<place.Rect> = []
+    let weight: Vec<f64> = []
     for i in 0..tags.len() {
         if !tags[i].must || got[i].is_some() || tags[i].spots.len() == 0 { continue }
         let best = tags[i].spots.len() - 1
@@ -204,8 +211,12 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
         }
         got[i] = .Some(best)
         forced.push(tags[i].spots[best])
+        weight.push(tags[i].rank)
     }
-    for i in 0..tags.len() { if got[i] is .Some(k) { if !tags[i].must && forced.any({ f => hits(f, tags[i].spots[k]) }) { got[i] = .None } } }
+    for i in 0..tags.len() { if got[i] is .Some(k) { for j in 0..forced.len() {
+        // The name of a line someone drew on purpose goes before the names of dots.
+        if hits(forced[j], tags[i].spots[k]) && (!tags[i].must || (weight[j] >= 1e7 && tags[i].rank < 1e7)) { got[i] = .None; break }
+    } } }
     for i in 0..tags.len() {
         let t = tags[i]
         let k: Option<u64> = if i < got.len() { got[i] } else { .None }

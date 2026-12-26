@@ -1,0 +1,50 @@
+/// Pictures that once came out wrong while the reply said OK. `page/check/truth.mjs` looks for more of them.
+namespace core
+
+test "a percent in a filter or a sum means the same as the column's own" {
+    let t = "h,win\na,56%\nb,50%\nc,42.5%\n"
+    assert answer_to(t, "bar y=h x=win where win>=56%").check.contains("drew 1 bar")
+    assert answer_to(t, "bar y=h x=win-50%").check.contains("c is lowest at -7.5%")
+    assert answer_to(t, "bar y=h x=avg(win)/100").check.contains("a is highest at 0.56")
+}
+
+test "what is opened less what is closed runs over the days of both" {
+    let a = answer_to("opened,closed\n2026-01-01,2026-01-04\n2026-01-02,\n2026-01-02,2026-01-03\n", "line x=opened,closed y=cum(sum(if(field=\"closed\",-1,1)))")
+    assert a.ok && a.check.contains("opened minus closed") && a.check.contains("1 on Jan 1, 2026 to 1 on Jan 4, 2026") && a.check.contains("peak 3 on Jan 2, 2026")
+}
+
+test "an if without an else leaves blanks and says which rows it took" {
+    let t = "k,n,h\na,1,5\na,-1,7\nb,2,3\n"
+    let a = answer_to(t, "bar y=k x=sum(if(n>0,h))")
+    assert a.ok && a.check.contains("where N > 0: 8 in all") && a.check.contains("a is highest at 5")
+    assert answer_to(t, "bar y=k x=max(if(n>0,h))").ok
+}
+
+test "months that run over New Year start with the first of them" {
+    let t = "d,v\n2025-11-03,1\n2025-12-04,2\n2026-01-05,4\n2026-02-05,8\n"
+    assert answer_to(t, "line x=month(d) y=cum(sum(v))").check.contains("Feb is highest at 15")
+    assert answer_to("d,v\n2025-01-03,1\n2025-12-04,2\n2026-01-05,4\n", "bar x=month(d) y=sum(v)").check.contains("Jan is highest at 5")
+}
+
+test "numbers that differ only by rounding are one number" {
+    let a = answer_to("k,v\na,49.9\na,50.1\nb,49.7\nb,50.3\nc,50\n", "dot y=k x=avg(v)-avg(v-0.1)")
+    assert a.ok && a.check.contains("all 3 are equal at 0.1")
+}
+
+test "what has no value has no rank and equals share theirs" {
+    let a = answer_to("k,v\na,\nb,5\nc,9\nd,9\n", "dot y=k x=rank(v)")
+    assert a.check.contains("c and d share first place")
+    assert a.views[0].scene.contains("[\"c\",[\"Rank by V\",\"1\"]") && a.views[0].scene.contains("[\"d\",[\"Rank by V\",\"1\"]") && a.views[0].scene.contains("[\"b\",[\"Rank by V\",\"3\"]")
+}
+
+test "a value changed by a fixed number says so in its name" {
+    let t = "k,cost,latency_ms\na,\"$120,000\",1500\nb,\"$80,000\",900\n"
+    assert answer_to(t, "bar y=k x=sum(cost)/1000").check.contains("Total cost (thousands): $200 in all")
+    assert answer_to(t, "bar y=k x=latency_ms/1000").check.contains("(s): ")
+    assert answer_to(t, "bar y=k x=latency_ms-100").check.contains("minus 100")
+}
+
+test "a swarm of numbers keeps every dot at its number" {
+    let s = answer_to("k,v\na,3\nb,1\nc,2\nd,0\n", "dot y=v label=k swarm").views[0].scene
+    assert s.contains("\"y\":26,") && s.contains("\"y\":380,") && s.contains("\"y\":262,")
+}
