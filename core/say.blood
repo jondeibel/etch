@@ -51,6 +51,17 @@ pub fn number(x: f64) -> str {
     trim_zeros(fixed(x, places.to_u64()))
 }
 
+/// The number as the data has it when four decimals are enough for that, and otherwise in its telling digits: 130.32, but 8.19 for an average.
+pub fn exact(x: f64) -> str {
+    let a = std.f64.abs(x)
+    if !(a < 1e11) { return number(x) }
+    for k in 0u64..5 {
+        let by = std.f64.pow(10.0, k.to_f64())
+        if std.f64.abs(std.f64.round(x * by) / by - x) <= a * 1e-11 { return commas(trim_zeros(fixed(x, k))) }
+    }
+    number(x)
+}
+
 /// Short for axes and labels: 12.4K, 3M.
 pub fn compact(x: f64) -> str {
     if std.f64.is_nan(x) { return "missing" }
@@ -71,12 +82,15 @@ priv fn dress(t: str, u: Unit) -> str {
 }
 
 /// A value in full, for tooltips and the check.
-pub fn say(v: Vals, given: f64) -> str { say_in(v, given, v.unit) }
+pub fn say(v: Vals, given: f64) -> str { say_in(v, given, v.unit, false) }
+
+/// One of the values as the data has it, for what the person points at.
+pub fn exact_at(v: Vals, i: u64) -> str { say_in(v, v.nums[i], if v.units.len() == v.nums.len() { v.units[i] } else { v.unit }, true) }
 
 /// One of the values, in the unit it was measured in.
-pub fn say_at(v: Vals, i: u64) -> str { say_in(v, v.nums[i], if v.units.len() == v.nums.len() { v.units[i] } else { v.unit }) }
+pub fn say_at(v: Vals, i: u64) -> str { say_in(v, v.nums[i], if v.units.len() == v.nums.len() { v.units[i] } else { v.unit }, false) }
 
-priv fn say_in(v: Vals, given: f64, unit: Unit) -> str {
+priv fn say_in(v: Vals, given: f64, unit: Unit, whole: bool) -> str {
     if std.f64.is_nan(given) { return "missing" }
     let x = if v.flip { 0.0 - given } else { given }
     if unit == .Year && v.step <= 1.0 && x == std.f64.floor(x) { return fixed(x, 0) }
@@ -90,6 +104,7 @@ priv fn say_in(v: Vals, given: f64, unit: Unit) -> str {
             if p > 0 { return if v.step > 0.0 { "${data.clock_text(x, p)} to ${data.clock_text(x + v.step, p)}" } else { data.clock_text(x, p) } }
             if v.step > 0.0 { return "${dress(number(x), unit)} to ${dress(number(x + v.step), unit)}" }
             if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
+            if whole && exact(x) != number(x) { return dress(exact(x), unit) }
             dress(if unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) }, unit)
         }
     }
