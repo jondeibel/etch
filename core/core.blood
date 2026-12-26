@@ -495,6 +495,18 @@ priv fn with_links(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
     out
 }
 
+/// `access bar …` for the rows of access.log, which are called requests: a file that holds one kind of row goes by its own name too.
+priv fn own_named(d: data.Data, spec: str, sets: [str]) -> str {
+    if d.name == "" || set_of(d.name, sets).is_some() || d.sets.count({ s => s.up.is_none() }) != 1 || sets.len() == 0 || !plain_word(lower(sets[0])) { return spec.clone() }
+    let own = "${lower(d.name)} "
+    let out: Vec<str> = []
+    for l in spec.replace(";; ", "\n").replace(";;", "\n").lines() {
+        let t = l.trim_start()
+        out.push(if lower(t).starts_with(own) { "${l[0..l.len() - t.len()]}${sets[0]} ${t[own.len()..t.len()]}" } else { l.clone() })
+    }
+    std.text.join(out, "\n")
+}
+
 /// Values in the data that aren't plain words and that the spec names, such as `in-progress`.
 priv fn odd_values(d: data.Data, spec: str) -> Vec<str> {
     let low = lower(spec)
@@ -537,7 +549,7 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
     let sets: Vec<str> = [s.name.clone() for s in d.sets]
     let names: Vec<str> = []
     for s in d.sets { for c in s.cols { names.push(c.name.clone()) } }
-    let sheets = parse(spec, sets, names, mut wrong, odd_values(d, spec))
+    let sheets = parse(own_named(d, spec, sets), sets, names, mut wrong, odd_values(d, spec))
     for i in 0..sheets.len() {
         sheets[i].layers = with_links(d, inside_boxes(d, sheets[i].layers))
         for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = with_links(d, inside_boxes(d, sheets[i].shots[k].layers)) }

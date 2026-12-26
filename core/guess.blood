@@ -24,6 +24,7 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
             }
         }
     }
+    for q in 0..d.sets.len() { if git_log(d, q) is .Some(list) { return list } }
     let at = main_set(d)
     let .Some(k) = at else { return out }
     let s = d.sets[k]
@@ -162,6 +163,16 @@ priv fn busy_log(s: data.Set, own: str) -> Option<Vec<str>> {
     .None
 }
 
+/// A git log: who was busy when, and where in the code.
+priv fn git_log(d: data.Data, k: u64) -> Option<Vec<str>> {
+    let s = d.sets[k]
+    if s.rows < 10 || !holds(s, "author") || !holds(s, "date") || !holds(s, "message") { return .None }
+    let own = if d.sets.len() > 1 { "${tick(s.name)} " } else { "" }
+    let out: Vec<str> = ["${own}cell x=week(date) y=author color=count()"]
+    for q in d.sets { if q.name == "files" && holds(q, "path") { if q.up is .Some(u) { if u.set == k { out.push("files cell y=author x=folder(path,1) color=count()") } } } }
+    .Some(out)
+}
+
 /// Something said at every moment.
 priv fn log_of(s: data.Set, group: Option<u64>, own: str) -> Option<str> {
     let at = [i for i in 0..s.cols.len() if s.cols[i].kind == .Time || s.cols[i].clock > 0]
@@ -201,13 +212,20 @@ priv fn one_measure(s: data.Set, named: Option<u64>, time: Option<u64>, own: str
     let (a, z) = (tick(heads[0]), tick(heads[n - 1]))
     let .Some(i0) = named else {
         let .Some(t) = time else { return .None }
-        if n <= 8 && alike(s, from, till) { return .Some("${own}line x=${tick(s.cols[t].name)} y=$a..$z color=field") }
+        // Three scenarios with a row each for every quarter get a picture each; their sum means nothing.
+        let apart = ""
+        let days = kinds_in(s.cols[t], s.rows + 1)
+        if days < s.rows {
+            for g in 0..s.cols.len() { if apart == "" && s.cols[g].kind == .Text { let k = kinds_in(s.cols[g], 13); if k >= 2 && k <= 12 && k * days == s.rows { apart = " each=${tick(s.cols[g].name)}" } } }
+            if apart == "" { return .None }
+        }
+        if n <= 8 && alike(s, from, till) { return .Some("${own}line x=${tick(s.cols[t].name)} y=$a..$z color=field$apart") }
         // Deep, light and REM sleep sit under one key beside a score that has a scale of its own.
         let f = from
         while f < till {
             let e = f + 1
             while e < till && kin(s.cols[f].name, s.cols[e].name) { e += 1 }
-            if e - f >= 3 && e - f <= 8 && alike(s, f, e) { return .Some("${own}line x=${tick(s.cols[t].name)} y=${tick(s.cols[f].name)}..${tick(s.cols[e - 1].name)} color=field") }
+            if e - f >= 3 && e - f <= 8 && alike(s, f, e) { return .Some("${own}line x=${tick(s.cols[t].name)} y=${tick(s.cols[f].name)}..${tick(s.cols[e - 1].name)} color=field$apart") }
             f = e
         }
         return .None
