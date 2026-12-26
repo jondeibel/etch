@@ -49,7 +49,7 @@ test "ends listed as one count what came less what left" {
 test "steps that begin where the last ended are a waterfall" {
     let a = reply("item,v\nStart,100\nRent,-60\nPay,30\n", "bar y=item x=cum(v)-v..cum(v)")
     assert a.ok && a.check.contains("drew 3 bars")
-    assert a.check.contains("Rent") && a.check.contains("100 to 40")
+    assert a.check.contains("From 100 to 70; Pay adds most, 30; Rent takes most, 60")
 }
 
 test "a week runs down the page with its names inside" {
@@ -166,4 +166,57 @@ test "events from a list of their own sit on the line and wait for it" {
     let a = reply(t, "prices line x=d y=p ;; events text x=d label=what\n> \"Up\" where d<=2026-03\n> \"Down\"")
     assert a.ok && a.views[0].steps.len() == 3
     assert a.views[0].steps[1].scene.contains("Sale") && !a.views[0].steps[1].scene.contains("Crash") && a.views[0].steps[2].scene.contains("Crash")
+}
+
+priv const ASKED: str = "team,q,a,n\nX,One,Yes,8\nX,One,No,2\nX,Two,Yes,1\nX,Two,No,3\nY,One,Yes,1\nY,One,No,1\nY,Two,Yes,4\nY,Two,No,1\n"
+
+test "a share in a split bar is a share of that bar, in every panel" {
+    let a = reply(ASKED, "bar y=q x=share(sum(n)) color=a each=team")
+    assert a.ok && a.check.contains("80%") && a.check.contains("One, Yes, X") && !a.check.contains("88.9%")
+    // Side by side, each colour is a whole of its own.
+    assert reply(ASKED, "bar x=q y=share(sum(n)) color=a group where team=X").check.contains("88.9%")
+}
+
+test "running totals follow the order on the axis" {
+    let t = "k,v\nb,30\na,100\nc,-50\n"
+    assert reply(t, "bar x=k y=cum(v)-v..cum(v) sort=k").check.contains("From 100 to 80")
+    assert reply(t, "bar x=k y=cum(v)-v..cum(v)").check.contains("From 30 to 80")
+    // The largest first, and the total grows along with it.
+    assert reply("k,v\nb,30\na,100\nc,50\n", "bar x=k y=cum(v)").check.contains("a is lowest at 100")
+}
+
+test "columns in different units keep their own units, a panel each" {
+    let t = "at,heart_bpm,pace\n0,100,5:30\n60,120,5:10\n120,140,5:45\n"
+    let a = reply(t, "line x=at y=heart_bpm,pace")
+    assert a.ok && a.check.contains("5:30") && a.check.contains("different units") && !a.check.contains("330")
+    assert a.views[0].scene.contains("\"stops\"")
+}
+
+test "a tree that changes step by step keeps its branches and says what happens" {
+    let t = "step,id,value,parent,action\n1,0,42,,insert 42\n2,0,42,,insert 17\n2,1,17,0,insert 17\n3,0,17,,swap them\n3,1,42,0,swap them\n4,0,17,,insert 8\n4,1,42,0,insert 8\n4,2,8,0,insert 8\n"
+    let a = reply(t, "box tree label=value play=step")
+    assert a.ok && a.views[0].steps.len() == 4
+    assert a.views[0].steps[3].scene.contains("\"up/") && a.views[0].steps[3].say == "Insert 8"
+    assert reply(t, "box tree label=value").check.contains("several trees in one")
+}
+
+test "two things that need each other are pointed out" {
+    let a = reply("from,to\na,b\nb,c\nc,b\na,c\nd,a\nd,b\ne,d\nf,d\n", "arrow")
+    assert a.ok && a.check.contains("b and c link to each other") && a.views[0].scene.contains("Part of a loop")
+}
+
+test "names every box shares the start of are shown without it" {
+    let a = reply("from,to\n@x/api,@x/db\n@x/web,@x/api\n", "arrow")
+    assert a.ok && a.views[0].scene.contains("\"t\":\"api\"")
+}
+
+test "events close together are all named" {
+    let t = "{\"m\":[{\"t\":\"2026-01-01T10:00\",\"v\":5},{\"t\":\"2026-01-01T10:30\",\"v\":7},{\"t\":\"2026-01-01T11:00\",\"v\":6}],\"e\":[{\"t\":\"2026-01-01T10:10\",\"what\":\"Deployed the checkout service\"},{\"t\":\"2026-01-01T10:12\",\"what\":\"Pager went off for errors\"},{\"t\":\"2026-01-01T10:15\",\"what\":\"Rolled back to the old one\"}]}"
+    let a = reply(t, "m line x=t y=v ;; e rule x=t label=what")
+    assert a.ok && !a.check.contains("hidden") && a.views[0].scene.contains("Pager went off") && a.views[0].scene.contains("Rolled back")
+}
+
+test "layers without an axis in common are two pictures" {
+    let a = reply("m,task,cost,score\nA,x,3,80\nA,y,4,70\nB,x,1,60\nB,y,2,50\n", "dot x=sum(cost) y=avg(score) label=m ;; cell x=task y=m color=avg(score)")
+    assert a.ok && a.check.contains("no axis in common")
 }

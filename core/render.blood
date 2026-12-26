@@ -4,7 +4,10 @@ namespace core
 priv const HEAD: f64 = 22.0
 priv const THICK: f64 = 24.0
 
-priv struct Panel { priv box: place.Rect, priv x: Axis, priv y: Axis, priv level: f64 }
+priv struct Panel { priv box: place.Rect, priv x: Axis, priv y: Axis, priv level: f64, priv flags: Vec<Flag> = [] }
+
+/// A name above the plot and the line it belongs to.
+priv struct Flag { priv name: str, priv pole: f64, priv at: place.Rect }
 
 priv fn widest(ts: [Tick], style: str) -> f64 {
     let w: f64 = 0.0
@@ -20,8 +23,8 @@ priv fn scale_room(a: Axis) -> f64 {
 }
 
 priv fn is_map(f: Frame) -> bool {
-    let a = lower(f.x.title)
-    let b = lower(f.y.title)
+    let a = lower(f.x.title).replace("average ", "").replace("median ", "")
+    let b = lower(f.y.title).replace("average ", "").replace("median ", "")
     (a.starts_with("lon") || a == "lng") && b.starts_with("lat")
 }
 
@@ -58,17 +61,21 @@ priv fn swarms(w: Drawn, f: Frame) -> bool {
 
 /// Draws the layers inside `at` and gives back the height used. A zero height lets the picture choose its own; `mini` leaves the axes out.
 pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed_frame: Option<view Frame>, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+
     own_panel(mut rs)
     let (ws, frame) = draws(d, move rs, at.w, mut o, mut s, mut pal)
     if fixed_frame is .Some(f) { rescale(mut frame, f) }
     if frame.x.kind == .Time || frame.y.kind == .Time { unfinished(ws, mut frame, pal.hold.is_some(), mut s) }
     // A week with its days side by side runs from morning down to evening.
+    // Different measures along the same line stand one under the other, so the same moment lines up in all of them.
+    let tracks = !mini && ws.any({ w => w.r.free && (if w.r.each is .Some(e) { e.title == "" && e.levels.len() <= 5 } else { false }) }) && ws.all({ w => w.r.mark == .Line || w.r.mark == .Area || w.r.mark == .Rule || w.r.mark == .Text }) && frame.x.kind != .Band
+    if ws.any({ w => w.r.free && (if w.r.each is .Some(e) { e.title == "" } else { false }) }) { frame.y.title = "" }
     let calendar = frame.x.kind == .Band && (frame.y.kind == .Time || parts_of(frame.y.like.unit) == 2) && ws.all({ w => w.r.mark == .Bar && w.r.y2.is_some() })
     let panels: Vec<str> = []
     for w in ws { if w.r.each is .Some(e) { panels = e.levels.clone(); break } }
     let count = std.num.max(panels.len(), 1)
     let own_x = count > 1 && own_ranges(ws, frame, count)
-    let free_x = count > 1 && own_scale(ws, frame.x)
+    let free_x = count > 1 && !tracks && own_scale(ws, frame.x)
     let free_y = count > 1 && own_scale(ws, frame.y)
     let ends = if mini || count > 1 { 0.0 } else { end_room(ws, frame, at.w) }
 
@@ -99,7 +106,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             let m = if measure_x { w.r.x.clone() } else { w.r.y.clone() }
             let wide: f64 = 0.0
             for i in 0..w.r.n {
-                let t = if w.r.label is .Some(l) { say(l, l.nums[i]) } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
+                let t = if w.r.label is .Some(l) { say_at(l, i) } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
                 wide = std.f64.max(wide, width_of(t, "label") + 8.0)
             }
             wide = std.f64.min(wide, at.w * 0.3)
@@ -123,11 +130,15 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let cols: u64 = 1
     if count > 1 {
         let least = if named { left + 120.0 } else { if at.w < 500.0 { 145.0 } else { 175.0 } }
-        cols = if own_x { 1 } else { panels_across(at.w, least, count) }
+        cols = if own_x || tracks { 1 } else { panels_across(at.w, least, count) }
     }
     let gap = if count > 1 { 18.0 } else { 0.0 }
     let pw = if free_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
     let map = is_map(frame)
+    let flags: Vec<Flag> = if count == 1 && !mini && !map { flags_for(ws, frame, at.x + left + pads.0, pw - pads.0 - pads.1, at.x + at.w) } else { [] }
+    let flag_top = at.y + (if y_title { 16.0 } else { 0.0 })
+    for f in mut flags { f.at.y += flag_top }
+    if flags.len() > 0 { let low: f64 = 0.0; for f in flags { low = std.f64.max(low, f.at.y + f.at.h) }; head = low - at.y + 6.0 }
     if foot > 0.0 && folds(frame.x, pw / std.num.max(frame.x.levels.len(), 1).to_f64()) { foot += 12.0 }
     let ph = if at.h > 0.0 { at.h - head - foot } else {
         if named { row_height(ws, frame, pw) * frame.y.levels.len().to_f64() } else {
@@ -135,7 +146,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
                 if map {
                     let mid = (frame.y.lo + frame.y.hi) / 2.0 * std.f64.PI / 180.0
                     std.f64.clamp(pw * (frame.y.hi - frame.y.lo) / std.f64.max((frame.x.hi - frame.x.lo) * std.f64.cos(mid), 0.001), 160.0, 620.0)
-                } else { if count > 1 { std.f64.clamp(pw * 0.72, 110.0, 190.0) } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } }
+                } else { if tracks { 118.0 } else { if count > 1 { std.f64.clamp(pw * 0.72, 110.0, 190.0) } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } } }
             }
         }
     }
@@ -149,7 +160,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         let r = p / cols
         let x0 = at.x + left + c.to_f64() * (pw + gap + (if free_y { left } else { 0.0 }))
         let y0 = at.y + head + r.to_f64() * (ph_all + row_gap) + (if count > 1 { HEAD } else { 0.0 })
-        let pan = Panel { box: place.Rect { x: x0, y: y0, w: pw, h: ph }, x: frame.x.clone(), y: frame.y.clone(), level: if count > 1 { p.to_f64() } else { -1.0 } }
+        let pan = Panel { box: place.Rect { x: x0, y: y0, w: pw, h: ph }, x: frame.x.clone(), y: frame.y.clone(), level: if count > 1 { p.to_f64() } else { -1.0 }, flags: flags.clone() }
         if own_x { let (lo, hi) = panel_range(ws, p, count); pan.x.lo = lo; pan.x.hi = hi }
         if free_x { pan.x = panel_axis(ws, frame.x, p, true) }
         if free_y { pan.y = panel_axis(ws, frame.y, p, false) }
@@ -169,7 +180,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             o.items = "${o.items[0..mark]}${if mark == 0 && links.starts_with(",") { links[1..links.len()].clone() } else { links.clone() }}${if mark == 0 && links != "" && above != "" { "," } else { "" }}$above"
         }
         if ends > 0.0 { end_labels(ws, pan, ends, mut o) }
-        if count == 1 && !mini { crosshair(ws, pan, mut o) }
+        if !mini && (count == 1 || (count <= 12 && !own_x)) { crosshair(ws, pan, mut o) }
         if !mini && !map0 { cuts(pan, mut o) }
     }
     let used = head + rows.to_f64() * ph_all + (rows - 1).to_f64() * row_gap + foot
@@ -190,6 +201,32 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         }
     }
     used
+}
+
+/// Lines of measures in different units get a picture each, one below the other in effect, since they have no axis in common.
+pub fn apart_by_unit(mut rs: Vec<Ready>, mut s: Said) {
+    let names: Vec<str> = []
+    let odd = false
+    let first: Option<Vals> = .None
+    for r in rs {
+        if r.mark == .Rule || r.mark == .Text { continue }
+        if (r.mark != .Line && r.mark != .Area) || r.each.is_some() || r.fields > 1 || r.polar || r.y2.is_some() || r.quote != "" { return }
+        let .Some(y) = r.y else { return }
+        let name = if y.base != "" { y.base.clone() } else { y.title.clone() }
+        if name == "" { return }
+        if first is .Some(f) { if at_odds(f, y) { odd = true } } else { first = .Some(y.clone()) }
+        if !names.contains(name) { names.push(name) }
+    }
+    if !odd || names.len() > 8 { return }
+    let one = rs.count({ r => (r.mark == .Line || r.mark == .Area) && r.color.is_none() }) > 1
+    for r in mut rs {
+        if r.mark == .Rule || r.mark == .Text { continue }
+        let name = if r.y is .Some(y) { if y.base != "" { y.base.clone() } else { y.title.clone() } } else { "" }
+        let k = view_index(names, name)
+        r.each = .Some(Vals { kind: .Text, nums: Vec.filled(r.n, k.to_f64()), levels: names.clone(), ordered: true, adds: false })
+        r.free = true
+    }
+    if one { add(mut s.guess, "a picture for each measure, since they are in different units") }
 }
 
 /// With one picture for each column, a dot on the heart rate belongs in the picture of the heart rate and in no other.
@@ -317,7 +354,7 @@ priv fn run_names(w: Drawn) -> Vec<str> {
     if shades_along(w.r) { return out }
     let v: Option<Vals> = if w.r.by is .Some(b) { .Some(b.clone()) } else { if w.r.color is .Some(c) { .Some(c.clone()) } else { .None } }
     let .Some(k) = v else { return out }
-    for i in 0..w.r.n { let r = w.run[i].to_u64(); if out[r] == "" { out[r] = say(k, k.nums[i]) } }
+    for i in 0..w.r.n { let r = w.run[i].to_u64(); if out[r] == "" { out[r] = say_at(k, i) } }
     let tail = if out[0].len() > 6 { out[0][out[0].len() - 6..out[0].len()].clone() } else { "" }
     if tail.starts_with(", ") && is_number(tail[2..6]) && out.all({ t => t.ends_with(tail) }) { return [t[0..t.len() - 6].clone() for t in out] }
     out
@@ -462,7 +499,7 @@ priv fn keep_spot(mut o: Out, r: Ready, i: u64, at: place.Rect) {
     // Progress drawn inside a task is still the same task.
     if o.spots.get_cloned_str(r.ids[i]) is .Some(old) { if lies_in(at, old) { return } }
     o.spots.insert(r.ids[i].clone(), at)
-    if r.label is .Some(l) { o.spots.insert("name/${say(l, l.nums[i])}", at) }
+    if r.label is .Some(l) { o.spots.insert("name/${say_at(l, i)}", at) }
 }
 
 priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quiet: bool, mut o: Out, mut s: Said) {
@@ -490,11 +527,27 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
     let from_left = if own is .Some(v) { v.step > 0.0 || v.kind == .Time } else { false }
     let ranged = w.r.x2.is_some() || w.r.y2.is_some()
     let turns = false
+    let steps = false
     if ranged && along.kind == .Band && grow.kind == .Amount {
         let up: u64 = 0
         let down: u64 = 0
         for i in 0..w.r.n { let (a, z) = if w.up { (w.y[i], w.y2[i]) } else { (w.x[i], w.x2[i]) }; if z > a { up += 1 }; if z < a { down += 1 } }
-        turns = up > 0 && down > 0 && !steps_on(w, idx)
+        let order_on: Vec<u64> = idx.to_vec()
+        order_on.sort_by({ a, b => order(if w.up { w.x[a] } else { w.y[a] }, if w.up { w.x[b] } else { w.y[b] }) })
+        steps = steps_on(w, order_on)
+        turns = up > 0 && down > 0 && !steps
+        if steps {
+            // A thin line carries each total over to where the next bar starts.
+            let half = along.slot() / 2.0
+            for k in 1..order_on.len() {
+                let (i, j) = (order_on[k - 1], order_on[k])
+                let z = grow.pos(if w.up { w.y2[i] } else { w.x2[i] })
+                let (a, q) = (along.pos(if w.up { w.x[i] } else { w.y[i] }), along.pos(if w.up { w.x[j] } else { w.y[j] }))
+                let side = if q > a { 1.0f64 } else { -1.0 }
+                let (s0, s1) = (a + side * std.f64.min(half * 0.6, 22.0), q - side * std.f64.min(half * 0.6, 22.0))
+                if std.f64.abs(s1 - s0) > 4.0 && (s1 - s0) * side > 0.0 { o.path(if w.up { "M${px(s0)} ${px(z)}H${px(s1)}" } else { "M${px(z)} ${px(s0)}V${px(s1)}" }, Look { c: "axis", sw: 1.0 }) }
+            }
+        }
     }
     for i in idx {
         let at = if w.up { w.x.get_cloned(i) ?? 0.0 } else { w.y.get_cloned(i) ?? 0.0 }
@@ -544,13 +597,13 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
             let spot = place.Rect { x: std.f64.min(lo, cx - r), y: std.f64.min(thin.y, cy - r), w: if w.up { r * 2.0 } else { len + r * 2.0 }, h: if w.up { len + r * 2.0 } else { r * 2.0 } }
             o.solid.push(spot)
             keep_spot(mut o, w.r, i, spot)
-            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say(l, l.nums[i]), "label", w.r.ids[i], 1000.0 + len) }
+            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say_at(l, i), "label", w.r.ids[i], 1000.0 + len) }
             continue
         }
         // Something that starts and ends at once, such as a launch, is a point in time.
         // The done part of a task that hasn't started is nothing at all.
         if ranged && over && len < 0.5 {
-            if w.r.label is .Some(l) { let whole = o.spots.get_cloned_str(w.r.ids[i]) ?? place.Rect { x: g0, y: mid - 8.0, w: 0.0, h: 16.0 }; if !w.up { o.offer(whole, "rl", say(l, l.nums[i]), "label", w.r.ids[i], 1000.0) } }
+            if w.r.label is .Some(l) { let whole = o.spots.get_cloned_str(w.r.ids[i]) ?? place.Rect { x: g0, y: mid - 8.0, w: 0.0, h: 16.0 }; if !w.up { o.offer(whole, "rl", say_at(l, i), "label", w.r.ids[i], 1000.0) } }
             continue
         }
         if ranged && len < 2.0 && grow.kind == .Time && along.kind == .Band {
@@ -561,7 +614,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
             let spot = place.Rect { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }
             o.solid.push(spot)
             keep_spot(mut o, w.r, i, spot)
-            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say(l, l.nums[i]), "label", id, 1000.0) }
+            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say_at(l, i), "label", id, 1000.0) }
             continue
         }
         if len > 0.0 && len < 1.0 && !w.piled { len = 1.0 }
@@ -571,12 +624,19 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
         let outer: Option<place.Rect> = if ranged { o.spots.get_cloned_str(w.r.ids[i]) } else { .None }
         if outer is .Some(q) { if lies_in(rect, q) { rect = if w.up { place.Rect { x: rect.x + rect.w * 0.3, y: rect.y, w: rect.w * 0.4, h: rect.h } } else { place.Rect { x: rect.x, y: rect.y + rect.h * 0.3, w: rect.w, h: rect.h * 0.4 } } } else { outer = .None } }
         let round = if ranged { "all" } else { if w.piled && w.runs > 1 { "" } else { if w.up { if g1 <= g0 { "top" } else { "bottom" } } else { if g1 >= g0 { "right" } else { "left" } } } }
-        let c = hue(w, i)
+        // On the way from one total to the next, what goes down is red.
+        let c = if steps && w.r.color.is_none() && v0 < v && (w.r.focus.len() == 0) { "s8" } else { hue(w, i) }
         let tip = o.tell(d, w.r, i)
         o.rect(rect, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: std.f64.min(4.0, thick / 3.0), round, o: if open { 0.45 } else { if outer.is_some() && c == "ink" { 0.55 } else { 1.0 } } })
         o.solid.push(rect)
         keep_spot(mut o, w.r, i, rect)
-        let lab = if w.r.label is .Some(l) { say(l, l.nums[i]) } else { "" }
+        let lab = if w.r.label is .Some(l) { say_at(l, i) } else { "" }
+        if steps && lab == "" && idx.len() <= 24 && !mini_run(w, idx) {
+            let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
+            if m is .Some(q) { let by = brief(q, std.f64.abs(v0 - v)); lab = if v == 0.0 { by } else { if v0 < v { "−$by" } else { "+$by" } } }
+            o.offer(rect, if w.up { "u" } else { if g1 >= g0 { "rc" } else { "lc" } }, lab, "label", w.r.ids[i], 1000.0 + len)
+            continue
+        }
         if quiet || (lab != "" && !w.piled) {
             let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
             let t = if lab != "" { lab.clone() } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
@@ -603,6 +663,9 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
 }
 
 priv fn mid_y(r: place.Rect) -> f64 { r.y + r.h / 2.0 }
+
+/// Bars too thin for a number above each.
+priv fn mini_run(w: Drawn, idx: [u64]) -> bool { w.up && idx.len() > 14 }
 
 /// Each bar begins where the one before it ended, so together they are one running total.
 priv fn steps_on(w: Drawn, idx: [u64]) -> bool {
@@ -693,14 +756,14 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         let picked = w.r.focus.len() > i && w.r.focus[i] == 1.0
         if w.r.label is .Some(l) {
             if w.r.focus.len() > 0 && !picked { continue }
-            let t = say(l, l.nums[i]).replace("\n", ", ")
+            let t = say_at(l, i).replace("\n", ", ")
             if t == "" || t == "missing" { continue }
             if r < least && !picked { continue }
             if r > 14.0 && width_of(t, "inside") < r * 2.0 - 4.0 { names.push((xs[i], ys[i], t, i)) } else {
                 o.offer(beside, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], (if picked { 1e6 } else { 0.0 }) + r * 10.0 + far_out(xs[i], ys[i], b))
             }
         } else {
-            if odd.contains(i) { let t = tell(d, w.r, i).0; if t != "" && !(if w.r.color is .Some(k) { say(k, k.nums[i]) == t } else { false }) { o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], far_out(xs[i], ys[i], b)) } }
+            if odd.contains(i) { let t = tell(d, w.r, i).0; if t != "" && !(if w.r.color is .Some(k) { say_at(k, i) == t } else { false }) { o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], far_out(xs[i], ys[i], b)) } }
         }
     }
     o.must = false
@@ -811,11 +874,11 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         }
         let back = c == "other"
         let ends_txt: Vec<(str, str)> = []
-        if w.r.y is .Some(v) { if w.r.x is .Some(x) { let a = l[0]; let z = l[l.len() - 1]; ends_txt.push((say(x, x.nums[a]), say(v, v.nums[a]))); ends_txt.push((say(x, x.nums[z]), say(v, v.nums[z]))) } }
+        if w.r.y is .Some(v) { if w.r.x is .Some(x) { let a = l[0]; let z = l[l.len() - 1]; ends_txt.push((say_at(x, a), say_at(v, a))); ends_txt.push((say_at(x, z), say_at(v, z))) } }
         let tip = o.tip(if names[k] == "" { p.y.title.clone() } else { names[k].clone() }, ends_txt)
         o.path(path, Look { c: c.clone(), id: "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}", tip, dash: l.len() > 1 && not_yet(if names[k] == "" { p.y.title } else { names[k] }), sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if back && crowded { 0.55 } else { if w.r.focus.len() > 0 && !back { 1.0 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } } })
         for q in shades { o.path(q.0, Look { c: q.1.clone(), sw: 3.5 }) }
-        let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => say(q, q.nums[i]) != names[k] }) } else { false }
+        let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => say_at(q, i) != names[k] }) } else { false }
         if (l.len() <= 14 || along) && w.runs <= 12 && !mini && !back && !w.r.smooth {
             for i in l {
                 let x = p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 })
@@ -823,7 +886,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
                 if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
                 let t = o.tell(d, w.r, i)
                 o.dot(x, y, 4.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip: t })
-                if along { if w.r.label is .Some(q) { let far = if i == l[0] || i == l[l.len() - 1] { 100.0 } else { 0.0 }; let box = place.Rect { x: x - 4.0, y: y - 4.0, w: 8.0, h: 8.0 }; o.solid.push(box); o.offer(box, "urldURLD", cut(say(q, q.nums[i]), 120.0, "label"), "label", w.r.ids[i], 50.0 + far) } }
+                if along { if w.r.label is .Some(q) { let far = if i == l[0] || i == l[l.len() - 1] { 100.0 } else { 0.0 }; let box = place.Rect { x: x - 4.0, y: y - 4.0, w: 8.0, h: 8.0 }; o.solid.push(box); o.offer(box, "urldURLD", cut(say_at(q, i), 120.0, "label"), "label", w.r.ids[i], 50.0 + far) } }
             }
         }
     }
@@ -986,6 +1049,41 @@ priv fn draw_cells(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
 /// Bins and dates start at their value instead of sitting around it.
 priv fn shifts(v: Option<Vals>) -> bool { if v is .Some(k) { k.step > 0.0 || k.kind == .Time } else { false } }
 
+/// Names of moments that stand too close together to be written between their lines, each on a row of its own above the plot.
+/// The first is the highest, so no line runs through a name. Empty when they fit where they are.
+priv fn flags_for(ws: [Drawn], f: Frame, x0: f64, wide: f64, edge: f64) -> Vec<Flag> {
+    let at: Vec<(f64, str)> = []
+    let ax = f.x.clone()
+    ax.set(x0, x0 + wide)
+    for w in ws {
+        if w.r.mark != .Rule || w.x.len() == 0 || w.x2.len() > 0 || w.y.len() > 0 { continue }
+        for i in 0..w.r.n {
+            let x = ax.pos(w.x[i])
+            if !std.f64.is_finite(x) || x < x0 - 1.0 || x > x0 + wide + 1.0 || at.any({ q => std.f64.abs(q.0 - x) < 0.6 }) { continue }
+            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
+            if t != "" { at.push((x, t)) }
+        }
+    }
+    let n = at.len()
+    if n < 2 || n > 12 { return [] }
+    at.sort_by({ a, b => order(a.0, b.0) })
+    let row: Vec<u64> = Vec.filled(n, 0)
+    // A name that would run off the page is cut, unless hardly anything of it would be left.
+    for q in mut at { let room = edge - q.0 - 5.0; if width_of(q.1, "strong") > room && room > 90.0 { q.1 = cut(q.1, room, "strong") } }
+    let spans: Vec<(f64, f64)> = [(let_in(q.0 + 5.0, width_of(q.1, "strong"), edge), width_of(q.1, "strong")) for q in at]
+    let most: u64 = 0
+    for k in 0..n {
+        let i = n - 1 - k
+        let (a, w) = spans[i]
+        for j in i + 1..n { if at[j].0 < a + w + 4.0 || spans[j].0 < a + w + 8.0 { row[i] = std.num.max(row[i], row[j] + 1) } }
+        most = std.num.max(most, row[i])
+    }
+    if most == 0 || most > 7 { return [] }
+    Vec.from_fn(n, { i => Flag { name: at[i].1.clone(), pole: at[i].0, at: place.Rect { x: spans[i].0, y: (most - row[i]).to_f64() * 16.0, w: spans[i].1, h: 14.0 } } })
+}
+
+priv fn let_in(x: f64, w: f64, edge: f64) -> f64 { std.f64.min(x, edge - w) }
+
 priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
     let b = p.box
     let seen: Set<Pair> = Set.new()
@@ -1001,30 +1099,48 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
             let (lo, hi) = if flat { (std.f64.max(std.f64.min(x, x2), b.x), std.f64.min(std.f64.max(x, x2), b.x + b.w)) } else { (std.f64.max(std.f64.min(y, y2), b.y), std.f64.min(std.f64.max(y, y2), b.y + b.h)) }
             if !(hi > lo) || !seen.insert(Pair { a: lo.to_bits(), b: hi.to_bits() }) { continue }
             o.rect(if flat { place.Rect { x: lo, y: b.y, w: hi - lo, h: b.h } } else { place.Rect { x: b.x, y: lo, w: b.w, h: hi - lo } }, Look { c: if w.r.color.is_some() { hue(w, i) } else { "ink" }, o: 0.09 })
-            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { "" } }
+            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
             if t != "" && p.level <= 0.0 { if flat { o.offer(place.Rect { x: lo, y: b.y, w: hi - lo, h: 14.0 }, "crl", t, "strong", "", 1e8) } else { o.offer(place.Rect { x: b.x + b.w - width_of(t, "strong") - 6.0, y: lo + 2.0, w: width_of(t, "strong"), h: 14.0 }, "c", t, "strong", "", 1e8) } }
             continue
         }
         if !seen.insert(Pair { a: std.f64.round(x * 10.0).to_bits() ^ x2.to_bits(), b: y.to_bits() ^ y2.to_bits() }) && !ranged { continue }
         let c = if w.r.color.is_some() { hue(w, i) } else { "ink" }
-        let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { "" } }
+        let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
         if ranged || (std.f64.is_finite(x) && std.f64.is_finite(y)) {
             if !std.f64.is_finite(x + x2 + y + y2) { continue }
             let tip = o.tell(d, w.r, i)
             o.path("M${px(x)} ${px(y)}L${px(x2)} ${px(y2)}", Look { c: if w.r.color.is_some() { c } else { "link" }, sw: 2.0, id: w.r.ids[i].clone(), tip })
             continue
         }
+        let flag: Option<place.Rect> = .None
+        if std.f64.is_finite(x) { for f in p.flags { if std.f64.abs(f.pole - x) < 0.6 { flag = .Some(f.at.clone()); name = f.name.clone(); break } } }
+        if flag is .Some(f) {
+            let from = if f.x > x { f.y + 1.0 } else { f.y + 16.0 }
+            o.path("M${px(x)} ${px(from)}V${px(b.y + b.h)}", Look { c: if w.r.color.is_some() { c } else { "link" }, sw: 1.2, tip: o.tell(d, w.r, i) })
+            o.solid.push(place.Rect { x: x - 0.5, y: from, w: 1.0, h: b.y + b.h - from })
+            o.text(f.x, f.y + 7.0, name, "start", "strong", "", "")
+            o.solid.push(f)
+            continue
+        }
         if std.f64.is_finite(x) && x >= b.x - 1.0 && x <= b.x + b.w + 1.0 {
             o.path("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}", Look { c: c.clone(), sw: 1.5, dash: true })
             o.solid.push(place.Rect { x: x - 0.5, y: b.y, w: 1.0, h: b.h })
-            let t = if name == "" { if w.r.x is .Some(v) { say(v, v.nums[i]) } else { "" } } else { name.clone() }
+            let t = if name == "" { if w.r.x is .Some(v) { say_at(v, i) } else { "" } } else { name.clone() }
             // Beside small pictures the name stands once, inside the first.
-            if p.level <= 0.0 { o.offer(place.Rect { x, y: b.y, w: 0.0, h: 14.0 }, if x + width_of(t, "strong") + 8.0 > b.x + b.w { "lr" } else { "rl" }, t, "strong", "", 1e8) }
+            if p.level <= 0.0 && t != "" {
+                // Names of moments close together step down, so none of them is lost.
+                let tw = width_of(t, "strong")
+                let spots: Vec<place.Rect> = []
+                let right = place.Rect { x: x + 5.0, y: b.y, w: tw, h: 14.0 }
+                let left = place.Rect { x: x - 5.0 - tw, y: b.y, w: tw, h: 14.0 }
+                for k in 0u64..8 { for q in [right, left] { if q.x >= 0.0 && q.x + q.w <= b.x + b.w + 4.0 && k.to_f64() * 16.0 + 14.0 < b.h { spots.push(place.Rect { y: b.y + k.to_f64() * 16.0, ..q }) } } }
+                if spots.len() == 0 { o.offer(place.Rect { x, y: b.y, w: 0.0, h: 14.0 }, if x + tw + 8.0 > b.x + b.w { "lr" } else { "rl" }, t, "strong", "", 1e8) } else { o.tags.push(Tag { text: t, style: "strong", id: "", rank: 1e8 - x, spots: spots.clone(), align: ["start" for _ in spots] }) }
+            }
         }
         if std.f64.is_finite(y) && y >= b.y - 1.0 && y <= b.y + b.h + 1.0 {
             o.path("M${px(b.x)} ${px(y)}H${px(b.x + b.w)}", Look { c: c.clone(), sw: 1.5, dash: true })
             o.solid.push(place.Rect { x: b.x, y: y - 0.5, w: b.w, h: 1.0 })
-            let t = if name == "" { if w.r.y is .Some(v) { say(v, v.nums[i]) } else { "" } } else { name }
+            let t = if name == "" { if w.r.y is .Some(v) { say_at(v, i) } else { "" } } else { name }
             let tw = width_of(t, "strong")
             let spots = [place.Rect { x: b.x + b.w - tw - 2.0, y: y - 17.0, w: tw, h: 14.0 }, place.Rect { x: b.x + 4.0, y: y - 17.0, w: tw, h: 14.0 }, place.Rect { x: b.x + b.w - tw - 2.0, y: y + 3.0, w: tw, h: 14.0 }, place.Rect { x: b.x + 4.0, y: y + 3.0, w: tw, h: 14.0 }]
             o.tags.push(Tag { text: t, style: "strong", id: "", rank: 1e8, spots: spots.to_vec(), align: ["start", "start", "start", "start"] })
@@ -1081,7 +1197,7 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
         let x = if w.x.len() > 0 { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }
         let y = if w.y.len() > 0 { p.y.pos(w.y[i]) } else { p.box.y + 8.0 }
         if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
-        let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { tell_value(w.r, i) } }
+        let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { tell_value(w.r, i) } }
         if !seen.insert("$t ${px(x)} ${px(y)}") { continue }
         if t == "" || t == "missing" { continue }
         let at = on_point(w, i, ws)
@@ -1179,7 +1295,7 @@ pub fn link_spots(d: data.Data, r: Ready, o: Out) -> Vec<Option<(place.Rect, pla
 priv fn end_key(d: data.Data, r: Ready, i: u64, first: bool, rows: Option<(Vec<u32>, Vec<u32>)>, of: Option<u64>, o: Out) -> str {
     let own: Option<Vals> = if first { r.from.clone() } else { r.to.clone() }
     if own is .Some(v) {
-        let t = say(v, v.nums[i])
+        let t = say_at(v, i)
         // `users.id` points at the box called users.
         if !o.spots.contains_str("name/$t") { if (try std.text.find(t, ".")) is .Ok(k) { if o.spots.contains_str("name/${t[0..k]}") { return "name/${t[0..k]}" } } }
         return "name/$t"
@@ -1224,7 +1340,7 @@ priv fn band_stops(w: Drawn, p: Panel, y: Vals, names: [str], mut stops: Map<u64
                 sum += y.nums[i]
                 if greys > 1 { name = "$greys others" }
                 rows.push("[\"other\",${quoted(name)},${quoted(say(y, sum))},${px(p.y.pos((from + high) / 2.0))},${px((p.y.pos(from) - p.y.pos(high)) / 2.0)}]")
-            } else { rows.push("[\"$c\",${quoted(name)},${quoted(say(y, y.nums[i]))},${px(p.y.pos((low + high) / 2.0))},${px((p.y.pos(low) - p.y.pos(high)) / 2.0)}]") }
+            } else { rows.push("[\"$c\",${quoted(name)},${quoted(say_at(y, i))},${px(p.y.pos((low + high) / 2.0))},${px((p.y.pos(low) - p.y.pos(high)) / 2.0)}]") }
             low = high
         }
         for j in 0..rows.len() { stops.push_entry(x, rows[rows.len() - 1 - j].clone()) }
@@ -1244,15 +1360,19 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
     for w in ws {
         if (w.r.mark != .Line && w.r.mark != .Area) || !w.up || w.runs > 60 || w.r.sorted || (dots && w.r.smooth) { continue }
         let names = run_names(w)
+        let part: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }
+        if p.level >= 0.0 && part.len() == w.r.n && !part.contains(p.level) { continue }
+        let own = if w.r.each is .Some(e) { if p.level >= 0.0 && e.title == "" && p.level.to_u64() < e.levels.len() { e.levels[p.level.to_u64()].clone() } else { "" } } else { "" }
         let (Option.Some(x), Option.Some(y)) = (w.r.on(true), w.r.on(false)) else { continue }
         like = .Some(x.to_owned())
         if in_degrees(y.to_owned()) { plus = true }
         if bands(w) { total += band_stops(w, p, y.to_owned(), names, mut stops); continue }
         for i in 0..w.r.n {
+            if p.level >= 0.0 && part.len() == w.r.n && part[i] != p.level { continue }
             if std.f64.is_nan(w.x[i]) || std.f64.is_nan(y.nums[i]) { continue }
             let k = w.run[i].to_u64()
             total += 1
-            stops.push_entry(w.x[i].to_bits(), "[\"${hue(w, i)}\",${quoted(if names[k] == "" { y.title } else { names[k] })},${quoted(say(y, y.nums[i]))}${if w.r.mark == .Line && w.y.len() > i { ",${px(p.y.pos(w.y[i]))}" } else { "" }}]")
+            stops.push_entry(w.x[i].to_bits(), "[\"${hue(w, i)}\",${quoted(if own != "" { own } else { if names[k] == "" { y.title } else { names[k] } })},${quoted(say_at(y, i))}${if w.r.mark == .Line && w.y.len() > i { ",${px(p.y.pos(w.y[i]))}" } else { "" }}]")
         }
     }
     let .Some(v) = like else { return }
@@ -1297,10 +1417,12 @@ priv fn panel_axis(ws: [Drawn], ax: Axis, p: u64, side_x: bool) -> Axis {
     let all: Vec<f64> = []
     let zero = false
     for w in ws {
+        // Each panel's numbers read in the unit of its own measure.
+        if w.r.on(side_x) is .Some(v) { if w.r.each is .Some(e) { for i in 0..w.r.n { if e.nums[i] == p.to_f64() { q.like.unit = if v.units.len() == w.r.n { v.units[i] } else { v.unit }; break } } } }
         let a = if side_x { w.x.view_of() } else { w.y.view_of() }
         let b = if side_x { w.x2.view_of() } else { w.y2.view_of() }
-        if (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x && w.r.x2.is_none() && w.r.y2.is_none() { zero = true }
         let e: Vec<f64> = if w.r.each is .Some(v) { v.nums.clone() } else { [] }
+        if (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x && w.r.x2.is_none() && w.r.y2.is_none() && (e.len() == 0 || e.contains(p.to_f64())) { zero = true }
         for i in 0..w.r.n {
             if e.len() > 0 && e[i] != p.to_f64() { continue }
             if i < a.len { all.push(a[i]) }

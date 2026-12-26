@@ -241,6 +241,13 @@ priv fn link_parent(mut sets: Vec<Set>, at: u64, mut notes: Vec<str>) {
                 return
             }
         }
+        if retold(sets[at], from) is .Some(q) {
+            let (step, key) = q
+            let s = sets[at]
+            notes.push("${s.cols[key].name} names each row anew for every ${s.cols[step].name}, so show one at a time: `play=${s.cols[step].name}`, or `where ${s.cols[step].name}=…`.")
+            sets[at].link = .Some(Link { from, to: key, of: .Some(at), key })
+            return
+        }
         if !want.starts_with("parent") || !(sets[at].cols[from].kind is .Num) { continue }
         let fits = true
         for x in sets[at].cols[from].nums { if x < 0.0 || x >= sets[at].rows.to_f64() { fits = false } }
@@ -251,6 +258,27 @@ priv fn link_parent(mut sets: Vec<Set>, at: u64, mut notes: Vec<str>) {
             return
         }
     }
+}
+
+/// A tree written down again for every step: the column that counts the steps, and the one that names a row within its step.
+pub fn retold(s: Set, from: u64) -> Option<(u64, u64)> {
+    if s.rows > 50000 || s.cols.len() > 24 { return .None }
+    let ups: Vec<str> = Vec.from_fn(s.rows, { r => cell_text(s.cols[from], r) })
+    for key in 0..s.cols.len() {
+        if key == from || s.cols[key].kind is .Flag | .Time { continue }
+        let names: Vec<str> = Vec.from_fn(s.rows, { r => cell_text(s.cols[key], r) })
+        for step in 0..s.cols.len() {
+            if step == key || step == from || !(s.cols[step].kind is .Num | .Time) { continue }
+            let seen: std.Set<str> = std.Set.new()
+            let fits = true
+            let steps: std.Set<str> = std.Set.new()
+            for r in 0..s.rows { let t = cell_text(s.cols[step], r); steps.insert(t.clone()); if names[r] == "" || !seen.insert("$t\n${names[r]}") { fits = false; break } }
+            if !fits || steps.len() < 2 || steps.len() * 3 > s.rows * 2 { continue }
+            for r in 0..s.rows { if ups[r] != "" && !seen.contains("${cell_text(s.cols[step], r)}\n${ups[r]}") { fits = false; break } }
+            if fits { return .Some((step, key)) }
+        }
+    }
+    .None
 }
 
 /// Adds `parent` and `depth` to a set of things inside things, and links each row to its parent.

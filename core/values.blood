@@ -34,6 +34,8 @@ pub struct Vals {
     pub as_is: bool = false
     /// The axis runs from large to small; the numbers are held negated.
     pub flip: bool = false
+    /// When several columns are shown as one and are measured differently, what each value is measured in.
+    pub units: Vec<Unit> = []
 }
 
 pub fn numbers(move nums: Vec<f64>, title: str) -> Vals { Vals { kind: .Num, nums, levels: [], title: title.clone() } }
@@ -193,6 +195,16 @@ pub fn pretty(name: str) -> str {
     let words: Vec<str> = [w.clone() for w in out.trim().split(" ")]
     for k in 1..words.len() { words[k] = soft(words[k]) }
     std.text.join(words, " ")
+}
+
+/// Whether two measures have units that rule out one shared axis.
+pub fn at_odds(a: Vals, b: Vals) -> bool {
+    if a.kind != .Num || b.kind != .Num || a.scored != b.scored { return a.kind != b.kind }
+    let clocks = parts_of(a.unit) > 0 && parts_of(b.unit) > 0
+    if a.unit != b.unit && !clocks && a.unit != .Year && b.unit != .Year { return true }
+    let u = unit_word(if a.base != "" { a.base } else { a.title })
+    let v = unit_word(if b.base != "" { b.base } else { b.title })
+    u != "" && v != "" && u != v
 }
 
 priv fn unit_of(name: str) -> Unit {
@@ -413,7 +425,8 @@ pub fn has_own_window(e: Expr) -> bool {
 
 /// `part` and `ord` say, per output value, which run it belongs to and its place in it; both empty until known.
 /// `wide` gives every row its group's total instead of one value per group, as a filter needs.
-pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false }
+/// `whole` says which bar a value is part of, when shares are taken of each bar, and `of` what one such whole is called.
+pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false, pub whole: Vec<u32> = [], pub of: str = "" }
 
 priv fn pick(move v: Vals, g: Option<view Groups>) -> Vals {
     let .Some(gs) = g else { return v }
@@ -528,7 +541,7 @@ priv fn reduce_one(f: str, l: Vec<f64>) -> f64 {
 
 priv fn window(f: str, v: Vals, run: Run) -> Vals {
     let n = v.nums.len()
-    let part = if f == "norm" { run.fld.view_of() } else { run.part.view_of() }
+    let part = if f == "norm" { run.fld.view_of() } else { if f == "share" && run.whole.len() == n { run.whole.view_of() } else { run.part.view_of() } }
     let whole = part.len() != n
     let lists: Map<u32, Vec<u64>> = Map.new()
     for i in 0..n { lists.push_entry(if whole { 0 } else { part[i] }, i) }
@@ -581,9 +594,9 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
     let r = v.clone()
     r.nums = out
     r.log = false
-    if f == "share" || f == "change" { r.unit = .Percent; r.nums = [x * 100.0 for x in r.nums]; r.title = if f == "share" { "Share of ${soft(v.title)}" } else { "Change in ${soft(v.title)}" }; r.adds = f == "share" }
+    if f == "share" || f == "change" { r.unit = .Percent; r.nums = [x * 100.0 for x in r.nums]; r.title = if f == "share" { if run.of != "" { if v.title.starts_with("Number of") { "Share of each ${soft(run.of)}" } else { "Share of ${soft(v.title)} within each ${soft(run.of)}" } } else { "Share of ${soft(v.title)}" } } else { "Change in ${soft(v.title)}" }; r.adds = f == "share" }
     if f == "rank" { r.unit = .Plain; r.title = "Rank by ${soft(v.title)}"; r.adds = false }
-    if f == "cum" { r.title = "Running total of ${soft(v.title)}"; r.adds = false }
+    if f == "cum" { let t = soft(v.title); r.title = "Running total of ${if t.starts_with("total ") { t[6..t.len()].clone() } else { t }}"; r.adds = false }
     if f == "norm" {
         let under = v.nums.any({ x => x < 0.0 }) && v.nums.all({ x => !(x > 0.0) })
         r.unit = .Percent
@@ -666,6 +679,14 @@ priv fn bins(v: Vals, want: f64) -> Vals {
     if v.kind == .Time {
         let days = (hi - lo) / DAY
         r.grain = if days > 5000.0 { .Year } else { if days > 300.0 { .Month } else { if days > 70.0 { .Week } else { if days > 3.0 { .Day } else { .Hour } } } }
+        if days <= 1.0 {
+            // Within a day, the finest step that keeps the bars to sixty or so.
+            let every = 3600000.0
+            for s in [1.0f64, 5.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0] { if (hi - lo) / (s * 1000.0) <= 66.0 { every = s * 1000.0; break } }
+            r.grain = if every >= 3600000.0 { .Hour } else { if every >= 60000.0 { .Minute } else { .Second } }
+            r.nums = [std.f64.floor(x / every) * every for x in v.nums]
+            return r
+        }
         r.nums = [floor_to(x, r.grain) for x in v.nums]
         return r
     }
@@ -807,7 +828,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             let fixed_b = b is .Quote(_)
             let t = from_texts(Vec.from_fn(n, { i =>
                 let (no_x, no_y) = (std.f64.is_nan(x.nums[i]), std.f64.is_nan(y.nums[i]))
-                if no_x || no_y { if (no_x && no_y) || (no_x && fixed_b) || (no_y && fixed_a) { "" } else { if no_y { bare_end(say(x, x.nums[i])) } else { say(y, y.nums[i]) } } } else { "${say(x, x.nums[i])}${say(y, y.nums[i])}" }
+                if no_x || no_y { if (no_x && no_y) || (no_x && fixed_b) || (no_y && fixed_a) { "" } else { if no_y { bare_end(say_at(x, i)) } else { say_at(y, i) } } } else { "${say_at(x, i)}${say_at(y, i)}" }
             }), if x.title != "" { x.title } else { y.title })
             return t
         }
@@ -871,7 +892,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         let xs: Vec<str> = if x.kind == .Text { [lower(s) for s in x.levels] } else { [] }
         let ys: Vec<str> = if y.kind == .Text { [lower(s) for s in y.levels] } else { [] }
         Vec.from_fn(n, { i =>
-            let p = if std.f64.is_nan(x.nums[i]) { "" } else { if x.kind == .Text { xs[x.nums[i].to_u64()].clone() } else { lower(say(x, x.nums[i])) } }
+            let p = if std.f64.is_nan(x.nums[i]) { "" } else { if x.kind == .Text { xs[x.nums[i].to_u64()].clone() } else { lower(say_at(x, i)) } }
             let q = if std.f64.is_nan(y.nums[i]) { "" } else { if y.kind == .Text { ys[y.nums[i].to_u64()].clone() } else { plain(y.nums[i]) } }
             let c = std.text.cmp(p, q)
             let t = match op { .Eq => c == .Equal, .Ne => c != .Equal, .Lt => c == .Less, .Gt => c == .Greater, .Le => c != .Greater, .Ge => c != .Less, .Has => p.contains(q), .And => p != "" && q != "", _ => p != "" || q != "" }
@@ -984,7 +1005,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         let a = answer_of(d, sc, args[1], g, run)?
         let b = answer_of(d, sc, args[2], g, run)?
         if a.kind == .Text || b.kind == .Text {
-            let out: Vec<str> = Vec.from_fn(v.nums.len(), { i => let w = if v.nums[i] == 1.0 { a } else { b }; if std.f64.is_nan(w.nums[i]) { "" } else { say(w, w.nums[i]) } })
+            let out: Vec<str> = Vec.from_fn(v.nums.len(), { i => let w = if v.nums[i] == 1.0 { a } else { b }; if std.f64.is_nan(w.nums[i]) { "" } else { say_at(w, i) } })
             return from_texts(out, "")
         }
         let r = a.clone()

@@ -37,6 +37,8 @@ pub struct Ready {
     pub focus: Vec<f64>
     pub sort_down: bool = false
     pub sorted: bool = false
+    /// The order a running total was added up in, per item, which the names on the axis then follow.
+    pub turn: Vec<f64> = []
     /// First source row of each item, and how many rows it stands for.
     pub row: Vec<u32>
     pub count: Vec<u32>
@@ -131,13 +133,71 @@ priv fn pair_up(d: data.Data, mut sc: Scope, args: [Expr], once: bool) fails { F
     sc.items = Items { fld: Vec.filled(row.len(), 0), row, mate, shared: by.title.clone() }
 }
 
+/// The first `cum(…)` in an expression: what it adds up.
+priv fn summed_up(e: Expr) -> Option<Expr> {
+    match e {
+        .Call { f, args } => {
+            if f == "cum" && args.len() == 1 { return .Some(args[0].clone()) }
+            for a in args { if summed_up(a) is .Some(q) { return .Some(q) } }
+            .None
+        }
+        .Two { op: _, a, b } => { if summed_up(a.view()) is .Some(q) { return .Some(q) }; summed_up(b.view()) }
+        _ => .None
+    }
+}
+
+/// Which whole each share is a part of, and in what order running totals go along names.
+priv fn shares_and_order(d: data.Data, sc: Scope, l: Layer, g: Option<view Groups>, mut r: Ready, mut run: Run) fails { Fault } {
+    let up = l.chans.any({ c => c.key == .Y && window_chan(c) })
+    let side = l.chans.any({ c => c.key == .X && window_chan(c) })
+    if up == side { return }
+    let .Some(at) = (if up { r.x.clone() } else { r.y.clone() }) else { return }
+    if run.part.len() == r.n && r.pile != .Group && (r.mark == .Bar || r.mark == .Area || r.mark == .Line) {
+        // Colours that split each bar show what the bar is made of.
+        let whole: Vec<u32> = Vec.filled(r.n, 0)
+        split(mut whole, at)
+        if r.each is .Some(e) { split(mut whole, e) }
+        let seen: Set<u32> = Set.new()
+        if !whole.all({ k => seen.insert(k) }) && !(sc.fields.len() > 1) { run.whole = whole; run.of = if at.title == "" { "bar" } else { at.title.clone() } }
+    }
+    if run.whole.len() == 0 && r.color is .Some(c) { if c.kind == .Text && r.each.is_none() && r.by.is_none() && c.title != at.title { run.of = c.title.clone() } }
+    if at.kind != .Text { return }
+    let inner: Option<Expr> = .None
+    let ranged = false
+    for c in l.chans { if (c.key == .X || c.key == .Y) && window_chan(c) { if inner.is_none() { inner = summed_up(c.vals[0]) }; if c.to is .Some(t) { ranged = true; if inner.is_none() { inner = summed_up(t) } } } }
+    let .Some(e) = inner else { return }
+    // The total for each name, or what `sort=` asked for, decides who comes first.
+    let n = at.levels.len()
+    let sum: Vec<f64> = Vec.filled(n, 0.0)
+    if r.sort is .Some(by) {
+        if by.kind == .Text {
+            let to: Vec<u64> = Vec.from_fn(by.levels.len(), { i => i })
+            to.sort_by({ a, b => std.text.cmp(by.levels[a], by.levels[b]) })
+            let place: Vec<f64> = Vec.filled(to.len(), 0.0)
+            for k in 0..to.len() { place[to[k]] = k.to_f64() }
+            for i in 0..r.n { if !std.f64.is_nan(at.nums[i]) && !std.f64.is_nan(by.nums[i]) { sum[at.nums[i].to_u64()] = place[by.nums[i].to_u64()] } }
+        } else { for i in 0..r.n { if !std.f64.is_nan(at.nums[i]) && !std.f64.is_nan(by.nums[i]) { sum[at.nums[i].to_u64()] = by.nums[i] } } }
+        if r.sort_down { for x in mut sum { x = 0.0 - x } }
+    } else {
+        if ranged || at.ordered { if !at.ordered { r.turn = at.nums.clone() }; return }
+        let v = eval(d, sc, e, g, Run { part: [], ord: [] })?
+        for i in 0..r.n { if !std.f64.is_nan(at.nums[i]) && !std.f64.is_nan(v.nums[i]) { sum[at.nums[i].to_u64()] -= v.nums[i] } }
+    }
+    let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+    idx.sort_by({ a, b => order(sum[a], sum[b]) })
+    let rank: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..n { rank[idx[k]] = k.to_f64() }
+    run.ord = [if std.f64.is_nan(q) { q } else { rank[q.to_u64()] } for q in at.nums]
+    if r.sort.is_none() { r.turn = run.ord.clone() }
+}
+
 /// One value per item, choosing among several listed columns.
 priv fn eval_chan(d: data.Data, sc: Scope, c: Chan, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     if c.vals.len() == 1 { return eval(d, sc, c.vals[0], g, run)? }
     if sc.fields.len() != c.vals.len() {
         let parts: Vec<Vals> = []
         for e in c.vals { parts.push(eval(d, sc, e, g, run)?) }
-        let texts: Vec<str> = Vec.from_fn(parts[0].nums.len(), { i => std.text.join([if p.kind == .Num && p.title != "" && parts.count({ q => q.kind == .Num }) > 1 { if has_digit(p.title) { "${p.title} ${say(p, p.nums[i])}" } else { "${say(p, p.nums[i])} ${soft(p.title)}" } } else { say(p, p.nums[i]) } for p in parts if !std.f64.is_nan(p.nums[i])], "\n") })
+        let texts: Vec<str> = Vec.from_fn(parts[0].nums.len(), { i => std.text.join([if p.kind == .Num && p.title != "" && parts.count({ q => q.kind == .Num }) > 1 { if has_digit(p.title) { "${p.title} ${say_at(p, i)}" } else { "${say_at(p, i)} ${soft(p.title)}" } } else { say_at(p, i) } for p in parts if !std.f64.is_nan(p.nums[i])], "\n") })
         return from_texts(texts, std.text.join([p.title.clone() for p in parts], ", "))
     }
     let n = if g is .Some(gs) { gs.first.len() } else { sc.items.row.len() }
@@ -146,10 +206,11 @@ priv fn eval_chan(d: data.Data, sc: Scope, c: Chan, g: Option<view Groups>, run:
     for e in c.vals { parts.push(eval(d, sc, e, g, run)?) }
     let mixed = parts.any({ p => p.kind != parts[0].kind })
     if mixed || parts[0].kind == .Text {
-        return from_texts(Vec.from_fn(n, { i => let p = parts[which[i]]; if std.f64.is_nan(p.nums[i]) { "" } else { say(p, p.nums[i]) } }), "Value")
+        return from_texts(Vec.from_fn(n, { i => let p = parts[which[i]]; if std.f64.is_nan(p.nums[i]) { "" } else { say_at(p, i) } }), "Value")
     }
     let v = parts[0].clone()
     v.nums = Vec.from_fn(n, { i => parts[which[i]].nums[i] })
+    if parts.any({ p => p.unit != v.unit }) { v.units = [parts[k].unit for k in which] }
     if parts.any({ p => p.unit != v.unit }) { v.unit = if parts.all({ p => parts_of(p.unit) > 0 }) { .Long } else { .Plain } }
     v.title = if parts.all({ p => p.title.starts_with("Total ") }) { "" } else { if parts.all({ p => p.title.starts_with("Average ") }) { "Average" } else { "" } }
     v
@@ -355,6 +416,15 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             l.chans.push(Chan { key: .Each, vals: [Expr.Name("field")], to: .None, down: false })
             add(mut say_to.guess, "one picture for each of ${std.text.join(sc.fields, ", ")}")
         }
+        if !uses_field && !l.has(.Color) && !l.has(.Each) && !l.has(.By) && !l.polar && (l.mark == .Line || l.mark == .Area) {
+            // Heart beats and kilometres have no axis in common.
+            for c in l.chans {
+                if c.key != .Y || c.vals.len() != k { continue }
+                let parts: Vec<Vals> = []
+                for e in c.vals { parts.push(eval(d, Scope { set, items: Items { row: sc.items.row[0..std.num.min(k, sc.items.row.len())].to_vec(), fld: Vec.filled(std.num.min(k, sc.items.row.len()), 0) }, fields: [] }, e, .None, no_run)?) }
+                if parts.any({ p => at_odds(p, parts[0]) }) { l.chans.push(Chan { key: .Each, vals: [Expr.Name("field")], to: .None, down: false }); l.free = true; add(mut say_to.guess, "a picture for each measure, since they are in different units"); break }
+            }
+        }
         if !uses_field && !l.has(.Color) && !l.has(.Each) { l.chans.push(Chan { key: .Color, vals: [Expr.Name("field")], to: .None, down: false }) }
     }
     if l.mark == .Bar || l.mark == .Area || (l.mark == .Line && !l.polar) {
@@ -433,6 +503,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         let runs_by = if named_color || pass == 0 { r.clone() } else { Ready { color: .None, ..r.clone() } }
         let run = if pass == 0 { Run { part: [], ord: [] } } else { Run { part: series_of(runs_by, true), ord: if r.x is .Some(x) { x.nums.clone() } else { if r.y is .Some(y) { y.nums.clone() } else { [] } }, fld: if sc.fields.len() > 1 { [sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })] for i in 0..n] } else { [] } } }
         if pass == 1 && sc.fields.len() > 1 && r.color.is_none() { let p = run.part.clone(); if p.len() == n { split(mut p, numbers([sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })].to_f64() for i in 0..n], "")); run.part = p } }
+        if pass == 1 && l.chans.any({ c => window_chan(c) }) { shares_and_order(d, sc, l, g, mut r, mut run)? }
         for c in l.chans {
             if window_chan(c) != (pass == 1) { continue }
             let v = eval_chan(d, sc, c, g, run)?
@@ -543,7 +614,7 @@ priv fn has_name(v: Option<Vals>, i: u64, want: [str]) -> bool {
 
 /// Adds "/value" for a channel that names the item.
 priv fn push_name(mut s: str, v: Option<Vals>, i: u64) {
-    if v is .Some(k) { if (k.kind == .Text || k.kind == .Time) && !std.f64.is_nan(k.nums[i]) { s.push("/"); s.push(say(k, k.nums[i])) } }
+    if v is .Some(k) { if (k.kind == .Text || k.kind == .Time) && !std.f64.is_nan(k.nums[i]) { s.push("/"); s.push(say_at(k, i)) } }
 }
 
 pub fn show_mark(m: Mark) -> str { match m { .Dot => "dot", .Bar => "bar", .Line => "line", .Area => "area", .Box => "box", .Cell => "cell", .Arrow => "arrow", .Text => "text", .Rule => "rule" } }

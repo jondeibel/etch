@@ -121,6 +121,16 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     // Names that head columns are in no order of their own, unlike months, sizes or ages.
     let heads = ax.like.ordered && rs.len() == 1 && rs[0].mark == .Bar && rs[0].fields > 1 && rs[0].each.is_none() && (if rs[0].on(side_x) is .Some(v) { v.title == "" && v.kind == .Text } else { false }) && ax.levels.all({ l => natural_rank(l).is_none() && !l.contains("0") && !l.contains("5") && data.moment(l).is_none() })
     if ax.like.ordered && !asked && !heads { return }
+    // Running totals already went along the names in some order.
+    if !asked { for r in rs { if r.turn.len() == r.n && r.n > 0 {
+        let at = onto(ax, if side_x { r.x.clone() } else { r.y.clone() })
+        let turn: Vec<f64> = Vec.filled(n, std.f64.INFINITY)
+        for i in 0..at.len() { if !std.f64.is_nan(at[i]) { turn[at[i].to_u64()] = r.turn[i] } }
+        let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+        idx.sort_by({ a, b => order(turn[a], turn[b]) })
+        ax.levels = [ax.levels[i].clone() for i in idx]
+        return
+    } } }
     // A total over measures in different units would order nothing.
     if !asked && rs.any({ r => r.free && r.fields > 1 }) { return }
     // A range with its own middle value is ordered by that value, largest first.
@@ -173,7 +183,7 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
         if r.mark == .Dot || r.mark == .Rule || (r.sorted && !v.adds) { for k in 0..n { let l = std.mem.replace(mut lists[k], []); l.sort_by({ a, b => order(a, b) }); sum[k] = quantile(l, 0.5) } }
         done = true
         // Opinions balance around the middle, so agreement minus disagreement orders them.
-        if !r.sorted && r.pile == .Center && r.color.is_some() {
+        if !r.sorted && (r.pile == .Center || r.pile == .Fill || (r.mark == .Bar && r.pile == .Auto && v.unit == .Percent)) && r.color.is_some() {
             if r.color is .Some(c) { if leaning(c.levels) is .Some(rising) {
                 let m = c.levels.len()
                 sum = Vec.filled(n, 0.0)
@@ -243,11 +253,11 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     let out: Vec<(str, str)> = []
     let set = d.sets[r.set]
     let row = r.row[i].to_u64()
-    if r.label is .Some(l) { if l.kind != .Num { title = say(l, l.nums[i]).replace("\n", ", ") } }
+    if r.label is .Some(l) { if l.kind != .Num { title = say_at(l, i).replace("\n", ", ") } }
     if title == "" && r.single { let k = name_col(set); if k < set.cols.len() && set.cols[k].kind == .Text { title = cell(set.cols[k], row) } }
-    if title == "" { if r.by is .Some(b) { title = say(b, b.nums[i]) } }
-    if title == "" { if r.x is .Some(x) { if x.kind != .Num { title = say(x, x.nums[i]) } } }
-    if title == "" { if r.y is .Some(y) { if y.kind != .Num { title = say(y, y.nums[i]) } } }
+    if title == "" { if r.by is .Some(b) { title = say_at(b, i) } }
+    if title == "" { if r.x is .Some(x) { if x.kind != .Num { title = say_at(x, i) } } }
+    if title == "" { if r.y is .Some(y) { if y.kind != .Num { title = say_at(y, i) } } }
     tell_one(mut out, title, r.x, r.x2, i)
     tell_one(mut out, title, r.y, r.y2, i)
     tell_one(mut out, title, r.color, .None, i)
@@ -272,8 +282,8 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
 
 priv fn tell_one(mut out: Vec<(str, str)>, title: str, v: Option<Vals>, far: Option<Vals>, i: u64) {
     let .Some(k) = v else { return }
-    let t = say(k, k.nums[i])
-    if far is .Some(f) { t = "$t to ${say(f, f.nums[i])}" }
+    let t = say_at(k, i)
+    if far is .Some(f) { t = "$t to ${say_at(f, i)}" }
     if t == title || t == "" { return }
     let name = if k.title == "" { "Value" } else { k.title.clone() }
     if out.any({ p => p.0 == name && p.1 == t }) { return }

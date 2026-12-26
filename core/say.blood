@@ -71,21 +71,26 @@ priv fn dress(t: str, u: Unit) -> str {
 }
 
 /// A value in full, for tooltips and the check.
-pub fn say(v: Vals, given: f64) -> str {
+pub fn say(v: Vals, given: f64) -> str { say_in(v, given, v.unit) }
+
+/// One of the values, in the unit it was measured in.
+pub fn say_at(v: Vals, i: u64) -> str { say_in(v, v.nums[i], if v.units.len() == v.nums.len() { v.units[i] } else { v.unit }) }
+
+priv fn say_in(v: Vals, given: f64, unit: Unit) -> str {
     if std.f64.is_nan(given) { return "missing" }
     let x = if v.flip { 0.0 - given } else { given }
-    if v.unit == .Year && v.step <= 1.0 && x == std.f64.floor(x) { return fixed(x, 0) }
+    if unit == .Year && v.step <= 1.0 && x == std.f64.floor(x) { return fixed(x, 0) }
     match v.kind {
         .Text => if x >= 0.0 && x.to_u64() < v.levels.len() { v.levels[x.to_u64()].clone() } else { "" }
         .Flag => if x != 0.0 { "yes" } else { "no" }
         .Time => say_time(x, v.grain)
         .Num => {
             if v.step > 0.0 && lower(v.title).ends_with("year") { return if v.step == 1.0 { fixed(x, 0) } else { "${fixed(x, 0)} to ${fixed(x + v.step - 1.0, 0)}" } }
-            let p = parts_of(v.unit)
+            let p = parts_of(unit)
             if p > 0 { return if v.step > 0.0 { "${data.clock_text(x, p)} to ${data.clock_text(x + v.step, p)}" } else { data.clock_text(x, p) } }
-            if v.step > 0.0 { return "${dress(number(x), v.unit)} to ${dress(number(x + v.step), v.unit)}" }
+            if v.step > 0.0 { return "${dress(number(x), unit)} to ${dress(number(x + v.step), unit)}" }
             if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
-            dress(if v.unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) }, v.unit)
+            dress(if unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) }, unit)
         }
     }
 }

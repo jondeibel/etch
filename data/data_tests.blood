@@ -379,3 +379,48 @@ test "several files: links in one find their ends in another, and names stay apa
     let .Some(k) = d.sets[1].link else { assert false; return }
     assert k.of == .Some(0)
 }
+
+// Files that are neither tables nor JSON
+
+test "logs: time, level, message, and what is left when the numbers go" {
+    let d = read("2026-12-26T05:01:02Z INFO  api request took 120ms path=/login\n2026-12-26T05:01:03Z ERROR db timeout after 3000ms path=/pay\n2026-12-26T05:01:09Z INFO  api request took 90ms path=/login\n", "f.log")?
+    let s = d.sets[0]
+    assert s.rows == 3 && s.cols[find(s, "time") ?? 99].kind == .Time
+    assert cell_text(s.cols[find(s, "level") ?? 99], 1).lower() == "error"
+    assert cell_text(s.cols[find(s, "path") ?? 99], 1) == "/pay"
+    let kind = s.cols[find(s, "kind") ?? 99]
+    assert cell_text(kind, 0) == cell_text(kind, 2)
+}
+
+test "markdown tables read like any other table" {
+    let d = read("Costs so far:\n\n| Service | Cost | Team |\n|---|---:|---|\n| API | $1,200 | Core |\n| Web | $300 | Growth |\n", "d.md")?
+    assert d.sets[0].rows == 2 && d.sets[0].cols[find(d.sets[0], "cost") ?? 99].nums[0] == 1200.0
+}
+
+test "diagrams written as arrows are links between named things" {
+    for t in ["graph TD\n  A[Web app] --> B[API]\n  B -->|reads| C[(DB)]\n", "digraph { \"Web app\" -> API; API -> DB [label=\"reads\"]; }\n", "Web app -> API\nAPI -> DB: reads\n"] {
+        let d = read(t, "d")?
+        assert d.sets.any({ s => s.link.is_some() && s.rows == 2 })
+        let said = describe(d)
+        assert said.contains("Web app") && said.contains("reads")
+    }
+}
+
+test "yaml, toml and xml keep their lists and their names" {
+    let y = read("services:\n  api:\n    image: node\n    ports: [80, 81]\n    depends_on: [db, cache]\n  db:\n    image: postgres\n  cache:\n    image: redis\n", "e.yaml")?
+    assert describe(y).contains("postgres") && y.sets.any({ s => s.rows == 3 })
+    let t = read("name = \"x\"\n[dependencies]\nreact = \"19\"\nzod = \"4\"\n", "g.toml")?
+    assert describe(t).contains("react")
+    let x = read("<items><item id=\"1\" price=\"3\">Pen</item><item id=\"2\" price=\"5\">Cup</item></items>", "o.xml")?
+    assert x.sets.any({ s => s.rows == 2 && find(s, "price").is_some() })
+}
+
+test "columns lined up with spaces are columns" {
+    let d = read("NAME          READY   STATUS    RESTARTS      AGE\nweb-1         1/1     Running   0             5d\nweb-2         0/1     Pending   3 (5m ago)    2h\n", "pods.txt")?
+    assert d.sets[0].rows == 2 && cell_text(d.sets[0].cols[find(d.sets[0], "status") ?? 99], 1) == "Pending"
+}
+
+test "a tree written again for every step is found by its step and its names" {
+    let d = read("step,id,value,parent\n1,0,42,\n2,0,42,\n2,1,17,0\n3,0,17,\n3,1,42,0\n3,2,8,0\n4,0,8,\n4,1,42,0\n4,2,17,0\n", "heap")?
+    assert describe(d).contains("links parent to id") && d.notes.any({ n => n.contains("play=step") })
+}

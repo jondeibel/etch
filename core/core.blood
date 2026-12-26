@@ -47,7 +47,14 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
             for q in parts { used += plot(d, q.clone(), place.Rect { x: at.x, y: at.y + used, w: at.w, h: std.f64.clamp(at.w * 0.3, 170.0, 230.0) }, mini, .None, mut o, mut s, mut pal) + 14.0 }
             used -= 14.0
             o.inset = 0.0
-        } else { used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal) }
+        } else {
+            let own: Vec<Vec<Ready>> = if mini || pal.hold.is_some() || at.h > 0.0 { [] } else { by_axes(flat) }
+            if own.len() > 1 {
+                add(mut s.guess, "one picture under the other, since they have no axis in common (`---` between them makes tabs)")
+                for q in own { used += plot(d, q.clone(), place.Rect { x: at.x, y: at.y + used, w: at.w, h: 0.0 }, mini, .None, mut o, mut s, mut pal) + 26.0 }
+                used -= 26.0
+            } else { used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal) }
+        }
     }
     if round.len() > 0 {
         if used > 0.0 { used += 18.0 }
@@ -62,7 +69,7 @@ pub fn unit_word(title: str) -> str {
     if t.ends_with(")") { if (try std.text.rfind(t, "(")) is .Ok(k) { return t[k + 1..t.len() - 1].clone() } }
     let k = if (try std.text.rfind(t, " ")) is .Ok(i) { i + 1 } else { 0 }
     let w = t[k..t.len()].clone()
-    if k > 0 && one_of(w, ["kwh", "mwh", "ms", "kg", "lb", "km", "mi", "mm", "cm", "usd", "eur", "gbp", "pct", "percent", "hours", "hrs", "minutes", "seconds", "days", "mb", "gb", "kb", "rps", "nits", "celsius", "fahrenheit"]) { w } else { "" }
+    if k > 0 && one_of(w, ["kwh", "mwh", "ms", "bpm", "rpm", "mph", "kmh", "hz", "db", "watts", "m", "ft", "miles", "lbs", "kg", "lb", "km", "mi", "mm", "cm", "usd", "eur", "gbp", "pct", "percent", "hours", "hrs", "minutes", "seconds", "days", "mb", "gb", "kb", "rps", "nits", "celsius", "fahrenheit"]) { w } else { "" }
 }
 
 /// Whether two measures can't share a scale: their units differ, or one is so small beside the other that it would lie flat.
@@ -76,6 +83,27 @@ pub fn unlike(a: Vals, b: Vals) -> bool {
     let lo = std.f64.max(std.f64.abs(range_of(b.nums).0), std.f64.abs(range_of(b.nums).1))
     if hi < lo { let t = hi; hi = lo; lo = t }
     lo > 0.0 && hi > lo * 40.0
+}
+
+/// Layers sorted into groups that have an axis in common. Costs across and scores up have none with tasks across and models up.
+priv fn by_axes(flat: [Ready]) -> Vec<Vec<Ready>> {
+    let out: Vec<Vec<Ready>> = []
+    if flat.any({ r => r.mark == .Rule || r.mark == .Text || r.mark == .Arrow || r.each.is_some() || r.x.is_none() || r.y.is_none() || r.fields > 1 }) { return out }
+    for r in flat {
+        let at = out.len()
+        for k in 0..out.len() { if !strange(out[k][0].x, r.x) || !strange(out[k][0].y, r.y) { at = k; break } }
+        if at == out.len() { out.push([]) }
+        out[at].push(r.clone())
+    }
+    out
+}
+
+/// Names on one side and amounts on the other, or names of different things.
+priv fn strange(a: Option<Vals>, b: Option<Vals>) -> bool {
+    let (Option.Some(p), Option.Some(q)) = (a.clone(), b.clone()) else { return false }
+    let (m, n) = (p.kind == .Text, q.kind == .Text)
+    if m != n { return !(if m { p.ordered } else { q.ordered }) && p.title != q.title }
+    m && p.title != q.title && !p.levels.any({ t => q.levels.contains(t) })
 }
 
 /// Lines, dots and bars sorted into groups that can share an up-and-down scale. Upright rules go into every group.
@@ -124,7 +152,7 @@ priv fn ends_layer(d: data.Data, arrows: [Ready], mut s: Said) -> Ready {
         for i in 0..r.n {
             for first in [true, false] {
                 let own: Option<Vals> = if first { r.from.clone() } else { r.to.clone() }
-                let t = if own is .Some(v) { say(v, v.nums[i]) } else { if d.sets[r.set].link is .Some(k) { cell(d.sets[r.set].cols[if first { k.from } else { k.to }], r.row[i].to_u64()) } else { "" } }
+                let t = if own is .Some(v) { say_at(v, i) } else { if d.sets[r.set].link is .Some(k) { cell(d.sets[r.set].cols[if first { k.from } else { k.to }], r.row[i].to_u64()) } else { "" } }
                 if t != "" && t != "missing" { names.ensure(t, 0) }
             }
         }
@@ -261,6 +289,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     }
     drop_unlinked(d, c.layers, mut rs, mut s)
     let rail = rs.any({ r => r.rail })
+    if !rail && c.rows.len() == 0 { for r in mut rs { mark_loops(d, mut r, mut s) } }
     // A path through time makes no claim about how its two sides move together.
     let path = rs.any({ r => r.sorted && r.mark == .Line })
     for r in rs { if rail && r.mark == .Arrow { steps(d, r, mut s) } }
@@ -269,6 +298,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let lined = rs.any({ r => r.mark == .Line && !r.smooth })
     let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
     for r in rs { if !(rail && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } } }
+    apart_by_unit(mut rs, mut s)
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
     let shown: Vec<str> = []
     for r in rs { shown.push(shows(d, r)) }
@@ -337,11 +367,11 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
         if i == 0 || i == clock.len() - 1 {
-            film.check.push("${clock[i].at}: ${std.text.join(r.said.facts.slice(std.num.min(1, r.said.facts.len()), r.said.facts.len()), " ")}\n")
+            film.check.push("${clock[i].at}: ${std.text.join(if r.said.facts.len() > 1 { r.said.facts.slice(1, r.said.facts.len()) } else { r.said.facts.clone() }, " ")}\n")
             if i > 0 && r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
         }
         if i == 0 { for t in r.said.wrong { film.wrong.push(t.clone()) } }
-        film.steps.push(Step { say: c.sub.clone(), at: clock[i].at.clone(), scene: r.scene.clone() })
+        film.steps.push(Step { say: if c.sub != "" || clock[i].say == "" { c.sub.clone() } else { opened(clock[i].say) }, at: clock[i].at.clone(), scene: r.scene.clone() })
     }
     if own { pal.hold = .None }
 }

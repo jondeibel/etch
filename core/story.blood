@@ -43,7 +43,8 @@ pub fn hold_names(mut ax: Axis, mut h: Hold, side_x: bool) {
 }
 
 /// One moment of a picture that plays: what the clock says and the rows each layer shows then.
-pub struct Moment { pub at: str, pub rows: Vec<Option<Vec<u32>>> }
+/// `say` is what the data itself says happens then.
+pub struct Moment { pub at: str, pub rows: Vec<Option<Vec<u32>>>, pub say: str = "" }
 
 priv const MOST_FRAMES: u64 = 240
 
@@ -87,9 +88,38 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
             let .Some(k) = place_of.lookup(o.1[i]) else { continue }
             if grows { for q in k..clock.len() { lists[q].push(o.0[i]) } } else { lists[k].push(o.0[i]) }
         }
+        if out[0].say == "" && out[out.len() - 1].say == "" {
+            let now: Vec<Vec<u32>> = Vec.from_fn(clock.len(), { _ => Vec.new<u32>() })
+            for i in 0..o.0.len() { if place_of.lookup(o.1[i]) is .Some(k) { now[k].push(o.0[i]) } }
+            let words = told_then(d, layers[j], set_for(d, layers[j], .None), now)
+            for k in 0..words.len() { out[k].say = words[k].clone() }
+        }
         for k in 0..clock.len() { out[k].rows.push(.Some(std.mem.replace(mut lists[k], []))) }
     }
     out
+}
+
+/// A text column nobody drew that says one thing at each moment, such as `swap 2 with 5`, is what happens then.
+priv fn told_then(d: data.Data, l: Layer, set: u64, now: [Vec<u32>]) -> Vec<str> {
+    let s = d.sets[set]
+    if s.rows < now.len() * 2 { return [] }
+    let used: Vec<str> = []
+    for c in l.chans { for e in c.vals { used.push(lower(expr_name(e))) } }
+    for c in s.cols {
+        if c.kind != .Text || used.contains(lower(c.name)) { continue }
+        let out: Vec<str> = []
+        let kinds: Set<str> = Set.new()
+        for rows in now {
+            let t = ""
+            let one = true
+            for r in rows { let w = cell(c, r.to_u64()); if w == "" { continue }; if t == "" { t = w } else { if t != w { one = false; break } } }
+            if !one { break }
+            kinds.insert(t.clone())
+            out.push(t)
+        }
+        if out.len() == now.len() && kinds.len() * 3 > now.len() && kinds.len() > 2 && out.all({ t => t.len() <= 120 }) { return out }
+    }
+    []
 }
 
 /// True for the boxes and links of a diagram when each comes up a single time, so none of them is a new state of an old one.

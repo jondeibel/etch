@@ -9,7 +9,7 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
             if s.rows == 0 || out.len() > 0 { continue }
             if l.of is .Some(of) {
                 let n = d.sets[of].rows
-                let paint = if few_groups(d.sets[of], 2, 8, l.key) is .Some(c) { " color=${tick(d.sets[of].cols[c].name)}" } else { "" }
+                let paint = if few_groups(d.sets[of], 2, 8, l.key) is .Some(c) { let g = d.sets[of].cols[c].name; " ${if n <= 40 && one_of(lower(g), ["part", "team", "layer", "zone", "group", "cluster", "area", "tier", "system", "domain", "module"]) { "in" } else { "color" }}=${tick(g)}" } else { "" }
                 if of == same_set(d, s.name) {
                     if n <= 60 { out.push("${tick(d.sets[of].name)} ${if n <= 30 { "box" } else { "dot" }} tree") }
                 } else { out.push("${tick(d.sets[of].name)} ${if n <= 40 { "box layers" } else { "dot web" }}$paint${titled(d.sets[of])}\n${tick(s.name)} arrow") }
@@ -27,6 +27,7 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     let at = main_set(d)
     let .Some(k) = at else { return out }
     let s = d.sets[k]
+    if busy_log(s, if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }) is .Some(list) { for q in list { out.push(q.clone()) }; return out }
     let nest = ""
     for i in 0..s.cols.len() { if lower(s.cols[i].name) == "parent" { nest = s.cols[i].name.clone() } }
     let nums: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Num && measures(s.cols[i], s.rows)]
@@ -43,6 +44,12 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     if named.is_none() && time.is_none() && nest == "" { time = counter(s, group, nums) }
     if time is .Some(t) { nums.retain({ i => i != t }) }
     let own = if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }
+    if nest != "" { if data.retold(s, find_col(s, "parent") ?? 0) is .Some(q) {
+        let word: Option<u64> = .None
+        for i in 0..s.cols.len() { if word.is_none() && i != q.0 && i != q.1 && s.cols[i].name != nest && (lower(s.cols[i].name) == "value" || lower(s.cols[i].name) == "name" || lower(s.cols[i].name) == "label") { word = .Some(i) } }
+        out.push("${own}box tree label=${tick(s.cols[word ?? q.1].name)} play=${tick(s.cols[q.0].name)}")
+        return out
+    } }
     if nest != "" && nums.len() > 0 {
         let label = if named is .Some(i) { " label=${tick(s.cols[i].name)}" } else { "" }
         out.push("${own}box pack size=${tick(s.cols[nums[0]].name)} in=${tick(nest)}$label")
@@ -62,7 +69,8 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     if nest == "" && s.rows <= 200 { if one_measure(s, named, time, own) is .Some(t) { out.push(t.clone()); if named.is_none() { time = .None }; if t.ends_with(" center") || t.contains("field") || t.contains("cell ") { return out } } }
     if s.rows <= 60 { if log_of(s, group, own) is .Some(t) { out.push(t); return out } }
     if time is .Some(t) {
-        let by = if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { above(d, k) }
+        // Lines need two points each, or there is nothing to join.
+        let by = if group is .Some(g) { if kinds_in(s.cols[g], s.rows + 1) * 2 > s.rows { "" } else { " color=${tick(s.cols[g].name)}" } } else { above(d, k) }
         // One reading per date stands as it is; several are averaged.
         if nums.len() > 0 {
             let y = tick(s.cols[nums[0]].name)
@@ -123,7 +131,9 @@ priv fn is_id(name: str) -> bool { let n = lower(name); one_of(n, ["id", "key", 
 priv fn titled(s: data.Set) -> str {
     let k = name_col(s)
     if k < s.cols.len() && !is_id(s.cols[k].name) { return "" }
-    for c in s.cols { if c.kind == .Text && !is_id(c.name) && kinds_in(c, s.rows + 1) == s.rows { return " label=${tick(c.name)}" } }
+    // The keys of a lookup are names already, such as the services of a compose file.
+    let keyed = k < s.cols.len() && lower(s.cols[k].name) == "key"
+    for c in s.cols { if c.kind == .Text && !is_id(c.name) && (!keyed || lower(c.name).ends_with("name")) && kinds_in(c, s.rows + 1) == s.rows { return " label=${tick(c.name)}" } }
     ""
 }
 
@@ -137,6 +147,19 @@ priv fn schema(d: data.Data, k: u64) -> Option<str> {
     let refers = find_col(s, "references") ?? s.cols.len()
     let links = if refers < s.cols.len() && s.cols[refers].kind == .Text { "\n${tick(s.name)} arrow to=references" } else { "" }
     .Some("${tick(p.name)} box layers label=name\n${tick(s.name)} text y=name label=type$links")
+}
+
+/// A long log or a web server's: how much of what when, then what it was.
+priv fn busy_log(s: data.Set, own: str) -> Option<Vec<str>> {
+    if s.rows < 30 || !s.cols.any({ c => c.name == "time" && (c.kind == .Time || c.clock > 0) }) { return .None }
+    if holds(s, "message") && holds(s, "level") {
+        let what = if holds(s, "kind") { "kind" } else { "message" }
+        return .Some(["${own}bar x=bin(time) y=count() color=level", "${own}bar y=$what x=count() color=level top 15 $what by count()"])
+    }
+    if holds(s, "path") && holds(s, "status") && holds(s, "method") {
+        return .Some(["${own}bar x=bin(time) y=count() color=if(status>=500,\"5xx error\",status>=400,\"4xx refused\",\"OK\")", "${own}bar y=path x=count() color=if(status>=500,\"5xx error\",status>=400,\"4xx refused\",\"OK\") top 15 path by count()"])
+    }
+    .None
 }
 
 /// Something said at every moment.
@@ -351,3 +374,4 @@ priv fn jumpy(t: data.Col, y: data.Col) -> bool {
     for k in 1..idx.len() { gap += std.f64.abs(y.nums[idx[k]] - y.nums[idx[k - 1]]); off += std.f64.abs(y.nums[idx[k]] - mean) }
     gap > off * 0.6
 }
+priv fn holds(s: data.Set, name: str) -> bool { s.cols.any({ c => c.name == name }) }

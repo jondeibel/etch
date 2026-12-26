@@ -5,17 +5,17 @@ priv const TIP: f64 = 2.0
 
 /// What to call one item.
 pub fn name_of(d: data.Data, r: Ready, i: u64) -> str {
-    if r.label is .Some(l) { let t = say(l, l.nums[i]); return if t == "missing" { "" } else { t } }
+    if r.label is .Some(l) { let t = say_at(l, i); return if t == "missing" { "" } else { t } }
     if r.single {
         let s = d.sets[r.set]
         let k = name_col(s)
         if k < s.cols.len() { let t = cell(s.cols[k], r.row[i].to_u64()); if t != "" { return t } }
         return "${s.name} ${r.row[i] + 1}"
     }
-    if r.by is .Some(b) { return say(b, b.nums[i]) }
+    if r.by is .Some(b) { return say_at(b, i) }
     if r.ins.len() > 0 { let v = r.ins[r.ins.len() - 1]; return if std.f64.is_nan(v.nums[i]) { "Not given" } else { v.levels[v.nums[i].to_u64()].clone() } }
-    if r.color is .Some(c) { return say(c, c.nums[i]) }
-    if r.x is .Some(x) { return say(x, x.nums[i]) }
+    if r.color is .Some(c) { return say_at(c, i) }
+    if r.x is .Some(x) { return say_at(x, i) }
     ""
 }
 
@@ -29,28 +29,55 @@ pub fn is_placed(r: Ready) -> bool {
 
 /// Row number of each row's parent in the same set, from a link to itself; roots point at themselves.
 pub fn parents_of(d: data.Data, set: u64) -> Option<Vec<u64>> {
+    let (col, key) = parent_key(d, set)?
+    let s = d.sets[set]
+    let up = match_rows(d, set, col, set, key)
+    .Some(calm(Vec.from_fn(s.rows, { i => if up[i] == NONE { i } else { up[i].to_u64() } })))
+}
+
+/// For each of these rows, which of them is its parent. The same tree told once per step names its nodes again each time, so only the rows on show count.
+priv fn parents_among(d: data.Data, set: u64, rows: [u32]) -> Option<Vec<u64>> {
+    let (col, key) = parent_key(d, set)?
+    let s = d.sets[set]
+    let n = rows.len()
+    if key >= s.cols.len() {
+        let at_row: Map<u32, u64> = Map.new()
+        for i in 0..n { at_row.ensure(rows[i], i) }
+        let all = parents_of(d, set)?
+        return .Some(Vec.from_fn(n, { i => at_row.get_cloned(all[rows[i].to_u64()].to_u32()) ?? i }))
+    }
+    let at: Map<str, u64> = Map.new()
+    for i in 0..n { let t = cell(s.cols[key], rows[i].to_u64()); if at.get_cloned_str(t).is_none() { at.insert(t, i) } }
+    let out: Vec<u64> = Vec.from_fn(n, { i =>
+        let t = cell(s.cols[col], rows[i].to_u64())
+        if t == "" { i } else { at.get_cloned_str(t) ?? (if t.contains(".") { at.get_cloned_str(t[0..(t.find(".") ?? 0)]) ?? i } else { i }) }
+    })
+    .Some(calm(move out))
+}
+
+/// The column that names each row's parent, and the one it is looked up in.
+priv fn parent_key(d: data.Data, set: u64) -> Option<(u64, u64)> {
     let s = d.sets[set]
     if s.link is .Some(k) {
         if k.of == .Some(set) {
             let own = lower(s.cols[k.from].name)
-            let up = match_rows(d, set, if own.contains("parent") || own.contains("manager") { k.from } else { k.to }, set, k.key)
-            return .Some(calm(Vec.from_fn(s.rows, { i => if up[i] == NONE { i } else { up[i].to_u64() } })))
+            return .Some((if own.contains("parent") || own.contains("manager") { k.from } else { k.to }, k.key))
         }
     }
     let col = find_col(s, "parent") ?? find_col(s, "parent_id") ?? find_col(s, "manager") ?? s.cols.len()
     if col >= s.cols.len() { return .None }
     let hits: u64 = 0
-    let best: Vec<u32> = []
+    let best = s.cols.len()
     for k in 0..s.cols.len() {
         if k == col { continue }
         let m = match_rows(d, set, col, set, k)
         // Any column can name a node, such as the numbers in a search tree; ids and names come first.
         let w = lower(s.cols[k].name)
         let n = m.count({ x => x != NONE }) * 2 + (if w == "id" || w == "name" || w == "key" || w.ends_with("id") || w.ends_with("name") { 1 } else { 0 })
-        if n > hits { hits = n; best = m }
+        if n > hits { hits = n; best = k }
     }
     if hits < s.rows || hits < 2 { return .None }
-    .Some(calm(Vec.from_fn(s.rows, { i => if best[i] == NONE { i } else { best[i].to_u64() } })))
+    .Some((col, best))
 }
 
 /// Cuts loops so every chain of parents ends.
@@ -268,8 +295,8 @@ priv fn pack(d: data.Data, w: Drawn, kids: [Layer], at: place.Rect, mini: bool, 
 }
 
 /// Paths without the folders every neighbour in the same group shares: "src/api/billing.ts" inside src/api is "billing.ts".
-priv fn short_paths(r: Ready, names: Vec<str>) -> Vec<str> {
-    if names.len() < 2 || !names.all({ t => t.contains("/") }) { return names.clone() }
+pub fn short_paths(r: Ready, names: Vec<str>) -> Vec<str> {
+    if names.len() < 2 || !names.all({ t => t.contains("/") && !t.contains(" ") }) { return names.clone() }
     let shared: Map<u64, str> = Map.new()
     let key = Vec.from_fn(names.len(), { i => if r.ins.len() > 0 { r.ins[r.ins.len() - 1].nums[i].to_bits() } else { 0 } })
     for i in 0..names.len() {
@@ -422,7 +449,7 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     if how == .Tree { return tree(d, w, arrows, joins, at, mut o, mut s, mut pal) }
     if !mini && flows_on(w, kids, arrows, joins) { return sankey(d, w, arrows, joins, at, mut o, mut s, mut pal) }
     let edges: Vec<place.Edge> = [place.Edge { a: j.a, b: j.b } for j in joins]
-    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let names: Vec<str> = short_paths(w.r, Vec.from_fn(n, { i => name_of(d, w.r, i) }))
     let dots = w.r.mark == .Dot
     let best: Option<(place.Laid, Vec<Card>, Vec<Frame2>)> = .None
     let fit_w = at.w
@@ -766,7 +793,7 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
         let id = a.ids[j.item].clone()
         o.path(paths[k], Look { c, sw, arrow: true, id: id.clone(), tip, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]", o: if busy { 0.6 } else { 1.0 } })
         if a.label is .Some(l) {
-            let t = say(l, l.nums[j.item]).replace("\n", ", ")
+            let t = say_at(l, j.item).replace("\n", ", ")
             if t == "" || t == "missing" { continue }
             // Links that fan out are furthest apart near where they end, and the other way round.
             let first = if outs[j.a] > ins[j.b] { 0.66 } else { if ins[j.b] > outs[j.a] { 0.34 } else { 0.5 } }
@@ -862,10 +889,14 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
     if joins.len() > 0 {
         for j in joins { if parent[j.b] == j.b && j.a != j.b { parent[j.b] = j.a } }
     } else {
-        let at_row: Map<u32, u64> = Map.new()
-        for i in 0..n { at_row.ensure(w.r.row[i], i) }
-        let .Some(ps) = parents_of(d, w.r.set) else { add(mut s.wrong, "line ${w.r.at}: a tree needs a `parent` column or a set of links"); return 0.0 }
-        for i in 0..n { let p = ps[w.r.row[i].to_u64()].to_u32(); if at_row.get_cloned(p) is .Some(k) { parent[i] = k } }
+        let .Some(ps) = parents_among(d, w.r.set, w.r.row) else { add(mut s.wrong, "line ${w.r.at}: a tree needs a `parent` column or a set of links"); return 0.0 }
+        parent = ps
+        if parent_key(d, w.r.set) is .Some(q) { let t = d.sets[w.r.set]; if q.1 < t.cols.len() {
+            let seen: Set<str> = Set.new()
+            let again: u64 = 0
+            for i in 0..n { if !seen.insert(cell(t.cols[q.1], w.r.row[i].to_u64())) { again += 1 } }
+            if again * 3 > n { add(mut s.wrong, "line ${w.r.at}: `${t.cols[q.1].name}` repeats, so there are several trees in one; show one at a time with ${if data.retold(t, q.0) is .Some(z) { "`play=${t.cols[z.0].name}` or `where ${t.cols[z.0].name}=…`" } else { "`where`" }}") }
+        } }
     }
     for i in 0..n { let k = i; let steps: u64 = 0; while parent[k] != k { k = parent[k]; steps += 1; if steps > n { parent[i] = i; break } } }
     if w.r.mark == .Box { if w.r.size is .Some(z) { if z.kind == .Num { return flame(d, w, parent, z, at, mut o) } } }
@@ -927,7 +958,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
         let paths: Vec<str> = [if parent[j.b] == j.a { stems[j.b].clone() } else { place.route(boxes[j.a], boxes[j.b], [], TIP).d.clone() } for j in joins]
         let bare: Vec<Ready> = [if listed { Ready { label: .None, ..a.clone() } } else { a.clone() } for a in arrows]
         draw_links(d, bare, joins, paths, boxes, w.r, mut o, mut s, mut pal)
-        if listed { for j in joins { if parent[j.b] == j.a { if arrows[j.from].label is .Some(l) { let t = say(l, l.nums[j.item]); if t != "missing" { let b = boxes[j.b]; let from = boxes[j.a].x + 14.0; o.text((from + b.x - 4.0) / 2.0, b.y + b.h / 2.0, cut(t, b.x - from - 4.0, "note"), "middle", "note", arrows[j.from].ids[j.item], "") } } } } }
+        if listed { for j in joins { if parent[j.b] == j.a { if arrows[j.from].label is .Some(l) { let t = say_at(l, j.item); if t != "missing" { let b = boxes[j.b]; let from = boxes[j.a].x + 14.0; o.text((from + b.x - 4.0) / 2.0, b.y + b.h / 2.0, cut(t, b.x - from - 4.0, "note"), "middle", "note", arrows[j.from].ids[j.item], "") } } } } }
     }
     for i in 0..n {
         let b = moved(laid.boxes[i], dx, at.y)
@@ -1022,11 +1053,12 @@ priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Re
     hubs.sort_by({ a, b => order(r[b], r[a]) })
     let named: Set<u64> = Set.new()
     for k in 0..std.num.min(5, n) { named.insert(hubs[k]) }
+    let brief_names = short_paths(w.r, Vec.from_fn(n, { i => name_of(d, w.r, i) }))
     for i in 0..n {
         let tip = o.tell(d, w.r, i)
         o.dot(pts[i].x, pts[i].y, r[i], Look { c: hue(w, i), id: w.r.ids[i].clone(), tip })
         o.must = named.contains(i)
-        o.offer(boxes[i], if named.contains(i) { "rludULDRc" } else { "rlud" }, cut(name_of(d, w.r, i).replace("\n", ", "), 140.0, "label"), "label", w.r.ids[i], (if w.r.focus.len() > i && w.r.focus[i] == 1.0 { 1e6 } else { 0.0 }) + deg[i] + r[i])
+        o.offer(boxes[i], if named.contains(i) { "rludULDRc" } else { "rlud" }, cut(brief_names[i].replace("\n", ", "), 140.0, "label"), "label", w.r.ids[i], (if w.r.focus.len() > i && w.r.focus[i] == 1.0 { 1e6 } else { 0.0 }) + deg[i] + r[i])
         o.must = false
         keep_spot(mut o, w.r, i, boxes[i])
     }
@@ -1065,7 +1097,7 @@ priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     for k in 0..n { rank[near[k]] = k.to_f64() }
     idx.sort_by({ a, b => order(rank[a], rank[b]) })
     if w.r.color is .Some(c) { if c.kind == .Text { idx.sort_by({ a, b => order(c.nums[a], c.nums[b]) }) } }
-    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let names: Vec<str> = short_paths(w.r, Vec.from_fn(n, { i => name_of(d, w.r, i) }))
     let room: f64 = 0.0
     for t in names { room = std.f64.max(room, std.f64.min(width_of(t, "label"), 120.0)) }
     let cx = at.x + at.w / 2.0
@@ -1106,7 +1138,7 @@ priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
 priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Join], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
     let n = w.r.n
     if n == 0 { return 0.0 }
-    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let names: Vec<str> = short_paths(w.r, Vec.from_fn(n, { i => name_of(d, w.r, i) }))
     let cards: Vec<Card> = [card(t, 150.0) for t in names]
     let need: f64 = 0.0
     let tall: f64 = 0.0
@@ -1181,7 +1213,7 @@ priv fn wrap(t: str, room: f64) -> Vec<str> {
 priv fn lost(a: Ready, i: u64) -> bool {
     let .Some(v) = a.color else { return false }
     if std.f64.is_nan(v.nums[i]) { return false }
-    let t = lower(say(v, v.nums[i]))
+    let t = lower(say_at(v, i))
     let words: Vec<str> = ["lost", "dropped", "timeout", "timed out", "undelivered", "never arrived"]
     one_of(t, words) || (one_of(t, ["yes", "true"]) && one_of(lower(v.title), words))
 }
@@ -1202,9 +1234,14 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], page: plac
     let half: Vec<f64> = Vec.filled(n, 0.0)
     for i in 0..n { half[col[i]] = cards[i].size.x / 2.0 }
     let gaps: Vec<f64> = Vec.from_fn(n, { k => if k == 0 { half[0] } else { half[k - 1] + half[k] + 14.0 } })
-    let texts: Vec<str> = Vec.from_fn(joins.len(), { k => let a = arrows[joins[k].from]; if a.label is .Some(l) { let t = say(l, l.nums[joins[k].item]); if t == "missing" { "" } else { t } } else { "" } })
+    let texts: Vec<str> = Vec.from_fn(joins.len(), { k => let a = arrows[joins[k].from]; if a.label is .Some(l) { let t = say_at(l, joins[k].item); if t == "missing" { "" } else { t } } else { "" } })
     let near = gaps.clone()
     let total: f64 = 0.0
+    // What the last one does by itself is written past its line.
+    let last_words: f64 = 0.0
+    for k in 0..joins.len() { if joins[k].a == joins[k].b && col[joins[k].a] == n - 1 { last_words = std.f64.max(last_words, std.f64.max(width_of(texts[k], "label"), 1.0)) } }
+    let loop_room: f64 = 0.0
+    let last_wrap: f64 = 180.0
     // Words wrap sooner on a narrow page, so they never have to shrink.
     for longest in [220.0f64, 170.0, 130.0, 100.0, 76.0] {
         gaps = near.clone()
@@ -1223,11 +1260,12 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], page: plac
         }
         total = half[n - 1]
         for g in gaps { total += g }
-        if total <= at.w { break }
+        if last_words > 0.0 { last_wrap = std.f64.min(longest, 180.0); loop_room = std.f64.max(std.f64.min(last_words, last_wrap) + 42.0 - half[n - 1], 0.0) }
+        if total + loop_room <= at.w { break }
     }
-    let spare = at.w - total
+    let spare = at.w - total - loop_room
     if spare > 0.0 && n > 1 { let each = std.f64.min(spare / (n - 1).to_f64(), 90.0); for g in 1..n { gaps[g] += each }; total += each * (n - 1).to_f64() }
-    let loop_room = if joins.any({ j => j.a == j.b && col[j.a] == n - 1 }) { 60.0 } else { 0.0 }
+
     if total + loop_room > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + total + loop_room) }
     let xs: Vec<f64> = []
     let run = at.x + std.f64.max((at.w - total - loop_room) / 2.0, 0.0)
@@ -1237,7 +1275,7 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], page: plac
     turn.sort_by({ a, b => order(when[a], when[b]) })
     let said: Vec<Vec<str>> = Vec.from_fn(joins.len(), { k =>
         let (a, b) = (col[joins[k].a], col[joins[k].b])
-        wrap(texts[k], if a == b { if a + 1 < n { std.f64.max(xs[a + 1] - xs[a] - 46.0, 60.0) } else { 180.0 } } else { std.f64.abs(xs[b] - xs[a]) - 14.0 })
+        wrap(texts[k], if a == b { if a + 1 < n { std.f64.max(xs[a + 1] - xs[a] - 46.0, 60.0) } else { last_wrap } } else { std.f64.abs(xs[b] - xs[a]) - 14.0 })
     })
     let step: f64 = 36.0
     let top = at.y + tall + 14.0

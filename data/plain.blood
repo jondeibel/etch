@@ -1,0 +1,684 @@
+/// Text that is neither a table nor JSON but has a shape of its own: logs, YAML, TOML, XML, markdown tables, arrows between names, columns lined up with spaces. Each is told again as JSON for the usual reader.
+namespace data
+
+priv enum Form { Table, Marked, Arrows, Log, Access, Yaml, Toml, Xml, Spaced, Words }
+
+priv const LEVELS: [str; 14] = ["trace", "debug", "info", "notice", "warn", "warning", "error", "err", "fatal", "critical", "crit", "panic", "severe", "verbose"]
+priv const TIPS: [str; 12] = ["-->>", "->>", "-.->", "==>", "-->", "--x", "--)", "---", "->", "=>", "→", "--o"]
+
+/// The same data as JSON, or none when it is a table already.
+priv fn restated(text: str, mut notes: Vec<str>) -> Option<str> {
+    if text.len() > 200_000_000 { return .None }
+    let some = lines_of(text[0..text.floor_char_boundary(std.num.min(text.len(), 30000))])
+    if text.len() > 30000 && some.len() > 1 { let _ = some.try_pop() }
+    let kind = kind_of(some)
+    if kind is .Table { return .None }
+    if kind is .Xml { return xml(text) }
+    let all = lines_of(text)
+    match kind {
+        .Marked => marked(all)
+        .Arrows => arrows(text, all)
+        .Log => logs(all, mut notes)
+        .Access => access(all)
+        .Yaml => yaml(all)
+        .Toml => toml(all)
+        .Spaced => {
+            let names = gaps_in(all[0])
+            let from: u64 = 1
+            // A number in the first line means that nobody named the columns.
+            if names.any({ t => is_figure(t) }) { from = 0; for i in 0..names.len() { names[i] = "${if is_figure(names[i]) { "value" } else { "name" }}${if i > 1 { " $i" } else { "" }}" } }
+            .Some("[${std.text.join([row_json(gaps_in(l), names) for l in all.slice(from, all.len())], ",")}]")
+        }
+        .Words => .Some("[${std.text.join(["{\"line\":${js(l.trim())}}" for l in all], ",")}]")
+        _ => .None
+    }
+}
+
+/// Lines with something on them.
+priv fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { let t = l.trim_end(); if t != "" { out.push(t.clone()) } }
+    out
+}
+
+priv fn kind_of(ls: Vec<str>) -> Form {
+    if ls.len() == 0 { return .Table }
+    let n = ls.len()
+    let first = ls[0].trim()
+    if first.starts_with("<") && ls.any({ l => l.contains("</") || l.contains("/>") }) { return .Xml }
+    for i in 1..n { if is_ruler(ls[i]) && ls[i - 1].contains("|") { return .Marked } }
+    let head = first_word(first, 0)
+    if among(["graph", "flowchart", "digraph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2"], head) || first.starts_with("strict digraph") { return .Arrows }
+    if ls.count({ l => l.contains("[") && access_row(l).is_some() }) * 10 >= n * 6 { return .Access }
+    if ls.count({ l => stamp(l) > 0 }) * 10 >= n * 6 { return .Log }
+    if n >= 2 && [",", ";", "\t"].any({ d => let k = count_of(ls[0], d); k > 0 && ls.all({ l => count_of(l, d) == k }) }) { return .Table }
+    if ls.count({ l => TIPS.any({ t => l.contains(" $t ") }) }) * 10 >= n * 6 { return .Arrows }
+    let told = [l.clone() for l in ls if !l.trim().starts_with("#")]
+    if told.len() >= 2 {
+        let set = told.count({ l => let t = l.trim(); (t.starts_with("[") && t.ends_with("]")) || t.contains(" = ") })
+        if set * 10 >= told.len() * 7 && told.any({ l => l.contains(" = ") }) { return .Toml }
+        if told.count({ l => let t = l.trim(); t == "---" || t == "-" || t.starts_with("- ") || key_end(t) > 0 }) * 10 >= told.len() * 8 { return .Yaml }
+    }
+    let k = gaps_in(ls[0]).len()
+    if n >= 2 && k >= 2 && ls.count({ l => gaps_in(l).len() == k }) * 10 >= n * 8 { return .Spaced }
+    if n >= 2 && ls.count({ l => count_of(l.trim(), " ") >= 3 }) * 2 >= n && ls.count({ l => l.contains(",") }) * 2 < n { return .Words }
+    .Table
+}
+
+priv fn is_figure(t: str) -> bool { (std.num.parse_f64(t) ?? std.f64.NAN).is_finite() }
+priv fn count_of(t: str, what: str) -> u64 { t.split(what).len() - 1 }
+priv fn first_word(t: str, at: u64) -> str { let k = at; while k < t.len() && t.byte(k) > 32 { k += 1 }; t[at..k].clone() }
+
+/// Text as JSON writes it.
+priv fn js(t: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(t.len() + 2)
+    out.push_byte('"')
+    let b: [u8] = t
+    for i in 0..b.len {
+        let c = b[i]
+        if c == '"' || c == '\\' { out.push_byte('\\'); out.push_byte(c); continue }
+        if c == 10 { out.push_str("\\n"); continue }
+        if c < 32 { out.push_byte(' '); continue }
+        out.push_byte(c)
+    }
+    out.push_byte('"')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+priv fn row_json(cells: [str], names: [str]) -> str {
+    let out = "{"
+    for i in 0..std.num.min(cells.len(), names.len()) { out.push("${if i > 0 { "," } else { "" }}${js(names[i])}:${if cells[i] == "" { "null" } else { js(cells[i]) }}") }
+    out.push("}")
+    out
+}
+
+/// Cells parted by two or more spaces.
+priv fn gaps_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in line.replace("\t", "  ").split("  ") { let t = p.trim(); if t != "" { out.push(t.clone()) } }
+    out
+}
+
+// Markdown
+
+priv fn is_ruler(l: str) -> bool {
+    let t = l.trim()
+    t.contains("|") && t.contains("-") && std.bytes.of_str(t).all({ c => c == '|' || c == '-' || c == ':' || c == ' ' })
+}
+
+priv fn bars_in(line: str) -> Vec<str> {
+    let t = line.trim()
+    if t.starts_with("|") { t = t[1..t.len()].trim() }
+    if t.ends_with("|") { t = t[0..t.len() - 1].trim() }
+    [undressed(p.trim()) for p in t.replace("\\|", "¦").split("|")]
+}
+
+/// Without the stars, ticks and links of markdown.
+priv fn undressed(t: str) -> str {
+    let s = t.replace("**", "").replace("`", "").replace("¦", "|")
+    if s.starts_with("[") && s.ends_with(")") { if spot(s, "](") is .Some(k) { s = s[1..k].clone() } }
+    s
+}
+
+priv fn marked(ls: [str]) -> Option<str> {
+    let sets: Vec<(str, str)> = []
+    let title: str = ""
+    let i: u64 = 0
+    while i < ls.len() {
+        let t = ls[i].trim()
+        if t.starts_with("#") { title = undressed(t.replace("#", "").trim()) }
+        if i + 1 < ls.len() && t.contains("|") && is_ruler(ls[i + 1]) {
+            let names = bars_in(t)
+            let rows: Vec<str> = []
+            i += 2
+            while i < ls.len() && ls[i].contains("|") { rows.push(row_json(bars_in(ls[i]), names)); i += 1 }
+            sets.push((if title == "" { "table ${sets.len() + 1}" } else { title.clone() }, "[${std.text.join(rows, ",")}]"))
+            title = ""
+            continue
+        }
+        i += 1
+    }
+    if sets.len() == 1 { return .Some(sets[0].1.clone()) }
+    .Some("{${std.text.join(["${js(s.0)}:${s.1}" for s in sets], ",")}}")
+}
+
+// Logs
+
+priv fn digits_from(b: [u8], at: u64) -> u64 { let k = at; while k < b.len && digit(b[k]) { k += 1 }; k - at }
+
+/// How many bytes of a line are its time, or 0. A comma or tab right after it means a table.
+priv fn stamp(l: str) -> u64 {
+    let b: [u8] = l
+    let i: u64 = if b.len > 0 && b[0] == '[' { 1 } else { 0 }
+    let n = digits_from(b, i)
+    if n == 4 && i + 10 < b.len && (b[i + 4] == '-' || b[i + 4] == '/') && b[i + 7] == b[i + 4] {
+        i += 10
+        if b[i] != ' ' && b[i] != 'T' { return 0 }
+        i += 1
+    } else if n == 0 && i + 15 <= b.len && b[i + 3] == ' ' && l.is_char_boundary(i + 3) && among(SHORT_MONTHS, l[i..i + 3]) {
+        i += 4
+        while i < b.len && b[i] == ' ' { i += 1 }
+        i += digits_from(b, i)
+        if i >= b.len || b[i] != ' ' { return 0 }
+        i += 1
+    }
+    let k = digits_from(b, i)
+    if k == 0 || k > 2 || i + k >= b.len || b[i + k] != ':' { return 0 }
+    i += k
+    while i + 2 < b.len && b[i] == ':' && digits_from(b, i + 1) == 2 { i += 3 }
+    if i + 1 < b.len && (b[i] == '.' || b[i] == ',') && digits_from(b, i + 1) >= 3 { i += 1 + digits_from(b, i + 1) }
+    if i < b.len && b[i] == 'Z' { i += 1 } else if i + 5 < b.len && (b[i] == '+' || b[i] == '-') && digits_from(b, i + 1) >= 2 { i += 3; if b[i] == ':' { i += 1 }; i += digits_from(b, i) }
+    if i < b.len && b[i] == ']' { i += 1 }
+    if i < b.len && b[i] != ' ' { return 0 }
+    i
+}
+priv const SHORT_MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+priv struct Entry { priv time: str, priv level: str, priv from: str, priv said: str, priv like: str, priv ms: str, priv more: Vec<(str, str)> }
+
+priv fn bare(t: str) -> str {
+    peeled(t.trim(), "[(<|", "])>|:,")
+}
+
+/// Without any of these signs at either end.
+priv fn peeled(t: str, left: str, right: str) -> str {
+    let (a, z) = (0u64, t.len())
+    while a < z && t.byte(a) < 128 && left.contains(t[a..a + 1]) { a += 1 }
+    while z > a && t.byte(z - 1) < 128 && right.contains(t[z - 1..z]) { z -= 1 }
+    t[a..z].clone()
+}
+
+/// Words of a line; what is in quotes stays together.
+priv fn pieces(t: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b: [u8] = t
+    let i: u64 = 0
+    while i < b.len {
+        while i < b.len && b[i] == ' ' { i += 1 }
+        let from = i
+        let open = false
+        while i < b.len && (open || b[i] != ' ') { if b[i] == '"' { open = !open }; i += 1 }
+        if i > from { out.push(t[from..i].clone()) }
+    }
+    out
+}
+
+priv fn entry(l: str) -> Option<Entry> {
+    let k = stamp(l)
+    if k == 0 { return .None }
+    let time = bare(l[0..k])
+    // A comma before the milliseconds is how some write a dot.
+    if spot(time, ",") is .Some(c) { time = "${time[0..c]}.${time[c + 1..time.len()]}" }
+    let e = Entry { time, level: "", from: "", said: "", like: "", ms: "", more: [] }
+    let words: Vec<str> = []
+    let ps = pieces(l[k..l.len()])
+    for q in 0..ps.len() {
+        let p = ps[q].clone()
+        if e.level == "" && q < 4 && p.is_ascii() {
+            let w = bare(p).lower()
+            if among(LEVELS, w) && (p != w || p.len() > 3) { e.level = match w { "warn" => "warning", "err" => "error", "crit" => "critical", _ => w.clone() }; continue }
+        }
+        if words.len() == 0 && (p == "-" || p == "|" || p == "--") { continue }
+        if words.len() == 0 && e.from == "" && q < 3 && ps.len() > q + 1 && bare(p) != "" && ((p.starts_with("[") && p.ends_with("]")) || (p.ends_with(":") && p.len() > 2)) { e.from = bare(p); continue }
+        if spot(p, "=") is .Some(c) {
+            let name = p[0..c]
+            if c > 0 && c + 1 < p.len() && std.bytes.of_str(name).all({ x => std.text.is_ascii_alnum(x) || x == '_' || x == '.' || x == '-' }) {
+                let v = p[c + 1..p.len()]
+                e.more.push((name.clone(), if v.starts_with("\"") && v.ends_with("\"") && v.len() > 1 { v[1..v.len() - 1].clone() } else { v.clone() }))
+                continue
+            }
+        }
+        if e.ms == "" { if lasted(p, if q + 1 < ps.len() { ps[q + 1] } else { "" }) is .Some(t) { e.ms = t } }
+        words.push(p)
+    }
+    e.said = std.text.join(words, " ")
+    e.like = std.text.join([shape_of(w) for w in words], " ")
+    .Some(e)
+}
+
+/// `120ms`, `1.2s` or `120 ms` in milliseconds.
+priv fn lasted(p: str, next: str) -> Option<str> {
+    let t = bare(p)
+    let k: u64 = 0
+    while k < t.len() && (digit(t.byte(k)) || t.byte(k) == '.') { k += 1 }
+    if k == 0 { return .None }
+    let x = std.num.parse_f64(t[0..k]) ?? return .None
+    let unit = if k < t.len() { t[k..t.len()].clone() } else { bare(next) }
+    if unit == "ms" { return .Some("$x") }
+    if unit == "s" && k < t.len() { return .Some("${x * 1000.0}") }
+    .None
+}
+
+/// A word that holds a number stands for every such number, so messages of one kind can be counted.
+priv fn shape_of(w: str) -> str {
+    let b: [u8] = w
+    let k: u64 = 0
+    while k < b.len && !digit(b[k]) { k += 1 }
+    if k == b.len { return w.clone() }
+    let z = b.len
+    while z > k && !digit(b[z - 1]) { z -= 1 }
+    let tail = w[z..w.len()]
+    let head = w[0..k]
+    if std.bytes.of_str(head).any({ c => std.text.is_ascii_alnum(c) }) && !head.contains("/") && !head.ends_with("#") && !head.ends_with("-") && !head.ends_with("_") && !head.ends_with(":") { return "…" }
+    "$head…$tail"
+}
+
+priv fn logs(ls: [str], mut notes: Vec<str>) -> Option<str> {
+    let list: Vec<Entry> = []
+    let loose: u64 = 0
+    for l in ls { if entry(l) is .Some(e) { list.push(e) } else { loose += 1 } }
+    if list.len() == 0 { return .None }
+    if loose > 0 { notes.push("$loose lines without a time, such as the rest of an error, are left out.") }
+    // `Dec 26 05:01:02` has no year; within one day the clock says it all.
+    let day = if SHORT_MONTHS.any({ m => list[0].time.starts_with(m) }) { list[0].time[0..6].clone() } else { "" }
+    let one_day = day != "" && list.all({ e => e.time.starts_with(day) })
+    let has_kind = list.any({ e => e.like != e.said })
+    let rows: Vec<str> = []
+    for e in list {
+        let r = "{\"time\":${js(if one_day { e.time[6..e.time.len()].trim() } else { e.time })}"
+        if e.level != "" { r.push(",\"level\":${js(e.level)}") }
+        if e.from != "" { r.push(",\"source\":${js(e.from)}") }
+        if e.said != "" { r.push(",\"message\":${js(e.said)}") }
+        if has_kind && e.said != "" { r.push(",\"kind\":${js(e.like)}") }
+        if e.ms != "" && !e.more.any({ m => m.0 == "ms" }) { r.push(",\"ms\":${e.ms}") }
+        for m in e.more { if !among(["time", "level", "source", "message", "kind"], m.0) { r.push(",${js(m.0)}:${js(m.1)}") } }
+        r.push("}")
+        rows.push(r)
+    }
+    .Some("[${std.text.join(rows, ",")}]")
+}
+
+/// `ip - user [26/Dec/2026:05:01:02 +0000] "GET /x HTTP/1.1" 200 512`, as web servers write it.
+priv fn access_row(l: str) -> Option<str> {
+    let a = spot(l, " [")?
+    let z = spot(l, "] ")?
+    if z < a + 22 { return .None }
+    let when = l[a + 2..z]
+    let b: [u8] = when
+    if b[2] != '/' || b[6] != '/' || b[11] != ':' { return .None }
+    let month = view_place(SHORT_MONTHS, when[3..6])
+    if month == 12 { return .None }
+    let ps = pieces(l[z + 2..l.len()])
+    if ps.len() < 3 { return .None }
+    let ask = pieces(ps[0].replace("\"", ""))
+    if ask.len() < 2 { return .None }
+    let who = first_word(l, 0)
+    let path = ask[1].split("?")[0]
+    .Some("{\"time\":\"${when[7..11]}-${if month < 9 { "0" } else { "" }}${month + 1}-${when[0..2]}T${when[12..20]}\",\"client\":${js(who)},\"method\":${js(ask[0])},\"path\":${js(path)},\"status\":${js(ps[1])},\"bytes\":${js(ps[2])}}")
+}
+priv fn view_place(list: [str], t: str) -> u64 { for i in 0..list.len() { if list[i] == t { return i } }; list.len() }
+
+priv fn access(ls: [str]) -> Option<str> {
+    let rows: Vec<str> = []
+    for l in ls { if access_row(l) is .Some(r) { rows.push(r) } }
+    .Some("[${std.text.join(rows, ",")}]")
+}
+
+// YAML and TOML
+
+/// Where the key of `key: value` ends, or 0.
+priv fn key_end(t: str) -> u64 {
+    let b: [u8] = t
+    let quote: u8 = 0
+    for i in 0..b.len {
+        if quote != 0 { if b[i] == quote { quote = 0 }; continue }
+        if (b[i] == '"' || b[i] == '\'') && i == 0 { quote = b[i]; continue }
+        if b[i] == '{' || b[i] == '[' || b[i] == ',' { return 0 }
+        if b[i] == ':' && (i + 1 == b.len || b[i + 1] == ' ') { return i }
+    }
+    0
+}
+
+priv struct Row2 { priv pad: u64, priv t: str }
+
+/// Without a remark at the end.
+priv fn said_only(l: str) -> str {
+    let b: [u8] = l
+    let quote: u8 = 0
+    for i in 0..b.len {
+        if quote != 0 { if b[i] == quote { quote = 0 }; continue }
+        if (b[i] == '"' || b[i] == '\'') && (i == 0 || " [{(,:=".contains(l[i - 1..i])) { quote = b[i]; continue }
+        if b[i] == '#' && (i == 0 || b[i - 1] == ' ') { return l[0..i].trim_end().clone() }
+    }
+    l.clone()
+}
+
+priv fn yaml(ls: [str]) -> Option<str> {
+    let docs: Vec<str> = []
+    let now: Vec<Row2> = []
+    for l in ls {
+        if l.trim() == "---" { if now.len() > 0 { let i: u64 = 0; let pad = now[0].pad; docs.push(block(mut now, mut i, pad, 0)) }; now = []; continue }
+        let t = said_only(l)
+        if t.trim() == "" || t.trim() == "..." || t.starts_with("%") { continue }
+        now.push(Row2 { pad: t.len() - t.trim_start().len(), t: t.trim().clone() })
+    }
+    if now.len() > 0 { let i: u64 = 0; let pad = now[0].pad; docs.push(block(mut now, mut i, pad, 0)) }
+    if docs.len() == 0 { return .None }
+    .Some(if docs.len() == 1 { docs[0].clone() } else { "[${std.text.join(docs, ",")}]" })
+}
+
+priv fn block(mut ls: Vec<Row2>, mut i: u64, pad: u64, depth: u64) -> str {
+    let out: str = ""
+    if depth > 100 { i = ls.len(); return "null" }
+    if ls[i].t == "-" || ls[i].t.starts_with("- ") {
+        while i < ls.len() && ls[i].pad >= pad {
+            if ls[i].pad > pad || !(ls[i].t == "-" || ls[i].t.starts_with("- ")) { if ls[i].pad == pad { break }; i += 1; continue }
+            let rest = ls[i].t[1..ls[i].t.len()].trim().clone()
+            if out != "" { out.push(",") }
+            if rest == "" {
+                i += 1
+                if i < ls.len() && ls[i].pad > pad { let p = ls[i].pad; out.push(block(mut ls, mut i, p, depth + 1)) } else { out.push("null") }
+            } else if key_end(rest) > 0 || rest.starts_with("- ") {
+                let p = pad + ls[i].t.len() - rest.len()
+                ls[i] = Row2 { pad: p, t: rest }
+                out.push(block(mut ls, mut i, p, depth + 1))
+            } else { i += 1; out.push(scalar(rest)) }
+        }
+        return "[$out]"
+    }
+    while i < ls.len() && ls[i].pad >= pad {
+        let t = ls[i].t.clone()
+        let k = key_end(t)
+        if ls[i].pad > pad || k == 0 { i += 1; continue }
+        if t.starts_with("- ") { break }
+        let key = t[0..k].trim().replace("\"", "").replace("'", "")
+        let rest = t[k + 1..t.len()].trim().clone()
+        if rest.starts_with("&") || rest.starts_with("!") { let w = first_word(rest, 0); rest = rest[w.len()..rest.len()].trim().clone() }
+        i += 1
+        if out != "" { out.push(",") }
+        out.push("${js(key)}:")
+        if rest == "" {
+            if i < ls.len() && (ls[i].pad > pad || (ls[i].pad == pad && ls[i].t.starts_with("- "))) { let p = ls[i].pad; out.push(block(mut ls, mut i, p, depth + 1)) } else { out.push("null") }
+        } else if rest.starts_with("|") || rest.starts_with(">") {
+            let body: Vec<str> = []
+            while i < ls.len() && ls[i].pad > pad { body.push(ls[i].t.clone()); i += 1 }
+            out.push(js(std.text.join(body, "\n")))
+        } else {
+            // A list in brackets may run over several lines.
+            while i < ls.len() && (rest.starts_with("[") || rest.starts_with("{")) && count_of(rest, "[") + count_of(rest, "{") > count_of(rest, "]") + count_of(rest, "}") { rest = "$rest ${ls[i].t}"; i += 1 }
+            out.push(scalar(rest))
+        }
+    }
+    "{$out}"
+}
+
+priv fn scalar(t: str) -> str {
+    let s = t.trim()
+    if s.starts_with("[") || s.starts_with("{") { let i: u64 = 0; return inline(s, mut i, 0) }
+    let quoted = s.len() >= 2 && ((s.starts_with("\"") && s.ends_with("\"")) || (s.starts_with("'") && s.ends_with("'")))
+    if quoted { return js(s[1..s.len() - 1]) }
+    if among(["true", "false"], s) { return s.clone() }
+    if among(["null", "~", ""], s) { return "null" }
+    js(s)
+}
+
+/// `[a, b]` and `{a: b}`.
+priv fn inline(t: str, mut i: u64, depth: u64) -> str {
+    let b: [u8] = t
+    while i < b.len && b[i] == ' ' { i += 1 }
+    if i >= b.len || depth > 100 { i = b.len; return "null" }
+    if b[i] == '[' || b[i] == '{' {
+        let list = b[i] == '['
+        let shut: u8 = if list { ']' } else { '}' }
+        let out: Vec<str> = []
+        i += 1
+        while i < b.len {
+            while i < b.len && (b[i] == ' ' || b[i] == ',') { i += 1 }
+            if i >= b.len { break }
+            if b[i] == shut { i += 1; break }
+            let was = i
+            if list { out.push(inline(t, mut i, depth + 1)) } else {
+                while i < b.len && b[i] != ':' && b[i] != '=' && b[i] != shut && b[i] != ',' { i += 1 }
+                let key = t[was..i].trim().replace("\"", "").replace("'", "")
+                if i < b.len && (b[i] == ':' || b[i] == '=') { i += 1; out.push("${js(key)}:${inline(t, mut i, depth + 1)}") } else { out.push("${js(key)}:true") }
+            }
+            if i == was { i += 1 }
+        }
+        let all = std.text.join(out, ",")
+        return if list { "[$all]" } else { "{$all}" }
+    }
+    let from = i
+    if b[i] == '"' || b[i] == '\'' { let q = b[i]; i += 1; while i < b.len && b[i] != q { i += 1 }; if i < b.len { i += 1 } } else { while i < b.len && b[i] != ',' && b[i] != ']' && b[i] != '}' { i += 1 } }
+    scalar(t[from..i])
+}
+
+/// Each `[part]` is an object under its own name, and `[[part]]` one of a list.
+priv fn toml(ls: [str]) -> Option<str> {
+    let parts: Vec<(str, bool, Vec<str>)> = [("", false, [])]
+    let i: u64 = 0
+    while i < ls.len() {
+        let t = said_only(ls[i]).trim().clone()
+        i += 1
+        if t == "" || t.starts_with(";") { continue }
+        if t.starts_with("[") && t.ends_with("]") && !t.contains(" = ") {
+            let twice = t.starts_with("[[")
+            parts.push((t.replace("[", "").replace("]", "").replace("\"", "").trim().clone(), twice, []))
+            continue
+        }
+        let k = spot(t, "=") ?? continue
+        let v = t[k + 1..t.len()].trim().clone()
+        while i < ls.len() && (v.starts_with("[") || v.starts_with("{")) && count_of(v, "[") + count_of(v, "{") > count_of(v, "]") + count_of(v, "}") { v = "$v ${said_only(ls[i]).trim()}"; i += 1 }
+        let at = parts.len() - 1
+        parts[at].2.push("${js(t[0..k].trim().replace("\"", ""))}:${scalar(v)}")
+    }
+    let out: Vec<str> = parts[0].2.clone()
+    let done: std.Set<str> = std.Set.new()
+    for k in 1..parts.len() {
+        let name = parts[k].0.clone()
+        if !done.insert(name.clone()) { continue }
+        if parts[k].1 {
+            let list: Vec<str> = []
+            for q in k..parts.len() { if parts[q].0 == name { list.push("{${std.text.join(parts[q].2, ",")}}") } }
+            out.push("${js(name)}:[${std.text.join(list, ",")}]")
+        } else { if parts[k].2.len() > 0 { out.push("${js(name)}:{${std.text.join(parts[k].2, ",")}}") } }
+    }
+    .Some("{${std.text.join(out, ",")}}")
+}
+
+// XML
+
+priv fn plain_text(t: str) -> str {
+    if !t.contains("&") { return t.trim().clone() }
+    t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'").replace("&nbsp;", " ").replace("&amp;", "&").trim().clone()
+}
+
+priv fn xml(text: str) -> Option<str> {
+    let i: u64 = 0
+    skip_asides(text, mut i)
+    let (_name, got) = element(text, mut i, 0)?
+    if got.starts_with("{") { .Some(got) } else { .None }
+}
+
+/// Past spaces, remarks and declarations.
+priv fn skip_asides(t: str, mut i: u64) {
+    let b: [u8] = t
+    while i < b.len {
+        if b[i] <= 32 { i += 1; continue }
+        let end: str = if std.bytes.starts_with(b[i..b.len], "<!--") { "-->" } else if std.bytes.starts_with(b[i..b.len], "<?") { "?>" } else if std.bytes.starts_with(b[i..b.len], "<!D") { ">" } else { return }
+        i = after(b, i, end)
+    }
+}
+priv fn after(b: [u8], from: u64, what: str) -> u64 { let k = from; while k < b.len { if std.bytes.starts_with(b[k..b.len], what) { return k + what.len() }; k += 1 }; b.len }
+
+/// One element as its name and its JSON; none when the tags don't match up.
+priv fn element(t: str, mut i: u64, depth: u64) -> Option<(str, str)> {
+    let b: [u8] = t
+    if i >= b.len || b[i] != '<' || depth > 200 { return .None }
+    let from = i + 1
+    i += 1
+    while i < b.len && b[i] > 32 && b[i] != '>' && b[i] != '/' { i += 1 }
+    let name = t[from..i].clone()
+    if name == "" { return .None }
+    let fields: Vec<(str, Vec<str>)> = []
+    while i < b.len && b[i] != '>' && b[i] != '/' {
+        if b[i] <= 32 { i += 1; continue }
+        let a = i
+        while i < b.len && b[i] != '=' && b[i] > 32 && b[i] != '>' { i += 1 }
+        let key = t[a..i].clone()
+        if i + 1 >= b.len || b[i] != '=' { return .None }
+        let q = b[i + 1]
+        if q != '"' && q != '\'' { return .None }
+        let v = i + 2
+        i = v
+        while i < b.len && b[i] != q { i += 1 }
+        if i >= b.len { return .None }
+        if !key.starts_with("xmlns") { fields.push((key, [js(plain_text(t[v..i]))])) }
+        i += 1
+    }
+    if i < b.len && b[i] == '/' { i += 2; return .Some((name, fields_json(fields, ""))) }
+    i += 1
+    let words: str = ""
+    while i < b.len {
+        if std.bytes.starts_with(b[i..b.len], "</") {
+            let z = after(b, i, ">")
+            if t[i + 2..z - 1].trim() != name { return .None }
+            i = z
+            return .Some((name, fields_json(fields, plain_text(words))))
+        }
+        if std.bytes.starts_with(b[i..b.len], "<![CDATA[") { let z = after(b, i, "]]>"); words.push(t[i + 9..std.num.max(i + 9, z - 3)]); i = z; continue }
+        if b[i] == '<' {
+            if i + 1 < b.len && (b[i + 1] == '!' || b[i + 1] == '?') { skip_asides(t, mut i); continue }
+            let (own, got) = element(t, mut i, depth + 1)?
+            let at = fields.len()
+            for k in 0..fields.len() { if fields[k].0 == own { at = k; break } }
+            if at < fields.len() { fields[at].1.push(got) } else { fields.push((own, [got])) }
+            continue
+        }
+        let a = i
+        while i < b.len && b[i] != '<' { i += 1 }
+        words.push(t[a..i])
+    }
+    .None
+}
+
+priv fn fields_json(fields: [(str, Vec<str>)], words: str) -> str {
+    if fields.len() == 0 { return if words == "" { "null" } else { js(words) } }
+    let out: Vec<str> = ["${js(f.0)}:${if f.1.len() == 1 { f.1[0].clone() } else { "[${std.text.join(f.1, ",")}]" }}" for f in fields]
+    if words != "" { out.push("\"text\":${js(words)}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+// Arrows
+
+priv struct Drawing { priv ids: Vec<str>, priv names: Vec<str>, priv homes: Vec<str>, priv ends: Vec<(u64, u64, str)>, priv in_: Vec<str> }
+
+/// The place of `id`, which is new or known; `A[Web app]` gives A its name.
+priv fn Drawing.node(mut g: Drawing, said: str) -> u64 {
+    let t = said.trim().clone()
+    if spot(t, ":::") is .Some(k) { t = t[0..k].clone() }
+    let id = t.clone()
+    let name: str = ""
+    for i in 1..t.len() {
+        let c = t.byte(i)
+        if (c == '[' || c == '(' || c == '{' || c == '>') && t.byte(0) != '"' {
+            id = t[0..i].trim().clone()
+            name = peeled(t[i..t.len()], "[({>/\\\"' ", "])}/\\\"' ")
+            break
+        }
+    }
+    id = id.replace("\"", "").trim().clone()
+    let at = view_place(g.ids, id)
+    if at == g.ids.len() { g.ids.push(id.clone()); g.names.push(if id == "[*]" { "start or end" } else { id }); g.homes.push("") }
+    if name != "" { g.names[at] = name.replace("<br/>", " ").replace("<br>", " ") }
+    if g.in_.len() > 0 && g.homes[at] == "" { g.homes[at] = g.in_[g.in_.len() - 1].clone() }
+    at
+}
+
+/// The first arrow in `t` outside quotes and brackets: where it starts, and how long it is.
+priv fn tip_in(t: str, from: u64) -> Option<(u64, u64)> {
+    let b: [u8] = t
+    let open: u64 = 0
+    let quoted = false
+    for i in from..b.len {
+        if b[i] == '"' { quoted = !quoted }
+        if quoted { continue }
+        if b[i] == '[' || b[i] == '(' || b[i] == '{' { open += 1 }
+        if (b[i] == ']' || b[i] == ')' || b[i] == '}') && open > 0 { open -= 1 }
+        if open > 0 { continue }
+        for w in TIPS { if std.bytes.starts_with(b[i..b.len], w) { return .Some((i, w.len())) } }
+    }
+    .None
+}
+
+priv fn arrows(text: str, all: [str]) -> Option<str> {
+    let head = all[0].trim()
+    let dot = head.starts_with("digraph") || head.starts_with("strict") || head.starts_with("graph {")
+    let talk = head.starts_with("sequenceDiagram")
+    let ls: Vec<str> = if dot { lines_of(text.replace("{", " {\n").replace("}", "\n}\n").replace(";", "\n")) } else { all.to_vec() }
+    let g = Drawing { ids: [], names: [], homes: [], ends: [], in_: [] }
+    for l in ls {
+        let t = l.trim().clone()
+        while t.ends_with(";") { t = t[0..t.len() - 1].trim().clone() }
+        let w = first_word(t, 0)
+        if t.starts_with("%%") || t.starts_with("//") || t.starts_with("#") || t == "{" || among(["graph", "flowchart", "digraph", "strict", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "classDef", "class", "style", "linkStyle", "click", "direction", "autonumber", "activate", "deactivate", "Note", "note", "loop", "alt", "else", "opt", "par", "and", "rect", "node", "edge"], w) && tip_in(t, 0).is_none() { continue }
+        if t == "end" || t == "}" { let _ = g.in_.try_pop(); continue }
+        if w == "subgraph" || w == "box" {
+            let raw = t[w.len()..t.len()].clone()
+            if spot(raw, "[") is .Some(k) { let inner = raw[k + 1..raw.len()].clone(); raw = without(inner, ']') }
+            let name = peeled(raw, " {\"", " {\"")
+            if name.starts_with("cluster_") { name = name[8..name.len()].clone() }
+            g.in_.push(name)
+            continue
+        }
+        if (w == "participant" || w == "actor") && t.len() > w.len() {
+            let own = t[w.len()..t.len()].trim()
+            if spot(own, " as ") is .Some(k) { let at = g.node(own[0..k]); g.names[at] = own[k + 4..own.len()].trim().clone() } else { let _ = g.node(own) }
+            continue
+        }
+        if tip_in(t, 0) is .Some(first) {
+            // What the link says: after a colon, in [label="…"], or between bars.
+            let label: str = ""
+            if dot || t.ends_with("]") { if spot(t, "label=") is .Some(k) { let raw = t[k + 6..t.len()].clone(); label = without(raw, ']'); if label.starts_with("\"") { let open = label[1..label.len()].clone(); label = open[0..spot(open, "\"") ?? open.len()].clone() } } }
+            let body = t.clone()
+            if dot { if spot(t, " [") is .Some(k) { body = t[0..k].clone() } }
+            if !dot && body.len() > first.0 { if spot(body[first.0..body.len()], ": ") is .Some(k) { label = body[first.0 + k + 2..body.len()].trim().clone(); body = body[0..first.0 + k].clone() } }
+            let at: u64 = 0
+            let before: Vec<u64> = []
+            let says = label.clone()
+            while at <= body.len() {
+                let (stop, len) = tip_in(body, at) ?? (body.len(), 0)
+                let part = body[at..stop].trim().clone()
+                if part.starts_with("|") { if spot(part[1..part.len()], "|") is .Some(k) { says = part[1..k + 1].trim().clone(); part = part[k + 2..part.len()].trim().clone() } }
+                // `A -- says --> B`
+                let coming: str = ""
+                if spot(part, " -- ") is .Some(k) { coming = part[k + 4..part.len()].trim().clone(); part = part[0..k].trim().clone() }
+                if part.starts_with("+") || part.starts_with("-") { part = part[1..part.len()].clone() }
+                let here: Vec<u64> = []
+                for p in part.split(" & ") { if p.trim() != "" { here.push(g.node(p)) } }
+                for a in before { for z in here { g.ends.push((a, z, (if says.starts_with("\"") && says.ends_with("\"") { without(says, '"') } else { says.clone() }))) } }
+                before = here
+                says = if coming != "" { coming } else { label.clone() }
+                if len == 0 { break }
+                at = stop + len
+            }
+            continue
+        }
+        if dot {
+            if t.starts_with("label=") && g.in_.len() > 0 { let at = g.in_.len() - 1; let old = g.in_[at].clone(); let raw = t[6..t.len()].clone(); let name = without(raw, '"'); g.in_[at] = name.clone(); for i in 0..g.homes.len() { if g.homes[i] == old { g.homes[i] = name.clone() } }; continue }
+            if w.contains("=") || t.contains("rankdir") { continue }
+            if spot(t, " [") is .Some(k) { let at = g.node(t[0..k]); if spot(t, "label=\"") is .Some(q) { let rest = t[q + 7..t.len()]; g.names[at] = rest[0..spot(rest, "\"") ?? rest.len()].clone() }; continue }
+        }
+        if t.contains("[") || t.contains("(") || t.contains("{") || dot { let _ = g.node(t) }
+    }
+    if g.ends.len() == 0 { return .None }
+    let homes = g.homes.any({ h => h != "" })
+    let labels = g.ends.any({ e => e.2 != "" })
+    let links: Vec<str> = []
+    for k in 0..g.ends.len() {
+        let e = g.ends[k]
+        links.push("{${if talk { "\"step\":${k + 1}," } else { "" }}\"from\":${js(g.names[e.0])},\"to\":${js(g.names[e.1])}${if labels { ",\"label\":${if e.2 == "" { "null" } else { js(e.2) }}" } else { "" }}}")
+    }
+    let list = "[${std.text.join(links, ",")}]"
+    if talk { return .Some("{\"messages\":$list}") }
+    let boxes: Vec<str> = Vec.from_fn(g.ids.len(), { i => "{\"name\":${js(g.names[i])}${if homes { ",\"part\":${if g.homes[i] == "" { "null" } else { js(g.homes[i]) }}" } else { "" }}}" })
+    .Some("{\"boxes\":[${std.text.join(boxes, ",")}],\"links\":$list}")
+}
+
+priv fn spot(t: str, what: str) -> Option<u64> { try { .Some(t.find(what)?) } catch { std.NotFound { .. } => .None } }
+priv fn without(t: str, sign: u8) -> str {
+    let out = std.bytes.Bytes.with_capacity(t.len())
+    let b: [u8] = t
+    for i in 0..b.len { if b[i] != sign { out.push_byte(b[i]) } }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+priv fn among(list: [str], t: str) -> bool { for x in list { if x == t { return true } }; false }

@@ -8,7 +8,7 @@ What it is judged on, in this order: correct, easy to understand, beautiful, wal
 
 | Folder | Package | Owns |
 |---|---|---|
-| `data/` | `data` | Any CSV or JSON in, typed sets out |
+| `data/` | `data` | Any CSV, JSON, YAML, TOML, XML, log, Markdown table or diagram text in, typed sets out |
 | `place/` | `place` | Pure layout maths: treemap, layers, web, tree, ring, label fitting |
 | `core/` | `core` | The language, scales, the engine, readability rules, the check, scene JSON |
 | `app/` | `app` | Command line and MCP server |
