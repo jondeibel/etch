@@ -29,6 +29,10 @@ pub struct Ready {
     pub y2: Option<Vals> = .None
     pub color: Option<Vals> = .None
     pub size: Option<Vals> = .None
+    /// How high each mark stands.
+    pub z: Option<Vals> = .None
+    pub side: u64 = 0
+    pub pointed: bool = false
     pub label: Option<Vals> = .None
     pub by: Option<Vals> = .None
     pub sort: Option<Vals> = .None
@@ -367,6 +371,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let sc = Scope { set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
     let no_run = Run { part: [], ord: [] }
     let paired = false
+    // Cells that stand up are coloured by their height, unless told otherwise.
+    if l.mark == .Cell && !l.has(.Color) { if l.chan(.Z) is .Some(c) { let q = c.to_owned(); q.key = .Color; l.chans.push(move q) } }
     for c in l.chans { for e in c.vals { if paired { continue }; if e is .Call { f, args } { if f == "with" && args.len() == 2 { pair_up(d, mut sc, args, l.mark == .Arrow)?; paired = true } } } }
     if paired {
         // How often two things go together is what a pair is drawn for.
@@ -522,7 +528,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let g: Option<view Groups> = if grouped { .Some(gs) } else { .None }
     if grouped { sc.of = gs.of.clone() }
     let n = if grouped { gs.first.len() } else { sc.items.row.len() }
-    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
+    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, side: l.side, pointed: l.pointed, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
     if n > 0 && (l.chans.any({ c => counts_off(d, set, c) }) || outline.any({ c => counts_off(d, set, c) })) { sc.vars = counted_off(d, sc, l, g, n)? }
     r.canvas = freely
     if grouped { r.row = [sc.items.row[i.to_u64()] for i in gs.first]; for i in gs.of { r.count[i.to_u64()] += 1 } } else { r.row = sc.items.row.clone(); r.count = Vec.filled(n, 1) }
@@ -586,6 +592,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .Y => { r.y = .Some(v); r.y2 = far }
                 .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c)) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
                 .Size => { r.size = .Some(v) }
+                .Z => { if v.kind != .Num { fail .Say { text: "`z=` is a height, and ${soft(v.title)} holds no numbers" } }; r.z = .Some(v) }
                 // The name already stands beside its bar, so the bar shows its number.
                 .Label => { if !(l.mark == .Bar && c.vals.len() == 1 && c.vals[0] is .Name(_) && l.chans.any({ k => (k.key == .X || k.key == .Y) && k.to.is_none() && k.vals.len() == 1 && k.vals[0] is .Name(_) && lower(expr_name(k.vals[0])) == lower(expr_name(c.vals[0])) }) && v.kind == .Text) { r.label = .Some(v) } }
                 .By => { r.by = .Some(as_levels(v)) }
@@ -804,7 +811,7 @@ priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<boo
     let cat: Option<Vals> = .None
     if t.of is .Some(e) { cat = .Some(as_levels(eval(d, sc, e, .None, no_run)?)) }
     let measure: Option<Expr> = t.by.clone()
-    for k in [Key.X, Key.Y, Key.Color, Key.Size, Key.By, Key.Label] {
+    for k in [Key.X, Key.Y, Key.Color, Key.Size, Key.Z, Key.By, Key.Label] {
         let .Some(c) = l.chan(k) else { continue }
         let runs = c.vals.any({ v => has_own_window(v) })
         if agg_chan(c) || runs || c.vals.len() > 1 { if measure.is_none() && !runs { measure = .Some(c.vals[0].clone()) }; continue }

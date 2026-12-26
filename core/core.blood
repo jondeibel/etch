@@ -434,6 +434,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } } }
     apart_by_unit(mut rs, mut s)
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
+    if c.title == "" && rs.len() > 0 { if rs[0].z is .Some(z) { if z.title != "" && (if rs[0].color is .Some(k) { k.title != z.title } else { true }) && !lower(title).contains(lower(z.title)) { title = "$title, ${soft(z.title)} as height" } } }
     let shown: Vec<str> = []
     for r in rs { shown.push(shows(d, r)) }
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
@@ -441,6 +442,9 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let first: Option<Teach> = .None
     if w >= 320.0 { for l in c.layers { if l.teach is .Some(t) { if rs.len() > 0 { first = .Some(t.clone()) }; break } } }
     let head = if first is .Some(t) { key_room(t, w) } else { 0.0 }
+    let up = heights_of(rs, mut s)
+    o.lifting = up is .Some(_)
+    o.moving = c.layers.any({ l => l.moving || l.kids.any({ k => k.moving }) })
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
     if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
     o.h = head + h + 4.0
@@ -448,6 +452,11 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     alike_tints(pal.style, o.legend, mut s)
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
     o.settle(page)
+    if up is .Some(z) {
+        let held: f64 = if pal.hold is .Some(k) { k.tall } else { -std.f64.INFINITY }
+        o.h = lay_down(mut o, z, w, mut held)
+        if pal.hold is .Some(k) { let q = k.clone(); q.tall = held; pal.hold = .Some(move q) }
+    }
     if o.hidden > 0 { add(mut s.look, if o.hidden == 1 { "1 name hidden for lack of room (hover shows it)" } else { "${o.hidden} names hidden for lack of room (hover shows them)" }) }
     let lost = o.middles.count({ m => m.0 < -1.0 || m.1 < -1.0 || m.0 > o.w + 1.0 || m.1 > o.h + 1.0 })
     if lost > 0 { add(mut s.look, "$lost of ${o.middles.len()} marks lie outside the picture and can't be seen") }
@@ -748,16 +757,38 @@ priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut 
     out
 }
 
+/// How high everything stands, when a line asks for it. A name on two axes makes a floor with walls behind it.
+priv fn heights_of(rs: [Ready], mut s: Said) -> Option<Heights> {
+    let of: Map<str, f64> = Map.new()
+    let like: Option<Vals> = .None
+    let walls = false
+    let cells = false
+    let land = false
+    let turn: u64 = 0
+    for r in rs {
+        let .Some(z) = r.z else { continue }
+        if r.polar || r.wind.is_some() || r.mark == .Line || r.mark == .Area || r.mark == .Arrow { add(mut s.wrong, "line ${r.at}: `z=` stands up `box`, `cell`, `bar`, `dot` or `path`, on `x` and `y`, in a `pack` or on a `map`"); continue }
+        for i in 0..r.n { of.insert(r.ids[i].clone(), z.nums[i]) }
+        if r.place == .Free && r.mark != .Path { walls = true }
+        if like.is_none() { like = .Some(z.clone()); turn = r.side; cells = r.mark == .Cell && r.label.is_none(); land = r.place == .Map }
+    }
+    if like is .Some(z) { .Some(Heights { of, title: z.title.clone(), like: z.clone(), walls, cells, turn, land }) } else { .None }
+}
+
 /// What the size of the dots or the width of the lines means, since no axis says it.
 priv fn say_size(r: Ready, held: bool, mut o: Out) {
+    if r.z is .Some(z) { if (if r.color is .Some(c) { c.title != z.title } else { true }) { say_ends(z, "tall", held, mut o) } }
     let .Some(z) = r.size else { return }
     let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm)
     if !(round || r.mark == .Arrow || r.mark == .Path) || z.kind != .Num || z.title == "" { return }
+    say_ends(z, if round { "dot" } else { "line" }, held, mut o)
+}
+priv fn say_ends(z: Vals, kind: str, held: bool, mut o: Out) {
     let (lo, hi) = range_of(z.nums)
-    if !(hi > lo) { return }
+    if !(hi > lo) || z.title == "" { return }
     // From step to step the ends change and the legend would flicker.
     let ends = if held { "" } else { ",\"lo\":${quoted(brief(z, lo))},\"hi\":${quoted(brief(z, hi))}" }
-    let said = "{\"k\":\"${if round { "dot" } else { "line" }}\",\"t\":${quoted(z.title)}$ends}"
+    let said = "{\"k\":\"$kind\",\"t\":${quoted(z.title)}$ends}"
     if !o.sizes.contains(said) { o.sizes.push(said) }
 }
 
@@ -825,7 +856,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         if sheets.len() > 1 { check.push("[$name]\n") }
         check.push(film.check)
         let first = film.steps[0].scene.clone()
-        let calm = film.steps.len() == 1 && film.wrong.len() == 0 && first.len() < MOST_SCENE
+        let calm = film.steps.len() == 1 && film.wrong.len() == 0 && first.len() < (if sh.layers.any({ l => l.has(.Z) }) { MOST_SCENE / 3 } else { MOST_SCENE })
         let others = if calm { ways(d, sh.layers) } else { [] }
         let more: Vec<View> = []
         for i in 1..others.len() {

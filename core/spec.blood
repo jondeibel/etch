@@ -2,7 +2,7 @@
 namespace core
 
 @derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm, Map }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -58,6 +58,12 @@ pub struct Layer {
     pub wind: Option<Wind> = .None
     /// `nokey` leaves out the lines that say how to read a made-up shape, which are kept in `teach`.
     pub no_key: bool = false
+    /// A path that ends in an arrowhead.
+    pub pointed: bool = false
+    /// `moving`: something travels along the arrows, more of it where they are wider.
+    pub moving: bool = false
+    /// From which side a picture with heights is seen, in quarter turns.
+    pub side: u64 = 0
     pub teach: Option<Teach> = .None
 }
 
@@ -549,6 +555,8 @@ priv fn key_of(w: str) -> Option<Key> {
         "colour" => .Some(.Color)
         "fill" => .Some(.Color)
         "size" => .Some(.Size)
+        "z" => .Some(.Z)
+        "height" => .Some(.Z)
         "label" => .Some(.Label)
         "by" => .Some(.By)
         "sort" => .Some(.Sort)
@@ -606,7 +614,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "nokey", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "nokey", "moving", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
@@ -633,6 +641,7 @@ priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
 priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose: bool) -> Layer fails { Fault } {
     let l = Layer { at, depth, chans: [], kids: [] }
     let turn: Option<Field> = .None
+    let strides: Vec<(Key, Expr)> = []
     let marked = false
     // `lines bar x=…` where the data has a set called `lines`.
     if f.i == 0 && f.toks.len() > 1 && (f.toks[0].t == .Word || f.toks[0].t == .Quote) && f.toks[1].t == .Word && mark_of(lower(f.toks[1].s)).is_some() { if set_of(f.toks[0].s, sets) is .Some(k) { l.set = .Some(k); f.i = 1 } }
@@ -661,6 +670,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 let c = chan(mut f, k)?
                 if k == .Color && c.vals.len() == 1 && c.to.is_none() { if own_tint(c.vals[0], names) is .Some(hex) { l.wear.tint = hex; continue } }
                 if k != .In && l.has(k) { fail .Say { text: "`$w=` is given twice; list several values as `$w=a,b`" } }
+                // `x=-3..3 step 0.5` for a picture made from a formula.
+                if (k == .X || k == .Y) && c.to.is_some() && f.is_word("step") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") { f.i += 1; strides.push((k, plus(mut f)?)) }
                 l.chans.push(move c)
                 continue
             }
@@ -675,7 +686,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 f.i = from
             }
             if w == "top" { f.i += 2 } else {
-                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip"]
+                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip", "z"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
@@ -731,6 +742,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             "canvas" => { l.bare = true }
             "sharp" => { l.sharp = true }
             "nokey" => { l.no_key = true }
+            "moving" => { l.moving = true }
             _ => { hit = false }
         }
         if hit { continue }
@@ -769,7 +781,9 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         for c in l.chans { if c.key != k { for v in c.vals { names_in(v, mut used) }; if c.to is .Some(t) { names_in(t, mut used) } } }
         if !used.any({ s => lower(s) == name }) { continue }
         let own = l.chans[at].clone()
-        l.runs.push(Field { name: name.clone(), vals: own.vals.clone(), to: own.to.clone(), step: .None })
+        let stride: Option<Expr> = .None
+        for q in strides { if q.0 == k { stride = .Some(q.1.clone()) } }
+        l.runs.push(Field { name: name.clone(), vals: own.vals.clone(), to: own.to.clone(), step: stride })
         l.chans[at] = Chan { key: k, vals: [Expr.Name(name)], to: .None, down: false }
     } }
     // What tells lines apart or plays keeps its whole steps.
@@ -786,6 +800,15 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             if l.place != .Free { l.mark = .Box } else { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
         }
     }
+    // `arrow x=.. y=.. dx=.. dy=..` is a field of arrows, one from each spot.
+    if l.mark == .Arrow && l.has(.Dx) && l.has(.Dy) {
+        l.mark = .Path
+        l.pointed = true
+        for c in mut l.chans { if (c.key == .Dx || c.key == .Dy) && c.vals.len() == 1 { c.vals = [Expr.Num(0.0), c.vals[0].clone()] } }
+    }
+    if l.moving && l.mark != .Arrow { fail .Say { text: "`moving` is for `arrow`: it lets things travel along the links; to run through time use `play=`" } }
+    // What stands on two axes is a block, whichever name it goes by.
+    if l.mark == .Bar && l.has(.Z) && l.has(.X) && l.has(.Y) { l.mark = .Cell }
     l
 }
 
@@ -805,11 +828,11 @@ priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w 
 /// Along a line a short run goes in small steps, so that a curve comes out round; a field of cells has 48 each way.
 priv fn smooth_run(m: Mark, f: Field) -> Field {
     let q = f.clone()
-    if q.step.is_some() || !(m == .Line || m == .Area || m == .Cell && (lower(f.name) == "x" || lower(f.name) == "y")) { return q }
+    if q.step.is_some() || !(m == .Line || m == .Area || (m == .Cell || m == .Arrow) && (lower(f.name) == "x" || lower(f.name) == "y")) { return q }
     let Some(to) = q.to.clone() else { return q }
     let (Some(a), Some(b)) = (plain_num(q.vals[0]), plain_num(to)) else { return q }
     let wide = std.f64.abs(b - a)
-    if m == .Cell { q.step = .Some(.Num(wide / 48.0)) } else { if wide <= 60.0 { q.step = .Some(.Num(wide / 240.0)) } }
+    if m == .Cell || m == .Arrow { q.step = .Some(.Num(wide / (if m == .Cell { 48.0 } else { 16.0 }))) } else { if wide <= 60.0 { q.step = .Some(.Num(wide / 240.0)) } }
     q
 }
 

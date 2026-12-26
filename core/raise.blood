@@ -1,0 +1,368 @@
+/// Height: `z=` tips a flat picture over and stands its marks up, seen from above one corner.
+namespace core
+
+/// Something drawn while the picture is still flat, kept until it is known where everything stands.
+pub struct Bit { pub kind: str, pub at: place.Rect, pub d: str = "", pub t: str = "", pub a: str = "", pub style: str = "", pub on: str = "", pub look: Look, pub wear: u64 = 0 }
+
+/// Where the ground lies on the page. The view goes around in quarter `turn`s: at 0 the lower left corner of the flat picture is the nearest,
+/// then the lower right one and so on. `over` turns the picture over first, so that what was at its top is in front.
+@derive(Copy) priv struct Iso { priv rx: Span, priv ry: Span, priv turn: u64, priv over: bool, priv land: bool, priv s: f64, priv ox: f64, priv oy: f64 }
+priv const SLANT: f64 = 0.8660254
+/// A map is only tipped back, or nobody would know which way is north.
+priv const LAND_TILT: f64 = 0.62
+
+/// How far along the two near edges a place of the flat picture is.
+priv fn Iso.ground(q: Iso, x: f64, y: f64) -> (f64, f64) {
+    let (a, b) = (x - q.rx.lo, if q.over { y - q.ry.lo } else { q.ry.hi - y })
+    let (wide, deep) = (q.rx.hi - q.rx.lo, q.ry.hi - q.ry.lo)
+    match q.turn { 1 => (b, wide - a), 2 => (wide - a, deep - b), 3 => (deep - b, a), _ => (a, b) }
+}
+priv fn Iso.on(q: Iso, u: f64, v: f64, h: f64) -> (f64, f64) { if q.land { (q.ox + u * q.s, q.oy - v * LAND_TILT * q.s - h) } else { (q.ox + (u - v) * SLANT * q.s, q.oy - (u + v) * 0.5 * q.s - h) } }
+priv fn Iso.at(q: Iso, x: f64, y: f64, h: f64) -> (f64, f64) { let g = q.ground(x, y); q.on(g.0, g.1, h) }
+
+/// One thing that stands on the ground: a box over a rectangle, or any outline drawn upwards.
+priv struct Tower { priv u0: f64, priv v0: f64, priv u1: f64, priv v1: f64, priv h: f64, priv bit: u64, priv rings: Vec<Vec<(f64, f64)>> }
+
+priv fn corners(pts: [(f64, f64)]) -> str {
+    let out = ""
+    for k in 0..pts.len() { out.push("${if k == 0 { "M" } else { "L" }}${px(pts[k].0)} ${px(pts[k].1)}") }
+    "${out}Z"
+}
+
+/// The outline with each of its points taken somewhere else; bends keep the places of their handles.
+priv fn led(d: str, q: Iso, h: f64) -> str {
+    let out = ""
+    let from: (f64, f64) = (0.0, 0.0)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d.byte(i)
+        i += 1
+        if c == 90 { out.push("Z"); continue }
+        let many: u64 = match c { 72 => 1, 86 => 1, 67 => 6, 81 => 4, _ => 2 }
+        let nums = numbers_at(d, mut i, many)
+        if nums.len() < many { break }
+        if c == 72 || c == 86 { from = if c == 72 { (nums[0], from.1) } else { (from.0, nums[0]) }; let p = q.at(from.0, from.1, h); out.push("L${px(p.0)} ${px(p.1)}"); continue }
+        out.push(std.text.from_scalar(c.to_u32()))
+        for k in 0..many / 2 { from = (nums[k * 2], nums[k * 2 + 1]); let p = q.at(from.0, from.1, h); out.push("${if k > 0 { " " } else { "" }}${px(p.0)} ${px(p.1)}") }
+    }
+    out
+}
+
+priv fn numbers_at(d: str, mut i: u64, want: u64) -> Vec<f64> {
+    let nums: Vec<f64> = []
+    while nums.len() < want && i < d.len() {
+        while i < d.len() && (d.byte(i) == 32 || d.byte(i) == 44) { i += 1 }
+        let e = i
+        while e < d.len() && (d.byte(e) == 45 || d.byte(e) == 46 || is_digit(d.byte(e))) { e += 1 }
+        if e == i { break }
+        nums.push(std.num.parse_f64(d[i..e]) ?? 0.0)
+        i = e
+    }
+    nums
+}
+
+/// The corners of an outline, ring by ring.
+priv fn rings_of(d: str) -> Vec<Vec<(f64, f64)>> {
+    let out: Vec<Vec<(f64, f64)>> = []
+    let one: Vec<(f64, f64)> = []
+    let from: (f64, f64) = (0.0, 0.0)
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d.byte(i)
+        i += 1
+        if c == 90 { continue }
+        let many: u64 = match c { 72 => 1, 86 => 1, 67 => 6, 81 => 4, _ => 2 }
+        let nums = numbers_at(d, mut i, many)
+        if nums.len() < many { break }
+        from = if c == 72 { (nums[0], from.1) } else { if c == 86 { (from.0, nums[0]) } else { (nums[many - 2], nums[many - 1]) } }
+        if c == 77 && one.len() > 0 { out.push(std.mem.replace(mut one, [])) }
+        one.push(from)
+    }
+    if one.len() > 0 { out.push(move one) }
+    out
+}
+
+/// Whether `a` hides part of `b`: it is nearer along one edge and not further along the other.
+priv fn nearer(a: Tower, b: Tower) -> bool {
+    let e = 0.01
+    (a.u1 <= b.u0 + e && !(b.v1 <= a.v0 + e)) || (a.v1 <= b.v0 + e && !(b.u1 <= a.u0 + e))
+}
+
+priv fn draw_after(i: u64, ts: [Tower], mut done: Vec<bool>, mut out: Vec<u64>) {
+    if done[i] { return }
+    done[i] = true
+    for k in 0..ts.len() { if !done[k] && nearer(ts[i], ts[k]) { draw_after(k, ts, mut done, mut out) } }
+    out.push(i)
+}
+
+/// The furthest first, so that the nearer ones are drawn over them.
+priv fn far_first(ts: [Tower], land: bool) -> Vec<u64> {
+    let by_depth: Vec<u64> = Vec.from_fn(ts.len(), { i => i })
+    by_depth.sort_by({ a, b => if land { order(ts[b].v0, ts[a].v0) } else { order(ts[b].u0 + ts[b].v0 + ts[b].u1 + ts[b].v1, ts[a].u0 + ts[a].v0 + ts[a].u1 + ts[a].v1) } })
+    if land || ts.len() > 700 || ts.any({ t => t.rings.len() > 0 }) { return by_depth }
+    let out: Vec<u64> = []
+    let done = Vec.filled(ts.len(), false)
+    for i in by_depth { draw_after(i, ts, mut done, mut out) }
+    out
+}
+
+/// Whether a place on the page lies on what is drawn of a box.
+priv fn covers(q: Iso, t: Tower, p: (f64, f64)) -> bool {
+    let c = [q.on(t.u0, t.v0, 0.0), q.on(t.u1, t.v0, 0.0), q.on(t.u1, t.v0, t.h), q.on(t.u1, t.v1, t.h), q.on(t.u0, t.v1, t.h), q.on(t.u0, t.v1, 0.0)]
+    let (more, less) = (false, false)
+    for k in 0..c.len() {
+        let (a, b) = (c[k], c[(k + 1) % c.len()])
+        let side = (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0)
+        if side > 0.0 { more = true }
+        if side < 0.0 { less = true }
+    }
+    !(more && less)
+}
+
+/// About five round numbers from `lo` to `hi`.
+priv fn round_steps(lo: f64, hi: f64) -> Vec<f64> {
+    if !(hi > lo) { return [] }
+    let raw = (hi - lo) / 4.0
+    let ten = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    let step = ten * (if raw / ten < 1.5 { 1.0 } else { if raw / ten < 3.5 { 2.0 } else { if raw / ten < 7.5 { 5.0 } else { 10.0 } } })
+    let out: Vec<f64> = []
+    let k = std.f64.ceil(lo / step - 1e-9)
+    while k * step <= hi + step * 1e-9 { out.push(k * step); k += 1.0 }
+    out
+}
+
+/// The colour halfway between shades of one scale.
+priv fn mean_tone(cs: [str]) -> str {
+    let kind = cs[0].byte(0)
+    let sum: f64 = 0.0
+    for c in cs { if c.byte(0) != kind || !(kind == 113 || kind == 100) { return cs[0].clone() }; sum += std.num.parse_f64(c[1..c.len()]) ?? 0.0 }
+    "${cs[0][0..1]}${px(sum / cs.len().to_f64())}"
+}
+
+/// What stands on the ground, by the id of each mark, and what its height is.
+pub struct Heights { pub of: Map<str, f64>, pub title: str, pub like: Vals, pub walls: bool, pub cells: bool = false, pub turn: u64 = 0, pub land: bool = false }
+
+/// Stands everything up that was drawn since `lifting` was set, and gives back how tall the picture has become.
+pub fn lay_down(mut o: Out, z: Heights, w: f64, mut held: f64) -> f64 {
+    let bits = std.mem.replace(mut o.bits, [])
+    o.lifting = false
+    let (rx, ry) = (no_span(), no_span())
+    for b in bits {
+        if b.kind == "rect" || b.kind == "dot" { rx = rx.wider(b.at.x, b.at.x + b.at.w); ry = ry.wider(b.at.y, b.at.y + b.at.h) }
+        // The lines of a plot show how far its ground reaches.
+        if b.kind == "area" || (z.walls && b.kind == "path" && (b.look.c == "grid" || b.look.c == "axis")) { for g in rings_of(b.d) { for p in g { rx = rx.wider(p.0, p.0); ry = ry.wider(p.1, p.1) } } }
+    }
+    if rx.lo > rx.hi || ry.lo > ry.hi { return 0.0 }
+    let (wide, deep) = if z.turn % 2 == 1 { (ry.hi - ry.lo, rx.hi - rx.lo) } else { (rx.hi - rx.lo, ry.hi - ry.lo) }
+    let all: Vec<f64> = z.of.values()
+    let (lo, hi) = range_of(all)
+    let marks: u64 = 0
+    for b in bits { if b.kind == "rect" && z.of.lookup(b.look.id).is_some() { marks += 1 } }
+    // Many small cells side by side are one surface, which has no foot to stand on.
+    let sheet = z.walls && marks > 400
+    let base = if sheet { lo } else { std.f64.min(lo, 0.0) }
+    let most = std.f64.max(std.f64.max(hi, held) - base, 1e-12)
+    held = std.f64.max(hi, held)
+    let steps: Vec<f64> = if z.walls { round_steps(base, base + most) } else { [] }
+    // Names along the edges stay level and stand outside the ground.
+    let (left, right): (f64, f64) = (4.0, 4.0)
+    for b in bits { if b.kind == "text" && z.walls && b.style != "axis" && b.look.id == "" {
+        let long = width_of(b.t, b.style) + 12.0
+        if (b.at.x < rx.lo) == (z.turn % 2 == 0) { left = std.f64.max(left, long) } else { right = std.f64.max(right, long) }
+    } }
+    for t in steps { right = std.f64.max(right, width_of(brief(z.like, t), "tick") + 10.0) }
+    let q = Iso { rx, ry, turn: z.turn, over: !z.walls && !z.land, land: z.land, s: 1.0, ox: 0.0, oy: 0.0 }
+    let (reach, back) = if z.land { (wide, deep * LAND_TILT) } else { ((wide + deep) * SLANT, (wide + deep) * 0.5) }
+    q.s = std.f64.min((w - left - right) / reach, 400.0 / back)
+    let across = reach * q.s
+    let flat = back * q.s
+    q.ox = left + (w - left - right - across) / 2.0 + (if z.land { 0.0 } else { deep * SLANT * q.s })
+    let scale = std.f64.clamp(flat * 0.55, 80.0, 210.0) / most
+    let ts: Vec<Tower> = []
+    let rise: f64 = 0.0
+    for i in 0..bits.len() {
+        let b = bits[i]
+        let .Some(x) = z.of.lookup(b.look.id) else { continue }
+        if std.f64.is_nan(x) || (b.kind != "rect" && b.kind != "area" && b.kind != "dot") { continue }
+        let h = std.f64.max((x - base) * scale, 0.0)
+        let rings: Vec<Vec<(f64, f64)>> = if b.kind == "area" { rings_of(b.d) } else { [] }
+        let (bx, by) = (Span { lo: b.at.x, hi: b.at.x + b.at.w }, Span { lo: b.at.y, hi: b.at.y + b.at.h })
+        if rings.len() > 0 { bx = no_span(); by = no_span(); for g in rings { for p in g { bx = bx.wider(p.0, p.0); by = by.wider(p.1, p.1) } } }
+        // A little air between neighbours, or a row of boxes reads as one wall.
+        if b.kind == "rect" && !sheet {
+            let (gx, gy) = if z.walls { (b.at.w * 0.07, b.at.h * 0.07) } else { (std.f64.min(1.6, b.at.w * 0.1), std.f64.min(1.6, b.at.h * 0.1)) }
+            bx = Span { lo: bx.lo + gx, hi: bx.hi - gx }
+            by = Span { lo: by.lo + gy, hi: by.hi - gy }
+        }
+        let (a, c) = (q.ground(bx.lo, by.lo), q.ground(bx.hi, by.hi))
+        ts.push(Tower { u0: std.f64.min(a.0, c.0), v0: std.f64.min(a.1, c.1), u1: std.f64.max(a.0, c.0), v1: std.f64.max(a.1, c.1), h, bit: i, rings })
+        rise = std.f64.max(rise, h - q.on(std.f64.max(a.0, c.0), std.f64.max(a.1, c.1), 0.0).1)
+    }
+    if steps.len() > 0 { rise = std.f64.max(rise, flat + (steps[steps.len() - 1] - base) * scale) }
+    q.oy = std.f64.max(rise, flat) + (if z.walls { 22.0 } else { 16.0 })
+    if z.walls { o.area(corners([q.on(0.0, 0.0, 0.0), q.on(wide, 0.0, 0.0), q.on(wide, deep, 0.0), q.on(0.0, deep, 0.0)]), Look { c: "frame" }) }
+    // The ground first: whatever has no height of its own.
+    for b in bits {
+        if b.kind == "text" || z.of.lookup(b.look.id).is_some() { continue }
+        o.worn = b.wear
+        match b.kind {
+            "rect" => {
+                let (x0, y0, x1, y1) = (b.at.x, b.at.y, b.at.x + b.at.w, b.at.y + b.at.h)
+                o.area(corners([q.at(x0, y0, 0.0), q.at(x1, y0, 0.0), q.at(x1, y1, 0.0), q.at(x0, y1, 0.0)]), b.look)
+            }
+            "dot" => { let p = q.at(b.at.x + b.at.w / 2.0, b.at.y + b.at.h / 2.0, 0.0); o.dot(p.0, p.1, b.at.w / 2.0, b.look) }
+            "area" => o.area(led(b.d, q, 0.0), b.look)
+            _ => o.path(led(b.d, q, 0.0), b.look)
+        }
+    }
+    o.worn = 0
+    if z.walls {
+        for t in steps {
+            let h = (t - base) * scale
+            let (a, b, c) = (q.on(0.0, deep, h), q.on(wide, deep, h), q.on(wide, 0.0, h))
+            o.path("M${px(a.0)} ${px(a.1)}L${px(b.0)} ${px(b.1)}L${px(c.0)} ${px(c.1)}", Look { c: "grid" })
+            o.text(c.0 + 6.0, c.1, brief(z.like, t), "start", "tick", "", "")
+        }
+    }
+    let after: Vec<u64> = Vec.filled(ts.len(), 0)
+    if sheet { cloth(bits, ts, q, mut o) } else { let line = far_first(ts, z.land); for k in 0..line.len() { after[line[k]] = k; stand(bits[ts[line[k]].bit], ts[line[k]], q, mut o) } }
+
+    let low = write_names(bits, ts, after, q, z, sheet, rx, ry, mut o)
+    std.f64.max(q.oy, low) + 8.0
+}
+
+priv fn sided(l: Look, sh: u64) -> Look { Look { c: l.c.clone(), id: l.id.clone(), tip: l.tip, sh } }
+priv fn spot_in(xs: [f64], x: f64) -> u64 { for i in 0..xs.len() { if std.f64.abs(xs[i] - x) < 0.05 { return i } }; 0 }
+
+/// One box or outline with the sides that can be seen, darker than its top.
+priv fn stand(b: Bit, t: Tower, q: Iso, mut o: Out) {
+    o.worn = b.wear
+    if b.kind == "dot" {
+        let (foot, head) = (q.on((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0, 0.0), q.on((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0, t.h))
+        o.dot(head.0, head.1, b.at.w / 2.0, b.look)
+        if t.h > b.at.w / 2.0 + 0.5 { o.path("M${px(foot.0)} ${px(foot.1)}L${px(head.0)} ${px(head.1 + b.at.w / 2.0 + 0.5)}", Look { c: b.look.c.clone(), id: b.look.id.clone(), sw: 1.2, o: 0.55 }) }
+        o.worn = 0
+        return
+    }
+
+    if t.rings.len() > 0 {
+        let walls = ""
+        for g in t.rings { for k in 0..g.len() {
+            let (p, r) = (g[k], g[(k + 1) % g.len()])
+            let (a, c) = (q.at(p.0, p.1, 0.0), q.at(r.0, r.1, 0.0))
+            if std.f64.abs(a.0 - c.0) < 0.05 { continue }
+            // All the same way round, or two that overlap would cut a hole.
+            walls.push(if a.0 < c.0 { corners([a, c, (c.0, c.1 - t.h), (a.0, a.1 - t.h)]) } else { corners([c, a, (a.0, a.1 - t.h), (c.0, c.1 - t.h)]) })
+        } }
+        if t.h > 0.3 { o.area(walls, sided(b.look, 28)) }
+        o.area(led(b.d, q, t.h), Look { sw: 0.6, ..b.look.clone() })
+        o.worn = 0
+        return
+    }
+    if t.h > 0.3 {
+        o.area(corners([q.on(t.u0, t.v1, 0.0), q.on(t.u0, t.v0, 0.0), q.on(t.u0, t.v0, t.h), q.on(t.u0, t.v1, t.h)]), sided(b.look, 18))
+        o.area(corners([q.on(t.u0, t.v0, 0.0), q.on(t.u1, t.v0, 0.0), q.on(t.u1, t.v0, t.h), q.on(t.u0, t.v0, t.h)]), sided(b.look, 36))
+    }
+    o.area(corners([q.on(t.u0, t.v0, t.h), q.on(t.u1, t.v0, t.h), q.on(t.u1, t.v1, t.h), q.on(t.u0, t.v1, t.h)]), Look { sw: 0.5, ..sided(b.look, 0) })
+    o.worn = 0
+}
+
+/// A cloth from the middle of each cell to its neighbours.
+priv fn cloth(bits: [Bit], ts: [Tower], q: Iso, mut o: Out) {
+    let (us, vs): (Vec<f64>, Vec<f64>) = ([], [])
+    for t in ts { let (u, v) = ((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0); if !us.any({ x => std.f64.abs(x - u) < 0.05 }) { us.push(u) }; if !vs.any({ x => std.f64.abs(x - v) < 0.05 }) { vs.push(v) } }
+    us.sort_by({ a, b => order(a, b) })
+    vs.sort_by({ a, b => order(a, b) })
+    let at: Vec<u64> = Vec.filled(us.len() * vs.len(), ts.len())
+    for k in 0..ts.len() {
+        let (u, v) = ((ts[k].u0 + ts[k].u1) / 2.0, (ts[k].v0 + ts[k].v1) / 2.0)
+        let (i, j) = (spot_in(us, u), spot_in(vs, v))
+        at[i * vs.len() + j] = k
+    }
+    let quads: Vec<(u64, u64)> = []
+    for i in 1..us.len() { for j in 1..vs.len() { quads.push((us.len() - i - 1, vs.len() - j - 1)) } }
+    quads.sort_by({ a, b => (b.0 + b.1).cmp(a.0 + a.1) })
+    for c in quads {
+        let four = [at[c.0 * vs.len() + c.1], at[(c.0 + 1) * vs.len() + c.1], at[(c.0 + 1) * vs.len() + c.1 + 1], at[c.0 * vs.len() + c.1 + 1]]
+        if four.any({ k => k == ts.len() }) { continue }
+        let pts: Vec<(f64, f64)> = [q.on((ts[k].u0 + ts[k].u1) / 2.0, (ts[k].v0 + ts[k].v1) / 2.0, ts[k].h) for k in four]
+        let own = bits[ts[four[0]].bit].look
+        // The side turned away from the light is a little darker.
+        let slope = (ts[four[1]].h + ts[four[2]].h - ts[four[0]].h - ts[four[3]].h) / std.f64.max((us[c.0 + 1] - us[c.0]) * q.s, 1e-9)
+        o.area(corners(pts), Look { c: mean_tone([bits[ts[k].bit].look.c.clone() for k in four]), id: own.id.clone(), tip: own.tip, sw: 0.4, sh: std.f64.clamp(8.0 + slope * 7.0, 0.0, 26.0).to_u64() })
+    }
+}
+
+/// Names on top of the boxes, on the ground they stand on and along its near edges.
+priv fn write_names(bits: [Bit], ts: [Tower], after: [u64], q: Iso, z: Heights, sheet: bool, rx: Span, ry: Span, mut o: Out) -> f64 {
+    let low: f64 = q.oy
+    let taken: Vec<place.Rect> = []
+    let seen: Set<str> = Set.new()
+    let ranked: Vec<(u64, u64)> = []
+    let hidden: u64 = 0
+    let edge: (f64, f64) = (0.0, 0.0)
+    // The sides of the flat picture that are in front now.
+    let (front_x, front_y) = (if z.turn == 1 || z.turn == 2 { rx.hi } else { rx.lo }, if z.turn >= 2 { ry.lo } else { ry.hi })
+    for t in ts { if bits[t.bit].kind == "dot" { let r = bits[t.bit].at.w / 2.0; let p = q.on((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0, t.h); taken.push(place.Rect { x: p.0 - r, y: p.1 - r, w: r * 2.0, h: r * 2.0 }) } }
+    for i in 0..bits.len() {
+        let b = bits[i]
+        if b.kind != "text" { continue }
+        if b.look.id != "" && z.of.lookup(b.look.id).is_some() {
+            if sheet || !seen.insert(b.look.id.clone()) { continue }
+            for k in 0..ts.len() { if bits[ts[k].bit].look.id == b.look.id { ranked.push((i, k)); break } }
+            continue
+        }
+        if z.walls && b.style != "axis" {
+            let wide = width_of(b.t, b.style)
+            let below = b.at.y > ry.hi
+            if below || b.at.x < rx.lo {
+                let p = if below { q.at(b.at.x + (if b.a == "end" { -wide / 2.0 } else { if b.a == "middle" { 0.0 } else { wide / 2.0 } }), front_y, 0.0) } else { q.at(front_x, b.at.y, 0.0) }
+                let to_right = below == (z.turn % 2 == 0)
+                o.text(p.0 + (if to_right { 7.0 } else { -7.0 }), p.1 + 9.0, b.t, if to_right { "start" } else { "end" }, b.style, "", "")
+                low = std.f64.max(low, p.1 + 16.0)
+                if to_right { edge.0 = std.f64.max(edge.0, wide) } else { edge.1 = std.f64.max(edge.1, wide) }
+                continue
+            }
+        }
+        if z.walls && b.style == "axis" {
+            // What the two edges count stands beside their middles, past the names there.
+            let below = b.at.y > ry.hi
+            let p = if below { q.at((rx.lo + rx.hi) / 2.0, front_y, 0.0) } else { q.at(front_x, (ry.lo + ry.hi) / 2.0, 0.0) }
+            let to_right = below == (z.turn % 2 == 0)
+            let long = width_of(b.t, "axis")
+            if to_right { o.text(std.f64.min(p.0 + 16.0 + edge.0, o.w - long), p.1 + 24.0, b.t, "start", "axis", "", "") } else { o.text(std.f64.max(p.0 - 16.0 - edge.1, long), p.1 + 24.0, b.t, "end", "axis", "", "") }
+            continue
+        }
+        // A name on the ground lies flat along its edge, unless something stands in front of it. From the other sides it would be upside down.
+        if z.turn > 0 { continue }
+        if z.land { o.text(q.at(b.at.x, b.at.y, 0.0).0, q.at(b.at.x, b.at.y, 0.0).1, b.t, b.a, b.style, b.look.id, ""); continue }
+        let wide = width_of(b.t, b.style)
+        let from = q.at(b.at.x, b.at.y, 0.0)
+        let g = q.ground(b.at.x, b.at.y)
+        let free = true
+        for t in ts { for f in [0.0f64, 0.5, 1.0] { if free && t.v1 < g.1 && covers(q, t, q.on(g.0 + wide / q.s * f, g.1, 0.0)) { free = false } } }
+        if free { o.lying(from.0, from.1, b.t, b.style, b.look.id) } else { hidden += 1 }
+    }
+    ranked.sort_by({ a, b => order(ts[b.1].h * 3.0 + (ts[b.1].u1 - ts[b.1].u0) * q.s, ts[a.1].h * 3.0 + (ts[a.1].u1 - ts[a.1].u0) * q.s) })
+    for n in ranked {
+        let b = bits[n.0]
+        let t = ts[n.1]
+        let own = bits[t.bit]
+        let said = if z.cells { brief(z.like, z.of.lookup(b.look.id) ?? 0.0) } else { b.t.clone() }
+        let wide = width_of(said, "label")
+        let mid = q.on((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0, t.h)
+        let room = std.f64.min(t.u1 - t.u0, t.v1 - t.v0) * q.s * SLANT * 2.0 - 20.0
+        let on_top = wide <= room && own.kind != "dot"
+        let y = if on_top { mid.1 } else { if own.kind == "dot" { mid.1 - own.at.w / 2.0 - 9.0 } else { q.on(t.u1, t.v1, t.h).1 - 9.0 } }
+        let at = place.Rect { x: mid.0 - wide / 2.0, y: y - 7.0, w: wide, h: 14.0 }
+        let clear = at.x >= 0.0 && at.x + wide <= o.w && !taken.any({ r => hits(r, at) })
+        // Beside its box a name needs open space, or it would seem to belong to what is behind it.
+        for k in 0..ts.len() { if clear && k != n.1 && (after[k] > after[n.1] || !on_top) && own.kind != "dot" { for f in [0.05f64, 0.5, 0.95] { if covers(q, ts[k], (at.x + wide * f, y)) { clear = false } } } }
+        if !clear { hidden += 1; continue }
+        taken.push(at)
+        if on_top { o.text(mid.0, y, said, "middle", "inside", b.look.id, own.look.c) } else { o.text(mid.0, y, said, "middle", "label", b.look.id, "") }
+        o.shown += 1
+    }
+    o.hidden += hidden
+    low
+}

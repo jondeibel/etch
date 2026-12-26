@@ -47,6 +47,11 @@ pub struct Out {
     pub limit: Option<place.Rect> = .None
     /// What the size of dots and the width of lines stand for, as JSON.
     pub sizes: Vec<str> = []
+    /// Things travel along whatever joins two others.
+    pub moving: bool = false
+    /// While this is on nothing is drawn yet but kept in `bits`, to be stood up by `lay_down`.
+    pub lifting: bool = false
+    pub bits: Vec<Bit> = []
     /// While this is set everything is drawn on a strip that is wound round a circle or a spiral.
     pub bend: Option<Bend> = .None
 }
@@ -79,7 +84,10 @@ pub fn px(x: f64) -> str {
 }
 
 /// How one shape looks and what it stands for. `tip` is one more than its tooltip's number.
-pub struct Look { pub c: str, pub id: str = "", pub tip: u64 = 0, pub o: f64 = 1.0, pub r: f64 = 0.0, pub round: str = "", pub sw: f64 = 0.0, pub dash: bool = false, pub arrow: bool = false, pub ends: str = "" }
+pub struct Look { pub c: str, pub id: str = "", pub tip: u64 = 0, pub o: f64 = 1.0, pub r: f64 = 0.0, pub round: str = "", pub sw: f64 = 0.0, pub dash: bool = false, pub arrow: bool = false, pub ends: str = "", pub sh: u64 = 0 }
+
+/// Keeps something for later while the picture is being lifted.
+priv fn Out.keep(mut o: Out, kind: str, at: place.Rect, d: str, l: Look) { o.bits.push(Bit { kind: kind.clone(), at, d: d.clone(), look: l.clone(), wear: o.worn }) }
 
 priv fn Out.open(mut o: Out, kind: str) {
     if o.n > 0 { o.items.push(",") }
@@ -102,12 +110,13 @@ priv fn Out.look(mut o: Out, l: Look) {
     if o.worn > 0 && !one_of(l.c, ["grid", "axis", "frame", "row", "card", "land", "surface"]) { o.items.push(",\"wr\":${o.worn}") }
     if l.id != "" { o.items.push(",\"id\":${quoted(l.id)}") }
     if l.tip > 0 { o.items.push(",\"tip\":${l.tip - 1}") }
+    if l.sh > 0 { o.items.push(",\"sh\":${l.sh}") }
     if l.o < 1.0 { o.items.push(",\"o\":${fixed(l.o, 2)}") }
     if l.round != "" { o.items.push(",\"round\":\"${l.round}\"") }
     if l.sw > 0.0 { o.items.push(",\"sw\":${px(l.sw)}") }
     if l.dash { o.items.push(",\"dash\":1") }
     if l.arrow { o.items.push(",\"arrow\":1") }
-    if l.ends != "" { o.items.push(",\"ends\":${l.ends}") }
+    if l.ends != "" { o.items.push(",\"ends\":${l.ends}${if o.moving { ",\"mv\":1" } else { "" }}") }
     o.items.push("}")
 }
 
@@ -120,6 +129,7 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
         if x1 <= x0 || y1 <= y0 { return }
         r = place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
+    if o.lifting { o.keep("rect", r, "", l); return }
     if o.bend.clone() is .Some(b) {
         if l.tip > 0 { o.middles.push(b.at(r.x + r.w / 2.0, r.y + r.h / 2.0)) }
         o.open("area")
@@ -136,6 +146,7 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
 
 pub fn Out.dot(mut o: Out, x0: f64, y0: f64, r: f64, l: Look) {
     if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) { return }
+    if o.lifting { o.keep("dot", place.Rect { x: x0 - r, y: y0 - r, w: r * 2.0, h: r * 2.0 }, "", l); return }
     let (x, y) = if o.bend is .Some(b) { b.at(x0, y0) } else { (x0, y0) }
     if l.tip > 0 { o.middles.push((x, y)) }
     o.open("dot")
@@ -145,6 +156,7 @@ pub fn Out.dot(mut o: Out, x0: f64, y0: f64, r: f64, l: Look) {
 
 pub fn Out.path(mut o: Out, d: str, l: Look) {
     if d == "" { return }
+    if o.lifting { o.keep("path", place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, d, l); return }
     let wound = if o.bend is .Some(b) { b.path(d) } else { d.clone() }
     o.open("path")
     o.items.push(",\"d\":\"$wound\"")
@@ -153,6 +165,7 @@ pub fn Out.path(mut o: Out, d: str, l: Look) {
 
 pub fn Out.area(mut o: Out, d: str, l: Look) {
     if d == "" { return }
+    if o.lifting { o.keep("area", place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, d, l); return }
     let wound = if o.bend is .Some(b) { b.path(d) } else { d.clone() }
     o.open("area")
     o.items.push(",\"d\":\"$wound\"")
@@ -162,6 +175,7 @@ pub fn Out.area(mut o: Out, d: str, l: Look) {
 /// `y` is the middle of the line of text.
 pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: str, on: str) {
     if t == "" { return }
+    if o.lifting { o.bits.push(Bit { kind: "text", at: place.Rect { x, y, w: 0.0, h: 0.0 }, t: t.clone(), a: align.clone(), style: style.clone(), on: on.clone(), look: Look { c: "", id: id.clone() } }); return }
     if o.bend.clone() is .Some(b) {
         // The words themselves stay level, with their middle where it would be on the strip.
         let half = if align == "middle" { 0.0 } else { width_of(t, style) / 2.0 * (if align == "end" { -1.0 } else { 1.0 }) }
@@ -182,8 +196,15 @@ pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: 
 
 /// Text read from top to bottom around its middle, for boxes that are tall and thin.
 pub fn Out.upright(mut o: Out, x: f64, y: f64, t: str, style: str, id: str, on: str) {
+    if o.lifting { o.text(x, y, t, "middle", style, id, on); return }
     o.open("text")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\",\"a\":\"middle\",\"up\":1,\"id\":${quoted(id)},\"on\":\"$on\"}")
+}
+
+/// Text lying on the ground of a lifted picture, along the edge that goes up to the right.
+pub fn Out.lying(mut o: Out, x: f64, y: f64, t: str, style: str, id: str) {
+    o.open("text")
+    o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"t\":${quoted(t)},\"s\":\"$style\",\"iso\":1${if id == "" { "" } else { ",\"id\":${quoted(id)}" }}}")
 }
 
 /// Text along the spoke of a circle, `a` clockwise from the top, starting at the rim and never upside down.

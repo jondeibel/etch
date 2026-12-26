@@ -521,7 +521,7 @@ function inside(s, p) {
 
 function colourOf(p) {
   const it = p.it
-  if (p.g !== 'text') return tone(it.c)
+  if (p.g !== 'text') return it.sh ? blend(tone(it.c), mode === 'dark' ? [8, 10, 16] : [20, 24, 40], it.sh / 100) : tone(it.c)
   if (p.bare) return it.s === 'tick' || it.s === 'axis' || it.s === 'quiet' ? soft : ink
   if (it.s === 'inside' || (p.on && !/^(card|frame|grid|surface)$/.test(p.on))) return onFill(p.on ? tone(p.on) : surface)
   if (it.c && it.c !== 'ink') return tone(it.c)
@@ -611,6 +611,7 @@ function rest(n) {
     n.geo = [p.it.x + p.dx, p.it.y]
     n.e.setAttribute('x', p.it.x); n.e.setAttribute('y', p.it.y)
     if (p.it.a && p.it.a !== 'start') n.e.setAttribute('text-anchor', p.it.a)
+    if (p.it.iso) n.e.setAttribute('transform', `translate(${p.it.x} ${p.it.y}) matrix(.866 -.5 .866 .5 0 0) translate(${-p.it.x} ${-p.it.y + 4})`)
     if (p.it.rot) n.e.setAttribute('transform', `rotate(${p.it.rot} ${p.it.x} ${p.it.y - 4})`)
   } else {
     n.geo = p.p
@@ -815,8 +816,25 @@ function step(m, k) {
   }
   paint(n, m.same ? m.rgb1 : blend(m.rgb0, m.rgb1, k), mix(m.o0, m.o1, k))
 }
+/** Things travelling along a link, closer together where it is wider. */
+function traffic(p) {
+  const g = svg('g'), long = p.f.reduce((s, l) => { for (let k = 2; k < l.length; k += 2) s += Math.hypot(l[k] - l[k - 2], l[k + 1] - l[k - 1]); return s }, 0)
+  if (long < 12) return g
+  const wide = p.sw > 7, many = clamp(Math.round(long / 100 * (0.7 + (wide ? 2 + p.sw / 14 : p.sw / 2))), 1, 26), secs = Math.max(long / 60, 0.8)
+  g.setAttribute('fill', css(blend(tone(p.it.c), ink, p.it.c === 'link' ? 0.55 : 0.2)))
+  for (let k = 0; k < many; k++) {
+    const c = svg('circle'), go = svg('animateMotion'), off = wide ? ((k * 0.618) % 1 - 0.5) * (p.sw - 5) : 0
+    c.setAttribute('r', n2(wide ? 1.7 : clamp(p.sw * 0.5 + 1.1, 1.7, 3)))
+    if (off) c.setAttribute('cy', n2(off))
+    go.setAttribute('path', p.it.d); go.setAttribute('dur', n2(secs) + 's'); go.setAttribute('begin', n2(-secs * (k + (wide ? (k * 0.382) % 1 : 0)) / many) + 's'); go.setAttribute('repeatCount', 'indefinite')
+    c.append(go)
+    g.append(c)
+  }
+  return g
+}
 function settled() {
   top.stage.removeAttribute('aria-busy')
+  if (now && !calm.matches) for (const p of now.parts.filter(p => p.it.mv && p.g === 'path').slice(0, 150)) layers.main.append(traffic(p))
   if (pinned && !(pinned.tone ? now.parts.some(p => p.it.c === pinned.tone) : now.byId.has(pinned.id))) pinned = null
   light()
   if (pointer) point(pointer)
@@ -964,6 +982,7 @@ function light() {
       if (!pick.tone && p.who === pick.id && e === n.e && p.g === 'path' && !p.it.ends) c.setAttribute('stroke-width', p.sw + 1)
       g.append(c)
     }
+    if (p.it.mv && p.g === 'path' && !calm.matches) g.append(traffic(p))
   }
   if (!pick.tone) for (const p of s.byId.get(pick.id) || []) if (p.g === 'shape' || p.g === 'area') {
     const o = svg('path')
