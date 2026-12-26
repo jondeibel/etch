@@ -74,12 +74,12 @@ pub fn Paint.of(p: Paint, v: Vals, i: u64) -> str {
             if at < p.tokens.len() { p.tokens[at].clone() } else { "other" }
         }
         .Amount => {
-            if std.f64.is_nan(x) { return "frame" }
+            if std.f64.is_nan(x) { return "land" }
             let t = if p.hi > p.lo { (x - p.lo) / (p.hi - p.lo) } else { 0.6 }
             "q${std.f64.round(5.0 + 95.0 * std.f64.clamp(t, 0.0, 1.0)).to_u64()}"
         }
         .Side => {
-            if std.f64.is_nan(x) { return "frame" }
+            if std.f64.is_nan(x) { return "land" }
             "d${std.f64.round(100.0 * std.f64.clamp(x / p.hi, -1.0, 1.0)).to_i64()}"
         }
     }
@@ -121,9 +121,15 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
             if other && p.folded == 0 && grey.len() == 1 && grey[0] != "" { if !have.contains(grey[0]) { o.legend.push(("other", grey[0].clone())) }; return }
             if other && !have.contains("Other") { o.legend.push(("other", if p.folded > 0 { "${p.folded} others" } else { "Other" })) }
         }
-        .Amount => { o.ramp = "{\"c\":\"seq\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
-        .Side => { o.ramp = "{\"c\":\"div\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
+        .Amount => { o.ramp = "{\"c\":\"seq\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}"; no_value(v, p, mut o) }
+        .Side => { o.ramp = "{\"c\":\"div\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}"; no_value(v, p, mut o) }
     }
+}
+
+/// The palest grey stands for a gap in the data, and says so.
+priv fn no_value(v: Vals, p: Paint, mut o: Out) {
+    if !v.nums.any({ x => std.f64.is_nan(x) }) || o.legend.any({ l => l.0 == "land" }) { return }
+    o.legend.push(("land", "No data"))
 }
 
 /// Yes-or-no values: yes gets the strong colour, no the quiet one.

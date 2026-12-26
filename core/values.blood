@@ -140,6 +140,8 @@ pub fn name_col(s: data.Set) -> u64 {
         for i in 0..s.cols.len() { if lower(s.cols[i].name) == want { return i } }
     }
     for i in 0..s.cols.len() { if lower(s.cols[i].name).ends_with("name") { return i } }
+    // A commit is known by what it says and not by its hash.
+    if s.cols.any({ c => one_of(lower(c.name), ["sha", "hash", "commit", "oid"]) }) { for i in 0..s.cols.len() { if one_of(lower(s.cols[i].name), ["message", "msg", "subject", "summary"]) { return i } } }
     for i in 0..s.cols.len() { if s.cols[i].kind == .Text { return i } }
     0
 }
@@ -913,6 +915,8 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         r.adds = f == "sum" || f == "count"
         if f == "count" || f == "unique" { r = numbers(r.nums.clone(), if f == "count" { if v.kind == .Flag { "Number of $set_name" } else { "Number of ${soft(v.title)}" } } else { "Different ${soft(v.title)}" }); r.adds = f == "count"; r.counted = true; return r }
         r.base = v.title.clone()
+        // What came in less what went out is a balance and not a total.
+        if f == "sum" { if args[0] is .Call { f: g2, args: q } { if g2 == "if" && q.len() == 3 && expr_name(q[1]) == expr_name(q[2]) && (q[1] is .Two { .. }) != (q[2] is .Two { .. }) { r.title = "Net ${soft(v.title)}"; r.adds = false; return r } } }
         r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", _ => v.title.clone() }
         return r
     }

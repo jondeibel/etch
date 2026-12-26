@@ -762,17 +762,37 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let sideways = (r.mark == .Bar && !grows_up(r)) || (yt.kind != .Num && xt.kind == .Num)
     if sideways { return with_by(d, r, x_name, [yt], "") }
     if yt.kind != .Num { return with_by(d, r, set, [yt, xt], "") }
-    let measured = if y_name == "" { set } else { y_name }
+    let measured = if y_name == "" { listed(r) ?? set } else { y_name }
     if xt.kind == .Time { return with_by(d, r, measured, [], " over time") }
     if xt.kind == .Num && !even_steps(xt) && !lower(xt.title).ends_with("year") { return with_by(d, r, measured, [], " against ${soft(x_name)}") }
     with_by(d, r, measured, [xt], "")
+}
+
+/// "Actual and forecast", when a picture shows two or three columns side by side.
+priv fn listed(r: Ready) -> Option<str> {
+    if r.fields < 2 || r.fields > 3 { return .None }
+    for v in [r.color.clone(), r.by.clone()] { if v is .Some(k) { if k.kind == .Text && k.levels.len() == r.fields {
+        let names: Vec<str> = [if i == 0 { pretty(k.levels[i]) } else { soft(pretty(k.levels[i])) } for i in 0..k.levels.len()]
+        return .Some(if names.len() == 2 { "${names[0]} and ${names[1]}" } else { "${names[0]}, ${names[1]} and ${names[2]}" })
+    } } }
+    .None
+}
+
+/// "laptop" for a set called laptops, or nothing when its name isn't a plural.
+priv fn one_of_many(set: str) -> str {
+    let t = soft(pretty(unnumbered(set)))
+    let n = t.len()
+    if n < 4 || t.contains(" ") || !t.ends_with("s") || t.ends_with("ss") || t.ends_with("us") || t.ends_with("news") { return "" }
+    if t.ends_with("ies") { return "${t[0..n - 3]}y" }
+    if t.ends_with("sses") || t.ends_with("xes") || t.ends_with("ches") || t.ends_with("shes") { return t[0..n - 2].clone() }
+    t[0..n - 1].clone()
 }
 
 priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str {
     let of = if of == "" { pretty(unnumbered(d.sets[r.set].name)) } else { of }
     let what = if of.starts_with("Number of ") { let t = of[10..of.len()].clone(); pretty(t) } else { of.clone() }
     let by: Vec<str> = []
-    for v in along { by.push(soft(v.title)) }
+    for v in along { let t = soft(v.title); by.push(if one_of(t, ["key", "name", "id", "ID"]) { one_of_many(d.sets[r.set].name) } else { t }) }
     for v in r.ins { by.push(soft(v.title)) }
     if r.color is .Some(c) { if c.kind != .Num && c.title != of && !(along.len() > 0 && c.title == along[0].title) { by.push(soft(c.title)) } }
     if r.each is .Some(e) { by.push(soft(e.title)) }

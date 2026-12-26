@@ -893,7 +893,7 @@ function readCross({ cross, i, y }) {
     return (stop ? stop[2] : []).map(([tint, t, v, high, half]) => {
       let at = high
       if (at !== undefined) return { c: tint, t, v, at, half }
-      for (const p of now.parts) if (p.g === 'path' && p.it.c === tint && !p.it.dash && (at = yAt(p, x)) !== undefined && at >= c.y0 - 1 && at <= c.y1 + 1) break
+      for (const p of now.parts) if (p.g === 'path' && p.it.c === tint && (!p.it.dash || /^line/.test(p.it.id || '')) && (at = yAt(p, x)) !== undefined && at >= c.y0 - 1 && at <= c.y1 + 1) break
       return { c: tint, t, v, at }
     })
   }
@@ -1485,6 +1485,8 @@ function quieten(steps) {
     const was = new Map(), list = steps[k].scene.items || [], out = []
     if (steps[k].at || list.some(it => it.c === 'other')) continue
     for (const it of steps[k - 1].scene.items || []) if (it.id !== undefined) was.set(it.k + it.id, it)
+    // A step that starts over with less has nothing to set apart.
+    if (list.some(it => it.k === 'path' && !it.ends && it.id !== undefined && (was.get('path' + it.id) || it).d.length > it.d.length)) continue
     let fresh = 0, stale = 0
     for (const it of list) {
       const before = it.id === undefined ? null : was.get(it.k + it.id)
@@ -1609,7 +1611,9 @@ window.addEventListener('message', e => {
 readTheme()
 const headline = el('div', 'headline')
 headline.append(top.title, top.ways)
-for (const e of [top.tabs, headline, top.sub, top.legend, top.only, top.ramp, top.stage, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
+const keys = el('div', 'keys')
+keys.append(top.ramp, top.legend)
+for (const e of [top.tabs, headline, top.sub, keys, top.only, top.stage, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = whole(p) } catch { /* No picture yet: the host's tool-input brings one. */ }

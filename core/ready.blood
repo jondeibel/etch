@@ -158,7 +158,21 @@ priv fn eval_chan(d: data.Data, sc: Scope, c: Chan, g: Option<view Groups>, run:
 priv fn agg_chan(c: Chan) -> bool { c.vals.any({ e => has_agg(e) }) || (if c.to is .Some(t) { has_agg(t) } else { false }) }
 priv fn window_chan(c: Chan) -> bool { c.vals.any({ e => has_window(e) }) || (if c.to is .Some(t) { has_window(t) } else { false }) }
 
-priv fn field_names(c: Chan) -> Vec<str> { [expr_name(e) for e in c.vals] }
+priv fn field_names(c: Chan) -> Vec<str> { [summed_name(e) for e in c.vals] }
+
+/// `male_1990+female_1990` is 1990 for everyone, and `rent+food` is both: naming only the first would be untrue.
+priv fn summed_name(e: Expr) -> str {
+    let one = expr_name(e)
+    let .Two { op, a, b } = e else { return one }
+    let (p, q) = (summed_name(a.view()), summed_name(b.view()))
+    if a.view() is .Num(_) || b.view() is .Num(_) || p == q { return one }
+    let sign = if op == .Add { "+" } else { if op == .Sub { "-" } else { if op == .Mul { "×" } else { if op == .Div { "per" } else { return one } } } }
+    let other: Vec<str> = [w.clone() for w in q.replace("_", " ").split(" ")]
+    let both: Vec<str> = [w.clone() for w in p.replace("_", " ").split(" ") if other.contains(w)]
+    if op == .Add && both.len() > 0 { return std.text.join(both, " ") }
+    "$p $sign $q"
+}
+
 pub fn expr_name(e: Expr) -> str {
     match e {
         .Name(s) => s.clone()
@@ -454,7 +468,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .Y => { r.y = .Some(v); r.y2 = far }
                 .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c)) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
                 .Size => { r.size = .Some(v) }
-                .Label => { r.label = .Some(v) }
+                // The name already stands beside its bar, so the bar shows its number.
+                .Label => { if !(l.mark == .Bar && c.vals.len() == 1 && c.vals[0] is .Name(_) && l.chans.any({ k => (k.key == .X || k.key == .Y) && k.to.is_none() && k.vals.len() == 1 && k.vals[0] is .Name(_) && lower(expr_name(k.vals[0])) == lower(expr_name(c.vals[0])) }) && v.kind == .Text) { r.label = .Some(v) } }
                 .By => { r.by = .Some(as_levels(v)) }
                 .Each => { r.each = .Some(as_levels(v)) }
                 .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { if r.label.is_none() && !l.has(.Label) && lower(name) != "parent" { r.label = file_names(d.sets[set], name, r.row) }; for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }

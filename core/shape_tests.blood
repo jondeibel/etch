@@ -81,3 +81,44 @@ test "a story opens on its picture and keeps the lines added to it" {
     assert a.check.contains("> After it: drew 1 line from 2 rows")
     assert a.check.split("1 rule").len() == 3
 }
+
+test "what hasn't happened yet is dashed, and two columns name the picture" {
+    let a = reply("month,actual,forecast\n2026-01,100,\n2026-02,120,\n2026-03,130,130\n2026-04,,150\n", "line x=month y=actual,forecast color=field")
+    assert a.ok && a.views[0].scene.contains("\"dash\":1") && a.views[0].scene.contains("Actual and forecast over time")
+    assert !reply("month,actual,sold\n2026-01,100,3\n2026-02,120,9\n2026-03,130,130\n", "line x=month y=actual,sold color=field").views[0].scene.contains("\"dash\":1")
+}
+
+test "a gap in the data has its own place in the legend" {
+    let t = "who,day,v\na,Mon,3\na,Tue,\na,Wed,5\nb,Mon,2\nb,Tue,7\nb,Wed,\n"
+    assert reply(t, "cell x=day y=who color=v").views[0].scene.contains("No data")
+    assert !reply(t, "cell x=day y=who color=v where v!=null").views[0].scene.contains("No data")
+}
+
+test "a column that counts days is an axis from the start" {
+    assert first_of("day,ideal,remaining\n1,40,40\n2,30,38\n3,20,30\n4,10,16\n5,0,9\n") == "line x=day y=ideal..remaining color=field"
+}
+
+test "a sum of two columns is named after both, or after what they have in common" {
+    let t = "age,male_1990,female_1990,male_2025,female_2025\n0-9,5,4,6,5\n10-19,7,6,8,8\n"
+    let a = reply(t, "bar y=age x=male_1990+female_1990,male_2025+female_2025 group color=field")
+    assert a.ok && a.check.contains("10-19, 2025 is highest at 16") && !a.views[0].scene.contains("Male")
+    let b = reply("who,rent,food,fun\nA,5,3,1\nB,6,2,4\n", "bar y=who x=rent+food,fun color=field")
+    assert b.views[0].scene.contains("Rent + food")
+}
+
+test "a balance is called net and never a total" {
+    let a = reply("service,month,cost\nA,1,10\nA,2,15\nB,1,9\nB,2,4\n", "bar y=service x=sum(if(month=2,cost,-cost))")
+    assert a.check.contains("Net cost: A is highest at $$5") && a.check.contains("B is lowest at -$$5")
+}
+
+test "a name that stands beside its bar isn't written again" {
+    let a = reply("{\"laptops\":{\"Aero\":{\"price\":3},\"Bolt\":{\"price\":5}}}", "bar y=key x=price label=key")
+    assert a.ok && a.views[0].scene.contains("Price by laptop")
+}
+
+test "events told step by step appear with their part of the line" {
+    let t = "month,v,event\n1,9,launch\n2,4,\n3,6,\n4,2,outage\n5,7,\n6,9,\n"
+    let a = reply(t, "line x=month y=v\ntext x=month y=v label=event where event!=null\n> \"Start\" where month<=2\n> \"Then\" where month<=6")
+    assert a.ok && a.views[0].steps.len() == 3
+    assert !a.views[0].steps[1].scene.contains("outage") && a.views[0].steps[2].scene.contains("outage")
+}

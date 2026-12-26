@@ -35,6 +35,8 @@ priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
         if w.r.mark == .Cell && f.x.kind == .Band { h = std.f64.clamp(plot_w / std.f64.max(f.x.levels.len().to_f64(), 1.0), if f.x.same { 8.0 } else { 16.0 }, 32.0); if f.x.same { return h } }
         if w.r.mark == .Cell && f.x.kind == .Time { h = std.f64.clamp(plot_w * step_of(w.r.x, w.x) / (f.x.hi - f.x.lo), 13.0, 26.0) }
         if w.r.mark == .Area { h = std.f64.max(h, 40.0) }
+        // Links between dots need room to go from row to row.
+        if w.r.mark == .Arrow && w.r.x.is_none() && w.r.y.is_none() && f.y.levels.len() <= 10 { h = std.f64.max(h, 46.0) }
         if w.r.mark == .Arrow && f.x.kind == .Nothing { return std.f64.clamp(900.0 / f.y.levels.len().to_f64(), 14.0, 24.0) }
     }
     let n = f.y.levels.len().to_f64()
@@ -470,7 +472,7 @@ priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quie
         .Area => draw_areas(d, w, p, idx, mini, mut o)
         .Cell | .Box => draw_cells(d, w, p, idx, mut o)
         .Rule => draw_rules(d, w, p, idx, mut o)
-        .Text => draw_words(w, p, idx, mut o)
+        .Text => draw_words(w, p, idx, ws, mut o)
         .Arrow => draw_joins(d, w, p, idx, ws, mut o, mut s)
     }
     o.limit = .None
@@ -664,6 +666,13 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     let tell_all = w.r.label.is_some()
     let ranges = ws.any({ q => q.r.mark == .Bar && (q.r.x2.is_some() || q.r.y2.is_some()) })
     let odd = if !tell_all && !ws.any({ q => q.r.at != w.r.at && q.r.label.is_some() }) && !mini && !is_map(f) && w.r.single && p.level < 0.0 && n > 12.0 && p.x.kind == .Amount && p.y.kind == .Amount && ws.len() < 3 { outliers(xs, ys, idx) } else { [] }
+    // A name many dots share, such as a region, says nothing about one of them.
+    if odd.len() > 0 {
+        let known: Set<str> = Set.new()
+        let named: u64 = 0
+        for i in idx[0..std.num.min(idx.len(), 400)] { named += 1; known.insert(tell(d, w.r, i).0.clone()) }
+        if known.len() * 2 < named { odd = [] }
+    }
     // The biggest dots of a crowd keep their names whatever is around them.
     let sure: Vec<u64> = if w.r.size.is_some() && tell_all && !w.r.live && !mini && idx.len() > 40 { [order_by[k] for k in 0u64..std.num.min(order_by.len(), 10)] } else { [] }
     for i in order_by {
@@ -745,6 +754,12 @@ pub fn longest_step(at: Vec<f64>) -> f64 {
     std.f64.max(usual * 2.6, if usual >= DAY * 0.9 && usual <= DAY * 1.1 { DAY * 5.5 } else { 0.0 })
 }
 
+/// Numbers nobody has measured are drawn dashed: a forecast, a plan, a target.
+priv fn not_yet(name: str) -> bool {
+    for w in lower(name).replace("_", " ").replace("(", " ").replace(")", " ").split(" ") { if one_of(w, ["forecast", "forecasted", "projected", "projection", "predicted", "prediction", "expected", "estimate", "estimated", "planned", "plan", "target", "goal", "budget", "baseline", "ideal"]) { return true } }
+    false
+}
+
 priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut o: Out) {
     let lists: Vec<Vec<u64>> = Vec.from_fn(w.runs, { _ => Vec.new<u64>() })
     for i in idx { lists[w.run[i].to_u64()].push(i) }
@@ -795,7 +810,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         let ends_txt: Vec<(str, str)> = []
         if w.r.y is .Some(v) { if w.r.x is .Some(x) { let a = l[0]; let z = l[l.len() - 1]; ends_txt.push((say(x, x.nums[a]), say(v, v.nums[a]))); ends_txt.push((say(x, x.nums[z]), say(v, v.nums[z]))) } }
         let tip = o.tip(if names[k] == "" { p.y.title.clone() } else { names[k].clone() }, ends_txt)
-        o.path(path, Look { c: c.clone(), id: "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}", tip, sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if back && crowded { 0.55 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } })
+        o.path(path, Look { c: c.clone(), id: "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}", tip, dash: l.len() > 1 && not_yet(if names[k] == "" { p.y.title } else { names[k] }), sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if back && crowded { 0.55 } else { if w.r.focus.len() > 0 && !back { 1.0 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } } })
         for q in shades { o.path(q.0, Look { c: q.1.clone(), sw: 3.5 }) }
         let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => say(q, q.nums[i]) != names[k] }) } else { false }
         if (l.len() <= 14 || along) && w.runs <= 12 && !mini && !back && !w.r.smooth {
@@ -840,9 +855,12 @@ priv fn end_labels(ws: [Drawn], p: Panel, room: f64, mut o: Out) {
             // A line that stops well before the others has its name where it stops; a leader to the edge would look like data.
             if far - x > p.box.w * 0.12 { o.offer(place.Rect { x: x - 3.0, y: at[j] - 3.0, w: 6.0, h: 6.0 }, "rRUud", names[ks[j]], if c == "other" { "note" } else { "label" }, w.r.ids[i], 1e6); continue }
             // The dot beside a name moves with it, so a nudged name never sits next to another line's end.
+            let id = "line/${w.r.set}/${names[ks[j]]}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
+            // A line that ends in a dot of its own needs no second one.
+            let dotted = w.runs <= 12 && c != "other" && !w.r.smooth && [1u64 for q in mine(w, p) if w.run[q].to_u64() == ks[j]].len() <= 14
+            if dotted && x >= far - 3.0 && std.f64.abs(put[j] - at[j]) <= 6.0 { o.text(far + 9.0, put[j], cut(names[ks[j]], room - 9.0, "label"), "start", "label", id, ""); continue }
             if x < far - 3.0 || std.f64.abs(put[j] - at[j]) > 1.0 { o.path("M${px(x)} ${px(at[j])}L${px(far + 7.0)} ${px(put[j])}", Look { c: "axis", sw: 1.0 }) }
             // Pointing at the name is pointing at the line.
-            let id = "line/${w.r.set}/${names[ks[j]]}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
             o.dot(far + 7.0, put[j], 3.5, Look { c: c.clone(), id: id.clone() })
             o.text(far + 14.0, put[j], cut(names[ks[j]], room - 14.0, "label"), "start", if c == "other" { "note" } else { "label" }, id, "")
         }
@@ -1011,7 +1029,32 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
     }
 }
 
-priv fn draw_words(w: Drawn, p: Panel, idx: [u64], mut o: Out) {
+/// Whether words sit on a point of a line or on a dot, and if so whether that point is a low one, which has its room below.
+priv fn on_point(w: Drawn, i: u64, ws: [Drawn]) -> Option<(bool, bool)> {
+    if w.x.len() <= i || w.y.len() <= i { return .None }
+    for q in ws {
+        if q.r.mark != .Line && q.r.mark != .Dot || q.x.len() == 0 || q.y.len() == 0 { continue }
+        let hit = q.r.n
+        for j in 0..q.r.n { if q.x[j] == w.x[i] && q.y[j] == w.y[i] { hit = j; break } }
+        if hit == q.r.n { continue }
+        if q.r.mark == .Dot { return .Some((false, true)) }
+        let before = std.f64.NAN
+        let after = std.f64.NAN
+        let (left, right) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
+        for j in 0..q.r.n {
+            if q.run[j] != q.run[hit] || std.f64.is_nan(q.y[j]) { continue }
+            if q.x[j] < q.x[hit] && q.x[j] > left { left = q.x[j]; before = q.y[j] }
+            if q.x[j] > q.x[hit] && q.x[j] < right { right = q.x[j]; after = q.y[j] }
+        }
+        let sides: Vec<f64> = [y for y in [before, after] if !std.f64.is_nan(y)]
+        let mean: f64 = 0.0
+        for y in sides { mean += y / sides.len().to_f64() }
+        return .Some((sides.len() > 0 && q.y[hit] < mean, q.r.n <= 14 && !q.r.smooth))
+    }
+    .None
+}
+
+priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
     let seen: Set<str> = Set.new()
     for i in idx {
         let x = if w.x.len() > 0 { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }
@@ -1019,6 +1062,17 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
         let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { tell_value(w.r, i) } }
         if !seen.insert("$t ${px(x)} ${px(y)}") { continue }
+        if t == "" || t == "missing" { continue }
+        if on_point(w, i, ws) is .Some((low, dotted)) {
+            if !dotted { o.dot(x, y, 4.0, Look { c: "ink", id: w.r.ids[i].clone() }) }
+            let spot = place.Rect { x: x - 5.0, y: y - 5.0, w: 10.0, h: 10.0 }
+            o.solid.push(spot)
+            // At the edges the words go inwards, where no scale is in the way.
+            let half = width_of(t, "strong") / 2.0
+            let sides = if x - p.box.x < half { "rRDUud" } else { if p.box.x + p.box.w - x < half { "lLDUud" } else { if low { "dlrUDu" } else { "ulrUDd" } } }
+            o.offer(spot, sides, t, "strong", w.r.ids[i], 1e7)
+            continue
+        }
         o.offer(place.Rect { x: x - 1.0, y: y - 1.0, w: 2.0, h: 2.0 }, "cudrl", t, if w.r.quote != "" { "note" } else { "label" }, if w.r.quote != "" { "" } else { w.r.ids[i].clone() }, 1e7)
     }
 }

@@ -361,6 +361,15 @@ pub fn tested(e: Expr, mut out: Vec<str>) {
     }
 }
 
+/// Columns a filter looks closer at, which "up to" doesn't.
+priv fn closer(e: Expr, mut out: Vec<str>) {
+    if e is .Two { op, a, b } {
+        if op == .And || op == .Or { closer(a.view(), mut out); closer(b.view(), mut out); return }
+        if op == .Lt || op == .Le { return }
+    }
+    tested(e, mut out)
+}
+
 /// Narrows every layer that has the columns `f` tests; the others stay whole.
 priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
     let cols: Vec<str> = []
@@ -490,7 +499,8 @@ priv fn shown_parts(sh: Sheet) -> Vec<Part> {
         if fresh { base = shot.layers.clone() }
         let free: Vec<str> = []
         // Testing a column the picture was free in is a closer look; testing it anew is the next stage of the same table.
-        if shot.change is .Some(c) { if c.filter is .Some(f) { tested(f, mut free) } }
+        // "Up to June" is a story told from left to right, and leaves the rest of the axis waiting.
+        if shot.change is .Some(c) { if c.filter is .Some(f) { closer(f, mut free) } }
         let had: Vec<str> = []
         for l in base { if l.filter is .Some(f) { tested(f, mut had) } }
         free.retain({ c => !had.any({ q => lower(q) == lower(c) }) })
