@@ -272,6 +272,34 @@ test('looks: each view wears its own, a move between them settles, and the theme
   await t.wait(60); await quiet(t); await t.theme(true)
   await t.until(`${SURFACE}==='rgb(36,32,28)'`, 'dark paper')
 })
+// One thing goes round a square in 4 seconds with its name; a line is replayed by the clock, reaching its middle a quarter of the way.
+const GOING = (() => {
+  const scene = w => ({ w, h: 300, title: 'Going', tips: [['Mars', ['Days', '687']]], legend: [],
+    sizes: [{ k: 'lap', t: 'Days', lo: '88', hi: '687', a: 1, b: 4 }, { k: 'clock', t: 'Time', at: ['1 May', '2 May', '3 May'] }],
+    items: [{ k: 'path', d: 'M50 50L150 50L150 150L50 150Z', lap: 4, tr: 6, tag: 'Mars', c: 's1', id: 'a', tip: 0, sw: 1.2 },
+      { k: 'path', d: 'M200 200L300 200L300 280', go: '200,200;300,200;300,280', at: '0;0.235;0.94', c: 's2', id: 'line/x', sw: 2 }] })
+  const at = w => [{ name: 'Going', spec: 'path', scene: scene(w), made: false }]
+  return { wide: at(720), narrow: at(360), data: 'C:/data/sky.csv', spec: 'path' }
+})()
+const WHERE = `[...document.querySelectorAll('.main circle')].map(c=>{const m=c.getCTM(),s=c.ownerSVGElement.getCTM()||{a:1,e:0,f:0};return [m.e,m.f].map(Math.round)})`
+test('moving: a lap, the clock and its pause', GOING, async t => {
+  await quiet(t)
+  is(await t.eval(`document.querySelectorAll('.main circle').length`), 2, 'travellers')
+  const at = s => t.eval(`(()=>{const l=document.querySelector('.main');l.pauseAnimations();l.setCurrentTime(${s});return ${WHERE}})()`)
+  const [a, b, c] = [await at(0), await at(1), await at(4)]
+  ok(Math.abs(Math.hypot(b[0][0] - a[0][0], b[0][1] - a[0][1]) - 100) < 3, `a quarter lap is one side: ${a[0]} to ${b[0]}`)
+  is(c[0], a[0], 'a whole lap ends where it began')
+  is([(await at(0))[1], (await at(16 * 0.235))[1], (await at(16 * 0.94))[1]], [[200, 200], [300, 200], [300, 280]], 'places by the clock')
+  await t.wait(120)
+  ok(await t.eval(`document.querySelector('.legend .now').textContent`) === '3 May', 'the clock reads the last day')
+  await t.eval(`document.querySelector('.main').unpauseAnimations()`)
+  await t.eval(`document.querySelector('.legend .clock').click()`)
+  is(await t.eval(`document.querySelector('.main').animationsPaused()`), true, 'a press on the clock stops it')
+})
+test('moving: with reduced motion everything stands still and whole', GOING, async t => {
+  await quiet(t)
+  is(await t.eval(`[document.querySelectorAll('.main animateMotion, .main animate').length, document.querySelectorAll('.main circle').length]`), [0, 2], 'no animation, both there')
+}, { calm: true })
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 
 let failed = 0
