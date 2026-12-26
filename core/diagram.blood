@@ -43,13 +43,13 @@ pub fn parents_of(d: data.Data, set: u64) -> Option<Vec<u64>> {
     let best: Vec<u32> = []
     for k in 0..s.cols.len() {
         if k == col { continue }
-        let w = lower(s.cols[k].name)
-        if w != "id" && w != "name" && w != "key" && !w.ends_with("id") && !w.ends_with("name") { continue }
         let m = match_rows(d, set, col, set, k)
-        let n = m.count({ x => x != NONE })
+        // Any column can name a node, such as the numbers in a search tree; ids and names come first.
+        let w = lower(s.cols[k].name)
+        let n = m.count({ x => x != NONE }) * 2 + (if w == "id" || w == "name" || w == "key" || w.ends_with("id") || w.ends_with("name") { 1 } else { 0 })
         if n > hits { hits = n; best = m }
     }
-    if hits * 2 < s.rows { return .None }
+    if hits < s.rows || hits < 2 { return .None }
     .Some(calm(Vec.from_fn(s.rows, { i => if best[i] == NONE { i } else { best[i].to_u64() } })))
 }
 
@@ -820,7 +820,8 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
     let told = joins.len() > 0 && arrows.any({ a => a.label.is_some() || a.color.is_some() || a.size.is_some() })
     let words = if told { widest_label(arrows) } else { 0.0 }
     let beside = if words > 0.0 { std.f64.clamp(words + 30.0, 40.0, 130.0) } else { if boxed { 34.0 } else { 26.0 } }
-    let laid = place.tree(sizes, parent, down, if boxed { 12.0 } else { 3.0 }, if down && words > 0.0 { 50.0 } else { beside })
+    let sides = if boxed && down { sides_of(d, w.r, arrows, joins, parent, names) } else { [] }
+    let laid = if sides.len() > 0 { two_sided(sizes, parent, sides, 12.0, if words > 0.0 { 50.0 } else { beside }) } else { place.tree(sizes, parent, down, if boxed { 12.0 } else { 3.0 }, if down && words > 0.0 { 50.0 } else { beside }) }
     // On a page too narrow for it the tree turns sideways, and if that is too wide as well it becomes a list with branches.
     let listed = false
     if boxed && w.r.down.is_none() && laid.w > at.w * 1.12 {
@@ -880,6 +881,62 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
         keep_spot(mut o, w.r, i, b)
     }
     laid.h + 4.0
+}
+
+/// Which side of its parent each node hangs on, for trees where that means something: a column says left or right, or the numbers are in the order of a search tree.
+priv fn sides_of(d: data.Data, r: Ready, arrows: [Ready], joins: [Join], parent: [u64], names: [str]) -> Vec<f64> {
+    let n = parent.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    if joins.len() > 0 {
+        for j in joins { let q = arrows[j.from]; if side_col(d.sets[q.set]) is .Some(c) { if q.row.len() > j.item { out[j.b] = side_word(cell(d.sets[q.set].cols[c], q.row[j.item].to_u64())) } } }
+    } else { if side_col(d.sets[r.set]) is .Some(c) { for i in 0..n { out[i] = side_word(cell(d.sets[r.set].cols[c], r.row[i].to_u64())) } } }
+    if out.any({ x => x != 0.0 }) { return out }
+    if n < 3 || n > 60 { return [] }
+    let v: Vec<f64> = [std.num.parse_f64(t) ?? std.f64.NAN for t in names]
+    if v.any({ x => std.f64.is_nan(x) }) { return [] }
+    let taken: Set<Pair> = Set.new()
+    for i in 0..n {
+        if parent[i] == i { continue }
+        out[i] = if v[i] < v[parent[i]] { -1.0 } else { 1.0 }
+        if !taken.insert(Pair { a: parent[i], b: if out[i] < 0.0 { 0 } else { 1 } }) { return [] }
+        // Everything under a left child is smaller than the node above it.
+        let k = i
+        while parent[k] != k { let up = parent[k]; let left = v[k] < v[up]; if (v[i] < v[up]) != left { return [] }; k = up }
+    }
+    if !out.any({ x => x < 0.0 }) || !out.any({ x => x > 0.0 }) { return [] }
+    out
+}
+
+priv fn side_word(t: str) -> f64 { match lower(t) { "left" => -1.0, "l" => -1.0, "right" => 1.0, "r" => 1.0, _ => 0.0 } }
+
+priv fn side_col(s: data.Set) -> Option<u64> {
+    for i in 0..s.cols.len() { if s.cols[i].kind == .Text && s.cols[i].texts.any({ t => side_word(t) != 0.0 }) && s.cols[i].texts.all({ t => t == "" || side_word(t) != 0.0 || lower(t) == "root" }) { return .Some(i) } }
+    .None
+}
+
+/// A tree where a lone child still hangs to its own side, by an empty place for the one that isn't there.
+priv fn two_sided(sizes: [place.Pt], parent: [u64], sides: [f64], across: f64, along: f64) -> place.Laid {
+    let n = parent.len()
+    let z: Vec<place.Pt> = []
+    let up: Vec<u64> = []
+    let at: Vec<u64> = Vec.filled(n, 0)
+    let wait: Vec<(u64, u64)> = [(n - 1 - k, n) for k in 0..n if parent[n - 1 - k] == n - 1 - k]
+    while wait.len() > 0 {
+        let p = wait.pop() ?? (0, 0)
+        let me = z.len()
+        if p.0 >= n { z.push(place.Pt { x: 22.0, y: sizes[0].y }); up.push(p.1); continue }
+        z.push(place.Pt { x: sizes[p.0].x, y: sizes[p.0].y })
+        up.push(if p.1 == n { me } else { p.1 })
+        at[p.0] = me
+        let kids: Vec<u64> = [i for i in 0..n if parent[i] == p.0 && i != p.0]
+        kids.sort_by({ a, b => order(sides[a], sides[b]) })
+        let row: Vec<(u64, u64)> = [(k, me) for k in kids]
+        if kids.len() == 1 && sides[kids[0]] != 0.0 { if sides[kids[0]] < 0.0 { row.push((n, me)) } else { row = [(n, me), (kids[0], me)] } }
+        row.reverse()
+        for q in row { wait.push(q) }
+    }
+    let laid = place.tree(z, up, true, across, along)
+    place.Laid { boxes: [laid.boxes[k] for k in at], paths: [], w: laid.w, h: laid.h, crossings: 0 }
 }
 
 // Webs, wheels and tiles
@@ -962,7 +1019,14 @@ priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
         let q = arrows[j.from]
         let tip = o.link_tip(d, q, j, w.r)
         let sw = if q.size is .Some(z) { std.f64.clamp(z.nums[j.item] / std.f64.max(range_of(z.nums).1, 1e-9) * 6.0, 0.6, 6.0) } else { 1.1 }
-        o.path("M${px(a.x)} ${px(a.y)}Q${px(cx + (a.x + b.x - cx * 2.0) * 0.12)} ${px(cy + (a.y + b.y - cy * 2.0) * 0.12)} ${px(b.x)} ${px(b.y)}", Look { c: if q.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }, sw, o: if joins.len() > 60 { 0.5 } else { 0.8 }, id: q.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
+        let mx = cx + (a.x + b.x - cx * 2.0) * 0.12
+        let my = cy + (a.y + b.y - cy * 2.0) * 0.12
+        // Few enough links have room to show which way they go.
+        let pointed = joins.len() <= 60
+        let far = std.f64.max(std.f64.hypot(b.x - mx, b.y - my), 1.0)
+        let back = if pointed { r + 3.0 + sw } else { 0.0 }
+        let e = place.Pt { x: b.x + (mx - b.x) / far * back, y: b.y + (my - b.y) / far * back }
+        o.path("M${px(a.x)} ${px(a.y)}Q${px(mx)} ${px(my)} ${px(e.x)} ${px(e.y)}", Look { arrow: pointed, c: if q.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }, sw, o: if joins.len() > 60 { 0.5 } else { 0.8 }, id: q.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
     }
     for i in 0..n {
         let tip = o.tell(d, w.r, i)

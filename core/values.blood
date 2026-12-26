@@ -22,6 +22,10 @@ pub struct Vals {
     /// The numbers add up to something, so bars of them may be stacked.
     pub adds: bool = true
     pub counted: bool = false
+    /// Counts what two things share, so each pair is met from both sides and the counts add up to nothing.
+    pub pairs: bool = false
+    /// Runs from 0% for the lowest to 100% for the highest.
+    pub scored: bool = false
     /// The title before an average, a quartile or a trend was named in it.
     pub base: str = ""
     /// The column these values are, when a filter on it would mean the same as cutting the axis.
@@ -35,7 +39,16 @@ pub struct Vals {
 pub fn numbers(move nums: Vec<f64>, title: str) -> Vals { Vals { kind: .Num, nums, levels: [], title: title.clone() } }
 
 /// The rows a layer draws. `fld` is which of several listed columns the item shows.
-pub struct Items { pub row: Vec<u32>, pub fld: Vec<u32> }
+/// `mate` is the other row of each pair that `with(a,b)` makes.
+/// `shared` names what the two have in common.
+pub struct Items { pub row: Vec<u32>, pub fld: Vec<u32>, pub mate: Vec<u32> = [], pub shared: str = "" }
+
+/// "Customers" for a column called customer.
+priv fn several(t: str) -> str {
+    if t.ends_with("s") || t.contains(" ") { return t.clone() }
+    if t.ends_with("y") && !t.ends_with("ay") && !t.ends_with("ey") && !t.ends_with("oy") { return "${t[0..t.len() - 1]}ies" }
+    "${t}s"
+}
 /// Items sorted into groups: the group of each item, and the first item of each group.
 pub struct Groups { pub of: Vec<u32>, pub first: Vec<u32> }
 
@@ -259,18 +272,42 @@ priv fn natural_rank(s: str) -> Option<f64> {
     .Some(1000.0 + (std.num.parse_f64(w[i..j]) ?? 0.0))
 }
 
+priv fn compass_points() -> Vec<str> { ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"] }
+
+/// Where a point of the compass sits, clockwise from north.
+priv fn compass_rank(s: str) -> Option<f64> {
+    let w = lower(s.trim()).replace("north", "n").replace("east", "e").replace("south", "s").replace("west", "w").replace("-", "").replace(" ", "")
+    let all = compass_points()
+    for i in 0..all.len() { if lower(all[i]) == w { return .Some(i.to_f64()) } }
+    .None
+}
+
+/// True when all names are points of the compass, so a circle of them is a compass.
+pub fn is_compass(levels: [str]) -> bool { levels.len() >= 3 && levels.all({ l => compass_rank(l).is_some() }) }
+
+/// True for numbers that say which way something points, from 0 to 360 degrees.
+priv fn is_bearing(v: Vals) -> bool {
+    if v.kind != .Num { return false }
+    let t = lower(v.title)
+    if !["direction", "bearing", "heading", "azimuth", "wind dir", "course"].any({ w => t.contains(w) }) { return false }
+    let (lo, hi) = range_of(v.nums)
+    lo >= 0.0 && hi <= 360.0 && hi > 180.0
+}
+
 /// Puts levels in their well-known order when all of them have a place in it.
 pub fn settle_levels(mut v: Vals) {
     if v.levels.len() < 2 || v.levels.len() > 400 { return }
+    let round = is_compass(v.levels)
     let ranks: Vec<f64> = []
     for l in v.levels {
+        if round { ranks.push(compass_rank(l) ?? 0.0); continue }
         let .Some(r) = natural_rank(l) else { if l == "" { ranks.push(1e12); continue }; return }
         ranks.push(r)
     }
     let lo: f64 = 1e12
     let hi: f64 = 0.0
     for r in ranks { if r < 1e11 { lo = std.f64.min(lo, r); hi = std.f64.max(hi, r) } }
-    if (lo < 1000.0) != (hi < 1000.0) || (lo < 1000.0 && hi - lo > 12.0) { return }
+    if !round && ((lo < 1000.0) != (hi < 1000.0) || (lo < 1000.0 && hi - lo > 12.0)) { return }
     let idx: Vec<u64> = Vec.from_fn(ranks.len(), { i => i })
     idx.sort_by({ a, b => order(ranks[a], ranks[b]) })
     reorder(mut v, idx)
@@ -543,7 +580,14 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
     if f == "share" || f == "change" { r.unit = .Percent; r.nums = [x * 100.0 for x in r.nums]; r.title = if f == "share" { "Share of ${soft(v.title)}" } else { "Change in ${soft(v.title)}" }; r.adds = f == "share" }
     if f == "rank" { r.unit = .Plain; r.title = "Rank by ${soft(v.title)}"; r.adds = false }
     if f == "cum" { r.title = "Running total of ${soft(v.title)}"; r.adds = false }
-    if f == "norm" { r.unit = .Percent; r.nums = [x * 100.0 for x in r.nums]; r.title = "${v.title}, low to high"; r.adds = false }
+    if f == "norm" {
+        let under = v.nums.any({ x => x < 0.0 }) && v.nums.all({ x => !(x > 0.0) })
+        r.unit = .Percent
+        r.nums = [x * 100.0 for x in r.nums]
+        r.title = "${v.title}, ${if under { "high to low" } else { "low to high" }}"
+        r.adds = false
+        r.scored = true
+    }
     if f == "smooth" { r.title = "${v.title}, smoothed" }
     if f == "fit" { r.title = "${v.title}, trend" }
     r
@@ -605,6 +649,14 @@ pub fn nice_step(lo: f64, hi: f64, want: f64) -> f64 {
 }
 
 priv fn bins(v: Vals, want: f64) -> Vals {
+    // Degrees gather around the points of the compass, with north from 348 to 11.
+    if is_bearing(v) && (want == 0.0 || want == 45.0 || want == 22.5 || want == 90.0) {
+        let n: u64 = if want > 0.0 { (360.0 / want).to_u64() } else { if v.nums.len() >= 300 { 16 } else { 8 } }
+        let all = compass_points()
+        let names: Vec<str> = [all[i * (16 / n)].clone() for i in 0..n]
+        let step = 360.0 / n.to_f64()
+        return levels_from([if std.f64.is_nan(x) { x } else { (std.f64.floor(x / step + 0.5).to_u64() % n).to_f64() } for x in v.nums], names, unsaid(v.title))
+    }
     let r = v.clone()
     let (lo, hi) = range_of(v.nums)
     if v.kind == .Time {
@@ -724,7 +776,8 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     if !math && (op == .Eq || op == .Ne) { if b is .Name(s) { if one_of(lower(s), ["null", "none", "missing", "empty", "nan"]) && reach(d, sc.set, s).is_none() && !x.levels.any({ t => lower(t) == lower(s) }) {
         return Vals { kind: .Flag, nums: [if std.f64.is_nan(v) == (op == .Eq) { 1.0 } else { 0.0 } for v in x.nums], levels: [], title: x.title.clone(), adds: false }
     } } }
-    let y = if math { eval(d, sc, b, g, run)? } else { side(d, sc, b, g, run)? }
+    let of_field = if a is .Name(s) { lower(s) == "field" && sc.fields.len() > 1 } else { false }
+    let y = if math { eval(d, sc, b, g, run)? } else { if of_field && (b is .Name(_) || b is .Quote(_)) { from_texts(Vec.filled(x.nums.len(), pretty(expr_name(b))), "") } else { side(d, sc, b, g, run)? } }
     let n = x.nums.len()
     // A date in quotes is still a date; anything else in quotes next to one can only be a mistake.
     let ranks = op == .Lt || op == .Gt || op == .Le || op == .Ge
@@ -779,6 +832,16 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             if base.unit == .Year { base.unit = .Plain }
         }
         if x.title == "" && op == .Sub { base.unit = y.unit }
+        // Several things scored from lowest to highest add up to one score.
+        let scored = x.title == "Score" || x.scored
+        if op == .Add && scored && y.scored {
+            base.nums = Vec.from_fn(n, { i => (if x.scored { x.nums[i] / 100.0 } else { x.nums[i] }) + y.nums[i] / 100.0 })
+            base.title = "Score"
+            base.unit = .Plain
+            base.scored = false
+            return base
+        }
+        base.scored = false
         if op == .Mul {
             if b is .Num(k) { if k == 100.0 && is_ratio(a, x) { base.unit = .Percent; base.adds = false; base.title = percent_title(a, x.title) } }
             if a is .Num(k) { if k == 100.0 && is_ratio(b, y) { base.unit = .Percent; base.adds = false; base.title = percent_title(b, y.title) } }
@@ -837,6 +900,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
             if f != "count" { fail .Say { text: "`$f()` needs a column: `$f(VALUE)`" } }
             let v = numbers(reduce("count", Vec.filled(sc.items.row.len(), 1.0), gs), "Number of $set_name")
             v.counted = true
+            if sc.items.shared != "" { v.title = "Shared ${soft(several(sc.items.shared))}"; v.pairs = true }
             return v
         }
         let v = eval(d, sc, args[0], .None, Run { part: [], ord: [] })?
@@ -867,6 +931,12 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         }
         let v = numbers([n[k.to_u64()] for k in sc.items.row], "Links")
         return pick(move v, g)
+    }
+    if f == "with" {
+        if args.len() != 2 { fail .Say { text: "`with` takes two columns: `with(product,customer)` is every other product of the same customer" } }
+        if sc.items.mate.len() == 0 { fail .Say { text: "`with(…)` stands on its own, as in `cell x=product y=with(product,customer) color=count()`" } }
+        let far = Scope { set: sc.set, items: Items { row: sc.items.mate.clone(), fld: Vec.filled(sc.items.mate.len(), 0) }, fields: [] }
+        return pick(eval(d, far, args[0], .None, Run { part: [], ord: [] })?, g)
     }
     if args.len() == 0 { fail .Say { text: "`$f()` needs a column: `$f(VALUE)`" } }
     if f == "bin" {
@@ -907,6 +977,11 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         let r = a.clone()
         r.nums = Vec.from_fn(v.nums.len(), { i => if v.nums[i] == 1.0 { a.nums[i] } else { b.nums[i] } })
         return r
+    }
+    if f == "folder" {
+        // `folder(path)` is all but the last part, `folder(path,1)` only the first.
+        let most = if args.len() > 1 { std.num.clamp(literal(args[1]), 1.0, 99.0).to_u64() } else { 99 }
+        return from_texts([if std.f64.is_nan(x) { "" } else { folder_of(say(v, x), most) } for x in v.nums], "Folder")
     }
     if v.kind == .Text { fail .Say { text: "`$f()` needs ${if one_of(f, ["log", "abs", "round", "sqrt"]) { "numbers" } else { "dates" }}, and ${v.title} is text" } }
     let r = v.clone()
@@ -1002,4 +1077,21 @@ pub fn unnumbered(t: str) -> str {
     let b = std.bytes.of_str(t)
     if b.len() < 5 || b[0] < 48 || b[0] > 57 || b[1] < 48 || b[1] > 57 || (b[2] != 45 && b[2] != 95) || b[3] < 65 { return t.clone() }
     t[3..t.len()].clone()
+}
+
+/// Something like `src/api/auth.ts`, and no web address or fraction.
+pub fn is_path(t: str) -> bool { t.contains("/") && !t.contains("://") && !t.contains(" / ") && !t.starts_with("/ ") }
+
+/// The folder a path is in, cut to its first `most` parts.
+pub fn folder_of(t: str, most: u64) -> str {
+    let parts: Vec<str> = t.split("/")
+    let _ = parts.try_pop()
+    parts.truncate(most)
+    if parts.len() == 0 { "." } else { std.text.join(parts, "/") }
+}
+
+/// "Direction" for "Direction deg".
+priv fn unsaid(t: str) -> str {
+    for w in [" degrees", " deg", " (degrees)", " (deg)", " (°)"] { if lower(t).ends_with(w) { return t[0..t.len() - w.len()].clone() } }
+    t.clone()
 }

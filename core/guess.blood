@@ -16,7 +16,7 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
             } else {
                 let from = tick(s.cols[l.from].name)
                 let to = tick(s.cols[l.to].name)
-                if s.rows <= 60 { out.push("${tick(s.name)} arrow") } else {
+                if talk(s, l.from, l.to) is .Some(t) { out.push(t) } else if s.rows <= 60 { out.push("${tick(s.name)} arrow") } else {
                     let by = [tick(c.name) for c in s.cols if c.kind == .Num && tick(c.name) != from && tick(c.name) != to]
                     let size = if by.len() > 0 { "sum(${by[0]})" } else { "count()" }
                     out.push("bar y=$to x=$size top 15 $to by $size\n---\nbar y=$from x=$size top 15 $from by $size")
@@ -33,7 +33,8 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     nums.sort_by({ a, b => order(worth(s.cols[a].name), worth(s.cols[b].name)) })
     if nums.len() > 1 && lower(s.cols[nums[0]].name) == "x" { nums.swap(0, 1) }
     let named: Option<u64> = .None
-    // A title says more than an id.
+    // A title says more than an id, and a name no other row has says more than one that several share.
+    for i in 0..s.cols.len() { if named.is_none() && s.rows > 1 && s.cols[i].kind == .Text && s.cols[i].name != nest && !is_id(s.cols[i].name) && s.cols[i].texts.all({ t => t.len() <= 40 }) && kinds_in(s.cols[i], s.rows + 1) == s.rows { named = .Some(i) } }
     for pass in 0u64..2 { for i in 0..s.cols.len() { if named.is_none() && s.cols[i].kind == .Text && s.cols[i].name != nest && (pass == 1 || !is_id(s.cols[i].name)) && kinds_in(s.cols[i], 50) * 2 > std.num.min(s.rows, 80) { named = .Some(i) } } }
     let time: Option<u64> = .None
     for i in 0..s.cols.len() { if time.is_none() && s.cols[i].kind == .Time { time = .Some(i) } }
@@ -58,7 +59,7 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
         if fits { if named is .Some(i) { out.push("${own}bar y=${tick(s.cols[i].name)} x=${tick(a.name)}..${tick(b.name)}${if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { "" }}"); time = .None; if out.len() > 1 { out.swap(0, out.len() - 1) } } }
     }
     if schema(d, k) is .Some(t) { out.push(t) }
-    if nest == "" && s.rows <= 40 { if one_measure(s, named, time, own) is .Some(t) { out.push(t.clone()); if named.is_none() { time = .None }; if t.ends_with(" center") || t.contains("field") { return out } } }
+    if nest == "" && s.rows <= 200 { if one_measure(s, named, time, own) is .Some(t) { out.push(t.clone()); if named.is_none() { time = .None }; if t.ends_with(" center") || t.contains("field") || t.contains("cell ") { return out } } }
     if s.rows <= 60 { if log_of(s, group, own) is .Some(t) { out.push(t); return out } }
     if time is .Some(t) {
         let by = if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { above(d, k) }
@@ -176,10 +177,21 @@ priv fn one_measure(s: data.Set, named: Option<u64>, time: Option<u64>, own: str
     let (a, z) = (tick(heads[0]), tick(heads[n - 1]))
     let .Some(i0) = named else {
         let .Some(t) = time else { return .None }
-        return if n <= 8 && alike(s, from, till) { .Some("${own}line x=${tick(s.cols[t].name)} y=$a..$z color=field") } else { .None }
+        if n <= 8 && alike(s, from, till) { return .Some("${own}line x=${tick(s.cols[t].name)} y=$a..$z color=field") }
+        // Deep, light and REM sleep sit under one key beside a score that has a scale of its own.
+        let f = from
+        while f < till {
+            let e = f + 1
+            while e < till && kin(s.cols[f].name, s.cols[e].name) { e += 1 }
+            if e - f >= 3 && e - f <= 8 && alike(s, f, e) { return .Some("${own}line x=${tick(s.cols[t].name)} y=${tick(s.cols[f].name)}..${tick(s.cols[e - 1].name)} color=field") }
+            f = e
+        }
+        return .None
     }
     let name = tick(s.cols[i0].name)
     if time.is_some() { return .None }
+    let dated = heads.all({ h => natural_rank(h).is_some() || std.bytes.of_str(h).any({ b => b >= 48 && b <= 57 }) })
+    if s.rows > 40 { return if n >= 6 && dated { .Some("${own}cell y=$name color=$a..$z top 25 $name by sum($a..$z)") } else { .None } }
     if n >= 3 && leaning(heads).is_some() { return .Some("${own}bar y=$name x=$a..$z center") }
     if n == 2 { return if std.bytes.of_str(heads[0]).any({ b => b >= 48 && b <= 57 }) { .Some("${own}bar y=$name x=$a..$z") } else { .None } }
     if n <= 7 && s.rows <= 12 && !std.bytes.of_str(heads[0]).any({ b => b >= 48 && b <= 57 }) {
@@ -187,9 +199,47 @@ priv fn one_measure(s: data.Set, named: Option<u64>, time: Option<u64>, own: str
         for r in 0..s.rows { for k in from + 1..till { if !(s.cols[k].nums[r] <= s.cols[k - 1].nums[r]) { falls = false } } }
         if falls { return .Some("${own}bar y=$name x=${std.text.join([tick(h) for h in heads], ",")}") }
     }
-    if heads.all({ h => natural_rank(h).is_some() || std.bytes.of_str(h).any({ b => b >= 48 && b <= 57 }) }) { return .Some("${own}line x=field y=$a..$z ${if s.rows <= 8 { "color" } else { "by" }}=$name") }
+    // Many lines of very different height lie on top of each other at the bottom; rows of cells keep their names.
+    if dated && s.rows > 8 && n >= 5 && !level(s, from, till) { return .Some("${own}cell y=$name color=$a..$z") }
+    if dated { return .Some("${own}line x=field y=$a..$z ${if s.rows <= 8 { "color" } else { "by" }}=$name") }
     .None
 }
+
+/// Whether the rows run at about the same height: the highest average is no more than four times the lowest.
+priv fn level(s: data.Set, from: u64, till: u64) -> bool {
+    let lo = std.f64.INFINITY
+    let hi: f64 = 0.0
+    for r in 0..s.rows {
+        let sum: f64 = 0.0
+        for k in from..till { if !std.f64.is_nan(s.cols[k].nums[r]) { sum += s.cols[k].nums[r] } }
+        lo = std.f64.min(lo, sum)
+        hi = std.f64.max(hi, sum)
+    }
+    lo > 0.0 && hi <= lo * 4.0
+}
+
+/// Messages between a few parties, one after the other: several between the same two, each saying something.
+priv fn talk(s: data.Set, from: u64, to: u64) -> Option<str> {
+    if s.rows < 4 || s.rows > 60 || s.cols[from].kind != .Text || s.cols[to].kind != .Text { return .None }
+    let ends: Set<str> = Set.new()
+    let pairs: Set<str> = Set.new()
+    for i in 0..s.rows { ends.insert(s.cols[from].texts[i].clone()); ends.insert(s.cols[to].texts[i].clone()); pairs.insert("${s.cols[from].texts[i]}\n${s.cols[to].texts[i]}") }
+    if ends.len() > 8 || pairs.len() == s.rows { return .None }
+    let counts = false
+    for c in s.cols { if (c.kind == .Time || (c.kind == .Num && one_of(lower(c.name), ["no", "n", "step", "seq", "order", "time", "at", "t", "ms", "nr", "number", "index"]))) && climbs(c.nums) { counts = true } }
+    if !counts && ends.len() * 2 > s.rows { return .None }
+    let best: Option<u64> = .None
+    let many: u64 = 0
+    for i in 0..s.cols.len() {
+        if s.cols[i].kind != .Text || i == from || i == to { continue }
+        let n = kinds_in(s.cols[i], s.rows + 1)
+        if n > many { many = n; best = .Some(i) }
+    }
+    if many * 2 <= s.rows { return .None }
+    if best is .Some(b) { .Some("${tick(s.name)} arrow rail label=${tick(s.cols[b].name)}") } else { .None }
+}
+
+priv fn climbs(v: [f64]) -> bool { for i in 1..v.len() { if !(v[i] >= v[i - 1]) { return false } }; v.len() > 1 }
 
 /// Words for the steps people take from looking to buying.
 priv fn on_the_way(name: str) -> bool {

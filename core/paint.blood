@@ -18,7 +18,10 @@ priv fn log_like(xs: [f64]) -> bool {
 pub fn paint_of(v: Vals, weight: [f64], every: [str], apart: bool) -> Paint {
     if v.kind == .Num || v.kind == .Time {
         let (lo, hi) = range_of(v.nums)
-        if lo < 0.0 && hi > 0.0 && (std.f64.min(-lo, hi) > 0.08 * std.f64.max(-lo, hi)) {
+        // One loss among two hundred gains is no reason to paint every gain red.
+        let minus = v.nums.count({ x => x < 0.0 })
+        let plus = v.nums.count({ x => x > 0.0 })
+        if lo < 0.0 && hi > 0.0 && std.num.min(minus, plus) * 40 >= minus + plus && (std.f64.min(-lo, hi) > 0.08 * std.f64.max(-lo, hi)) {
             let m = std.f64.max(-lo, hi)
             return Paint { job: .Side, title: v.title.clone(), names: [], tokens: [], lo: -m, hi: m }
         }
@@ -107,6 +110,11 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
                 o.legend.push((p.tokens[i].clone(), if p.names[i] == "" { "Not given" } else { p.names[i].clone() }))
             }
             if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { std.text.cmp(a.0, b.0) } }) }
+            // The grey marks are the ones without a value.
+            if (v.kind == .Num || v.ordered) && p.title != "" && p.names.len() > 1 && !p.tokens.contains("other") && v.nums.any({ x => std.f64.is_nan(x) }) && v.nums.any({ x => !std.f64.is_nan(x) }) {
+                let t = "No ${soft(p.title)}"
+                if !o.legend.any({ l => l.1 == t }) { o.legend.push(("other", t)) }
+            }
             // Bare numbers say nothing without what they count.
             if o.legend.len() > first && p.names.all({ s => s == "" || is_number(s) }) && p.title != "" && !lower(p.title).ends_with("year") { let l = o.legend[first].clone(); o.raws.push(l.clone()); o.legend[first] = (l.0.clone(), "${p.title} ${l.1}") }
             let grey: Vec<str> = [p.names[i].clone() for i in 0..p.names.len() if p.tokens[i] == "other"]

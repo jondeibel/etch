@@ -246,7 +246,7 @@ priv fn call_name(s: str) -> str {
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with"]
 }
 
 priv fn atom(mut f: Feed) -> Expr fails { Fault } {
@@ -519,7 +519,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
     let l = Layer { at, depth, chans: [], kids: [] }
     let marked = false
     // `lines bar x=…` where the data has a set called `lines`.
-    if f.i == 0 && f.toks.len() > 1 && f.toks[0].t == .Word && f.toks[1].t == .Word && mark_of(lower(f.toks[1].s)).is_some() { if set_of(f.toks[0].s, sets) is .Some(k) { l.set = .Some(k); f.i = 1 } }
+    if f.i == 0 && f.toks.len() > 1 && (f.toks[0].t == .Word || f.toks[0].t == .Quote) && f.toks[1].t == .Word && mark_of(lower(f.toks[1].s)).is_some() { if set_of(f.toks[0].s, sets) is .Some(k) { l.set = .Some(k); f.i = 1 } }
     while !f.done() {
         let t = f.toks[f.i].t
         let raw = f.toks[f.i].s.clone()
@@ -739,7 +739,11 @@ pub fn steps_of(sh: Sheet) -> Vec<Vec<Layer>> {
         if s.fresh || base.len() == 0 { base = s.layers.clone(); out.push(base.clone()); continue }
         let now = base.clone()
         if s.change is .Some(c) { now = changed(base, c) }
-        for l in s.layers { now.push(l.clone()) }
+        for l in s.layers {
+            now.push(l.clone())
+            // A date marked in one step stays marked in the ones after it, as long as the picture is the same.
+            if l.mark == .Rule { base.push(l.clone()) }
+        }
         out.push(move now)
     }
     out

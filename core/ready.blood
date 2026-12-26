@@ -103,8 +103,32 @@ priv fn groups_of(of: Vec<u32>) -> Groups {
 priv fn keep_items(mut it: Items, keep: [bool]) {
     let row: Vec<u32> = [it.row[i] for i in 0..it.row.len() if keep[i]]
     let fld: Vec<u32> = [it.fld[i] for i in 0..it.fld.len() if keep[i]]
+    if it.mate.len() == keep.len() { it.mate = [it.mate[i] for i in 0..it.mate.len() if keep[i]] }
     it.row = row
     it.fld = fld
+}
+
+/// True when a line asks which of its columns a value came from.
+priv fn names_field(l: Layer) -> bool { l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) }) }
+
+/// Every row next to every other row that shares its second column, so the products of one customer meet each other.
+/// `once` keeps one of the two directions, for links.
+priv fn pair_up(d: data.Data, mut sc: Scope, args: [Expr], once: bool) fails { Fault } {
+    let no_run = Run { part: [], ord: [] }
+    let what = as_levels(eval(d, sc, args[0], .None, no_run)?)
+    let by = as_levels(eval(d, sc, args[1], .None, no_run)?)
+    let lists: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..sc.items.row.len() { if !std.f64.is_nan(by.nums[i]) && !std.f64.is_nan(what.nums[i]) { lists.push_entry(by.nums[i].to_bits(), i) } }
+    let row: Vec<u32> = []
+    let mate: Vec<u32> = []
+    for l in lists.values_view() {
+        let seen: Set<u64> = Set.new()
+        let own: Vec<u64> = [i for i in l if seen.insert(what.nums[i].to_bits())]
+        if row.len() + own.len() * own.len() > 4000000 { fail .Say { text: "`with` would make millions of pairs; narrow the rows with `where` first" } }
+        for a in own { for b in own { if a == b || (once && what.nums[a] > what.nums[b]) { continue }; row.push(sc.items.row[a]); mate.push(sc.items.row[b]) } }
+    }
+    if row.len() == 0 { fail .Say { text: "no two values of ${soft(what.title)} share a ${soft(by.title)}" } }
+    sc.items = Items { fld: Vec.filled(row.len(), 0), row, mate, shared: by.title.clone() }
 }
 
 /// One value per item, choosing among several listed columns.
@@ -140,7 +164,7 @@ pub fn expr_name(e: Expr) -> str {
         .Name(s) => s.clone()
         .Quote(s) => s.clone()
         .Call { args, f } => if args.len() > 0 { expr_name(args[0]) } else { f.clone() }
-        .Two { a, .. } => expr_name(a.view())
+        .Two { a, b, .. } => if a.view() is .Num(_) { expr_name(b.view()) } else { expr_name(a.view()) }
         _ => "value"
     }
 }
@@ -181,6 +205,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let l = src.clone()
     let set = set_for(d, l, near)
     let all: Vec<u32> = if within is .Some(w) { w.to_vec() } else { Vec.from_fn(d.sets[set].rows, { i => i.to_u32() }) }
+    // `cell y=file color=Jan..Dec` has the columns side by side, one cell each.
+    if l.mark == .Cell && l.place == .Free { if l.chan(.Color) is .Some(c) { if c.to.is_some() && (l.has(.X) != l.has(.Y)) { l.chans.push(Chan { key: if l.has(.Y) { .X } else { .Y }, vals: [Expr.Name("field")], to: .None, down: false }) } } }
+    let by_field = names_field(l)
     for i in 0..l.chans.len() {
         let c = l.chans[i].clone()
         // `sort=x` goes by whatever x shows.
@@ -192,7 +219,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         for e in c.vals { vals.push(if c.key == .Focus { e.clone() } else { meant(d, set, e)? }) }
         l.chans[i].vals = move vals
         if c.to is .Some(t) {
-            if c.key == .Size || c.key == .Color || c.key == .Label { fail .Say { text: "`${match c.key { .Size => "size", .Color => "color", _ => "label" }}=` takes one value, not a run of columns; `sum(${expr_name(c.vals[0])}..${expr_name(t)})` adds them up" } }
+            if (c.key == .Size || c.key == .Color || c.key == .Label) && !by_field { fail .Say { text: "`${match c.key { .Size => "size", .Color => "color", _ => "label" }}=` takes one value, not a run of columns; `sum(${expr_name(c.vals[0])}..${expr_name(t)})` adds them up" } }
             l.chans[i].to = .Some(meant(d, set, t)?)
         }
     }
@@ -207,7 +234,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     for i in 0..l.tops.len() { if l.tops[i].by is .Some(b) { let e = meant(d, set, b)?; l.tops[i].by = .Some(e) } }
     // `x=field y=Jan..Dec` takes every column from one to the other.
     let heaped = l.pile == .Center || l.pile == .Fill || l.pile == .Stack || l.pile == .Group
-    if l.mark == .Line || heaped || l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) }) {
+    if l.mark == .Line || heaped || by_field {
         for i in 0..l.chans.len() {
             let c = l.chans[i].clone()
             if c.vals.len() != 1 { continue }
@@ -245,6 +272,13 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     let sc = Scope { set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
     let no_run = Run { part: [], ord: [] }
+    let paired = false
+    for c in l.chans { for e in c.vals { if paired { continue }; if e is .Call { f, args } { if f == "with" && args.len() == 2 { pair_up(d, mut sc, args, l.mark == .Arrow)?; paired = true } } } }
+    if paired {
+        // How often two things go together is what a pair is drawn for.
+        let k: Option<Key> = if l.mark == .Cell && !l.has(.Color) { .Some(.Color) } else { if l.mark == .Arrow && !l.has(.Size) { .Some(.Size) } else { .None } }
+        if k is .Some(key) { l.chans.push(Chan { key, vals: [Expr.Call { f: "count", args: [] }], to: .None, down: false }) }
+    }
     if l.filter is .Some(f) {
         // `where price=min(price)` compares each row with its own line, panel or name, or with everything when there is none.
         let own = no_run.clone()
@@ -278,20 +312,35 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         let there: Vec<bool> = [!std.f64.is_nan(x) for x in v.nums]
         if there.any({ t => t }) { keep_items(mut sc.items, there) }
     } } } }
+    // One start balance on eighteen rows is one line.
+    if l.mark == .Rule && sc.items.row.len() > 1 && !l.chans.any({ c => c.vals.len() > 1 || agg_chan(c) || window_chan(c) }) {
+        let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+        for c in l.chans { split(mut of, eval(d, sc, c.vals[0], .None, no_run)?); if c.to is .Some(t) { split(mut of, eval(d, sc, t, .None, no_run)?) } }
+        let seen: Set<u32> = Set.new()
+        let once: Vec<bool> = [seen.insert(k) for k in of]
+        keep_items(mut sc.items, once)
+    }
     if sc.pool.len() == 0 { sc.pool = sc.items.row.clone() }
     let plain_order = l.chans.any({ c => c.key == .Sort && c.vals[0] is .Name("none") })
     if plain_order { l.chans.retain({ c => c.key != .Sort }) }
-    let uses_field = l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) })
+    let uses_field = names_field(l)
     for c in l.chans {
-        if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || c.key == .Color || c.key == .Focus { continue }
+        if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || (c.key == .Color && !(uses_field && l.mark == .Cell)) || c.key == .Focus { continue }
         if sc.fields.len() == 0 { sc.fields = field_names(c) } else { if sc.fields.len() != c.vals.len() { fail .Say { text: "two lists of different length on one line; list the same number of columns in each" } } }
     }
     if sc.fields.len() > 1 {
         let k = sc.fields.len()
         let row: Vec<u32> = []
         let fld: Vec<u32> = []
+        let mate: Vec<u32> = []
         for r in sc.items.row { for f in 0..k { row.push(r); fld.push(f.to_u32()) } }
-        sc.items = Items { row, fld }
+        for r in sc.items.mate { for _ in 0..k { mate.push(r) } }
+        sc.items = Items { row, fld, mate, shared: sc.items.shared.clone() }
+        // Percentiles before and after would be drawn over each other, so each column gets a picture of its own.
+        if !uses_field && l.has(.Color) && !l.has(.Each) && !l.has(.By) && !l.polar && (l.mark == .Bar || l.mark == .Line || l.mark == .Area) {
+            l.chans.push(Chan { key: .Each, vals: [Expr.Name("field")], to: .None, down: false })
+            add(mut say_to.guess, "one picture for each of ${std.text.join(sc.fields, ", ")}")
+        }
         if !uses_field && !l.has(.Color) && !l.has(.Each) { l.chans.push(Chan { key: .Color, vals: [Expr.Name("field")], to: .None, down: false }) }
     }
     if l.mark == .Bar || l.mark == .Area || (l.mark == .Line && !l.polar) {
@@ -338,13 +387,20 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     let grouped = l.chans.any({ c => c.key != .Sort && agg_chan(c) })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    let by_name = false
     if grouped {
         for c in l.chans {
             if c.key == .Sort || c.key == .Focus || agg_chan(c) || window_chan(c) { continue }
-            for e in c.vals { if sc.fields.len() > 1 && c.vals.len() == sc.fields.len() { continue }; split(mut of, eval(d, sc, e, .None, no_run)?) }
+            if sc.fields.len() > 1 && c.vals.len() == sc.fields.len() {
+                // `y=from,to` lists places; the same place in either column is one place.
+                let v = eval_chan(d, sc, c, .None, no_run)?
+                if v.kind == .Text { split(mut of, v); by_name = true }
+                continue
+            }
+            for e in c.vals { split(mut of, eval(d, sc, e, .None, no_run)?) }
             if c.to is .Some(t) { split(mut of, eval(d, sc, t, .None, no_run)?) }
         }
-        if sc.fields.len() > 1 { split(mut of, numbers([f.to_f64() for f in sc.items.fld], "")) }
+        if sc.fields.len() > 1 && !by_name { split(mut of, numbers([f.to_f64() for f in sc.items.fld], "")) }
     }
     let gs = groups_of(of)
     let g: Option<view Groups> = if grouped { .Some(gs) } else { .None }
@@ -374,6 +430,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
             if c.vals.len() == 1 && c.to.is_none() { v.col = plain_col(c.vals[0]) }
             v.as_is = c.to.is_none() && c.vals.all({ e => e is .Name(_) })
+            if c.vals.len() == 1 && c.to.is_none() { share_of_whole(c.vals[0], mut v) }
+            // Around a circle a number names its slice.
+            if l.polar && l.mark == .Bar && c.key == .X && v.kind == .Num { v = as_levels(v) }
             // `x=-days` turns the axis round; the numbers still read as they are.
             if (c.key == .X || c.key == .Y) && c.vals.len() == 1 && l.mark != .Bar && l.mark != .Area && v.kind == .Num && v.unit != .Year { if c.vals[0] is .Two { op, a, b: _ } { if op == .Sub && a.view() is .Num(k) && k == 0.0 && v.nums.all({ q => std.f64.is_nan(q) || q <= 0.0 }) { v.flip = true } } }
             if v.kind == .Num && (c.key == .X || c.key == .Y) && l.mark == .Bar && c.vals.len() == 1 && names_things(d, set, l, c.vals[0]) { v = as_levels(v); v.ordered = false }
@@ -398,7 +457,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .Label => { r.label = .Some(v) }
                 .By => { r.by = .Some(as_levels(v)) }
                 .Each => { r.each = .Some(as_levels(v)) }
-                .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }
+                .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { if r.label.is_none() && !l.has(.Label) && lower(name) != "parent" { r.label = file_names(d.sets[set], name, r.row) }; for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }
                 .From => { r.from = .Some(v) }
                 .To => { r.to = .Some(v) }
                 .Play => {}
@@ -498,7 +557,8 @@ priv fn pre_agg(d: data.Data, sc: Scope, mut l: Layer, mut say_to: Said) fails {
     }
     let .Some(v) = was else { return }
     if v.kind != .Num { return }
-    if sc.fields.len() > 1 { split(mut of, numbers([f.to_f64() for f in sc.items.fld], "")) }
+    let by_name = l.chans.any({ c => c.key != key && c.key != .Sort && c.vals.len() == sc.fields.len() && sc.fields.len() > 1 })
+    if sc.fields.len() > 1 && !by_name { split(mut of, numbers([f.to_f64() for f in sc.items.fld], "")) }
     let gs = groups_of(of)
     if gs.first.len() == of.len() { return }
     let f = if v.adds && l.mark != .Cell { "sum" } else { "avg" }
@@ -506,8 +566,8 @@ priv fn pre_agg(d: data.Data, sc: Scope, mut l: Layer, mut say_to: Said) fails {
     if l.mark == .Line || l.mark == .Bar {
         l.chans.retain({ c => c.key != .Label })
     }
-    let per = of.len() / std.num.max(gs.first.len(), 1)
-    add(mut say_to.guess, "about $per rows share each spot, so ${if v.title == "" { "values" } else { v.title }} is the ${if f == "sum" { "total" } else { "average" }} (write `avg()`, `sum()` or `median()` to choose)")
+    let per = std.f64.round(of.len().to_f64() / std.num.max(gs.first.len(), 1).to_f64()).to_u64()
+    add(mut say_to.guess, "${if per < 2 { "some" } else { "about $per" }} rows share ${if per < 2 { "a" } else { "each" }} spot, so ${if v.title == "" { "values" } else { v.title }} is the ${if f == "sum" { "total" } else { "average" }} (write `avg()`, `sum()` or `median()` to choose)")
 }
 
 /// Keeps the rows behind the N largest categories, or the N largest rows when nothing groups them. Several cuts each look at all the rows, so their order doesn't matter.
@@ -559,9 +619,16 @@ priv fn shares_name(l: Layer, color: Chan) -> bool {
     own.any({ a => used.any({ b => lower(a) == lower(b) }) })
 }
 
+/// One line whose colour follows a second number, such as a climb coloured by heart rate.
+pub fn shades_along(r: Ready) -> bool {
+    if r.mark != .Line || r.by.is_some() || r.each.is_some() || r.fields > 1 || r.n < 8 { return false }
+    let (Option.Some(c), Option.Some(x)) = (r.color.clone(), r.x.clone()) else { return false }
+    c.kind == .Num && x.kind != .Text && distinct(x) == r.n && distinct(c) > 3
+}
+
 pub fn series_of(r: Ready, panels: bool) -> Vec<u32> {
     let of: Vec<u32> = Vec.filled(r.n, 0)
-    if r.color is .Some(c) { if c.kind == .Text || c.kind == .Flag || (r.mark == .Line && distinct(c) <= 40) { split(mut of, c) } }
+    if r.color is .Some(c) && !shades_along(r) { if c.kind == .Text || c.kind == .Flag || (r.mark == .Line && distinct(c) <= 40) { split(mut of, c) } }
     if r.by is .Some(b) { split(mut of, b) }
     if panels { if r.each is .Some(e) { split(mut of, e) } }
     of
@@ -594,6 +661,7 @@ priv fn nest_in(d: data.Data, set: u64, name: str, rows: [u32]) -> Option<Vec<Va
     let s = d.sets[set]
     let .Some(c) = find_col(s, name) else { return .None }
     let own = if s.link is .Some(k) { k.of == .Some(set) && (k.from == c || k.to == c) } else { false }
+    if !own && s.cols[c].kind == .Text { if folders_of(s.cols[c].texts, rows) is .Some(chains) { return layered(chains, name) } }
     if !own && lower(name) != "parent" { return .None }
     let .Some(up) = parents_of(d, set) else { return .None }
     let label = s.cols[name_col(s)]
@@ -604,9 +672,37 @@ priv fn nest_in(d: data.Data, set: u64, name: str, rows: [u32]) -> Option<Vec<Va
         let at = r.to_u64()
         while up[at] != at { at = up[at]; chain.push(cell(label, at)) }
         chain.reverse()
-        deep = std.num.max(deep, chain.len())
         chains.push(move chain)
     }
+    layered(chains, name)
+}
+
+/// `src/ui/Button.tsx` sits in `ui`, which sits in `src`. Folders that hold everything say nothing and are left out.
+priv fn folders_of(texts: [str], rows: [u32]) -> Option<Vec<Vec<str>>> {
+    let paths = [1u64 for r in rows if is_path(texts[r.to_u64()])].len()
+    if rows.len() < 3 || paths * 5 < rows.len() * 4 { return .None }
+    let chains: Vec<Vec<str>> = []
+    for r in rows { let parts: Vec<str> = texts[r.to_u64()].split("/"); let _ = parts.try_pop(); chains.push(move parts) }
+    while chains.all({ c => c.len() > 0 && c[0] == chains[0][0] }) { for i in 0..chains.len() { let _ = try chains[i].remove(0) } }
+    for i in 0..chains.len() { chains[i].truncate(3) }
+    if chains.all({ c => c.len() == 0 }) { return .None }
+    .Some(chains)
+}
+
+/// What is left of each path once its folders are drawn around it.
+priv fn file_names(s: data.Set, name: str, rows: [u32]) -> Option<Vals> {
+    let .Some(c) = find_col(s, name) else { return .None }
+    if s.cols[c].kind != .Text || folders_of(s.cols[c].texts, rows).is_none() { return .None }
+    let t: Vec<str> = []
+    for r in rows { let parts: Vec<str> = s.cols[c].texts[r.to_u64()].split("/"); t.push(parts.try_pop() ?? "") }
+    let v = from_texts(t, "File")
+    if v.levels.len() * 3 < rows.len() * 2 { .None } else { .Some(v) }
+}
+
+/// One set of names for each level of nesting.
+priv fn layered(chains: [Vec<str>], name: str) -> Option<Vec<Vals>> {
+    let deep: u64 = 0
+    for c in chains { deep = std.num.max(deep, c.len()) }
     let out: Vec<Vals> = []
     for k in 0..deep {
         let v = from_texts([if k < c2.len() { c2[k].clone() } else { "" } for c2 in chains], pretty(name))
@@ -652,4 +748,18 @@ priv fn names_things(d: data.Data, set: u64, l: Layer, e: Expr) -> bool {
     if w == "id" || w.ends_with("_id") || w.ends_with(" id") { return true }
     if d.sets[set].link is .Some(k) { if find_col(d.sets[set], s) is .Some(c) { return c == k.from || c == k.to } }
     false
+}
+
+/// Beds in use out of the beds there are read as a percentage. A plain rate, such as goals per game, stays a number.
+priv fn share_of_whole(e: Expr, mut v: Vals) {
+    if v.kind != .Num || v.unit != .Plain || !v.title.contains(" per ") { return }
+    let ratio = match e { .Two { op, .. } => op == .Div, .Call { args, .. } => args.len() == 1 && (if args[0] is .Two { op, .. } { op == .Div } else { false }), _ => false }
+    let cut = v.title.find(" per ") ?? 0
+    let of = lower(v.title[cut + 5..v.title.len()])
+    if !ratio || !["capacity", "total", "limit", "quota", "max", "seats", "available", "allowed", "budget", "planned", "target", "goal"].any({ w => of.contains(w) }) { return }
+    if !v.nums.all({ x => std.f64.is_nan(x) || (x >= 0.0 && x <= 1.0) }) { return }
+    for x in mut v.nums { x *= 100.0 }
+    v.unit = .Percent
+    v.adds = false
+    v.title = "${v.title[0..cut]} as a share of ${v.title[cut + 5..v.title.len()]}"
 }

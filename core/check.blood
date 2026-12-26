@@ -293,6 +293,7 @@ priv fn own_name(d: data.Data, set: u64) -> Option<u64> {
 /// The item's own words: its name, else every channel that tells it apart.
 priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
     let parts: Vec<str> = []
+    if both_ways(r) is .Some((a, b)) { return "${say(a, a.nums[i])} and ${say(b, b.nums[i])}" }
     if r.label is .Some(l) { if l.kind != .Num && (!r.single || l.title != skip) { let t = say(l, l.nums[i]).replace("\n", ", "); if t != "missing" && t != "" && !is_number(t.replace("%", "")) { return t } } }
     // The names on an axis are what the reader sees, before any id the data holds.
     if r.single && r.fields == 1 && r.mark == .Bar { for v in [r.y.clone(), r.x.clone()] { if v is .Some(k) { if k.kind == .Text && k.as_is && k.title != skip && k.levels.len() == r.n && !std.f64.is_nan(k.nums[i]) { return say(k, k.nums[i]) } } } }
@@ -348,8 +349,43 @@ pub fn holds_children(d: data.Data, r: Ready, v: Vals) -> bool {
     parents > 0
 }
 
+/// The name all these cells share in one direction of a grid, or nothing.
+priv fn one_row(r: Ready, idx: [u64]) -> str {
+    if r.mark != .Cell || idx.len() < 2 { return "" }
+    for side in [r.y.clone(), r.x.clone()] {
+        let .Some(b) = side else { continue }
+        if b.kind == .Num || idx.any({ i => b.nums[i] != b.nums[idx[0]] }) { continue }
+        return say(b, b.nums[idx[0]])
+    }
+    ""
+}
+
+/// "ICU 4, Surgery 2" for equal cells spread over a few rows of a grid.
+priv fn tied_rows(r: Ready, idx: [u64]) -> str {
+    if r.mark != .Cell { return "" }
+    let .Some(b) = r.y else { return "" }
+    if b.kind != .Text { return "" }
+    let count: Map<str, u64> = Map.new()
+    for i in idx { let t = say(b, b.nums[i]); let k = count.lookup(t) ?? 0; count.insert(t, k + 1) }
+    if count.len() > 5 && count.len() * 3 > idx.len() * 2 { return "" }
+    let all = count.entries()
+    all.sort_by({ a, b2 => b2.1.cmp(a.1) })
+    let some = std.text.join(["${all[i].0} ${all[i].1}" for i in 0..std.num.min(all.len(), 4)], ", ")
+    if all.len() > 4 { "$some and ${all.len() - 4} more" } else { some }
+}
+
+/// The two sides of a grid of what things share, which holds every pair twice.
+priv fn both_ways(r: Ready) -> Option<(Vals, Vals)> {
+    let .Some(c) = r.color else { return .None }
+    if !c.pairs || r.mark != .Cell { return .None }
+    let (.Some(x), .Some(y)) = (r.x.clone(), r.y.clone()) else { return .None }
+    if x.kind != .Text || y.kind != .Text { return .None }
+    .Some((x, y))
+}
+
 priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
+    if both_ways(r) is .Some((a, b)) { idx = [i for i in idx if say(a, a.nums[i]) < say(b, b.nums[i])] }
     if idx.len() == 0 { return }
     idx.sort_by({ a, b => order(v.nums[b], v.nums[a]) })
     let sum: f64 = 0.0
@@ -357,7 +393,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let top = idx[0]
     let low = idx[idx.len() - 1]
     // The same people can be in several columns, so only columns stacked on purpose are added up.
-    let adds = (v.adds || v.counted) && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
+    let adds = (v.adds || v.counted) && !v.pairs && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
     let name = if v.title == "" { "Value" } else { v.title.clone() }
     // Under `top` a share is of everything, not of the few that are shown.
     let all = if adds { std.f64.max(r.whole ?? sum, sum) } else { sum }
@@ -384,11 +420,16 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let lead = if tied {
         let k: u64 = 0
         for i in idx { if v.nums[i] == v.nums[top] { k += 1 } }
-        if k == 2 { "$first and $second are tied for $most at ${say(v, v.nums[top])}$part" } else { "$k are tied for $most at ${say(v, v.nums[top])}$part, $first among them" }
-    } else { if v.nums[top] <= 0.0 && v.nums[low] < 0.0 && v.unit != .Year { "$last is $least at ${say(v, v.nums[low])}" } else { "$first is $most at ${say(v, v.nums[top])}$part" } }
+        let two = both_ways(r).is_some()
+        let same = if two { "" } else { one_row(r, idx.slice(0, k)) }
+        if two { "${if k == 2 { "$first, and $second, each share" } else { "$k pairs share" }} the most, ${say(v, v.nums[top])}" } else { if same != "" { "$same is $most at ${say(v, v.nums[top])}, $k times" } else if k == 2 { "$first and $second are tied for $most at ${say(v, v.nums[top])}$part" } else {
+            let whose = tied_rows(r, idx.slice(0, k))
+            if whose != "" { "The $most, ${say(v, v.nums[top])}, comes up $k times: $whose" } else { "$k share the $most, ${say(v, v.nums[top])}$part, $first among them" }
+        } }
+    } else { if both_ways(r).is_some() { "$first share the most, ${say(v, v.nums[top])}" } else { if v.nums[top] <= 0.0 && v.nums[low] < 0.0 && v.unit != .Year { "$last is $least at ${say(v, v.nums[low])}" } else { "$first is $most at ${say(v, v.nums[top])}$part" } } }
     let lows: u64 = 0
     for i in idx { if v.nums[i] == v.nums[low] { lows += 1 } }
-    let floor = if v.nums[top] <= 0.0 && v.nums[low] < 0.0 && !tied { "$first is nearest zero at ${say(v, v.nums[top])}" } else { if lows == 1 { "$last is $least at ${say(v, v.nums[low])}" } else { "$lows share the $least, ${say(v, v.nums[low])}" } }
+    let floor = if v.nums[top] <= 0.0 && v.nums[low] < 0.0 && !tied { "$first is nearest zero at ${say(v, v.nums[top])}" } else { if lows == 1 { if both_ways(r).is_some() { "$last share the least, ${say(v, v.nums[low])}" } else { "$last is $least at ${say(v, v.nums[low])}" } } else { "$lows share the $least, ${say(v, v.nums[low])}" } }
     add(mut s.facts, "$head$lead${if tied { "" } else { mid }}; $floor.")
     // A record set by a handful of rows is worth less than one set by hundreds.
     if !adds && !r.single {
@@ -655,7 +696,13 @@ priv fn strongest(d: data.Data, r: Ready, mut s: Said) {
         let a = link_end(d, r, i, ends, true)
         let b = link_end(d, r, i, ends, false)
         if a == "" || b == "" { return }
-        named.push("$a to $b")
+        named.push(if v.pairs { "$a and $b" } else { "$a to $b" })
+    }
+    if v.pairs {
+        let t = "${named[0]} share the most, ${say(v, v.nums[idx[0]])}, then ${named[1]} ${say(v, v.nums[idx[1]])}"
+        add(mut s.facts, "$t.")
+        s.lead(t)
+        return
     }
     let t = "${named[0]} is the largest at ${say(v, v.nums[idx[0]])}, then ${named[1]} ${say(v, v.nums[idx[1]])}"
     add(mut s.facts, "$t.")
@@ -681,6 +728,7 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let vague = one_of(own, ["nodes", "links", "edges", "vertices", "data", "rows", "items", "values", "records", "results", "parts", "name"]) || r.rail || (r.mark == .Arrow)
     let file = lower(d.name)
     let set = pretty(unnumbered(if vague && file != "" && file != "data" { d.name } else { d.sets[r.set].name }))
+    for v in [r.color.clone(), r.size.clone(), r.x.clone(), r.y.clone()] { if v is .Some(c) { if c.pairs { return "${pretty(d.sets[r.set].name)} by ${soft(c.title)}" } } }
     if r.rail || is_log(r) { return set }
     if r.place == .Map {
         let of = if r.color is .Some(c) { if c.kind == .Num { c.title.clone() } else { if r.size is .Some(z) { z.title.clone() } else { set.clone() } } } else { if r.size is .Some(z) { z.title.clone() } else { set.clone() } }
@@ -707,6 +755,7 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     if xt.kind == .Time && r.x2.is_some() { return with_by(d, r, set, [yt], "") }
     if yt.kind == .Time && r.y2.is_some() { return with_by(d, r, set, [xt], "") }
     let ranged = r.x2.is_some() || r.y2.is_some()
+    if r.mark == .Bar && r.y2.is_some() && yt.base == "" { return if xt.kind == .Time { with_by(d, r, set, [], " over time") } else { with_by(d, r, set, [xt], "") } }
     if ranged && xt.kind == .Num && xt.base == "" && r.x2.is_some() { return with_by(d, r, set, [yt], "") }
     let x_name = if ranged && xt.base != "" { xt.base.clone() } else { xt.title.clone() }
     let y_name = if ranged && yt.base != "" { yt.base.clone() } else { yt.title.clone() }
@@ -728,7 +777,7 @@ priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str
     if r.color is .Some(c) { if c.kind != .Num && c.title != of && !(along.len() > 0 && c.title == along[0].title) { by.push(soft(c.title)) } }
     if r.each is .Some(e) { by.push(soft(e.title)) }
     let clean: Vec<str> = []
-    for b in by { if b != "" && b != "field" && "${b}s" != lower(what) && !clean.contains(b) { clean.push(b.clone()) } }
+    for b in by { if b != "" && b != "field" && b != "value" && "${b}s" != lower(what) && !clean.contains(b) { clean.push(b.clone()) } }
     let t = "$what$how"
     if clean.len() == 0 { return t }
     let last = clean[clean.len() - 1].clone()

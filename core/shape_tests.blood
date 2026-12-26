@@ -1,0 +1,83 @@
+/// Pictures whose shape comes out of the data: pairs, folders, compass, calendars, waterfalls, trees and stories that keep their marks.
+namespace core
+
+priv const SALES: str = "item,kind,Jan,Feb,Mar\nPens,a,1,2,9\nInk,b,4,5,6\n"
+priv const MOVES: str = "from,to,people\nA,B,10\nB,A,4\nA,C,3\nC,B,2\n"
+
+test "things that share a third are paired, each pair once" {
+    let t = "product,customer\nPens,x\nInk,x\nPens,y\nInk,y\nPaper,y\nPaper,z\nInk,z\nInk,z\n"
+    let a = reply(t, "cell x=product y=with(product,customer)")
+    assert a.ok && a.check.contains("drew 6 cells")
+    // Pens and Ink meet at x and y, Ink and Paper at y and z, Pens and Paper at y.
+    assert a.check.contains("Ink and Pens, and Ink and Paper, each share the most, 2") || a.check.contains("Ink and Paper, and Ink and Pens, each share the most, 2")
+    assert a.check.contains("Paper and Pens share the least, 1")
+    let b = reply(t, "arrow web from=product to=with(product,customer)")
+    assert b.ok && b.check.contains("drew 3 arrows")
+    let c = reply(t, "bar y=with(product,customer) x=count() where product=Pens")
+    assert c.ok && c.check.contains("drew 2 bars") && c.check.contains("Ink is highest at 2")
+    assert reply(t, "cell x=product y=with(product)").check.contains("`with` takes two columns")
+}
+
+test "a grid takes a run of columns" {
+    let a = reply(SALES, "cell y=item color=Jan..Mar")
+    assert a.ok && a.check.contains("drew 6 cells")
+    assert a.check.contains("Pens, Mar is highest at 9") || a.check.contains("Mar, Pens is highest at 9")
+}
+
+test "paths nest by folder" {
+    let t = "path,lines\nsrc/ui/a.ts,10\nsrc/ui/b.ts,20\nsrc/db/c.ts,5\ndocs/d.md,7\n"
+    let a = reply(t, "box pack size=lines in=path label=path")
+    assert a.ok && a.check.contains("drew 4 boxes")
+    let b = reply(t, "bar y=folder(path,1) x=sum(lines)")
+    assert b.check.contains("src is highest at 35") && b.check.contains("docs is lowest at 7")
+    let c = reply(t, "bar y=folder(path) x=sum(lines)")
+    assert c.check.contains("src/ui is highest at 30")
+}
+
+test "directions fall into compass points, north first" {
+    let a = reply("direction,speed\n350,5\n10,6\n5,7\n92,3\n181,9\n", "bar polar x=bin(direction) y=count()")
+    assert a.ok && a.check.contains("N is highest at 3") || a.check.contains("N is the most common, with 3")
+}
+
+test "ends listed as one count what came less what left" {
+    let a = reply(MOVES, "bar y=from,to x=sum(if(field=\"to\",people,0-people))")
+    // A: +4 -13, B: +12 -4, C: +3 -2.
+    assert a.ok && a.check.contains("drew 3 bars")
+    assert a.check.contains("B is highest at 8") && a.check.contains("A is lowest at -9")
+}
+
+test "steps that begin where the last ended are a waterfall" {
+    let a = reply("item,v\nStart,100\nRent,-60\nPay,30\n", "bar y=item x=cum(v)-v..cum(v)")
+    assert a.ok && a.check.contains("drew 3 bars")
+    assert a.check.contains("Rent") && a.check.contains("100 to 40")
+}
+
+test "a week runs down the page with its names inside" {
+    let a = reply("day,start,end,title\nMon,09:00,10:00,Standup\nMon,13:00,15:00,Review\nTue,09:30,11:00,Planning\n", "bar x=day y=start..end label=title")
+    assert a.ok && a.check.contains("drew 3 bars")
+    assert a.views[0].scene.contains("Planning")
+}
+
+test "a tree is found from a column of parents, numbers too" {
+    let a = reply("key,parent\n8,\n3,8\n10,8\n1,3\n6,3\n", "box tree label=key")
+    assert a.ok && a.check.contains("drew 5 boxes")
+}
+
+test "tied highs say how many and where" {
+    let a = reply("ward,day,full\nICU,Mon,100\nICU,Tue,100\nSurgery,Mon,100\nSurgery,Tue,50\nKids,Mon,20\nKids,Tue,30\n", "cell y=ward x=day color=full")
+    assert a.check.contains("comes up 3 times: ICU 2, Surgery 1")
+}
+
+test "scores that add up several measures are plain numbers" {
+    let a = reply("job,pay,hours\nA,100,40\nB,200,50\nC,150,30\n", "bar y=job x=norm(pay)+norm(0-hours)")
+    // A 0 + 0.5, B 1 + 0, C 0.5 + 1.
+    assert a.ok && a.check.contains("C is highest at 1.5") && a.check.contains("A is lowest at 0.5")
+}
+
+test "a story opens on its picture and keeps the lines added to it" {
+    let a = reply("day,v\n1,3\n2,5\n3,4\n4,9\n", "line x=day y=v\n> \"The jump\"\nrule x=3 \"Launch\"\n> \"After it\" where day>=3")
+    assert a.ok && a.views[0].steps.len() == 3
+    assert a.check.contains("> The jump: drew 1 line from 4 rows of")
+    assert a.check.contains("> After it: drew 1 line from 2 rows")
+    assert a.check.split("1 rule").len() == 3
+}

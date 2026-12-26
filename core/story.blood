@@ -80,8 +80,8 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
     let out: Vec<Moment> = [Moment { at: c.0.clone(), rows: [] } for c in clock]
     for j in 0..layers.len() {
         let .Some(o) = own[j] else { for m in mut out { m.rows.push(.None) }; continue }
-        // A line grows through time; everything else shows one moment.
-        let grows = layers[j].mark == .Line || layers[j].mark == .Area
+        // A line grows through time, and so does a tree or a network that gains each part once; everything else shows one moment.
+        let grows = layers[j].mark == .Line || layers[j].mark == .Area || (o.0.len() == clock.len() && (layers[j].mark == .Arrow || layers[j].place == .Tree || layers[j].place == .Layers || layers[j].place == .Web)) || joins_once(d, layers[j], set_for(d, layers[j], .None), o.0)
         let lists: Vec<Vec<u32>> = Vec.from_fn(clock.len(), { _ => Vec.new<u32>() })
         for i in 0..o.0.len() {
             let .Some(k) = place_of.lookup(o.1[i]) else { continue }
@@ -90,6 +90,20 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
         for k in 0..clock.len() { out[k].rows.push(.Some(std.mem.replace(mut lists[k], []))) }
     }
     out
+}
+
+/// True for the boxes and links of a diagram when each comes up a single time, so none of them is a new state of an old one.
+priv fn joins_once(d: data.Data, l: Layer, set: u64, rows: [u32]) -> bool {
+    if l.mark != .Arrow && l.place != .Tree && l.place != .Layers && l.place != .Web { return false }
+    let s = d.sets[set]
+    let cols: Vec<u64> = if l.mark == .Arrow { if s.link is .Some(k) { [k.from, k.to] } else { return false } } else { [name_col(s)] }
+    let seen: Set<str> = Set.new()
+    for r in rows {
+        let t = ""
+        for c in cols { if c >= s.cols.len() { return false }; t.push(cell(s.cols[c], r.to_u64())); t.push("\n") }
+        if !seen.insert(t) { return false }
+    }
+    true
 }
 
 /// The same layers without their clock, marked so that things keep their identity by name from frame to frame.
