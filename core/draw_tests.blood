@@ -87,6 +87,60 @@ test "dots over a thousandfold range get a log scale unless zero is asked for" {
     assert !answer_to(text, "dot y=n x=0+v").check.contains("a log scale")
 }
 
+test "one number per another times a hundred is a percentage with a name people use" {
+    let a = answer_to("shop,visits,buyers\nn,200,50\ns,100,10\n", "bar y=shop x=buyers/visits*100")
+    assert a.check.contains("Buyers as a share of visits: n is highest at 25%")
+    assert a.views[0].scene.contains("25%")
+    let b = answer_to("team,actual,plan\nn,150,100\ns,80,100\n", "bar y=team x=(actual/plan-1)*100")
+    assert b.check.contains("Actual compared with plan: n is highest at 50%")
+}
+
+test "bars side by side under a few names carry their numbers and a colour each" {
+    let a = answer_to("shop,kind,score\nn,a,3.5\nn,b,4.5\ns,a,2.5\ns,b,1.5\n", "bar y=shop x=avg(score) by=kind group")
+    let s = a.views[0].scene
+    for t in ["\"3.5\"", "\"4.5\"", "\"2.5\"", "\"1.5\"", "\"s2\""] { assert s.contains(t) }
+}
+
+test "several columns as one say which column stands out" {
+    let text = "shop,jan,feb\nn,10,20\ns,5,40\n"
+    let a = answer_to(text, "bar y=field x=sum(jan),sum(feb)")
+    assert a.check.contains("Feb is highest at 60")
+    assert !a.check.contains("in all")
+    let b = answer_to("shop,Jan 2025,Feb 2025,Mar 2025,note\nn,1,2,3,x\ns,4,5,9,y\n", "line x=field y=`Jan 2025`..`Mar 2025` by=shop")
+    assert b.ok && b.check.contains("1 in Jan 2025 to 3 in Mar 2025")
+}
+
+test "an hour with nothing in it keeps its place" {
+    let a = answer_to("at,n\n2025-01-01T12:10,1\n2025-01-01T14:10,1\n2025-01-01T14:20,1\n", "bar x=hour(at) y=count()")
+    assert a.views[0].scene.contains("\"t\":\"13\"")
+}
+
+test "a range with its middle is ordered by the middle and names it" {
+    let a = answer_to("name,low,high,rate\na,1,3,2\nb,4,8,6\n", "bar y=name x=low..high\ndot y=name x=rate label=rate")
+    assert a.ok
+    let s = a.views[0].scene
+    assert (s.find("\"t\":\"b\"") ?? 0) < (s.find("\"t\":\"a\"") ?? 0)
+    assert s.contains("\"t\":\"Rate\"") && !s.contains("Low to high")
+}
+
+test "empty values can be left out, and a number after a date counts days" {
+    let text = "task,start,end,days\na,2025-01-01,2025-01-05,4\nb,2025-01-03,,6\n"
+    assert answer_to(text, "bar y=task x=start..end where end!=null").check.contains("drew 1 bar")
+    assert answer_to(text, "bar y=task x=start..start+days").check.contains("Runs Jan 1, 2025 to Jan 9, 2025")
+}
+
+test "a tree with sizes is a flame graph, and nested times are not added up" {
+    let a = answer_to("{\"spans\":[{\"id\":1,\"parent\":null,\"name\":\"all\",\"ms\":100},{\"id\":2,\"parent\":1,\"name\":\"load\",\"ms\":70},{\"id\":3,\"parent\":1,\"name\":\"draw\",\"ms\":20}]}", "spans box tree size=ms label=name")
+    assert a.ok
+    assert a.check.contains("all is largest at 100")
+    assert !a.check.contains("in all.")
+}
+
+test "answers from against to for are summed up at both ends" {
+    let a = answer_to("q,Disagree,Neutral,Agree\nfood,1,1,8\nroom,7,2,1\n", "bar y=q x=Disagree,Neutral,Agree color=field center")
+    assert a.check.contains("food: 80% agree") && a.check.contains("room: 70% disagree")
+}
+
 /// The server draws for every agent, so a crash would take all of them down.
 test "odd specs over odd data never crash" {
     let marks: Vec<str> = ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule"]

@@ -84,6 +84,13 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - **Lanes:** several bar lines over the same names sit side by side instead of on top of each other.
 - **Adding up:** totals and shares are only claimed for columns that can be added. Rates, averages, ages, scores and the like can't (`core/values.blood`).
 - **Refusals:** a line with one point per series and other pictures that would mislead come back as `WRONG` with what to write instead.
+- **Percentages:** `a/b*100` and `(a/b-1)*100` get a `%` and a name such as "Actual compared with plan".
+- **Numbers on bars** in place of a scale, also side by side when there are at most 4 to a name and 24 in all. Names go upright in boxes too thin for them.
+- **Order:** names go largest first, bars with a start and an end by when they begin, a range with a dot in it by the dot.
+- **Empty hours** and days of the month between the first and the last keep their place.
+- **Colours with a meaning:** scales from disagree to agree run red, grey, blue; words such as Over, Worse and Error are red; a bar inside another, such as the part that is done, is dark.
+- **Before and after:** when some rise and others fall, `x=A..B` ends in a dot at the new value.
+- **Times inside times:** where parents hold their children's numbers, as in a profile, nothing is added up. `box tree size=` draws those as a flame graph.
 
 ## Maps
 
