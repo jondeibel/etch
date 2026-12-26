@@ -135,7 +135,10 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
         if b == 34 || b == 39 || b == 96 {
             let end = std.text.find_byte_from(s, i + 1, { c => c == b })
             let .Some(e) = end else { fail .Say { text: "a quote is never closed: ${s[start..n]}" } }
-            out.push(Tok { t: .Quote, s: s[i + 1..e].clone().replace("\\n", "\n"), n: 0.0, at: start })
+            // Backticks hold a name, so one that isn't there is told and not drawn as text. By itself on a line it's a title.
+            let k = out.len()
+            let named = b == 96 && k > 0 && !wants_value(out) && (if out[k - 1].t == .Sym { out[k - 1].s != ")" && out[k - 1].s != "]" } else { out[k - 1].t == .Word && one_of(lower(out[k - 1].s), ["where", "and", "or", "not", "by"]) })
+            out.push(Tok { t: if named { .Word } else { .Quote }, s: s[i + 1..e].clone().replace("\\n", "\n"), n: 0.0, at: start })
             i = e + 1
             continue
         }
@@ -792,6 +795,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
     let shot: Option<Shot> = .None
     let no: u64 = 0
     let lines: Vec<str> = [l.clone() for l in text.replace(";; ", "\n").replace(";;", "\n").lines()]
+    for n in spaced_names(lines, odd, values) { odd.push(n.clone()) }
     let (pieces, defs) = take_pieces(mut lines, odd, values, sets, mut wrong)
     // A look holds for its own view and all after it, so each view's text starts with the lines that made it.
     let style = Style.new()

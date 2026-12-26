@@ -27,6 +27,29 @@ priv fn outside(s: str, want: u8) -> u64 {
     s.len()
 }
 
+/// A definition's name when it stands in backticks or takes nothing: all of `children per woman`. Otherwise empty.
+priv fn whole_name(head: str) -> str {
+    let h = head.trim()
+    if h.starts_with("`") { return if std.text.find_byte_from(h, 1, { c => c == 96 }) is .Some(e) { h[1..e].trim().clone() } else { "" } }
+    if h.contains("(") || h.contains("`") { "" } else { h.clone() }
+}
+
+/// Names of several words that stand for a value, so that they can be used without backticks too.
+priv fn spaced_names(lines: [str], odd: [str], values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines {
+        let line = l.trim()
+        if !(lower(line).starts_with("def ") || lower(line).starts_with("let ")) { continue }
+        let e = outside(line, 61)
+        if e >= line.len() { continue }
+        let name = lower(whole_name(line[4..std.num.max(e, 4)]))
+        if !name.contains(" ") || !wordy(name.byte(0)) { continue }
+        let toks = try { lex(line[e + 1..line.len()], odd, values)? } catch { Fault.Say { .. } => continue }
+        if toks.len() > 0 && all_value(toks) { out.push(name) }
+    }
+    out
+}
+
 /// Takes the definitions out of the lines, which stay where they are but empty so that later lines keep their numbers.
 /// Also gives back the text of the definitions.
 priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str], mut wrong: Vec<str>) -> (Vec<Piece>, str) {
@@ -89,6 +112,8 @@ priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: 
     for i in 0..head.len() { if head.byte(i) == 40 { open = std.num.min(open, i); break } }
     let name = lower(head[0..open].trim())
     let rest = head[open..head.len()].trim().clone()
+    let whole = lower(whole_name(head))
+    if head.trim().starts_with("`") && whole != "" { name = whole; let h = head.trim(); rest = h[(std.text.find_byte_from(h, 1, { c => c == 96 }) ?? h.len() - 1) + 1..h.len()].trim().clone() } else { if whole.contains(" ") && odd.any({ o => o == whole }) { name = whole; rest = "" } }
     if name == "" || !(wordy(name.byte(0))) { fail .Say { text: "a piece needs a name: `def name(a,b=2) = …`" } }
     if mark_of(name).is_some() || key_of(name).is_some() || words().contains(name) || call_names().contains(call_name(name)) { fail .Say { text: "`$name` already means something here, so give your piece another name" } }
     if rest.starts_with("(") { rest = if rest.ends_with(")") { rest[1..rest.len() - 1].clone() } else { rest[1..rest.len()].clone() } }
@@ -279,6 +304,32 @@ priv fn written_out(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Piec
     [PieceLine { depth: 0, toks: with_values(toks, pieces, busy)? }]
 }
 
+/// `"{k}: {margin}"` with the named values in it written out: `("{k}: "+margin)`. Columns stay in their braces.
+priv fn opened_up(t: Tok, pieces: [Piece], busy: Vec<str>) -> Vec<Tok> fails { Fault } {
+    let out: Vec<Tok> = [sym("(")]
+    let text = ""
+    let rest = t.s.clone()
+    let found = false
+    while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
+        let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { break }
+        let name = lower(rest[a + 1..z].trim())
+        if pieces.any({ p => !p.drawn && p.name == name && !busy.contains(p.name) }) {
+            found = true
+            text.push(rest[0..a])
+            for q in [Tok { t: .Quote, s: text.clone(), n: 0.0, at: t.at }, sym("+")] { out.push(q.clone()) }
+            for q in with_values([Tok { t: .Word, s: rest[a + 1..z].trim().clone(), n: 0.0, at: t.at }], pieces, busy)? { out.push(q.clone()) }
+            out.push(sym("+"))
+            text = ""
+        } else { text.push(rest[0..z + 1]) }
+        rest = rest[z + 1..rest.len()].clone()
+    }
+    if !found { return [t.clone()] }
+    text.push(rest)
+    out.push(Tok { t: .Quote, s: text, n: 0.0, at: t.at })
+    out.push(sym(")"))
+    out
+}
+
 /// Named values written out. A value without anything given keeps its name, for titles and axes.
 priv fn with_values(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Tok> fails { Fault } {
     if busy.len() > 12 { fail .Say { text: "`${busy[0]}` is made of itself" } }
@@ -287,6 +338,7 @@ priv fn with_values(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Tok>
     while i < toks.len() {
         let t = toks[i].clone()
         i += 1
+        if t.t == .Quote && t.s.contains("{") && i > 1 && toks[i - 2].t == .Sym && toks[i - 2].s != ")" && toks[i - 2].s != "]" { for q in opened_up(t, pieces, busy)? { out.push(q.clone()) }; continue }
         if t.t != .Word || at_key(toks, i - 1) { out.push(move t); continue }
         let hit: Option<Piece> = .None
         for p in pieces { if !p.drawn && p.name == lower(t.s) && !busy.contains(p.name) { hit = .Some(p.clone()) } }

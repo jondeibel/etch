@@ -152,6 +152,8 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     if count > 1 {
         let least = if named { left + 120.0 } else { if at.w < 500.0 { 145.0 } else { 175.0 } }
         cols = if own_x || tracks { 1 } else { panels_across(at.w, least, count) }
+        // `each=year across` is one row while there is any room for it, `down` one under the other.
+        for w in ws { if w.r.each.is_some() { if w.r.down is .Some(v) { if v { cols = 1 } else { if at.w >= 110.0 * count.to_f64() { cols = count } } } } }
     }
     let gap = if count > 1 { 18.0 } else { 0.0 }
     let pw = if free_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
@@ -746,6 +748,8 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     let r_max = std.f64.clamp(std.f64.sqrt(b.w * b.h / std.f64.max(n, 1.0)) * 0.42, 7.0, 30.0)
     // A city as wide as a state would hide where it is.
     if o.land { r_max = std.f64.min(r_max, std.f64.clamp(b.w / 50.0, 6.0, 14.0)) }
+    // Dots in a small drawing shrink with it.
+    if w.r.canvas { r_max = std.f64.min(r_max, std.f64.max(b.w / 45.0, 2.5)) }
     let rs: Vec<f64> = Vec.from_fn(w.r.n, { i => dot_size(w.r.size, i, most, r_max, base) })
     // Dots down a list of names leave the room beside them to the links.
     let linked = ws.any({ q => q.r.mark == .Arrow })
@@ -840,7 +844,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
 priv fn dot_size(v: Option<Vals>, i: u64, most: f64, r_max: f64, base: f64) -> f64 {
     let .Some(z) = v else { return base }
     if std.f64.is_nan(z.nums[i]) { return 0.0 }
-    if z.nums[i] > 0.0 && most > 0.0 { std.f64.max(std.f64.sqrt(z.nums[i] / most) * r_max, 3.0) } else { 2.0 }
+    if z.nums[i] > 0.0 && most > 0.0 { std.f64.max(std.f64.sqrt(z.nums[i] / most) * r_max, std.f64.min(3.0, r_max * 0.43)) } else { std.f64.min(2.0, r_max * 0.3) }
 }
 
 /// Dots far from the crowd are the ones people ask about.
