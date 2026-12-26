@@ -39,6 +39,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     } } }
     let sweeps = r.mark == .Line || r.mark == .Area
     if r.mark == .Area && r.color.is_some() && r.each.is_none() && r.pile != .Fill && y.kind == .Num && (y.adds || y.counted) && x.kind == .Time { whole_bars(r, y, x, mut s) }
+    if r.mark == .Area && r.each.is_none() && r.pile != .Group && y.kind == .Num { if r.color is .Some(c) { if c.kind == .Text { zero_gaps(r, x, c, mut s) } } }
     if y.kind == .Num && !y.log && (r.mark == .Line || r.mark == .Dot) && r.each.is_none() { towers(x, y, mut s) }
     if x.kind == .Time && y.kind == .Num && sweeps { if r.mark == .Line { gaps(r, x, mut s) }; trend(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && r.mark == .Dot { together(d, r, x, y, mut s); return }
@@ -407,6 +408,32 @@ priv fn both_ways(r: Ready) -> Option<(Vals, Vals)> {
     let (.Some(x), .Some(y)) = (r.x.clone(), r.y.clone()) else { return .None }
     if x.kind != .Text || y.kind != .Text { return .None }
     .Some((x, y))
+}
+
+/// A stack has to put something where one of its parts has no value, and that is zero.
+priv fn zero_gaps(r: Ready, x: Vals, c: Vals, mut s: Said) {
+    let spots: Vec<f64> = [q for q in x.nums if !std.f64.is_nan(q)]
+    spots.sort_by({ a, b => order(a, b) })
+    spots.dedup()
+    let at: Map<u64, u64> = Map.new()
+    for q in spots { at.ensure(q.to_bits(), 0) }
+    let m = c.levels.len()
+    let first: Vec<u64> = Vec.filled(m, spots.len())
+    let last: Vec<u64> = Vec.filled(m, 0)
+    let n: Vec<u64> = Vec.filled(m, 0)
+    let seen: Set<(u64, u64)> = Set.new()
+    for i in 0..r.n {
+        if std.f64.is_nan(x.nums[i]) || std.f64.is_nan(c.nums[i]) { continue }
+        let (k, j) = (c.nums[i].to_u64(), at.index_of_opt(x.nums[i].to_bits()) ?? 0)
+        if !seen.insert((k, j)) { continue }
+        first[k] = std.num.min(first[k], j)
+        last[k] = std.num.max(last[k], j)
+        n[k] += 1
+    }
+    let gone: Vec<str> = [c.levels[k].clone() for k in 0..m if n[k] > 0 && last[k] + 1 - first[k] > n[k]]
+    if gone.len() == 0 { return }
+    let few: Vec<str> = [gone[k].clone() for k in 0..std.num.min(gone.len(), 4)]
+    add(mut s.look, "${std.text.join(few, ", ")}${if gone.len() > 4 { " and ${gone.len() - 4} more" } else { "" }} ${if gone.len() == 1 { "has" } else { "have" }} no value at some points in between, which the stack counts as zero")
 }
 
 /// Each value as its part of the whole it stands in, for bars and bands that are all filled to 100%.
