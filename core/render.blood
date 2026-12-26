@@ -4,7 +4,7 @@ namespace core
 priv const HEAD: f64 = 22.0
 priv const THICK: f64 = 24.0
 
-priv struct Panel { priv box: place.Rect, priv x: Axis, priv y: Axis, priv level: f64, priv flags: Vec<Flag> = [], priv quiet: bool = false }
+priv struct Panel { priv box: place.Rect, priv x: Axis, priv y: Axis, priv level: f64, priv flags: Vec<Flag> = [], priv quiet: bool = false, priv half_x: f64 = 0.0, priv half_y: f64 = 0.0 }
 
 /// A name above the plot and the line it belongs to.
 priv struct Flag { priv name: str, priv pole: f64, priv at: place.Rect }
@@ -167,6 +167,8 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if free_y { pan.y = panel_axis(ws, frame.y, p, false) }
         pan.x.set(x0 + pads.0, x0 + pw - pads.1)
         if frame.y.kind == .Band || calendar { pan.y.set(y0, y0 + ph) } else { pan.y.set(y0 + ph - pads.2, y0 + pads.3) }
+        pan.half_x = half_step(ws, pan.x, true)
+        pan.half_y = half_step(ws, pan.y, false)
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
         let last_row = p + cols >= count
         if !mini && !map { frame_lines(pan, ws, c == 0 || free_y, last_row || own_x || free_x, measure_x, measure_y, left, at, mut o, mut s) }
@@ -1098,6 +1100,20 @@ priv fn flags_for(ws: [Drawn], f: Frame, x0: f64, wide: f64, edge: f64) -> Vec<F
 
 priv fn let_in(x: f64, w: f64, edge: f64) -> f64 { std.f64.min(x, edge - w) }
 
+/// Half the width of what stands on the axis, in pixels: a stretch from the 3rd bar to the 7th covers both of them whole.
+priv fn half_step(ws: [Drawn], ax: Axis, side_x: bool) -> f64 {
+    for w in ws {
+        if w.r.mark != .Bar && w.r.mark != .Cell { continue }
+        if ax.kind == .Band { return ax.slot() / 2.0 }
+        if w.r.mark == .Bar && w.up != side_x { continue }
+        let .Some(v) = w.r.on(side_x) else { continue }
+        if v.step > 0.0 || v.kind == .Time { continue }
+        let wide = if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }
+        if wide > 0.0 { return std.f64.abs(ax.pos(ax.lo + wide) - ax.pos(ax.lo)) / 2.0 }
+    }
+    0.0
+}
+
 priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
     let b = p.box
     let seen: Set<Pair> = Set.new()
@@ -1110,7 +1126,8 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         // A stretch of one axis is shaded over the whole height or width.
         if (w.x2.len() > 0 && w.y.len() == 0) || (w.y2.len() > 0 && w.x.len() == 0) {
             let flat = w.x2.len() > 0
-            let (lo, hi) = if flat { (std.f64.max(std.f64.min(x, x2), b.x), std.f64.min(std.f64.max(x, x2), b.x + b.w)) } else { (std.f64.max(std.f64.min(y, y2), b.y), std.f64.min(std.f64.max(y, y2), b.y + b.h)) }
+            let (hx, hy) = (p.half_x, p.half_y)
+            let (lo, hi) = if flat { (std.f64.max(std.f64.min(x, x2) - hx, b.x), std.f64.min(std.f64.max(x, x2) + hx, b.x + b.w)) } else { (std.f64.max(std.f64.min(y, y2) - hy, b.y), std.f64.min(std.f64.max(y, y2) + hy, b.y + b.h)) }
             if !(hi > lo) || !seen.insert(Pair { a: lo.to_bits(), b: hi.to_bits() }) { continue }
             o.rect(if flat { place.Rect { x: lo, y: b.y, w: hi - lo, h: b.h } } else { place.Rect { x: b.x, y: lo, w: b.w, h: hi - lo } }, Look { c: if w.r.color.is_some() { hue(w, i) } else { "ink" }, o: 0.09 })
             let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
