@@ -866,6 +866,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     if y.kind == .Time && x.kind == .Text { if a is .Quote(s) { if data.moment(s) is .Some(t) { x = Vals { kind: .Time, nums: Vec.filled(n, t), levels: [], adds: false } } } }
     if !math && parts_of(x.unit) > 0 && y.kind == .Text { if b is .Quote(s) { if data.clock_of(s) is .Some(t) { y = numbers(Vec.filled(n, t), "") } } }
     if math {
+        if (op == .Mul || op == .Div) && (x.kind == .Time || y.kind == .Time) { fail .Say { text: "a date can't be ${if op == .Mul { "multiplied" } else { "divided" }}; ${soft(if x.kind == .Time { x.title } else { y.title })} is a date already, and `date+7` is a week later" } }
         if op == .Add && (x.kind == .Text || y.kind == .Text) {
             // Where one part is missing the other stands alone, without the signs that joined them.
             let fixed_a = a is .Quote(_)
@@ -948,6 +949,8 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         })
     } else {
         let year = x.kind == .Time && y.kind == .Num
+        // A moment written as seconds or milliseconds since 1970, as the file has it.
+        if year && y.nums.any({ q => q >= 100000000.0 }) { for q in mut y.nums { q *= if q < 100000000000.0 { 1000.0 } else { 1.0 } } }
         // `2026-11` is all of November, not its first moment.
         let named: Option<(f64, f64)> = if x.kind != .Time { .None } else { match b { .When(from, past) => .Some((from, past)), .Quote(s) => data.whole(s), _ => .None } }
         if named is .Some(w) && w.1 > w.0 { return Vals { kind: .Flag, nums: [if within(op, p, w.0, w.1) { 1.0 } else { 0.0 } for p in x.nums], levels: [], title: x.title.clone(), adds: false } }
