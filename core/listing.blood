@@ -1,0 +1,84 @@
+/// Boxes that hold a list: a name on the left of each row and a value on the right, as in tables, records and match cards.
+namespace core
+
+pub const ROW: f64 = 20.0
+
+pub struct ListRow { pub name: str, pub value: str, pub c: str }
+pub struct Listing { pub r: Ready, pub order: Vec<u64>, pub rows: Vec<ListRow>, pub filled: bool, pub w: f64 }
+
+/// The size a box needs for its title and its rows.
+pub fn Listing.size(s: Listing, name: str) -> place.Pt {
+    let n = s.rows.len().to_f64()
+    place.Pt { x: std.f64.clamp(std.f64.max(s.w, width_of(name, "strong")) + 26.0, 90.0, 300.0), y: (if name == "" { 8.0 } else { 27.0 }) + n * ROW + 5.0 }
+}
+
+/// One list for every item of `r`, or nothing when what's inside the boxes isn't a list.
+pub fn listings(d: data.Data, r: Ready, kids: [Layer], mut o: Out, mut pal: Palette) -> Option<Vec<Option<Listing>>> {
+    if kids.len() != 1 { return .None }
+    let k = kids[0]
+    if (k.mark != .Text && k.mark != .Cell) || k.kids.len() > 0 || k.place != .Free || k.rail || k.polar || k.quote != "" { return .None }
+    if !(k.has(.Y) || k.has(.Label)) || k.has(.X) || k.has(.In) || k.has(.Each) || k.has(.By) { return .None }
+    if k.mark == .Cell && !k.has(.Label) && k.has(.Color) && k.has(.Y) { return .None }
+    let near = Option.Some(r.set)
+    let set = set_for(d, k, near)
+    let out: Vec<Option<Listing>> = []
+    let any = false
+    for i in 0..r.n {
+        let own = rows_inside(d, r, i, set)
+        if own.len() == 0 { out.push(.None); continue }
+        let hush = Said.new()
+        let q = try { ready(d, k, near, .Some(own.view_of()), mut hush)? } catch { Fault.Say { .. } => return .None }
+        if q.y is .Some(y) { if y.kind == .Num || y.kind == .Time { return .None } }
+        let paint = pal.paint(d, q, [], mut hush)
+        let seq: Vec<u64> = Vec.from_fn(q.n, { x => x })
+        if q.sort is .Some(by) { let down = q.sort_down; seq.sort_by({ a, b => if down { order(by.nums[b], by.nums[a]) } else { order(by.nums[a], by.nums[b]) } }) } else { seq.sort_by({ a, b => q.row[a].cmp(q.row[b]) }) }
+        let rows: Vec<ListRow> = []
+        let wide: f64 = 0.0
+        for j in seq {
+            let name = if q.y is .Some(y) { said(y, j) } else { if q.label is .Some(l) { said(l, j) } else { "" } }
+            let value = if q.y.is_some() { if q.label is .Some(l) { said(l, j) } else { "" } } else { "" }
+            let c = if q.color is .Some(v) { paint.of(v, j) } else { "" }
+            wide = std.f64.max(wide, width_of(name, "label") + (if value == "" { 0.0 } else { width_of(value, "strong") + 18.0 }) + (if c == "" { 0.0 } else { 8.0 }))
+            rows.push(ListRow { name, value, c })
+        }
+        if q.color is .Some(v) { o.key(paint, v, present(v)) }
+        any = true
+        out.push(.Some(Listing { order: seq, rows, filled: k.mark == .Cell && q.color.is_some(), w: wide, r: q }))
+    }
+    if !any { return .None }
+    .Some(out)
+}
+
+priv fn said(v: Vals, i: u64) -> str { let t = say(v, v.nums[i]).replace("\n", " "); if t == "missing" { "" } else { t } }
+
+/// Draws the rows from the top of `b` down; what doesn't fit is counted on the last line.
+pub fn draw_listing(d: data.Data, s: Listing, b: place.Rect, mut o: Out) {
+    let room = std.f64.floor((b.h + 2.0) / ROW).to_u64()
+    let n = s.rows.len()
+    let shown = if n <= room { n } else { if room > 0 { room - 1 } else { 0 } }
+    for k in 0..shown {
+        let row = s.rows[k]
+        let at = place.Rect { x: b.x, y: b.y + k.to_f64() * ROW, w: b.w, h: ROW - 2.0 }
+        let id = s.r.ids[s.order[k]].clone()
+        let c = if s.filled { row.c.clone() } else { "row" }
+        let tip = o.tell(d, s.r, s.order[k])
+        o.rect(at, Look { c: c.clone(), id: id.clone(), tip, r: 4.0 })
+        o.spots.insert(id.clone(), at)
+        let on = if s.filled { c } else { "" }
+        let mid = at.y + at.h / 2.0
+        let left = at.x + 6.0
+        if !s.filled && row.c != "" { o.dot(at.x + 7.0, mid, 3.5, Look { c: row.c.clone(), id: id.clone(), tip }); left += 9.0 }
+        let vw = if row.value == "" { 0.0 } else { std.f64.min(width_of(row.value, "strong"), at.w * 0.7) }
+        o.text(left, mid, cut(row.name, at.x + at.w - 6.0 - left - (if vw > 0.0 { vw + 8.0 } else { 0.0 }), if s.filled { "inside" } else { "label" }), "start", if s.filled { "inside" } else { "label" }, id, on)
+        if vw > 0.0 { o.text(at.x + at.w - 6.0, mid, cut(row.value, vw + 1.0, "strong"), "end", if s.filled { "inside" } else { "strong" }, id, on) }
+    }
+    if shown < n && room > 0 { o.text(b.x + 6.0, b.y + shown.to_f64() * ROW + 8.0, "+${n - shown} more", "start", "note", "", ""); o.hidden += n - shown }
+}
+
+/// A box with a title; a coloured one wears its colour as a strip behind the title.
+pub fn titled_box(b: place.Rect, name: str, c: str, id: str, tip: u64, mut o: Out) {
+    let plain = c == "card" || c == ""
+    o.rect(b, Look { c: if plain { "card" } else { c.clone() }, id: id.clone(), tip, r: 7.0 })
+    if !plain && b.h > 32.0 { o.rect(place.Rect { x: b.x + 1.5, y: b.y + 24.0, w: b.w - 3.0, h: b.h - 25.5 }, Look { c: "row", r: 5.5, id: id.clone(), tip }) }
+    o.text(b.x + 9.0, b.y + 12.5, cut(name, b.w - 16.0, "strong"), "start", if plain { "strong" } else { "inside" }, id, if plain { "" } else { c })
+}

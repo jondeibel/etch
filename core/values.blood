@@ -22,6 +22,8 @@ pub struct Vals {
     pub base: str = ""
     /// The column these values are, when a filter on it would mean the same as cutting the axis.
     pub col: str = ""
+    /// Named as they are in the data, with nothing worked out.
+    pub as_is: bool = false
 }
 
 pub fn numbers(move nums: Vec<f64>, title: str) -> Vals { Vals { kind: .Num, nums, levels: [], title: title.clone() } }
@@ -337,8 +339,10 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let grain = if c.kind == .Time { grain_of(nums) } else { Grain.Day }
     let unit = unit_of(c.name)
     let w = lower(c.name)
-    let adds = c.kind == .Num && unit != .Percent && additive(w)
-    .Some(Vals { kind: c.kind, nums, levels: [], title: pretty(c.name), unit, grain, adds })
+    let adds = c.kind == .Num && unit != .Percent && additive(w) && !(c.kind == .Num && just_counts(nums))
+    let title = pretty(c.name)
+    if unit == .Dollar && title.ends_with(" $") { title = title[0..title.len() - 2].clone() }
+    .Some(Vals { kind: c.kind, nums, levels: [], title, unit, grain, adds })
 }
 
 /// Ends of links read as the names of what they join, not as ids or row numbers.
@@ -649,7 +653,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         r.adds = f == "sum" || f == "count"
         if f == "count" || f == "unique" { r = numbers(r.nums.clone(), if f == "count" { if v.kind == .Flag { "Number of $set_name" } else { "Number of ${soft(v.title)}" } } else { "Different ${soft(v.title)}" }); r.adds = f == "count"; r.counted = true; return r }
         r.base = v.title.clone()
-        r.title = match f { "sum" => "Total ${soft(v.title)}", "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", _ => v.title.clone() }
+        r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", _ => v.title.clone() }
         return r
     }
     if f == "at" {
@@ -765,6 +769,13 @@ pub fn falling(a: f64, b: f64) -> std.Ordering { if std.f64.is_nan(a) || std.f64
 
 /// Whether the total of a column with this name (in lower case) means anything: people add up, prices don't.
 pub fn additive(w: str) -> bool {
-    let no: Vec<str> = ["rate", "ratio", "score", "temp", "avg", "average", "mean", "median", "price", "percent", "pct", "speed", "expect", "index", "density", "latency", "year", "latitude", "longitude"]
-    !no.any({ t => w.contains(t) })
+    let no: Vec<str> = ["rate", "ratio", "score", "temp", "avg", "average", "mean", "median", "price", "percent", "pct", "speed", "expect", "index", "density", "latency", "year", "latitude", "longitude", "retention", "churn", "margin"]
+    !no.any({ t => w.contains(t) }) && !w.replace("_", " ").replace("-", " ").split(" ").any({ t => one_of(t, ["age", "rank", "id", "share", "grade", "position", "level", "week", "month", "day", "version"]) })
+}
+
+/// 1, 2, 3 and so on: the numbers of the rows, which add up to nothing.
+priv fn just_counts(xs: [f64]) -> bool {
+    if xs.len() < 5 { return false }
+    for i in 1..xs.len() { if xs[i] != xs[i - 1] + 1.0 { return false } }
+    xs[0] == 0.0 || xs[0] == 1.0
 }

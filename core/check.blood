@@ -7,6 +7,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.n == 0 || r.mark == .Rule || r.mark == .Text { return }
     if r.mark == .Arrow { hub(d, r, mut s); return }
     if r.smooth || r.rail { return }
+    if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s); return } } }
     let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else {
         if r.size is .Some(z) { rank_fact(d, r, z, mut s); return }
         if r.on(false) is .Some(y) { if y.kind == .Num { rank_fact(d, r, y, mut s) }; return }
@@ -21,11 +22,12 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.sorted && r.mark == .Line { path_fact(d, r, x, y, mut s); return }
     if x.title == "" || y.title == "" { return }
     let sweeps = r.mark == .Line || r.mark == .Area
+    if r.mark == .Area && r.color.is_some() && r.each.is_none() && r.pile != .Fill && y.kind == .Num && (y.adds || y.counted) && x.kind == .Time { whole_bars(r, y, x, mut s) }
     if x.kind == .Time && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && r.mark == .Dot { together(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
     let sideways = r.mark == .Bar && !grows_up(r)
-    if r.mark == .Bar && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
+    if (r.mark == .Bar || r.mark == .Area) && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
     if y.kind == .Num && !sideways { rank_fact(d, r, y, mut s) } else { if x.kind == .Num { rank_fact(d, r, x, mut s) } }
 }
 
@@ -73,7 +75,7 @@ priv fn whole_bars(r: Ready, v: Vals, along: Vals, mut s: Said) {
     let all: f64 = 0.0
     for q in sums { all += q.1 }
     let few: Vec<str> = ["${sums[i].0} ${say(v, sums[i].1)}" for i in 0..std.num.min(sums.len(), 6)]
-    add(mut s.facts, "Whole bars: ${std.text.join(few, ", ")}${if sums.len() > 6 { ", ${sums.len() - 6} more; ${sums[sums.len() - 1].0} lowest at ${say(v, sums[sums.len() - 1].1)}" } else { "" }}.")
+    add(mut s.facts, "${if r.mark == .Bar { "Whole bars" } else { "Totals" }}: ${std.text.join(few, ", ")}${if sums.len() > 6 { ", ${sums.len() - 6} more; ${sums[sums.len() - 1].0} lowest at ${say(v, sums[sums.len() - 1].1)}" } else { "" }}.")
     if sums[0].1 > sums[1].1 && all > 0.0 { s.lead("${sums[0].0} is highest at ${say(v, sums[0].1)} (${fixed(sums[0].1 / all * 100.0, 0)}%), then ${sums[1].0} ${say(v, sums[1].1)}") }
 }
 
@@ -162,7 +164,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     for i in idx { sum += v.nums[i] }
     let top = idx[0]
     let low = idx[idx.len() - 1]
-    let adds = (v.adds || v.counted) && v.nums[low] >= 0.0 && sum > 0.0
+    let adds = (v.adds || v.counted) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent
     let name = if v.title == "" { "Value" } else { v.title.clone() }
     // Under `top` a share is of everything, not of the few that are shown.
     let all = if adds { std.f64.max(r.whole ?? sum, sum) } else { sum }
@@ -251,6 +253,7 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let told: u64 = if list.len() <= 7 { list.len() } else { 4 }
     for k in 0..told {
         let e = list[k]
+        if e.0 == e.1 { add(mut s.facts, "${named[k]}: only ${say(y, y.nums[e.0])} $at ${say(x, x.nums[e.0])}."); continue }
         let change = if dated { grew(y, y.nums[e.0], y.nums[e.1]) } else { "" }
         add(mut s.facts, "${named[k]}: ${say(y, y.nums[e.0])} $at ${say(x, x.nums[e.0])} to ${say(y, y.nums[e.1])} $at ${say(x, x.nums[e.1])}${if change == "" { "" } else { ", $change" }}; peak ${say(y, y.nums[e.2])} $at ${say(x, x.nums[e.2])}.")
     }
@@ -303,7 +306,7 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
 priv fn run_name(d: data.Data, r: Ready, i: u64, skip: str) -> str {
     let parts: Vec<str> = []
     who_one(mut parts, r.by, i, skip)
-    who_one(mut parts, r.color, i, skip)
+    if !(parts.len() > 0 && (if r.color is .Some(c) { written(c) } else { false })) { who_one(mut parts, r.color, i, skip) }
     who_one(mut parts, r.each, i, skip)
     if parts.len() == 0 { who(d, r, i, skip) } else { std.text.join(parts, ", ") }
 }

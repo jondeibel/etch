@@ -28,6 +28,7 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
     if w.ordered && n > 3 && n <= 12 && v.kind == .Text && !big {
         return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: ["q${std.f64.round(25.0 + 70.0 * i.to_f64() / (n - 1).to_f64()).to_u64()}" for i in 0..n] }
     }
+    if yes_no(w.levels) { return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens: [if says_yes(t) { "s1" } else { "other" } for t in w.levels] } }
     if n <= 8 {
         let rank: Vec<u64> = Vec.from_fn(n, { i => view_index(every, w.levels[i]) })
         let idx: Vec<u64> = Vec.from_fn(n, { i => i })
@@ -59,7 +60,7 @@ pub fn Paint.of(p: Paint, v: Vals, i: u64) -> str {
         .One => p.tokens[0].clone()
         .Which | .Step => {
             if std.f64.is_nan(x) { return "other" }
-            let s = say(v, x)
+            let s = if v.kind == .Flag { if x != 0.0 { "Yes" } else { "No" } } else { say(v, x) }
             let at = view_index(p.names, s)
             if at < p.tokens.len() { p.tokens[at].clone() } else { "other" }
         }
@@ -86,16 +87,36 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
             let first = o.legend.len()
             if first == 0 && v.kind == .Text { o.tint = v.col.clone() }
             for i in 0..p.names.len() {
-                if p.tokens[i] == "other" { other = true; continue }
-                if have.contains(p.names[i]) || !(used.len() == 0 || view_index(used, p.names[i]) < used.len()) { continue }
+                let there = used.len() == 0 || view_index(used, p.names[i]) < used.len()
+                if yes_no(p.names) {
+                    if p.names[i] == "" || !there { continue }
+                    let t = if p.title == "" { p.names[i].clone() } else { flag_name(p.title, says_yes(p.names[i])) }
+                    if o.legend.any({ l => l.1 == t }) { continue }
+                    o.raws.push((p.tokens[i].clone(), p.names[i].clone()))
+                    o.legend.push((p.tokens[i].clone(), t))
+                    continue
+                }
+                if p.tokens[i] == "other" && p.names.len() > 1 { other = true; continue }
+                if have.contains(p.names[i]) || !there { continue }
                 o.legend.push((p.tokens[i].clone(), if p.names[i] == "" { "Not given" } else { p.names[i].clone() }))
             }
-            if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => std.text.cmp(a.0, b.0) }) }
+            if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { std.text.cmp(a.0, b.0) } }) }
             // Bare numbers say nothing without what they count.
-            if o.legend.len() > first && p.names.all({ s => s == "" || is_number(s) }) && p.title != "" && !lower(p.title).ends_with("year") { let l = o.legend[first].clone(); if first == 0 { o.bare = l.1.clone() }; o.legend[first] = (l.0.clone(), "${p.title} ${l.1}") }
+            if o.legend.len() > first && p.names.all({ s => s == "" || is_number(s) }) && p.title != "" && !lower(p.title).ends_with("year") { let l = o.legend[first].clone(); o.raws.push(l.clone()); o.legend[first] = (l.0.clone(), "${p.title} ${l.1}") }
             if other && !have.contains("Other") { o.legend.push(("other", if p.folded > 0 { "${p.folded} others" } else { "Other" })) }
         }
         .Amount => { o.ramp = "{\"c\":\"seq\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
         .Side => { o.ramp = "{\"c\":\"div\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
     }
+}
+
+/// Yes-or-no values: yes gets the strong colour, no the quiet one.
+pub fn yes_no(names: [str]) -> bool { names.any({ s => says_yes(s) }) && names.all({ s => s == "" || says_yes(s) || one_of(lower(s), ["no", "false"]) }) }
+priv fn says_yes(s: str) -> bool { one_of(lower(s), ["yes", "true"]) }
+priv fn flag_name(title: str, yes: bool) -> str {
+    let low = lower(title)
+    let bare = if low.starts_with("is ") && title.len() > 3 { pretty(title[3..title.len()].clone()) } else { title.clone() }
+    if yes { return bare }
+    if low.starts_with("has ") && title.len() > 4 { return "No ${soft(pretty(title[4..title.len()].clone()))}" }
+    "Not ${soft(bare)}"
 }

@@ -79,7 +79,7 @@ function findTone(c) {
     case 'grid': return blend(surface, ink, dark ? 0.11 : 0.1)
     case 'axis': return blend(surface, ink, dark ? 0.22 : 0.26)
     case 'frame': return blend(surface, ink, dark ? 0.055 : 0.035)
-    case 'card': return blend(surface, dark ? ink : [255, 255, 255], dark ? 0.09 : 1)
+    case 'row': case 'card': return blend(surface, dark ? ink : [255, 255, 255], dark ? 0.09 : 1)
     case 'surface': return surface
   }
   return ink
@@ -260,7 +260,7 @@ function textWidth(t, s) {
   return wide2d.measureText(t).width
 }
 const isShape = it => it.k === 'rect' || it.k === 'dot'
-const plain = new Set(['grid', 'axis', 'frame'])
+const plain = new Set(['grid', 'axis', 'frame', 'row'])
 const who = it => it.id ?? (it.tip != null ? 'tip ' + it.tip : undefined)
 
 const ready = new WeakMap()
@@ -1076,9 +1076,9 @@ function drawOnly() {
     b.addEventListener('click', () => keep(only.filter(q => q !== o)))
     return b
   })
-  const s = now && now.scene, pick = pinned && pinned.tone && pinned.tone !== 'other' && s && s.tint && canKeep() && legendTones.get(pinned.tone)
-  if (pick) {
-    const name = s.legend.find(l => l.c === pinned.tone), raw = s.bare && name === s.legend.find(l => l.t.endsWith(s.bare)) ? s.bare : name.t, b = el('button', 'only', `Keep only ${name.t}`)
+  const s = now && now.scene, pick = pinned && pinned.tone && s && s.tint && canKeep() && legendTones.get(pinned.tone) && s.legend.find(l => l.c === pinned.tone)
+  if (pick && (pick.v || pick.c !== 'other')) {
+    const name = pick, raw = name.v || name.t, b = el('button', 'only', `Keep only ${name.t}`)
     b.addEventListener('click', () => { pinned = null; keep([...only, { text: `${quoteName(s.tint)}=${quoteText(raw)}`, say: name.t }]) })
     list.push(b)
   }

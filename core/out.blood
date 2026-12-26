@@ -22,8 +22,8 @@ pub struct Out {
     pub cuts: Vec<str>
     /// The column the legend names come from.
     pub tint: str
-    /// The first legend name before a title was put in front of it.
-    pub bare: str
+    /// The value behind a legend name that was reworded, by its colour.
+    pub raws: Vec<(str, str)>
     pub hidden: u64
     pub shown: u64
     /// Labels offered while this is on are drawn even when nothing is free, in the last of their spots.
@@ -31,7 +31,7 @@ pub struct Out {
 }
 
 pub fn Out.new(w: f64) -> Out {
-    Out { items: "", n: 0, tips: "", tip_n: 0, tags: [], solid: [], spots: Map.new(), w, h: 0.0, legend: [], ramp: "", cross: "", cuts: [], tint: "", bare: "", hidden: 0, shown: 0 }
+    Out { items: "", n: 0, tips: "", tip_n: 0, tags: [], solid: [], spots: Map.new(), w, h: 0.0, legend: [], ramp: "", cross: "", cuts: [], tint: "", raws: [], hidden: 0, shown: 0 }
 }
 
 pub fn quoted(s: str) -> str {
@@ -166,9 +166,23 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
     if tags.len() == 0 { return }
     let wants: Vec<place.Want> = [place.Want { spots: t.spots.clone(), rank: t.rank } for t in tags]
     let got = place.fit(wants, o.solid, page)
-    // Those that must show take their last spot, and whatever label was there gives way.
+    // Those that must show take the spot that covers least, and whatever label was there gives way.
     let forced: Vec<place.Rect> = []
-    for i in 0..tags.len() { if tags[i].must && got[i].is_none() && tags[i].spots.len() > 0 { let k = tags[i].spots.len() - 1; got[i] = .Some(k); forced.push(tags[i].spots[k]) } }
+    for i in 0..tags.len() {
+        if !tags[i].must || got[i].is_some() || tags[i].spots.len() == 0 { continue }
+        let best = tags[i].spots.len() - 1
+        let least = std.f64.INFINITY
+        for k in 0..tags[i].spots.len() {
+            let at = tags[i].spots[k]
+            let off = std.f64.max(page.x - at.x, 0.0) + std.f64.max(at.x + at.w - page.x - page.w, 0.0) + std.f64.max(page.y - at.y, 0.0) + std.f64.max(at.y + at.h - page.y - page.h, 0.0)
+            let sum = off * 100.0
+            for r in o.solid { sum += std.f64.max(std.f64.min(at.x + at.w, r.x + r.w) - std.f64.max(at.x, r.x), 0.0) * std.f64.max(std.f64.min(at.y + at.h, r.y + r.h) - std.f64.max(at.y, r.y), 0.0) }
+            for r in forced { if hits(r, at) { sum += 500.0 } }
+            if sum < least { least = sum; best = k }
+        }
+        got[i] = .Some(best)
+        forced.push(tags[i].spots[best])
+    }
     for i in 0..tags.len() { if got[i] is .Some(k) { if !tags[i].must && forced.any({ f => hits(f, tags[i].spots[k]) }) { got[i] = .None } } }
     for i in 0..tags.len() {
         let t = tags[i]
@@ -185,12 +199,18 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
 pub fn Out.json(o: Out, title: str, sub: str) -> str {
     let s = "{\"title\":${quoted(title)},\"sub\":${quoted(sub)},\"w\":${px(o.w)},\"h\":${px(o.h)}"
     if o.legend.len() > 0 {
-        s.push(",\"legend\":[${std.text.join(["{\"c\":\"${l.0}\",\"t\":${quoted(l.1)}}" for l in o.legend], ",")}]")
+        s.push(",\"legend\":[${std.text.join([legend_json(o, l) for l in o.legend], ",")}]")
     }
     if o.ramp != "" { s.push(",\"ramp\":${o.ramp}") }
     if o.cross != "" { s.push(",\"cross\":${o.cross}") }
     if o.cuts.len() > 0 { s.push(",\"cuts\":[${std.text.join(o.cuts, ",")}]") }
-    if o.tint != "" && o.legend.len() > 0 { s.push(",\"tint\":${quoted(o.tint)}"); if o.bare != "" { s.push(",\"bare\":${quoted(o.bare)}") } }
+    if o.tint != "" && o.legend.len() > 0 { s.push(",\"tint\":${quoted(o.tint)}"); }
     s.push(",\"items\":[${o.items}],\"tips\":[${o.tips}]}")
     s
+}
+
+priv fn legend_json(o: Out, l: (str, str)) -> str {
+    let raw = ""
+    for r in o.raws { if r.0 == l.0 { raw = r.1.clone() } }
+    "{\"c\":\"${l.0}\",\"t\":${quoted(l.1)}${if raw == "" { "" } else { ",\"v\":${quoted(raw)}" }}}"
 }

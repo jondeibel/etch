@@ -362,9 +362,20 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     let best: Option<(place.Laid, Vec<Card>, Vec<Frame2>)> = .None
     let fit_w = at.w
     let score_best = std.f64.INFINITY
+    let lists: Vec<Option<Listing>> = if dots { [] } else { listings(d, w.r, kids, mut o, mut pal) ?? [] }
+    let weigh = if w.r.size is .Some(z) { if z.kind == .Num && kids.len() == 0 && !dots { z.nums.clone() } else { [] } } else { [] }
+    let most_of = std.f64.max(range_of(weigh).1, 1e-9)
+    let grown: Vec<str> = Vec.from_fn(n, { i => if weigh.len() > i && w.r.label is .Some(l) { if w.r.size is .Some(z) { if l.title != z.title && !names[i].contains("\n") && !std.f64.is_nan(weigh[i]) { "${names[i]}\n${brief(z, weigh[i])}" } else { names[i].clone() } } else { names[i].clone() } } else { names[i].clone() } })
     for most in [150.0f64, 104.0, 78.0] {
-        let cards: Vec<Card> = [card(t, most) for t in names]
-        let sizes: Vec<place.Pt> = Vec.from_fn(n, { i => if kids.len() > 0 { place.Pt { x: 170.0, y: 110.0 } } else { if dots { place.Pt { x: 14.0, y: 14.0 } } else { cards[i].size } } })
+        let cards: Vec<Card> = [card(t, most) for t in grown]
+        let sizes: Vec<place.Pt> = Vec.from_fn(n, { i =>
+            if lists.len() > i { if lists[i] is .Some(q) { return q.size(names[i]) } else { return cards[i].size } }
+            if kids.len() > 0 { return place.Pt { x: 170.0, y: 110.0 } }
+            if dots { return place.Pt { x: 14.0, y: 14.0 } }
+            // The area follows the size, down to what the words need.
+            if weigh.len() > i { let area = 13000.0 * std.f64.max(weigh[i], 0.0) / most_of; let x = std.f64.max(cards[i].size.x, std.f64.sqrt(area * 1.8)); return place.Pt { x, y: std.f64.max(cards[i].size.y, area / x) } }
+            cards[i].size
+        })
         for down in [true, false] {
             if w.r.down is .Some(want) { if want != down { continue } }
             let gap_a: f64 = if most < 90.0 { 12.0 } else { 20.0 }
@@ -403,8 +414,15 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
             o.dot(b.x + 7.0, b.y + 7.0, 6.0, Look { c: if c == "card" { "s1" } else { c }, id: w.r.ids[i].clone(), tip })
             o.offer(b, "rdul", names[i], "label", w.r.ids[i], 100.0)
         } else {
+            if lists.len() > i { if lists[i] is .Some(q) {
+                titled_box(b, names[i], c, w.r.ids[i], tip, mut o)
+                let top = if names[i] == "" { 6.0 } else { 27.0 }
+                draw_listing(d, q, place.Rect { x: b.x + 4.0, y: b.y + top, w: b.w - 8.0, h: b.h - top - 3.0 }, mut o)
+                keep_spot(mut o, w.r, i, b)
+                continue
+            } }
             o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
-            if kids.len() > 0 {
+            if kids.len() > 0 && lists.len() == 0 {
                 o.text(b.x + 8.0, b.y + 12.0, cut(names[i], b.w - 14.0, "strong"), "start", "strong", w.r.ids[i], c)
                 inner.push(place.Rect { x: b.x + 8.0, y: b.y + 24.0, w: b.w - 16.0, h: b.h - 32.0 })
             } else {
@@ -414,7 +432,7 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
         }
         keep_spot(mut o, w.r, i, b)
     }
-    fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal)
+    if lists.len() == 0 { fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal) }
     laid.h + 4.0
 }
 
@@ -823,13 +841,20 @@ priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Jo
     let need: f64 = 0.0
     let tall: f64 = 0.0
     for c in cards { need = std.f64.max(need, c.size.x); tall = std.f64.max(tall, c.size.y) }
-    if kids.len() > 0 { need = if at.w < 500.0 { 150.0 } else { 200.0 }; tall = 150.0 }
+    let lists: Vec<Option<Listing>> = if w.r.mark == .Dot { [] } else { listings(d, w.r, kids, mut o, mut pal) ?? [] }
+    if lists.len() > 0 { for i in 0..n { if lists[i] is .Some(q) { need = std.f64.max(need, q.size(names[i]).x) } } } else { if kids.len() > 0 { need = if at.w < 500.0 { 150.0 } else { 200.0 }; tall = 150.0 } }
     if w.r.mark == .Dot { need = 16.0; tall = 16.0 }
     let gap = if w.r.mark == .Dot { 2.0 } else { 10.0 }
     let cols = std.num.clamp(std.f64.floor((at.w + gap) / (need + gap)).to_u64(), 1, n)
     if n > cols && n <= cols * 2 && cols > 2 && n % 2 == 0 && n / 2 >= cols - 2 { cols = n / 2 }
     let wide = if w.r.mark == .Dot { need } else { std.f64.min((at.w - gap * (cols - 1).to_f64()) / cols.to_f64(), if kids.len() > 0 { 1e9 } else { 220.0 }) }
-    let boxes: Vec<place.Rect> = Vec.from_fn(n, { i => place.Rect { x: at.x + (i % cols).to_f64() * (wide + gap), y: at.y + (i / cols).to_f64() * (tall + gap), w: wide, h: tall } })
+    // Lists make every row of boxes as tall as its longest one.
+    let rows = (n + cols - 1) / cols
+    let heights: Vec<f64> = Vec.filled(rows, tall)
+    for i in 0..lists.len() { if lists[i] is .Some(q) { heights[i / cols] = std.f64.max(heights[i / cols], q.size(names[i]).y) } }
+    let tops: Vec<f64> = [0.0]
+    for h in heights { tops.push(tops[tops.len() - 1] + h + gap) }
+    let boxes: Vec<place.Rect> = Vec.from_fn(n, { i => place.Rect { x: at.x + (i % cols).to_f64() * (wide + gap), y: at.y + tops[i / cols], w: wide, h: heights[i / cols] } })
     let paths: Vec<str> = []
     for j in joins {
         let avoid: Vec<place.Rect> = []
@@ -843,7 +868,14 @@ priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Jo
         let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { if w.r.mark == .Dot { "s1" } else { "card" } }
         keep_spot(mut o, w.r, i, b)
         if w.r.mark == .Dot { o.dot(b.x + 8.0, b.y + 8.0, 7.0, Look { c, id: w.r.ids[i].clone(), tip }); inner.push(b); continue }
-        if kids.len() > 0 {
+        if lists.len() > i { if lists[i] is .Some(q) {
+            titled_box(b, names[i], c, w.r.ids[i], tip, mut o)
+            let top = if names[i] == "" { 6.0 } else { 27.0 }
+            draw_listing(d, q, place.Rect { x: b.x + 4.0, y: b.y + top, w: b.w - 8.0, h: b.h - top - 3.0 }, mut o)
+            o.solid.push(b)
+            continue
+        } }
+        if kids.len() > 0 && lists.len() == 0 {
             o.text(b.x, b.y + 8.0, cut(names[i], b.w, "strong"), "start", "strong", w.r.ids[i], "")
             inner.push(place.Rect { x: b.x, y: b.y + 20.0, w: b.w, h: b.h - 24.0 })
             continue
@@ -855,8 +887,8 @@ priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Jo
         inner.push(b)
     }
     if joins.len() > 0 { draw_links(d, arrows, joins, paths, boxes, w.r, mut o, mut s, mut pal) }
-    fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal)
-    ((n + cols - 1) / cols).to_f64() * (tall + gap) - gap
+    if lists.len() == 0 { fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal) }
+    tops[rows] - gap
 }
 
 // Rails: things across the top, what passes between them in order below

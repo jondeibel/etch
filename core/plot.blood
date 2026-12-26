@@ -20,6 +20,9 @@ pub struct Drawn {
     /// Side by side instead of on top of each other.
     pub apart: bool
     pub piled: bool
+    /// Which of several layers of bars on the same names this is, and how many there are.
+    pub lane: u64 = 0
+    pub lanes: u64 = 1
 }
 
 pub struct Frame { pub x: Axis, pub y: Axis }
@@ -65,6 +68,7 @@ priv fn axis_of(rs: [Ready], side_x: bool) -> Axis {
         let .Some(k) = v else { continue }
         if k.base != "" && ax.like.base == k.base && ax.title != k.title { ax.title = k.base.clone(); ax.like.title = k.base.clone() }
         if ax.kind == .Nothing || (ax.title == "" && k.title != "") { ax.like = Vals { nums: [], ..k.to_owned() }; ax.title = k.title.clone() }
+        if ax.title != k.title { for t in ["Share of ", "Total ", "Average ", "Median "] { if ax.title.starts_with(t) && k.title.starts_with(t) { ax.title = t.split(" ")[0].clone() } } }
         if r.far(side_x) is .Some(z) { if k.base == "" && z.title != "" && z.title != k.title && ax.title == k.title && k.kind == .Num && !k.title.contains(" to ") { ax.title = "${k.title} to ${soft(z.title)}" } }
         if k.kind == .Time { ax.kind = .Time } else { if ax.kind == .Nothing { ax.kind = .Amount } }
         if k.log { ax.log = true }
@@ -265,6 +269,8 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
     }
     let ax = axis_of(rs, true)
     let ay = axis_of(rs, false)
+    wide_scale(mut ax, rs, true, mut s)
+    wide_scale(mut ay, rs, false, mut s)
     rank_levels(mut ax, rs, true, mut s)
     rank_levels(mut ay, rs, false, mut s)
     if pal.hold is .Some(h) { if rs.all({ r => r.mark == .Cell || r.mark == .Text }) {
@@ -276,6 +282,12 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
     // Dots with neither colour nor name under dots that have one are the crowd behind them.
     let marked = rs.any({ r => r.mark == .Dot && (r.color.is_some() || r.label.is_some()) })
     let back: Vec<u64> = if !marked { [] } else { [r.at for r in rs if r.mark == .Dot && r.color.is_none() && r.label.is_none() && r.size.is_none() && r.focus.len() == 0 && r.x2.is_none() && r.n > 12] }
+    pal.fixed = []
+    pal.taken = 0
+    pal.quiet = []
+    // Many lines under one written name are the backdrop of the line written next to them.
+    for r in rs { if r.color is .Some(c) { if r.mark == .Line && written(c) { if r.by is .Some(b) { if distinct(b) > 3 && rs.any({ q => q.mark == .Line && q.at != r.at && q.by.is_none() }) { pal.quiet.push(c.levels[0].clone()) } } } } }
+    for r in rs { if r.color is .Some(c) { if written(c) { if !pal.fixed.contains(c.levels[0]) && !pal.quiet.contains(c.levels[0]) { pal.fixed.push(c.levels[0].clone()) } } else { if is_name(c) { pal.taken = std.num.max(pal.taken, std.num.min(c.levels.len(), 8)) } } } }
     let out: Vec<Drawn> = []
     for r in move rs {
         let up = if r.mark == .Bar || r.mark == .Area { grows_up(r) } else { true }
@@ -296,6 +308,7 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         if solid { let mode = w.r.pile; let each: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }; pile(mut w, mode, each) }
         out.push(move w)
     }
+    side_by_side(mut out, ax, ay)
     let fill = out.any({ w => w.r.pile == .Fill && w.piled })
     if fill { if out.any({ w => w.up }) { ay.title = "Share of ${soft(ay.title)}"; ay.like = Vals { unit: .Percent, ..numbers([], ay.title) } } else { ax.title = "Share of ${soft(ax.title)}"; ax.like = Vals { unit: .Percent, ..numbers([], ax.title) } } }
     if out.any({ w => w.r.pile == .Mirror || w.r.pile == .Center }) { if out.any({ w => w.up }) { ay.both = true } else { ax.both = true } }
@@ -380,6 +393,7 @@ priv fn tidy_cells(mut r: Ready, mut s: Said) {
     for side in 0u64..2 {
         let v: Option<Vals> = if side == 0 { r.x.clone() } else { r.y.clone() }
         let .Some(k) = v else { continue }
+        if dates_as_names(k) is .Some(l) { if side == 0 { r.x = .Some(l) } else { r.y = .Some(l) }; continue }
         if k.kind != .Num || k.step > 0.0 { continue }
         if distinct(k) <= 100 {
             let l = as_levels(k)
@@ -437,6 +451,7 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
             all.push(if left { hi + wide } else { hi + wide / 2.0 })
         }
     }
+    ax.whole = ax.kind == .Amount && all.len() > 0 && all.all({ x => std.f64.is_nan(x) || x == std.f64.floor(x) }) && range_of(all).1 - range_of(all).0 >= 3.0
     let t = lower(ax.title)
     maps = t.contains("longitude") || t.contains("latitude") || t == "lon" || t == "lat" || t == "lng"
     if fill && zero { ax.lo = 0.0; ax.hi = 100.0; ax.zero = true; return }
@@ -458,10 +473,16 @@ priv fn step_of(v: Option<Vals>, at: [f64]) -> f64 {
 }
 
 /// Colours stay with their names across every layer and view that uses them.
-pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None }
+/// `fixed` are the names written on the lines themselves, as in `color="average"`, each with a colour of its own after the first `taken`.
+pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [] }
 
 pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
     let .Some(c) = r.color else { return one_paint(if r.mark == .Rule || r.mark == .Text { "ink" } else { if r.mark == .Arrow { "axis" } else { if r.smooth { "ink" } else { "s1" } } }) }
+    if written(c) {
+        if p.quiet.contains(c.levels[0]) { return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: ["other"] } }
+        let k = p.taken + view_index(p.fixed, c.levels[0])
+        return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: [if k < 8 { "s${k + 1}" } else { "other" }] }
+    }
     let as_name = (r.mark == .Line || r.mark == .Bar && distinct(c) <= 12) && c.kind == .Num
     let v = if as_name { as_levels(c) } else { c.clone() }
     let kind = if is_name(v) { "name" } else { "amount" }
@@ -497,4 +518,49 @@ priv fn full_levels(d: data.Data, set: u64, title: str) -> Vec<str> {
         return [e.0.clone() for e in all]
     }
     []
+}
+
+/// Dots whose numbers run over thousands of times their smallest go on a log scale, or most would sit on one spot.
+priv fn wide_scale(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
+    if ax.kind != .Amount || ax.log { return }
+    let all: Vec<f64> = []
+    for r in rs {
+        let v = r.on(side_x)
+        let .Some(k) = v else { continue }
+        if (r.mark != .Dot && r.mark != .Text) || !k.as_is || k.kind != .Num || r.polar { return }
+        for x in k.nums { if !std.f64.is_nan(x) { all.push(x) } }
+    }
+    if all.len() < 12 || all.any({ x => x <= 0.0 }) { return }
+    all.sort_by({ a, b => order(a, b) })
+    let lo = all[0]
+    let hi = all[all.len() - 1]
+    if hi < lo * 1000.0 || quantile(all, 0.5) > hi * 0.03 { return }
+    ax.log = true
+    let k = if side_x { "x" } else { "y" }
+    add(mut s.guess, "a log scale for $k, since its values run from ${number(lo)} to ${number(hi)} (`$k=0+…` keeps it even)")
+}
+
+/// A handful of evenly spaced dates as names, so each row or column of cells carries its own date.
+priv fn dates_as_names(v: Vals) -> Option<Vals> {
+    if v.kind != .Time || v.step > 0.0 { return .None }
+    let seen: Vec<f64> = [x for x in v.nums if std.f64.is_finite(x)]
+    seen.sort_by({ a, b => order(a, b) })
+    seen.dedup()
+    if seen.len() < 2 || seen.len() > 16 { return .None }
+    let least = std.f64.INFINITY
+    for i in 1..seen.len() { least = std.f64.min(least, seen[i] - seen[i - 1]) }
+    if (seen[seen.len() - 1] - seen[0]) / least > seen.len().to_f64() * 1.15 { return .None }
+    let texts: Vec<str> = [say(v, x) for x in seen]
+    let tail = if texts[0].len() > 6 { texts[0][texts[0].len() - 6..texts[0].len()].clone() } else { "" }
+    if tail.starts_with(", ") && texts.all({ t => t.ends_with(tail) }) { texts = [t[0..t.len() - 6].clone() for t in texts] }
+    .Some(Vals { kind: .Text, nums: [if std.f64.is_finite(x) { seen.count({ q => q < x }).to_f64() } else { std.f64.NAN } for x in v.nums], levels: texts, ordered: true, ..v.clone() })
+}
+
+priv fn written(c: Vals) -> bool { c.kind == .Text && c.levels.len() == 1 && c.title == "" && c.col == "" }
+
+/// Layers of plain bars on the same names stand next to each other; one over the other would hide it.
+priv fn side_by_side(mut ws: Vec<Drawn>, ax: Axis, ay: Axis) {
+    let plain: Vec<u64> = [i for i in 0..ws.len() if ws[i].r.mark == .Bar && !ws[i].piled && !ws[i].apart && ws[i].r.x2.is_none() && ws[i].r.y2.is_none() && !ws[i].r.polar && ws[i].r.pile != .Mirror && (if ws[i].up { ax.kind } else { ay.kind }) == .Band]
+    if plain.len() < 2 || plain.any({ i => ws[i].up != ws[plain[0]].up }) { return }
+    for k in 0..plain.len() { ws[plain[k]].lane = k; ws[plain[k]].lanes = plain.len() }
 }
