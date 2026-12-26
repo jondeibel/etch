@@ -1,0 +1,199 @@
+namespace place
+
+/// What a thing in a row is: a box, a bend of a long link, or a stand-in that keeps a group's place in a row it skips.
+@derive(Copy, Eq) priv enum Part { Box, Bend, Ghost }
+
+priv const FINE: f64 = 8.0
+/// Room between a group's outer boxes and its border, and on the side above it, where its title goes.
+priv const EDGE: f64 = 12.0
+priv const TITLE: f64 = 26.0
+
+/// The least room between two neighbours in a row.
+priv fn apart(a: Part, b: Part, gap: f64) -> f64 {
+    if a is .Box && b is .Box { return gap }
+    if a is .Box || b is .Box { return std.f64.clamp(gap * 0.5, 10.0, 20.0) }
+    std.f64.clamp(gap * 0.4, 8.0, 14.0)
+}
+
+/// Centres across the flow. Keeps the order and the gaps, runs long links straight, and puts boxes in line with what they link to.
+/// `left` and `right` are how far each thing reaches from its centre, `edge` is the room before a group's first box.
+priv fn columns(net: Net, rows: [Vec<u64>], pos: [u64], part: [Part], left: [f64], right: [f64], links: [Edge], gap: f64, edge: f64) -> Vec<f64> {
+    let n = part.len()
+    let block: Vec<u64> = [i for i in 0..n]
+    straighten(net, rows, pos, part, links, mut block)
+    let name: Vec<u64> = Vec.filled(n, NONE)
+    let count: u64 = 0
+    for i in 0..n { let b = block[i]; if name[b] == NONE { name[b] = count; count += 1 }; block[i] = name[b] }
+    let sides = count
+    count += 2 * net.groups
+
+    let pulls: Vec<Pull> = []
+    for row in rows {
+        for k in 0..row.len() {
+            let i = row[k]
+            let g = net.grp[i]
+            let before = if k > 0 { row[k - 1] } else { NONE }
+            let bg = if before == NONE { NONE } else { net.grp[before] }
+            if before != NONE && bg == g {
+                pulls.push(Pull { a: block[before], b: block[i], len: units(right[before] + apart(part[before], part[i], gap) + left[i]), cap: RULE })
+                continue
+            }
+            if bg != NONE { pulls.push(Pull { a: block[before], b: sides + 2 * bg + 1, len: units(right[before] + EDGE), cap: RULE }) }
+            if g != NONE { pulls.push(Pull { a: sides + 2 * g, b: block[i], len: units(left[i] + edge), cap: RULE }) }
+            if before != NONE {
+                let (a, ar) = if bg != NONE { (sides + 2 * bg + 1, 0.0f64) } else { (block[before], right[before]) }
+                let (b, bl) = if g != NONE { (sides + 2 * g, 0.0f64) } else { (block[i], left[i]) }
+                pulls.push(Pull { a, b, len: units(ar + apart(part[before], part[i], gap) + bl), cap: RULE })
+            }
+        }
+        if row.len() > 0 {
+            let i = row[row.len() - 1]
+            if net.grp[i] != NONE { pulls.push(Pull { a: block[i], b: sides + 2 * net.grp[i] + 1, len: units(right[i] + EDGE), cap: RULE }) }
+        }
+    }
+    let rules = pulls.len()
+    for g in 0..net.groups { pulls.push(Pull { a: sides + 2 * g + 1, b: sides + 2 * g, len: 0, cap: 1 }) }
+    let wishes: Vec<Pull> = []
+    for l in links {
+        let (a, b) = (block[l.a], block[l.b])
+        if a == b { continue }
+        let only = net.dn_off[l.a + 1] - net.dn_off[l.a] == 1 && net.up_off[l.b + 1] - net.up_off[l.b] == 1
+        let cap: i64 = if part[l.a] is .Bend && part[l.b] is .Bend { 8 } else if part[l.a] is .Bend || part[l.b] is .Bend { 3 } else if only { 6 } else { 4 }
+        wishes.push(Pull { a, b, len: 0, cap })
+        pulls.push(Pull { a, b, len: 0, cap })
+        pulls.push(Pull { a: b, b: a, len: 0, cap })
+    }
+    let x = settle(count, pulls)
+    x.truncate(count)
+    hold(mut x, pulls[0..rules])
+    centre(mut x, pulls[0..rules], wishes)
+    [x[block[i]].to_f64() / FINE for i in 0..n]
+}
+
+priv fn units(x: f64) -> i64 { std.f64.ceil(x * FINE).to_i64() }
+
+/// Joins the bends of each long link into one straight piece, except where two such pieces cross.
+priv fn straighten(net: Net, rows: [Vec<u64>], pos: [u64], part: [Part], links: [Edge], mut block: Vec<u64>) {
+    let by_row: Vec<Vec<u64>> = []
+    for _ in rows { by_row.push([]) }
+    for k in 0..links.len() { let l = links[k]; if part[l.a] is .Bend && part[l.b] is .Bend { by_row[net.row[l.a]].push(k) } }
+    let home: Vec<(u64, u64, u64)> = []
+    let kept: Vec<(u64, u64, u64)> = []
+    // Group places in the row above, by group.
+    let above: Vec<u64> = Vec.filled(net.groups, NONE)
+    let below: Vec<u64> = Vec.filled(net.groups, NONE)
+    for r in 0..rows.len() {
+        for g in 0..net.groups { above[g] = NONE; below[g] = NONE }
+        if r + 1 < rows.len() && by_row[r].len() > 0 && net.groups > 0 {
+            for i in rows[r] { if net.grp[i] != NONE { above[net.grp[i]] = pos[i] } }
+            for i in rows[r + 1] { if net.grp[i] != NONE { below[net.grp[i]] = pos[i] } }
+        }
+        home.clear()
+        for g in 0..net.groups { if above[g] != NONE && below[g] != NONE { home.push((above[g], below[g], g)) } }
+        kept.clear()
+        by_row[r].sort_by() { a, b => pos[links[a].a].cmp(pos[links[b].a]) }
+        for k in by_row[r] {
+            let l = links[k]
+            let (p, q) = (pos[l.a], pos[l.b])
+            let clear = true
+            for w in home {
+                let inside = net.grp[l.a] == w.2
+                if inside != (net.grp[l.b] == w.2) || (!inside && (w.0 < p) != (w.1 < q)) { clear = false }
+            }
+            if clear {
+                let j = kept.len()
+                while j > 0 { j -= 1; if kept[j].1 > q { clear = false; break } }
+            }
+            if clear { kept.push((p, q, k)) }
+        }
+        for k in kept { block[links[k.2].b] = block[links[k.2].a] }
+    }
+}
+
+/// Makes sure every rule holds, moving things right only. Nothing moves when the solver finished.
+priv fn hold(mut x: Vec<i64>, rules: [Pull]) {
+    for _ in 0..x.len() {
+        let moved = false
+        for p in rules { if x[p.b] < x[p.a] + p.len { x[p.b] = x[p.a] + p.len; moved = true } }
+        if !moved { return () }
+    }
+}
+
+/// Many places cost the same: moves things (with whatever is in line with them) to the middle of the free stretch.
+priv fn centre(mut x: Vec<i64>, rules: [Pull], wishes: [Pull]) {
+    let n = x.len()
+    let boss: Vec<u64> = [i for i in 0..n]
+    let next: Vec<u64> = Vec.filled(n, 0u64)
+    // Place, pull and whether it lies further down, for each neighbour of a clump.
+    let ends: Vec<(i64, i64, bool)> = []
+    let roff: Vec<u64> = Vec.filled(n + 1, 0u64)
+    for p in rules { roff[p.a + 1] += 1; roff[p.b + 1] += 1 }
+    let woff: Vec<u64> = Vec.filled(n + 1, 0u64)
+    for p in wishes { woff[p.a + 1] += 1; woff[p.b + 1] += 1 }
+    for i in 0..n { roff[i + 1] += roff[i]; woff[i + 1] += woff[i] }
+    let rto: Vec<u64> = Vec.filled(roff[n], 0u64)
+    let wto: Vec<u64> = Vec.filled(woff[n], 0u64)
+    let rc = roff.clone()
+    let wc = woff.clone()
+    for k in 0..rules.len() { let p = rules[k]; rto[rc[p.a]] = k; rc[p.a] += 1; rto[rc[p.b]] = k; rc[p.b] += 1 }
+    for k in 0..wishes.len() { let p = wishes[k]; wto[wc[p.a]] = k; wc[p.a] += 1; wto[wc[p.b]] = k; wc[p.b] += 1 }
+    let quiet: u64 = 0
+    for turn in 0..18 {
+        for i in 0..n { boss[i] = i }
+        // By turns: everything in line, only links that are the one way between two things, and each thing alone.
+        for p in wishes { if turn % 3 == 2 { break }; if x[p.a] == x[p.b] && (turn % 3 == 0 || p.cap >= 6) { let a = top_of(boss, p.a); let b = top_of(boss, p.b); if a < b { boss[b] = a } else { boss[a] = b } } }
+        // Members of each clump as a list from its boss.
+        for i in 0..n { next[i] = NONE }
+        for k in 0..n { let i = n - 1 - k; let b = top_of(boss, i); boss[i] = b; if b != i { next[i] = next[b]; next[b] = i } }
+        let any = false
+        for k in 0..n {
+            let b = if turn % 2 == 0 { k } else { n - 1 - k }
+            if boss[b] != b { continue }
+            ends.clear()
+            let all: i64 = 0
+            let i = b
+            while i != NONE {
+                for e in woff[i]..woff[i + 1] {
+                    let p = wishes[wto[e]]
+                    let o = if p.a == i { p.b } else { p.a }
+                    if boss[o] != b { ends.push((x[o] - x[i], p.cap, p.a == i)); all += p.cap }
+                }
+                i = next[i]
+            }
+            if ends.len() < 2 { continue }
+            ends.sort_by() { p, q => p.0.cmp(q.0) }
+            let half: i64 = 0
+            let lo: i64 = 0
+            let hi: i64 = 0
+            // Between one thing above and one below, the middle would only add a bend.
+            let level = true
+            for j in 0..ends.len() {
+                half += ends[j].1
+                if 2 * half >= all { lo = ends[j].0; hi = lo; if 2 * half == all { hi = ends[j + 1].0; level = ends[j].2 == ends[j + 1].2 }; break }
+            }
+            let go = if lo <= 0 && hi >= 0 && !level { 0 } else { (lo + hi) / 2 }
+            if go == 0 { continue }
+            i = b
+            while i != NONE {
+                for e in roff[i]..roff[i + 1] {
+                    let p = rules[rto[e]]
+                    let slack = x[p.b] - x[p.a] - p.len
+                    if p.a == i { if boss[p.b] != b { go = std.num.min(go, slack) } } else if boss[p.a] != b { go = std.num.max(go, -slack) }
+                }
+                i = next[i]
+            }
+            if go == 0 { continue }
+            any = true
+            i = b
+            while i != NONE { x[i] += go; i = next[i] }
+        }
+        if !any { quiet += 1 } else { quiet = 0 }
+        if quiet == 3 { break }
+    }
+}
+
+priv fn top_of(boss: [u64], i: u64) -> u64 {
+    let b = i
+    while boss[b] != b { b = boss[b] }
+    b
+}

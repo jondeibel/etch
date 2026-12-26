@@ -1,0 +1,158 @@
+/// What an engine or an agent asks of a set once it is read.
+namespace data
+
+/// The number of the column called `name`: exactly, or else ignoring case, spaces, underscores and dashes.
+pub fn find(s: Set, name: str) -> Option<u64> {
+    for i in 0..s.cols.len() { if s.cols[i].name == name { return .Some(i) } }
+    let want = plain_name(name)
+    if want.is_empty() { return .None }
+    let i = plain_col(s, want)
+    if i == NO { .None } else { .Some(i) }
+}
+
+/// One cell as text: the original for text and times, `12` or `3.5` for numbers, `true` or `false`, and nothing when it is missing.
+pub fn cell_text(c: Col, row: u64) -> str {
+    match c.kind {
+        .Text | .Time => if row < c.texts.len() { c.texts[row].clone() } else { "" },
+        .Num => if row < c.nums.len() { num_text(c.nums[row]) } else { "" },
+        .Flag => if row >= c.nums.len() || c.nums[row].is_nan() { "" } else if c.nums[row] != 0.0 { "true" } else { "false" },
+    }
+}
+
+priv const LINE: u64 = 110
+
+/// The shape of the data in a few lines per set: rows, what it sits in, what it links, then each column's kind and range.
+pub fn describe(d: Data) -> str {
+    let out: str = ""
+    let shown = std.num.min(d.sets.len(), 15)
+    let lines: u64 = 52 / std.num.max(shown, 1)
+    for i in 0..shown {
+        let s = d.sets[i]
+        out.push("${s.name}: ${plural(s.rows, "row")}")
+        if s.up is .Some(u) { if u.set < d.sets.len() { out.push(", inside ${d.sets[u.set].name}") } }
+        if s.link is .Some(l) {
+            out.push(", links ${s.cols[l.from].name} to ${s.cols[l.to].name}")
+            if l.of is .Some(of) { if of < d.sets.len() && l.key < d.sets[of].cols.len() { out.push(" (${if of == i { "its own" } else { d.sets[of].name }} ${d.sets[of].cols[l.key].name})") } }
+        }
+        out.push("\n")
+        push_cols(mut out, s, std.num.max(lines, 3) - 2)
+    }
+    if shown < d.sets.len() {
+        let rest = [clip(d.sets[i].name, 24) for i in shown..d.sets.len()]
+        out.push("${plural(rest.len(), "more set")}: ${list(rest, 20)}\n")
+    }
+    out
+}
+
+/// Columns side by side, wrapped, in at most `lines` lines and one more for what doesn't fit.
+priv fn push_cols(mut out: str, s: Set, lines: u64) {
+    let line: str = "  "
+    let used: u64 = 0
+    for i in 0..s.cols.len() {
+        let one = col_shape(s.cols[i])
+        if line.len() > 2 && line.len() + one.len() + 2 > LINE {
+            used += 1
+            out.push(line)
+            out.push("\n")
+            line = "  "
+            if used >= lines {
+                let rest = [clip(c.name, 24) for c in s.cols.view_of()[i..s.cols.len()]]
+                out.push("  ${plural(rest.len(), "more column")}: ${list(rest, 6)}\n")
+                return
+            }
+        }
+        if line.len() > 2 { line.push("; ") }
+        line.push(one)
+    }
+    if line.len() > 2 { out.push(line); out.push("\n") }
+}
+
+/// A name or value as one word, quoted when it has spaces.
+priv fn word(s: str, most: u64) -> str {
+    let t = clip(s, most)
+    if t.contains(" ") || t.contains(";") || t.is_empty() { "\"$t\"" } else { t }
+}
+
+/// `price 3..1,200`, `region Text 4: EU US APAC LATAM`, `date 2000-01..2010-03`, `open 12 of 30 true`.
+priv fn col_shape(c: Col) -> str {
+    let out = word(c.name, 40)
+    let gone = missing(c)
+    let n = if c.kind is .Text { c.texts.len() } else { c.nums.len() }
+    if gone == n { out.push(" empty"); return out }
+    match c.kind {
+        .Num => {
+            let (lo, hi) = ends_of(c.nums)
+            let year = words_of(c.name).contains("year") || key_rank(c.name) < 9
+            out.push(" ${range_text(lo, year)}")
+            if hi != lo { out.push("..${range_text(hi, year)}") }
+        },
+        .Time => {
+            let (lo, hi) = ends_of(c.nums)
+            let months = true
+            let days = true
+            for x in c.nums {
+                if x.is_nan() { continue }
+                if x != (x / DAY_MS).floor() * DAY_MS { days = false; break }
+                if months && day_text(x, 10).ends_with("-01") == false { months = false }
+            }
+            let most: u64 = if !days { 16 } else if months { 7 } else { 10 }
+            out.push(" ${day_text(lo, most)}")
+            if hi != lo { out.push("..${day_text(hi, most)}") }
+        },
+        .Flag => {
+            let yes: u64 = 0
+            for x in c.nums { if x == 1.0 { yes += 1 } }
+            out.push(" ${count(yes)} of ${count(n - gone)} true")
+        },
+        .Text => {
+            let seen: std.Set<str> = std.Set.new()
+            for t in c.texts { if !t.is_empty() && !seen.contains(t) { seen.insert(t.clone()) } }
+            out.push(" Text ${count(seen.len())}:")
+            let all = seen.items_view()
+            let most: u64 = if all.len <= 8 { 8 } else { 3 }
+            for i in 0..std.num.min(all.len, most) { out.push(" ${word(all[i], 20)}") }
+            if all.len > most { out.push(" \u{2026}") }
+        },
+    }
+    if gone > 0 { out.push(" (${count(gone)} missing)") }
+    out
+}
+
+priv fn ends_of(nums: Vec<f64>) -> (f64, f64) {
+    let lo: f64 = 1e300
+    let hi: f64 = -1e300
+    for x in nums {
+        if x < lo { lo = x }
+        if x > hi { hi = x }
+    }
+    (lo, hi)
+}
+
+/// A number short enough to scan: 1,200 or 3.142. Years and ids go without a comma.
+priv fn range_text(x: f64, year: bool) -> str {
+    let a = x.abs()
+    if x == x.floor() && a < 1e15 {
+        let n = if year { "${a.to_u64()}" } else { count(a.to_u64()) }
+        return if x < 0.0 { "-$n" } else { n }
+    }
+    if a >= 1e15 || a < 0.001 { return num_text(x) }
+    let s: str = if x < 0.0 { "-" } else { "" }
+    if a >= 1000.0 {
+        let tenths = (a * 10.0).round().to_u64()
+        s.push(count(tenths / 10))
+        if tenths % 10 != 0 { s.push(".${tenths % 10}") }
+    } else { s.push_f64_trimmed(a, if a >= 100.0 { 1 } else { 3 }) }
+    s
+}
+
+/// `2020-03-14 09:26` cut to `most` characters.
+priv fn day_text(ms: f64, most: u64) -> str {
+    let days = (ms / DAY_MS).floor()
+    if days < -800_000.0 || days > 3_000_000.0 { return num_text(ms) }
+    let day = std.time.format_date(std.time.civil_from_days(days.to_i64()))
+    let mins = ((ms - days * DAY_MS) / 60_000.0).floor().to_u64()
+    let h = mins / 60
+    let m = mins % 60
+    let full = "$day ${if h < 10 { "0" } else { "" }}$h:${if m < 10 { "0" } else { "" }}$m"
+    full[0..std.num.min(most, full.len())].clone()
+}

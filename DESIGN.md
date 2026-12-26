@@ -91,6 +91,8 @@ Diagrams: few crossings first, then few bends; no line through a box; arrows end
  "cross":{"x0":40,"x1":700,"y0":10,"y1":360,"stops":[[40,"Jan 2020",[["s1","Tonight","14"]]]]}}
 ```
 
+Text `y` is the baseline. `on` names the colour token of the mark a text sits inside, so the page can pick ink that reads on it. `ends` holds the ids a line joins.
+
 Colours: `s1`..`s8`, `other`, `ink`, `soft`, `grid`, `axis`, `frame`, `card`, `good`, `bad`, and `q0`..`q100` (one hue, light to dark), `d-100`..`d100` (blue, grey, red). Text styles `s`: `label strong tick axis head inside note`. `id` is the same for the same row in every view, so marks move between views. Items paint in order. `o` is opacity, `dash` 1 is dashed.
 
 ## The check (text the agent reads)

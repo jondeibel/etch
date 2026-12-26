@@ -1,0 +1,160 @@
+namespace place
+
+@derive(Copy) priv struct Disc { priv x: f64, priv y: f64, priv r: f64 }
+
+/// Circle packing: circles with area proportional to size, touching, in the smallest near-round blob that fits `into`. w = h = diameter.
+/// Zero, negative or NaN sizes get an empty rect.
+pub fn circles(sizes: [f64], into: Rect, gap: f64) -> Vec<Rect> {
+    let page = tidy(into)
+    let cx = page.x + page.w / 2.0
+    let cy = page.y + page.h / 2.0
+    let out: Vec<Rect> = Vec.filled(sizes.len(), Rect { x: cx, y: cy, w: 0.0, h: 0.0 })
+    let half = std.f64.min(page.w, page.h) / 2.0
+    let most = largest(sizes)
+    if most == 0.0 || half <= 0.0 { return out }
+    let space = std.f64.clamp(sane(gap, 0.0), 0.0, half)
+    let order = [i for i in 0..sizes.len() if is_size(sizes[i])]
+    order.sort_by() { a, b => by_num(sizes[b], sizes[a]).then(a.cmp(b)) }
+    let unit = [std.f64.max(std.f64.sqrt(sizes[i] / most), 1.0e-4) for i in order]
+    // The gap is in pixels but the scale is only known after packing: pack a few times.
+    let k = half
+    let set: Vec<Disc> = []
+    let ring = Disc { x: 0.0, y: 0.0, r: 1.0 }
+    for _ in 0..(if space > 0.0 { 5u64 } else { 1u64 }) {
+        set = [Disc { x: 0.0, y: 0.0, r: u * k + space / 2.0 } for u in unit]
+        pack(mut set)
+        ring = around(set)
+        k *= half / (ring.r - space / 2.0)
+    }
+    // What is off after the last round is scaled away, gap included.
+    let f = half / (ring.r - space / 2.0)
+    for j in 0..order.len() {
+        let r = (set[j].r - space / 2.0) * f
+        out[order[j]] = Rect { x: cx + (set[j].x - ring.x) * f - r, y: cy + (set[j].y - ring.y) * f - r, w: 2.0 * r, h: 2.0 * r }
+    }
+    out
+}
+
+/// Puts c against a and b.
+priv fn beside(b: Disc, a: Disc, r: f64) -> Disc {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let d2 = dx * dx + dy * dy
+    if d2 <= 0.0 { return Disc { x: a.x + r, y: a.y, r } }
+    let a2 = (a.r + r) * (a.r + r)
+    let b2 = (b.r + r) * (b.r + r)
+    if a2 > b2 {
+        let x = (d2 + b2 - a2) / (2.0 * d2)
+        let y = std.f64.sqrt(std.f64.max(0.0, b2 / d2 - x * x))
+        return Disc { x: b.x - x * dx - y * dy, y: b.y - x * dy + y * dx, r }
+    }
+    let x = (d2 + a2 - b2) / (2.0 * d2)
+    let y = std.f64.sqrt(std.f64.max(0.0, a2 / d2 - x * x))
+    Disc { x: a.x + x * dx - y * dy, y: a.y + x * dy + y * dx, r }
+}
+
+priv fn hit(a: Disc, b: Disc) -> bool {
+    let r = (a.r + b.r) * (1.0 - 1.0e-6)
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    r * r > dx * dx + dy * dy
+}
+
+/// Packs circles round the first one by walking the front of those already placed (Wang et al. 2006).
+priv fn pack(mut c: Vec<Disc>) {
+    let n = c.len()
+    if n < 2 { return () }
+    c[0].x = -c[1].r
+    c[1].x = c[0].r
+    if n < 3 { return () }
+    c[2] = beside(c[1], c[0], c[2].r)
+    let next: Vec<u64> = Vec.filled(n, 0u64)
+    let prev: Vec<u64> = Vec.filled(n, 0u64)
+    let a: u64 = 0
+    let b: u64 = 1
+    next[0] = 1; prev[1] = 0
+    next[1] = 2; prev[2] = 1
+    next[2] = 0; prev[0] = 2
+    let i: u64 = 3
+    while i < n {
+        let now = beside(c[a], c[b], c[i].r)
+        let j = next[b]
+        let k = prev[a]
+        let sj = c[b].r
+        let sk = c[a].r
+        let clash = false
+        // A front of two has nobody else on it to run into.
+        let pair = next[b] == a
+        if pair { now = open_side(c, i, a, b) }
+        while !pair {
+            if sj <= sk {
+                if hit(c[j], now) { b = j; clash = true; break }
+                sj += c[j].r
+                j = next[j]
+            } else {
+                if hit(c[k], now) { a = k; clash = true; break }
+                sk += c[k].r
+                k = prev[k]
+            }
+            if j == next[k] { break }
+        }
+        if clash { next[a] = b; prev[b] = a; continue }
+        c[i] = now
+        prev[i] = a
+        next[i] = b
+        next[a] = i
+        prev[b] = i
+        // Carry on at the pair nearest the middle.
+        let best = std.f64.INFINITY
+        let v = i
+        while true {
+            let p = c[v]
+            let q = c[next[v]]
+            let x = (p.x * q.r + q.x * p.r) / (p.r + q.r)
+            let y = (p.y * q.r + q.y * p.r) / (p.r + q.r)
+            let s = x * x + y * y
+            if s < best { best = s; a = v }
+            v = next[v]
+            if v == i { break }
+        }
+        b = next[a]
+        i += 1
+    }
+}
+
+/// Where circle i goes when only a and b are left on the front: on the side where nothing placed is in the way, else beyond everything.
+priv fn open_side(c: [Disc], i: u64, a: u64, b: u64) -> Disc {
+    for now in [beside(c[a], c[b], c[i].r), beside(c[b], c[a], c[i].r)] {
+        let free = true
+        for j in 0..i { if hit(c[j], now) { free = false; break } }
+        if free { return now }
+    }
+    let far = 0.0
+    for j in 0..i { far = std.f64.max(far, c[j].x + c[j].r) }
+    Disc { x: far + c[i].r, y: 0.0, r: c[i].r }
+}
+
+/// A circle round all of them, within a hair of the smallest.
+priv fn around(c: [Disc]) -> Disc {
+    let x = 0.0
+    let y = 0.0
+    let area = 0.0
+    for d in c { x += d.x * d.r * d.r; y += d.y * d.r * d.r; area += d.r * d.r }
+    let at = Disc { x: x / area, y: y / area, r: 0.0 }
+    let best = at
+    best.r = std.f64.INFINITY
+    // Step towards the farthest circle, less each time.
+    for k in 0..400 {
+        let far = 0.0
+        let who: u64 = 0
+        for j in 0..c.len() { let r = std.f64.hypot(c[j].x - at.x, c[j].y - at.y) + c[j].r; if r > far { far = r; who = j } }
+        if far < best.r { best = Disc { x: at.x, y: at.y, r: far } }
+        let step = 1.0 / (k.to_f64() + 2.0)
+        let d = std.f64.hypot(c[who].x - at.x, c[who].y - at.y)
+        if d <= 0.0 { break }
+        // The far point of that circle, not its centre.
+        at.x += (c[who].x + (c[who].x - at.x) / d * c[who].r - at.x) * step
+        at.y += (c[who].y + (c[who].y - at.y) / d * c[who].r - at.y) * step
+    }
+    best
+}

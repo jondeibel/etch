@@ -1,0 +1,132 @@
+namespace place
+
+/// Which links to turn round so that no cycle is left. Tries two ways and keeps the one that turns fewer.
+priv fn turned(n: u64, edges: [Edge]) -> Vec<bool> {
+    let into: Vec<u64> = Vec.filled(n, 0u64)
+    let off: Vec<u64> = Vec.filled(n + 1, 0u64)
+    for e in edges { if e.a != e.b { into[e.b] += 1; off[e.a + 1] += 1 } }
+    for i in 0..n { off[i + 1] += off[i] }
+    let to: Vec<u64> = Vec.filled(off[n], 0u64)
+    let cur = off.clone()
+    for k in 0..edges.len() { let e = edges[k]; if e.a != e.b { to[cur[e.a]] = k; cur[e.a] += 1 } }
+    // Depth first from the things nothing points at, in input order: a link back to an open thing closes a cycle.
+    let deep: Vec<bool> = Vec.filled(edges.len(), false)
+    let count: u64 = 0
+    let mark: Vec<u8> = Vec.filled(n, 0u8)
+    let stack: Vec<u64> = []
+    for i in 0..n { cur[i] = off[i] }
+    for pass in 0..2 {
+        for s in 0..n {
+            if mark[s] != 0 || (pass == 0 && into[s] > 0) { continue }
+            mark[s] = 1
+            stack.push(s)
+            while stack.len() > 0 {
+                let v = stack[stack.len() - 1]
+                if cur[v] == off[v + 1] { mark[v] = 2; stack.truncate(stack.len() - 1); continue }
+                let k = to[cur[v]]
+                cur[v] += 1
+                let w = edges[k].b
+                if mark[w] == 1 { deep[k] = true; count += 1 } else if mark[w] == 0 { mark[w] = 1; stack.push(w) }
+            }
+        }
+    }
+    if count < 2 || n > 3000 { return deep }
+    // Greedy: peel off ends and starts, then the thing that points out most.
+    let outs: Vec<i64> = Vec.filled(n, 0i64)
+    let ins: Vec<i64> = Vec.filled(n, 0i64)
+    let boff: Vec<u64> = Vec.filled(n + 1, 0u64)
+    for e in edges { if e.a != e.b { outs[e.a] += 1; ins[e.b] += 1; boff[e.b + 1] += 1 } }
+    for i in 0..n { boff[i + 1] += boff[i] }
+    let from: Vec<u64> = Vec.filled(boff[n], 0u64)
+    let bcur = boff.clone()
+    for e in edges { if e.a != e.b { from[bcur[e.b]] = e.a; bcur[e.b] += 1 } }
+    let place: Vec<i64> = Vec.filled(n, 0i64)
+    let done: Vec<bool> = Vec.filled(n, false)
+    let front: i64 = 0
+    let back = n.to_i64()
+    for _ in 0..n {
+        let pick = NONE
+        let score: i64 = std.i64.MIN
+        let end = false
+        for i in 0..n {
+            if done[i] { continue }
+            if ins[i] == 0 { pick = i; end = false; break }
+            if outs[i] == 0 { pick = i; end = true; score = std.i64.MAX; continue }
+            if outs[i] - ins[i] > score { pick = i; end = false; score = outs[i] - ins[i] }
+        }
+        done[pick] = true
+        if end { back -= 1; place[pick] = back } else { place[pick] = front; front += 1 }
+        for k in off[pick]..off[pick + 1] { ins[edges[to[k]].b] -= 1 }
+        for k in boff[pick]..boff[pick + 1] { outs[from[k]] -= 1 }
+    }
+    let greedy = [place[e.a] > place[e.b] for e in edges]
+    let fewer: u64 = 0
+    for g in greedy { if g { fewer += 1 } }
+    if fewer < count { greedy } else { deep }
+}
+
+/// A row for each thing: every link goes at least one row on, and links are as short as possible in total.
+/// Things of one group are drawn to nearby rows.
+priv fn rank(n: u64, edges: [Edge], turn: [bool], grp: [u64], groups: u64, thick: [f64]) -> Vec<u64> {
+    let pulls: Vec<Pull> = []
+    let outs: Vec<u64> = Vec.filled(n, 0u64)
+    let ins: Vec<u64> = Vec.filled(n, 0u64)
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if e.a == e.b { continue }
+        let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+        outs[a] += 1
+        ins[b] += 1
+        pulls.push(Pull { a, b, len: 1, cap: RULE })
+        pulls.push(Pull { a: b, b: a, len: -1, cap: 3 })
+    }
+    for i in 0..n {
+        if grp[i] == NONE { continue }
+        pulls.push(Pull { a: i, b: n + grp[i], len: 0, cap: 1 })
+        pulls.push(Pull { a: n + grp[i], b: i, len: 0, cap: 1 })
+    }
+    let x = settle(n + groups, pulls)
+    let low = std.i64.MAX
+    for i in 0..n { low = std.num.min(low, x[i]) }
+    let row = [(x[i] - low).to_u64() for i in 0..n]
+    // Safety net, and it closes nothing when the solver finished: every rule holds.
+    for _ in 0..n {
+        let moved = false
+        for k in 0..edges.len() {
+            let e = edges[k]
+            if e.a == e.b { continue }
+            let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+            if row[b] <= row[a] { row[b] = row[a] + 1; moved = true }
+        }
+        if !moved { break }
+    }
+    // A thing with as many links in as out can sit anywhere between them for free: take the emptiest row.
+    let last: u64 = 0
+    for r in row { last = std.num.max(last, r) }
+    let full: Vec<f64> = Vec.filled(last + 1, 0.0)
+    for i in 0..n { full[row[i]] += thick[i] }
+    let lo: Vec<u64> = Vec.filled(n, 0u64)
+    let hi: Vec<u64> = Vec.filled(n, last)
+    for i in 0..n {
+        if ins[i] != outs[i] || ins[i] == 0 || grp[i] != NONE { continue }
+        lo[i] = 0
+        hi[i] = last
+        for k in 0..edges.len() {
+            let e = edges[k]
+            if e.a == e.b || (e.a != i && e.b != i) { continue }
+            let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+            if a == i { hi[i] = std.num.min(hi[i], row[b] - 1) } else { lo[i] = std.num.max(lo[i], row[a] + 1) }
+        }
+        let pick = row[i]
+        for r in lo[i]..=hi[i] { if full[r] + thick[i] < full[pick] - 0.001 && r != row[i] { if pick == row[i] || full[r] < full[pick] { pick = r } } }
+        full[row[i]] -= thick[i]
+        full[pick] += thick[i]
+        row[i] = pick
+    }
+    // Close rows left empty.
+    let used: Vec<u64> = Vec.filled(last + 1, 0u64)
+    for r in row { used[r] = 1 }
+    let next: u64 = 0
+    for r in 0..=last { let u = used[r]; used[r] = next; next += u }
+    [used[r] for r in row]
+}

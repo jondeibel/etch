@@ -1,0 +1,603 @@
+/// The language: text in, layers out. Every complaint names the line, the word and the nearest valid thing.
+namespace core
+
+@derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To }
+@derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm }
+@derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
+@derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
+
+pub enum Expr {
+    Name(str)
+    Quote(str)
+    Num(f64)
+    When(f64)
+    Call { f: str, args: Vec<Expr> }
+    Two { op: Op, a: Box<Expr>, b: Box<Expr> }
+    Not(Box<Expr>)
+}
+
+/// `to` is the far end of `from..to`. Several `vals` show several columns as if they were one.
+pub struct Chan { pub key: Key, pub vals: Vec<Expr>, pub to: Option<Expr>, pub down: bool }
+
+pub struct Layer {
+    pub at: u64
+    pub depth: u64
+    pub set: Option<u64> = .None
+    pub mark: Mark = .Dot
+    pub place: Place = .Free
+    pub pile: Pile = .Auto
+    pub chans: Vec<Chan>
+    pub filter: Option<Expr> = .None
+    pub top: u64 = 0
+    pub top_by: Option<Expr> = .None
+    pub quote: str = ""
+    pub polar: bool = false
+    pub rail: bool = false
+    pub down: Option<bool> = .None
+    pub free: bool = false
+    pub kids: Vec<Layer>
+}
+
+pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer> }
+
+pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
+    for c in l.chans { if c.key == k { return .Some(c) } }
+    .None
+}
+
+pub fn Layer.has(l: Layer, k: Key) -> bool { l.chan(k).is_some() }
+
+@derive(Copy, Eq, Show) priv enum T { Word, Quote, Num, When, Sym }
+priv struct Tok { priv t: T, priv s: str, priv n: f64, priv at: u64 }
+
+priv fn wordy(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b == 36 || b >= 128 }
+priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
+priv fn blank(b: u8) -> bool { b == 32 || b == 9 || b == 13 }
+
+pub fn lower(s: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Length of the longest known name with a space or sign in it that starts at `i`.
+priv fn known_at(s: str, i: u64, odd: [str]) -> u64 {
+    let best: u64 = 0
+    for name in odd {
+        if name.len() <= best || i + name.len() > s.len() { continue }
+        let same = true
+        for k in 0..name.len() {
+            let a = s.byte(i + k)
+            let low = if a >= 65 && a <= 90 { a + 32 } else { a }
+            if low != name.byte(k) { same = false; break }
+        }
+        let end = i + name.len()
+        if same && (end == s.len() || !(wordy(s.byte(end)) || digit(s.byte(end)))) { best = name.len() }
+    }
+    best
+}
+
+priv fn lex(s: str, odd: [str]) -> Vec<Tok> fails { Fault } {
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        if blank(b) { i += 1; continue }
+        if b == 35 { break }
+        let start = i
+        if b == 34 || b == 39 || b == 96 {
+            let end = std.text.find_byte_from(s, i + 1, { c => c == b })
+            let .Some(e) = end else { fail .Say { text: "a quote is never closed: ${s[start..n]}" } }
+            out.push(Tok { t: .Quote, s: s[i + 1..e].clone(), n: 0.0, at: start })
+            i = e + 1
+            continue
+        }
+        let odd_len = known_at(s, i, odd)
+        if odd_len > 0 {
+            out.push(Tok { t: .Word, s: s[i..i + odd_len].clone(), n: 0.0, at: start })
+            i += odd_len
+            continue
+        }
+        if digit(b) || (b == 46 && i + 1 < n && digit(s.byte(i + 1))) {
+            i = number_end(s, i)
+            let text = s[start..i].clone()
+            if date_like(text) is .Some(ms) {
+                out.push(Tok { t: .When, s: text, n: ms, at: start })
+                continue
+            }
+            if i < n && wordy(s.byte(i)) && !(i + 1 < n && (wordy(s.byte(i + 1)) || digit(s.byte(i + 1)))) {
+                let scale: f64 = match s.byte(i) { 107 => 1000.0, 75 => 1000.0, 109 => 1000000.0, 77 => 1000000.0, 66 => 1000000000.0, 98 => 1000000000.0, _ => 0.0 }
+                if scale > 0.0 {
+                    i += 1
+                    out.push(Tok { t: .Num, s: s[start..i].clone(), n: (std.num.parse_f64(text) ?? 0.0) * scale, at: start })
+                    continue
+                }
+            }
+            if i < n && wordy(s.byte(i)) {
+                while i < n && (wordy(s.byte(i)) || digit(s.byte(i))) { i += 1 }
+                out.push(Tok { t: .Word, s: s[start..i].clone(), n: 0.0, at: start })
+                continue
+            }
+            let v = std.num.parse_f64(text) ?? 0.0
+            let pct = i < n && s.byte(i) == 37
+            if pct { i += 1 }
+            out.push(Tok { t: .Num, s: text, n: if pct { v / 100.0 } else { v }, at: start })
+            continue
+        }
+        if wordy(b) {
+            while i < n {
+                let c = s.byte(i)
+                if wordy(c) || digit(c) { i += 1; continue }
+                if c == 46 && i + 1 < n && (wordy(s.byte(i + 1)) || digit(s.byte(i + 1))) { i += 1; continue }
+                break
+            }
+            out.push(Tok { t: .Word, s: s[start..i].clone(), n: 0.0, at: start })
+            continue
+        }
+        let two = if i + 1 < n && b < 128 && s.byte(i + 1) < 128 { s[i..i + 2].clone() } else { "" }
+        if two == ".." || two == ">=" || two == "<=" || two == "!=" || two == "==" || two == "->" {
+            out.push(Tok { t: .Sym, s: if two == "==" { "=" } else { two }, n: 0.0, at: start })
+            i += 2
+            if i < n && s.byte(i) == 46 { i += 1 }
+            continue
+        }
+        out.push(Tok { t: .Sym, s: s[i..i + 1].clone(), n: 0.0, at: start })
+        i += 1
+    }
+    out
+}
+
+/// Past the digits of a number or date starting at `i`, leaving `..` alone.
+priv fn number_end(s: str, from: u64) -> u64 {
+    let i = from
+    let n = s.len()
+    while i < n && digit(s.byte(i)) { i += 1 }
+    if i - from == 4 && i + 2 < n && s.byte(i) == 45 && digit(s.byte(i + 1)) && digit(s.byte(i + 2)) {
+        i += 3
+        if i + 2 < n && s.byte(i) == 45 && digit(s.byte(i + 1)) && digit(s.byte(i + 2)) { i += 3 }
+        return i
+    }
+    if i + 1 < n && s.byte(i) == 46 && digit(s.byte(i + 1)) {
+        i += 1
+        while i < n && digit(s.byte(i)) { i += 1 }
+    }
+    i
+}
+
+priv fn date_like(s: str) -> Option<f64> {
+    if s.len() != 7 && s.len() != 10 { return .None }
+    if s.byte(4) != 45 { return .None }
+    let y = std.text.parse_i64(s[0..4]) ?? 0
+    let m = std.text.parse_i64(s[5..7]) ?? 0
+    let d = if s.len() == 10 { std.text.parse_i64(s[8..10]) ?? 0 } else { 1 }
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    .Some(ms_of(y, m, d))
+}
+
+pub enum Fault { Say { text: str } }
+
+/// Reads tokens left to right.
+priv struct Feed { priv toks: Vec<Tok>, priv i: u64 }
+priv fn Feed.done(f: Feed) -> bool { f.i >= f.toks.len() }
+priv fn Feed.is_sym(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Sym && f.toks[f.i].s == s }
+priv fn Feed.is_word(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == s }
+priv fn Feed.eat(mut f: Feed, s: str) -> bool {
+    let hit = f.is_sym(s) || f.is_word(s)
+    if hit { f.i += 1 }
+    hit
+}
+
+priv fn call_name(s: str) -> str {
+    let w = lower(s)
+    match w {
+        "mean" => "avg"
+        "average" => "avg"
+        "total" => "sum"
+        "n" => "count"
+        "distinct" => "unique"
+        "nunique" => "unique"
+        "percent" => "share"
+        "pct" => "share"
+        "cumsum" => "cum"
+        "running" => "cum"
+        "dow" => "weekday"
+        "day_of_week" => "weekday"
+        "trend" => "fit"
+        "log10" => "log"
+        "normalize" => "norm"
+        "q1" => "p25"
+        "q3" => "p75"
+        _ => w
+    }
+}
+
+pub fn call_names() -> Vec<str> {
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree"]
+}
+
+priv fn atom(mut f: Feed) -> Expr fails { Fault } {
+    if f.done() { fail .Say { text: "the line ends where a value should be" } }
+    let t = f.toks[f.i].t
+    let s = f.toks[f.i].s.clone()
+    let n = f.toks[f.i].n
+    f.i += 1
+    match t {
+        .Quote => .Quote(s)
+        .Num => .Num(n)
+        .When => .When(n)
+        .Word => {
+            if !f.is_sym("(") { return .Name(s) }
+            let name = call_name(s)
+            if !call_names().contains(name) {
+                fail .Say { text: "no function `$s`. ${nearest(name, call_names())}Functions: ${std.text.join(call_names(), " ")}" }
+            }
+            f.i += 1
+            let args: Vec<Expr> = []
+            while !f.eat(")") {
+                if f.done() { fail .Say { text: "`$s(` is never closed" } }
+                args.push(any_of(mut f)?)
+                f.eat(",")
+            }
+            .Call { f: name, args }
+        }
+        .Sym => {
+            if s == "(" {
+                let e = any_of(mut f)?
+                if !f.eat(")") { fail .Say { text: "a `(` is never closed" } }
+                return e
+            }
+            if s == "-" { return .Two { op: .Sub, a: Box.new(Expr.Num(0.0)), b: Box.new(atom(mut f)?) } }
+            fail .Say { text: "didn't expect `$s` here" }
+        }
+    }
+}
+
+priv fn times(mut f: Feed) -> Expr fails { Fault } {
+    let a = atom(mut f)?
+    while f.is_sym("*") || f.is_sym("/") {
+        let op = if f.is_sym("*") { Op.Mul } else { Op.Div }
+        f.i += 1
+        let b = atom(mut f)?
+        a = .Two { op, a: Box.new(move a), b: Box.new(move b) }
+    }
+    a
+}
+
+/// Sums and products: all a channel can hold without brackets.
+priv fn plus(mut f: Feed) -> Expr fails { Fault } {
+    let a = times(mut f)?
+    while f.is_sym("+") || f.is_sym("-") {
+        let op = if f.is_sym("+") { Op.Add } else { Op.Sub }
+        f.i += 1
+        let b = times(mut f)?
+        a = .Two { op, a: Box.new(move a), b: Box.new(move b) }
+    }
+    a
+}
+
+priv fn compare(mut f: Feed) -> Expr fails { Fault } {
+    if f.eat("not") { return .Not(Box.new(compare(mut f)?)) }
+    let a = plus(mut f)?
+    let op: Option<Op> = if f.done() { .None } else {
+        let s = lower(f.toks[f.i].s)
+        if f.toks[f.i].t == .Quote { .None } else {
+            match s {
+                "=" => .Some(.Eq)
+                "is" => .Some(.Eq)
+                "!=" => .Some(.Ne)
+                "<" => .Some(.Lt)
+                ">" => .Some(.Gt)
+                "<=" => .Some(.Le)
+                ">=" => .Some(.Ge)
+                "~" => .Some(.Has)
+                "has" => .Some(.Has)
+                "contains" => .Some(.Has)
+                "in" => .Some(.Eq)
+                _ => .None
+            }
+        }
+    }
+    let .Some(o) = op else { return a }
+    f.i += 1
+    let list = f.is_sym("(") || f.is_sym("[")
+    if !list { return .Two { op: o, a: Box.new(move a), b: Box.new(plus(mut f)?) } }
+    f.i += 1
+    let out: Option<Expr> = .None
+    while !(f.eat(")") || f.eat("]")) {
+        if f.done() { fail .Say { text: "a list is never closed" } }
+        let one = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }
+        f.eat(",")
+        out = match move out { .Some(p) => .Some(.Two { op: .Or, a: Box.new(move p), b: Box.new(move one) }), .None => .Some(move one) }
+    }
+    let .Some(all) = move out else { fail .Say { text: "an empty list matches nothing" } }
+    all
+}
+
+priv fn both_of(mut f: Feed) -> Expr fails { Fault } {
+    let a = compare(mut f)?
+    while f.eat("and") || f.eat("&") {
+        f.eat("&")
+        a = .Two { op: .And, a: Box.new(move a), b: Box.new(compare(mut f)?) }
+    }
+    a
+}
+
+priv fn any_of(mut f: Feed) -> Expr fails { Fault } {
+    let a = both_of(mut f)?
+    while f.eat("or") || f.eat("|") {
+        f.eat("|")
+        a = .Two { op: .Or, a: Box.new(move a), b: Box.new(both_of(mut f)?) }
+    }
+    a
+}
+
+/// "Did you mean" for a near miss, else empty.
+pub fn nearest(w: str, names: [str]) -> str {
+    let want = lower(w)
+    let best: u64 = 99
+    let hit = ""
+    for name in names {
+        let low = lower(name)
+        if low.len() >= 3 && want.len() >= 3 && (low.starts_with(want) || want.starts_with(low)) && best > 2 { best = 2; hit = name.clone() }
+        if std.text.damerau_levenshtein(want, low, 3) is .Some(k) {
+            if k < best && k * 2 <= want.len() { best = k; hit = name.clone() }
+        }
+    }
+    if hit == "" { "" } else { "Did you mean `$hit`? " }
+}
+
+priv fn mark_of(w: str) -> Option<Mark> {
+    match w {
+        "dot" => .Some(.Dot)
+        "dots" => .Some(.Dot)
+        "point" => .Some(.Dot)
+        "circle" => .Some(.Dot)
+        "bar" => .Some(.Bar)
+        "bars" => .Some(.Bar)
+        "line" => .Some(.Line)
+        "lines" => .Some(.Line)
+        "area" => .Some(.Area)
+        "box" => .Some(.Box)
+        "boxes" => .Some(.Box)
+        "rect" => .Some(.Box)
+        "cell" => .Some(.Cell)
+        "cells" => .Some(.Cell)
+        "arrow" => .Some(.Arrow)
+        "arrows" => .Some(.Arrow)
+        "text" => .Some(.Text)
+        "rule" => .Some(.Rule)
+        _ => .None
+    }
+}
+
+priv fn key_of(w: str) -> Option<Key> {
+    match w {
+        "x" => .Some(.X)
+        "y" => .Some(.Y)
+        "color" => .Some(.Color)
+        "colour" => .Some(.Color)
+        "fill" => .Some(.Color)
+        "size" => .Some(.Size)
+        "label" => .Some(.Label)
+        "by" => .Some(.By)
+        "sort" => .Some(.Sort)
+        "in" => .Some(.In)
+        "each" => .Some(.Each)
+        "facet" => .Some(.Each)
+        "focus" => .Some(.Focus)
+        "highlight" => .Some(.Focus)
+        "from" => .Some(.From)
+        "source" => .Some(.From)
+        "to" => .Some(.To)
+        "target" => .Some(.To)
+        _ => .None
+    }
+}
+
+/// How to say a familiar chart name with the pieces.
+priv fn recipe(w: str) -> str {
+    match w {
+        "pie" => "`bar ring y=VALUE color=CATEGORY`"
+        "donut" => "`bar ring y=VALUE color=CATEGORY`"
+        "treemap" => "`box pack size=VALUE in=GROUP label=NAME`"
+        "heatmap" => "`cell x=A y=B color=VALUE`"
+        "matrix" => "`cell x=A y=B color=VALUE`"
+        "histogram" => "`bar x=bin(VALUE)`"
+        "scatter" => "`dot x=A y=B`"
+        "bubble" => "`dot x=A y=B size=C`"
+        "sunburst" => "`box ring size=VALUE in=GROUP label=NAME`"
+        "gantt" => "`bar y=NAME x=START..END`"
+        "boxplot" => "`bar y=GROUP x=p25(V)..p75(V)` and `dot y=GROUP x=median(V)`"
+        "sequence" => "`PARTS box rail` and `CALLS arrow label=WHAT`"
+        "flowchart" => "`THINGS box layers` and `LINKS arrow`"
+        "graph" => "`THINGS dot web` and `LINKS arrow`"
+        "network" => "`THINGS dot web` and `LINKS arrow`"
+        "slope" => "`line x=TIME y=VALUE by=NAME`"
+        "radar" => "`line x=field y=A,B,C by=NAME polar`"
+        "violin" => "`dot x=VALUE y=GROUP swarm`"
+        "waterfall" => "`bar x=NAME y=cum(V)-V..cum(V)`"
+        "table" => "`cell x=field y=NAME label=A,B,C`"
+        "calendar" => "`cell x=week(DATE) y=weekday(DATE) color=VALUE`"
+        "pyramid" => "`bar y=AGE x=VALUE color=SEX mirror`"
+        "streamgraph" => "`area x=TIME y=VALUE color=GROUP center`"
+        "timeline" => "`bar y=NAME x=START..END`"
+        _ => ""
+    }
+}
+
+priv fn words() -> Vec<str> {
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "pack", "layers", "web", "tree", "ring", "grid", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to"]
+}
+
+priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
+    let vals: Vec<Expr> = []
+    let to: Option<Expr> = .None
+    let wrapped = f.eat("[")
+    let down = false
+    if key == .Sort && f.is_sym("-") { down = true; f.i += 1 }
+    vals.push(plus(mut f)?)
+    if f.eat("..") { to = .Some(plus(mut f)?) }
+    while f.eat(",") || (wrapped && !f.is_sym("]") && !f.done()) { vals.push(plus(mut f)?) }
+    if wrapped { f.eat("]") }
+    if key == .Sort && f.eat("desc") { down = true }
+    Chan { key, vals, to, down }
+}
+
+priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str]) -> Layer fails { Fault } {
+    let l = Layer { at, depth, chans: [], kids: [] }
+    let marked = false
+    while !f.done() {
+        let t = f.toks[f.i].t
+        let raw = f.toks[f.i].s.clone()
+        let w = lower(raw)
+        let next_eq = f.i + 1 < f.toks.len() && f.toks[f.i + 1].t == .Sym && f.toks[f.i + 1].s == "="
+        if t == .Quote {
+            l.quote = raw
+            f.i += 1
+            continue
+        }
+        if t != .Word {
+            if t == .Sym && (raw == "," || raw == ";") { f.i += 1; continue }
+            fail .Say { text: "didn't expect `$raw`; a line is a mark plus `key=value` pairs" }
+        }
+        if next_eq {
+            if key_of(w) is .Some(k) {
+                f.i += 2
+                let c = chan(mut f, k)?
+                if k != .In && l.has(k) { fail .Say { text: "`$w=` is given twice; list several values as `$w=a,b`" } }
+                l.chans.push(move c)
+                continue
+            }
+            if w == "top" { f.i += 2 } else {
+                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to"]
+                fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
+            }
+        } else { f.i += 1 }
+        if w == "where" { l.filter = .Some(any_of(mut f)?); continue }
+        if w == "top" {
+            if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
+            l.top = std.num.max(f.toks[f.i].n, 1.0).to_u64()
+            f.i += 1
+            if f.is_word("by") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") { f.i += 1; l.top_by = .Some(plus(mut f)?) }
+            continue
+        }
+        if mark_of(w) is .Some(m) {
+            if marked { fail .Say { text: "two marks on one line; put `$raw` on its own line" } }
+            l.mark = m
+            marked = true
+            continue
+        }
+        let hit = true
+        match w {
+            "pack" => { l.place = .Pack }
+            "layers" => { l.place = .Layers }
+            "flow" => { l.place = .Layers }
+            "web" => { l.place = .Web }
+            "force" => { l.place = .Web }
+            "tree" => { l.place = .Tree }
+            "ring" => { l.place = .Ring }
+            "grid" => { l.place = .Grid }
+            "swarm" => { l.place = .Swarm }
+            "stack" => { l.pile = .Stack }
+            "stacked" => { l.pile = .Stack }
+            "group" => { l.pile = .Group }
+            "grouped" => { l.pile = .Group }
+            "fill" => { l.pile = .Fill }
+            "center" => { l.pile = .Center }
+            "mirror" => { l.pile = .Mirror }
+            "polar" => { l.polar = true }
+            "rail" => { l.rail = true }
+            "down" => { l.down = .Some(true) }
+            "across" => { l.down = .Some(false) }
+            "free" => { l.free = true }
+            _ => { hit = false }
+        }
+        if hit { continue }
+        if set_of(raw, sets) is .Some(k) { l.set = .Some(k); continue }
+        let how = recipe(w)
+        if how != "" { fail .Say { text: "there is no `$raw`; write it with pieces: $how" } }
+        let all = words()
+        for s in sets { all.push(s.clone()) }
+        fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule" }
+    }
+    if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule" } }
+    if !marked {
+        if l.has(.From) || l.has(.To) { l.mark = .Arrow } else {
+            if l.place != .Free { l.mark = .Box } else { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule" } }
+        }
+    }
+    l
+}
+
+pub fn set_of(w: str, sets: [str]) -> Option<u64> {
+    let want = lower(w)
+    for i in 0..sets.len() { if lower(sets[i]) == want { return .Some(i) } }
+    for i in 0..sets.len() { let s = lower(sets[i]); if "${want}s" == s || "${s}s" == want { return .Some(i) } }
+    .None
+}
+
+/// Hangs every indented layer under the line above it.
+priv fn nest(move flat: Vec<Layer>) -> Vec<Layer> {
+    let stack: Vec<Layer> = []
+    let out: Vec<Layer> = []
+    for l in move flat {
+        while stack.len() > 0 && stack[stack.len() - 1].depth >= l.depth { settle(mut stack, mut out) }
+        stack.push(move l)
+    }
+    while stack.len() > 0 { settle(mut stack, mut out) }
+    out
+}
+
+priv fn settle(mut stack: Vec<Layer>, mut out: Vec<Layer>) {
+    let .Some(done) = stack.try_pop() else { return }
+    let n = stack.len()
+    if n > 0 { stack[n - 1].kids.push(move done) } else { out.push(move done) }
+}
+
+/// Reads a whole spec. Lines that can't be read go to `wrong` and the rest still count.
+pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<Sheet> {
+    let odd: Vec<str> = []
+    for n in names {
+        let plain = n.len() > 0
+        for i in 0..n.len() { if !(wordy(n.byte(i)) || digit(n.byte(i))) { plain = false; break } }
+        if !plain && n.len() > 1 && wordy(n.byte(0)) { odd.push(lower(n)) }
+    }
+    let out: Vec<Sheet> = []
+    let flat: Vec<Layer> = []
+    let now = Sheet { name: "", title: "", sub: "", text: "", layers: [] }
+    let no: u64 = 0
+    let src = text.replace(";;", "\n")
+    for line in src.lines() {
+        no += 1
+        let body = line.trim()
+        if body.starts_with("---") {
+            now.layers = nest(std.mem.replace(mut flat, []))
+            let name = body.replace("-", " ").trim()
+            if now.layers.len() > 0 || now.title != "" {
+                out.push(std.mem.replace(mut now, Sheet { name, title: "", sub: "", text: "", layers: [] }))
+            } else { now.name = name }
+            continue
+        }
+        if body == "" || body.starts_with("#") || body.starts_with("```") { continue }
+        now.text.push(line)
+        now.text.push("\n")
+        let depth: u64 = 0
+        for i in 0..line.len() { let b = line.byte(i); if b == 32 { depth += 1 } else { if b == 9 { depth += 4 } else { break } } }
+        let toks = try { lex(line, odd)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); continue } }
+        if toks.len() == 0 { continue }
+        if toks.len() == 1 && toks[0].t == .Quote {
+            if now.title == "" { now.title = toks[0].s.clone() } else { now.sub = toks[0].s.clone() }
+            continue
+        }
+        let feed = Feed { toks: move toks, i: 0 }
+        try { flat.push(layer(mut feed, no, depth, sets)?) } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
+    }
+    now.layers = nest(move flat)
+    if now.layers.len() > 0 || out.len() == 0 { out.push(move now) }
+    out
+}

@@ -1,0 +1,136 @@
+/// The MCP server: one JSON-RPC message per line, in on stdin and out on stdout.
+namespace app
+
+pub const VIEW: str = "ui://splat/view"
+priv const PAGE_TYPE: str = "text/html;profile=mcp-app"
+priv const NEWEST: str = "2025-11-25"
+/// A line longer than this is refused without being kept.
+priv const MAX_LINE: u64 = 268_435_456
+
+priv const PARSE: i64 = -32700
+priv const REQUEST: i64 = -32600
+priv const METHOD: i64 = -32601
+priv const PARAMS: i64 = -32602
+priv const NO_RESOURCE: i64 = -32002
+
+/// Serves until stdin ends or stdout closes.
+pub fn serve() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let desk = Desk.new()
+    let buf = std.bytes.Bytes.new()
+    let seen: u64 = 0
+    let skipping = false
+    while true {
+        let nl = std.bytes.find_byte(buf.view_of(), seen, buf.len(), '\n')
+        if nl < buf.len() {
+            let reply: Option<str> = if skipping { .Some(failure("null", REQUEST, "The message is too long.")) } else { answer(mut desk, buf.view_of()[0..nl]) }
+            skipping = false
+            let rest = buf.view_of()[nl + 1..buf.len()].to_vec()
+            buf.clear()
+            buf.push_bytes(rest)
+            seen = 0
+            if reply is .Some(r) { if !say(r)? { return } }
+            continue
+        }
+        seen = buf.len()
+        if seen > MAX_LINE { buf.clear(); seen = 0; skipping = true }
+        if std.sys.Stdio.read_in_max(mut buf, 1_048_576)? == 0 { break }
+    }
+    if buf.len() > 0 && !skipping { if answer(mut desk, buf.view_of()) is .Some(r) { let _ = say(r)? } }
+}
+
+/// False when nobody is listening any more.
+priv fn say(line: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.with_capacity(line.len() + 1)
+    out.push_str(line)
+    out.push_str("\n")
+    std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
+}
+
+/// The reply to one line, or nothing for notifications, replies and blank lines.
+pub fn answer(mut desk: Desk, line: [u8]) -> Option<str> needs { std.sys.Fs } {
+    let blank = true
+    for i in 0..line.len { if line[i] > 32 { blank = false; break } }
+    if blank { return .None }
+    let doc = try { std.json.Doc.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Some(failure("null", PARSE, "That isn't JSON.")) }
+    let m = doc.root()
+    if !m.is_object() { return .Some(failure("null", REQUEST, "Send one JSON-RPC object per line.")) }
+    let named = m.get("id")
+    let method: Option<str> = if m.get("method") is .Some(n) { n.as_str() } else { .None }
+    let id = if named is .Some(n) { if n.is_str() || n.is_number() { std.text.from_utf8_slice(n.raw_bytes()) ?? "null" } else { "null" } } else { "" }
+    let .Some(what) = method else {
+        if m.get("result").is_some() || m.get("error").is_some() { return .None }
+        return .Some(failure(if id == "" { "null" } else { id }, REQUEST, "The message has no method."))
+    }
+    if id == "" { return .None }
+    if id == "null" { return .Some(failure("null", REQUEST, "An id is a string or a number.")) }
+    let none = std.json.Doc.parse("{}") ?? std.json.Doc.new()
+    let params = m.get("params") ?? none.root()
+    let r = try { handle(mut desk, what, params)? } catch { Refused { code, why } => return .Some(failure(id, code, why)) }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$r}")
+}
+
+priv struct Refused { priv code: i64, priv why: str }
+
+priv fn failure(id: str, code: i64, why: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quoted(why)}}}"
+}
+
+priv fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 16)
+    std.json.push_str(mut out, s)
+    out.into_str_lossy()
+}
+
+priv fn word(params: std.json.DocNode, key: str) -> Option<str> {
+    if params.get(key) is .Some(n) { n.as_str() } else { .None }
+}
+
+priv fn handle(mut desk: Desk, method: str, params: std.json.DocNode) -> str needs { std.sys.Fs } fails { Refused } {
+    match method {
+        "initialize" => {
+            let asked = word(params, "protocolVersion") ?? NEWEST
+            let version = match asked { "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => asked, _ => NEWEST }
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"splat\",\"version\":\"0.1.0\"}}"
+        }
+        "ping" => "{}"
+        "tools/list" => tools()
+        "tools/call" => call(mut desk, params)?
+        "resources/list" => "{\"resources\":[{\"uri\":\"$VIEW\",\"name\":\"Picture\",\"mimeType\":\"$PAGE_TYPE\"}]}"
+        "resources/templates/list" => "{\"resourceTemplates\":[]}"
+        "resources/read" => {
+            let uri = word(params, "uri") ?? ""
+            if uri != VIEW { fail Refused { code: NO_RESOURCE, why: "There is no resource $uri." } }
+            "{\"contents\":[{\"uri\":\"$VIEW\",\"mimeType\":\"$PAGE_TYPE\",\"text\":${quoted(page_of(desk.shown))},\"_meta\":{\"ui\":{\"prefersBorder\":false}}}]}"
+        }
+        _ => fail Refused { code: METHOD, why: "There is no method $method." }
+    }
+}
+
+priv fn tools() -> str {
+    let input = r#"{"type":"object","properties":{"data":{"type":"string","description":"Absolute path to a CSV or JSON file, or the data itself as text"},"spec":{"type":"string","description":"The picture, one layer per line; empty describes the data"}},"required":["data"]}"#
+    let safe = r#""annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
+    let out = "{\"tools\":[{\"name\":\"draw\",\"title\":\"Draw\",\"description\":${quoted(GUIDE)},\"inputSchema\":$input,$safe,\"_meta\":{\"ui\":{\"resourceUri\":\"$VIEW\"}}},"
+    out.push("{\"name\":\"redraw\",\"title\":\"Redraw\",\"description\":\"Used by the picture itself when the person edits it.\",\"inputSchema\":$input,$safe,\"_meta\":{\"ui\":{\"visibility\":[\"app\"]}}}]}")
+    out
+}
+
+priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs } fails { Refused } {
+    let name = word(params, "name") ?? ""
+    if name != "draw" && name != "redraw" { fail Refused { code: PARAMS, why: "There is no tool $name. Use draw." } }
+    let .Some(args) = params.get("arguments") else { return told("Pass data: the absolute path of a CSV or JSON file, or the data itself as text.", true) }
+    let .Some(data) = word(args, "data") else { return told("Pass data: the absolute path of a CSV or JSON file, or the data itself as text.", true) }
+    let spec = word(args, "spec") ?? ""
+    let at = try { desk.draw(data, spec)? } catch { NoData { why } => return told(why, true) }
+    let d = desk.drawn[at]
+    if name == "draw" {
+        desk.shown = d.payload.clone()
+        return told(d.check, false)
+    }
+    let p: view str = d.payload[0..d.payload.len() - 1]
+    "{\"content\":[],\"structuredContent\":$p,\"check\":${quoted(d.check)}}}"
+}
+
+priv fn told(text: str, bad: bool) -> str {
+    let flag = if bad { ",\"isError\":true" } else { "" }
+    "{\"content\":[{\"type\":\"text\",\"text\":${quoted(text)}}]$flag}"
+}

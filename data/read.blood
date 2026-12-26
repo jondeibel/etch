@@ -1,0 +1,231 @@
+/// Works out what the text is and hands it to the right reader.
+namespace data
+
+priv const MAX_NESTING: u64 = 256
+priv const MAX_BYTES: u64 = 0x7FFF_0000
+
+/// Reads any CSV, TSV, JSON or one JSON value per line. `name` is a file name or a word, and names the set when the data doesn't.
+pub fn read(text: str, name: str) -> Data fails { Bad } {
+    let bom: u64 = if text.starts_with("\u{FEFF}") { 3 } else { 0 }
+    let b: [u8] = text
+    let i = bom
+    while i < b.len && b[i] <= 32 { i += 1 }
+    if i == b.len { fail .Empty }
+    if b.len > MAX_BYTES { fail .Unreadable { at: 0, why: "The data is over 2 GB, which is more than Splat reads at once." } }
+    let body: view str = text[bom..text.len()]
+    let title = stem(name)
+    let notes: Vec<str> = []
+    if b[i] == '{' || b[i] == '[' {
+        let sets = try { load(body, title, mut notes)? } catch { Broken { at, why } => fail .Unreadable { at: chars_before(text, bom + at), why } }
+        if sets.is_empty() { fail .Empty }
+        return Data { name: title, ..finish_data(move sets, move notes) }
+    }
+    // A lone JSON value: 42, "hello", true, null.
+    let end = b.len
+    while end > i && b[end - 1] <= 32 { end -= 1 }
+    if end - i < 4096 {
+        if lone_value(text[i..end], title) is .Some(set) {
+            if set.rows == 0 { fail .Empty }
+            return Data { sets: [set.clone()], notes: [] }
+        }
+    }
+    let set = read_csv(body, title, mut notes)
+    if set.cols.is_empty() { fail .Empty }
+    let sets: Vec<Set> = []
+    sets.push(move set)
+    Data { name: title, ..finish_data(move sets, move notes) }
+}
+
+/// Broken JSON, with the byte it breaks at.
+priv struct Broken { priv at: u64, priv why: str }
+
+priv fn chars_before(text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    let n: u64 = 0
+    for i in 0..std.num.min(at, b.len) { if b[i] & 0xC0 != 0x80 { n += 1 } }
+    n
+}
+
+priv fn lone_value(text: str, title: str) -> Option<Set> {
+    let doc = std.json.Doc.parse(text) ?? return .None
+    let n = doc.root()
+    if n.is_null() { return .Some(data.Set { name: title.clone(), rows: 0, cols: [], up: .None, link: .None }) }
+    let span = Span { at: 0, len: 0 }
+    let side: str = if n.is_str() { n.as_str() ?? "" } else { text.clone() }
+    span.len = SIDE + side.len().to_u32()
+    let quiet: Vec<str> = []
+    let col = type_col("value", [span], Raw { src: "", side: move side }, false, false, mut quiet)
+    .Some(data.Set { name: title.clone(), rows: 1, cols: [move col], up: .None, link: .None })
+}
+
+/// Reads JSON text, repairing two common departures from the standard: many values one after another, and NaN.
+priv fn load(text: str, title: str, mut notes: Vec<str>) -> Vec<Set> fails { Broken } {
+    let options = std.json.ParseOptions { max_depth: MAX_NESTING }
+    try {
+        let doc = std.json.Doc.parse_with(text, options)?
+        return sets_of(doc, title, text.len(), mut notes)
+    } catch { std.json.Bad { at, expected, .. } => {
+        let b: [u8] = text
+        if expected == "the end of the input" && at < b.len && (b[at] == '{' || b[at] == '[') {
+            let joined = join_values(text)?
+            let doc = try { std.json.Doc.parse_with(joined, options)? } catch { std.json.Bad { at: j, expected: want, .. } => return mend(joined, title, j, want, 1, mut notes)? }
+            return sets_of(doc, title, text.len(), mut notes)
+        }
+        mend(text, title, at, expected, 0, mut notes)?
+    } }
+}
+
+/// Python writes NaN and Infinity, which JSON doesn't have. They become blanks of the same length, so positions hold.
+priv fn mend(text: str, title: str, at: u64, expected: str, shift: u64, mut notes: Vec<str>) -> Vec<Set> fails { Broken } {
+    if odd_number(text, at) == 0 { fail Broken { at: at - std.num.min(at, shift), why: reason(text, at, expected) } }
+    let b: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let i: u64 = 0
+    let quoted = false
+    while i < b.len {
+        let c = b[i]
+        if quoted {
+            if c == '\\' && i + 1 < b.len { out.push_byte(c); i += 1; out.push_byte(b[i]); i += 1; continue }
+            if c == '"' { quoted = false }
+        } else if c == '"' { quoted = true } else {
+            let k = odd_number(text, i)
+            if k > 0 {
+                out.push_str("\"\"")
+                for _p in 2..k { out.push_byte(' ') }
+                i += k
+                continue
+            }
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    let fixed = std.bytes.Bytes.into_str_lossy(move out)
+    let doc = try { std.json.Doc.parse_with(fixed, std.json.ParseOptions { max_depth: MAX_NESTING })? } catch {
+        std.json.Bad { at: j, expected: want, .. } => fail Broken { at: j - std.num.min(j, shift), why: reason(fixed, j, want) }
+    }
+    notes.push("NaN and Infinity are read as missing values.")
+    sets_of(doc, title, text.len(), mut notes)
+}
+
+/// The length of NaN, Infinity or -Infinity at `at`, or 0.
+priv fn odd_number(text: str, at: u64) -> u64 {
+    let b: [u8] = text
+    if at >= b.len || (b[at] != 'N' && b[at] != 'I' && b[at] != '-') { return 0 }
+    for w in ["NaN", "Infinity", "-Infinity", "-NaN"] { if std.bytes.starts_with(b[at..b.len], w) { return w.len() } }
+    0
+}
+
+/// Values written one after another as one list. Every position moves by one, for the opening bracket.
+priv fn join_values(text: str) -> str fails { Broken } {
+    let b: [u8] = text
+    let out = std.bytes.Bytes.with_capacity(b.len + 2)
+    out.push_byte('[')
+    let i: u64 = 0
+    let first = true
+    while true {
+        let start = i
+        while i < b.len && b[i] <= 32 { i += 1 }
+        if i == b.len { break }
+        if !first { out.push_byte(',') }
+        for _p in (if first { start } else { std.num.min(start + 1, i) })..i { out.push_byte(' ') }
+        first = false
+        let from = i
+        try { std.json.skip_value(b, mut i)? } catch { std.json.Bad { at, expected, .. } => {
+            if odd_number(text, at) == 0 { fail Broken { at, why: reason(text, at, expected) } }
+            // Let the whole line through; NaN is mended later.
+            i = std.bytes.find_byte(b, at, b.len, '\n')
+        } }
+        if i <= from { fail Broken { at: from, why: reason(text, from, "a JSON value") } }
+        out.push_bytes(b[from..i])
+    }
+    out.push_byte(']')
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// Why JSON can't be read, for a person.
+priv fn reason(text: str, at: u64, expected: str) -> str {
+    let b: [u8] = text
+    let line = line_of(b, at)
+    let i = at
+    while i < b.len && b[i] <= 32 { i += 1 }
+    if expected.starts_with("at most") { return "The JSON on line $line is nested more than $MAX_NESTING levels deep." }
+    if i >= b.len { return "The JSON stops before it is finished." }
+    let c = b[i]
+    if c == '"' && expected != "`:`" && !expected.starts_with("`,`") && expected != "the end of the input" {
+        return "The text starting on line $line has no closing quote, or a line break or bad escape inside it."
+    }
+    let p = i
+    while p > 0 && b[p - 1] <= 32 { p -= 1 }
+    if (c == ']' || c == '}') && p > 0 && b[p - 1] == ',' { return "There is a comma with nothing after it on line $line." }
+    if c == '\'' { return "Line $line uses single quotes; JSON needs double quotes." }
+    if c == '/' { return "Line $line has a comment, which JSON doesn't allow." }
+    let e = i
+    while e < b.len && e - i < 20 && (std.text.is_ascii_alnum(b[e]) || b[e] == '_' || b[e] >= 128) { e += 1 }
+    if e == i { e = i + 1 }
+    let found = text[i..text.floor_char_boundary(e)].clone()
+    if found.is_empty() { found = "a broken character" }
+    let want = if expected == "str" { "a name in double quotes" } else if expected == "a JSON value" { "a value" } else if expected == "the end of the input" { "nothing more" } else { expected.replace("`", "") }
+    "Line $line should have $want where it has $found."
+}
+
+/// The sets in a parsed document.
+priv fn sets_of(doc: std.json.Doc, title: str, bytes: u64, mut notes: Vec<str>) -> Vec<Set> {
+    let n = doc.root()
+    let w = World { shapes: [], drafts: [], side: std.bytes.Bytes.with_capacity(bytes / 2), notes: [], title: title.clone(), dropped: 0 }
+    let top = new_shape(mut w.shapes, "", NO)
+    observe(mut w.shapes, top, n)
+    if n.is_array() {
+        plan_list(mut w.shapes, top, true)
+        fill_list(mut w, n, top, top, NO, 0)
+    } else {
+        plan(mut w.shapes, top, true, "", true, false)
+        let set = NO
+        if has_values(w.shapes, top) {
+            set = add_draft(mut w, "", top, NO)
+            let _r = new_row(mut w, set, 0)
+        }
+        fill_object(mut w, n, top, set, 0)
+    }
+    for s in w.shapes {
+        if s.arrs > 0 && s.max_len == 0 && !s.key.is_empty() && s.objs == 0 && scalars(s) == 0 {
+            w.notes.push(if s.arrs == 1 { "${s.key} is an empty list, so it has no set." } else { "${s.key} is an empty list in every row, so it has no set." })
+        }
+    }
+    if w.dropped > 0 { w.notes.push("The data has too many different names or levels to keep them all; ${plural(w.dropped, "value")} left out.") }
+    for x in w.notes { notes.push(x.clone()) }
+    settle(move w, bytes, mut notes)
+}
+
+/// Turns filled drafts into typed sets, then finds what connects them.
+priv fn settle(move w: World, bytes: u64, mut notes: Vec<str>) -> Vec<Set> {
+    let World { shapes, drafts, side, .. } = move w
+    let r = Raw { src: "", side: std.bytes.Bytes.into_str_lossy(move side) }
+    let sets: Vec<Set> = []
+    let more: Vec<More> = []
+    for d in move drafts {
+        let kept = fit_cols(d.cols.len(), d.rows, bytes)
+        let cols: Vec<Col> = []
+        let taken: std.Set<str> = std.Set.new()
+        for f in d.cols {
+            if cols.len() >= kept { break }
+            let own = unique(f.name, taken)
+            taken.insert(own.clone())
+            if !f.nums.is_empty() {
+                let nums = f.nums.clone()
+                while nums.len() < d.rows { nums.push(nan()) }
+                cols.push(Col { name: move own, kind: .Num, nums: move nums, texts: [] })
+                continue
+            }
+            let cells = Vec.filled(d.rows, Span { at: 0, len: 0 })
+            for i in 0..f.rows.len() { cells[f.rows[i].to_u64()] = f.cells[i] }
+            cols.push(type_col(move own, cells, r, false, false, mut notes))
+        }
+        if kept < d.cols.len() { notes.push("Only the first ${count(kept)} of ${count(d.cols.len())} columns in ${d.name} are kept.") }
+        let up: Option<Up> = if d.up_set == NO { .None } else { .Some(Up { set: d.up_set, row: d.up.clone() }) }
+        more.push(More { key: if d.shape < shapes.len() { shapes[d.shape].key.clone() } else { "" }, nested: d.nested, parent: d.parent.clone(), depth: d.depth.clone(), names_only: d.names_only })
+        sets.push(data.Set { name: d.name.clone(), rows: d.rows, cols: move cols, up: move up, link: .None })
+    }
+    for i in 0..sets.len() { if more[i].nested { add_parents(mut sets[i], i, more[i], mut notes) } }
+    for i in 0..sets.len() { if more[i].names_only { names_to_links(mut sets, i, more[i].key, mut notes) } }
+    move sets
+}

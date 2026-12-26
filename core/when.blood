@@ -1,0 +1,127 @@
+/// Calendar arithmetic on milliseconds since 1970, in UTC.
+namespace core
+
+pub const DAY: f64 = 86400000.0
+@derive(Copy, Eq, Show) pub struct Civil { pub y: i64, pub m: i64, pub d: i64, pub h: i64, pub min: i64, pub s: i64 }
+
+pub fn days_of(y0: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y0 - 1 } else { y0 }
+    let era = (if y >= 0 { y } else { y - 399 }) / 400
+    let yoe = y - era * 400
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+}
+
+pub fn ms_of(y: i64, m: i64, d: i64) -> f64 { days_of(y, m, d).to_f64() * DAY }
+
+pub fn civil(ms: f64) -> Civil {
+    let safe = std.f64.clamp(if std.f64.is_nan(ms) { 0.0 } else { ms }, -60000000000000.0, 250000000000000.0)
+    let z0 = std.f64.floor(safe / DAY)
+    let rest = ((safe - z0 * DAY) / 1000.0).to_i64()
+    let z = z0.to_i64() + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    Civil { y, m, d: doy - (153 * mp + 2) / 5 + 1, h: rest / 3600, min: rest / 60 % 60, s: rest % 60 }
+}
+
+/// 0 is Monday.
+pub fn weekday_of(ms: f64) -> u64 {
+    let n = std.f64.floor(ms / DAY) + 3.0
+    (n - std.f64.floor(n / 7.0) * 7.0).to_u64()
+}
+
+pub fn month_name(m: i64) -> str {
+    let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    names[std.num.clamp(m - 1, 0, 11).to_u64()].clone()
+}
+
+@derive(Copy, Eq, Show) pub enum Grain { Second, Minute, Hour, Day, Week, Month, Quarter, Year }
+
+/// Start of the step `ms` falls in.
+pub fn floor_to(ms: f64, g: Grain) -> f64 {
+    if std.f64.is_nan(ms) { return ms }
+    let c = civil(ms)
+    match g {
+        .Second => std.f64.floor(ms / 1000.0) * 1000.0
+        .Minute => std.f64.floor(ms / 60000.0) * 60000.0
+        .Hour => std.f64.floor(ms / 3600000.0) * 3600000.0
+        .Day => std.f64.floor(ms / DAY) * DAY
+        .Week => (std.f64.floor(ms / DAY) - weekday_of(ms).to_f64()) * DAY
+        .Month => ms_of(c.y, c.m, 1)
+        .Quarter => ms_of(c.y, (c.m - 1) / 3 * 3 + 1, 1)
+        .Year => ms_of(c.y, 1, 1)
+    }
+}
+
+/// `n` steps after the start of the step `ms` falls in.
+pub fn step_from(ms: f64, g: Grain, n: i64) -> f64 {
+    let at = floor_to(ms, g)
+    let c = civil(at)
+    match g {
+        .Second => at + n.to_f64() * 1000.0
+        .Minute => at + n.to_f64() * 60000.0
+        .Hour => at + n.to_f64() * 3600000.0
+        .Day => at + n.to_f64() * DAY
+        .Week => at + n.to_f64() * 7.0 * DAY
+        .Month => month_after(c, n)
+        .Quarter => month_after(c, n * 3)
+        .Year => ms_of(c.y + n, 1, 1)
+    }
+}
+
+priv fn month_after(c: Civil, n: i64) -> f64 {
+    let k = c.y * 12 + c.m - 1 + n
+    ms_of(k / 12, k % 12 + 1, 1)
+}
+
+priv fn pad2(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The date as people write it, only as fine as `g`.
+pub fn say_time(ms: f64, g: Grain) -> str {
+    if std.f64.is_nan(ms) { return "missing" }
+    let c = civil(ms)
+    let mon = month_name(c.m)
+    match g {
+        .Year => "${c.y}"
+        .Quarter => "Q${(c.m - 1) / 3 + 1} ${c.y}"
+        .Month => "$mon ${c.y}"
+        .Week | .Day => "$mon ${c.d}, ${c.y}"
+        .Hour | .Minute => "$mon ${c.d}, ${c.h}:${pad2(c.min)}"
+        .Second => "$mon ${c.d}, ${c.h}:${pad2(c.min)}:${pad2(c.s)}"
+    }
+}
+
+/// Dates written as one fixed hour (a time zone's midnight) go back to being plain dates.
+pub fn plain_dates(mut times: Vec<f64>) {
+    let lo: f64 = 1e12
+    let hi: f64 = -1.0
+    for ms in times {
+        if std.f64.is_nan(ms) { continue }
+        let h = (ms / DAY - std.f64.floor(ms / DAY)) * 24.0
+        lo = std.f64.min(lo, h)
+        hi = std.f64.max(hi, h)
+    }
+    if hi <= 0.0 || hi - lo > 1.001 || times.len() < 3 || std.f64.abs(lo - std.f64.round(lo)) > 0.001 { return }
+    let shift = if lo > 12.0 { DAY } else { 0.0 }
+    for ms in mut times { if !std.f64.is_nan(ms) { ms = std.f64.floor(ms / DAY) * DAY + shift } }
+}
+
+/// The coarsest step every one of these times starts on.
+pub fn grain_of(times: [f64]) -> Grain {
+    let g = Grain.Year
+    for ms in times {
+        if std.f64.is_nan(ms) { continue }
+        while g != .Second && floor_to(ms, g) != ms {
+            g = match g { .Year => .Month, .Quarter => .Month, .Month => .Day, .Week => .Day, .Day => .Hour, .Hour => .Minute, .Minute => .Second, .Second => .Second }
+        }
+        if g == .Second { break }
+    }
+    g
+}

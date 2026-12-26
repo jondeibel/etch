@@ -1,0 +1,927 @@
+/// Pictures where an algorithm finds the places: packs, flows, webs, trees, rails and grids, and pictures inside boxes.
+namespace core
+
+priv const TIP: f64 = 2.0
+
+/// What to call one item.
+pub fn name_of(d: data.Data, r: Ready, i: u64) -> str {
+    if r.label is .Some(l) { let t = say(l, l.nums[i]); return if t == "missing" { "" } else { t } }
+    if r.single {
+        let s = d.sets[r.set]
+        let k = name_col(s)
+        if k < s.cols.len() { let t = cell(s.cols[k], r.row[i].to_u64()); if t != "" { return t } }
+        return "${s.name} ${r.row[i] + 1}"
+    }
+    if r.by is .Some(b) { return say(b, b.nums[i]) }
+    if r.ins.len() > 0 { let v = r.ins[r.ins.len() - 1]; return if std.f64.is_nan(v.nums[i]) { "Not given" } else { v.levels[v.nums[i].to_u64()].clone() } }
+    if r.color is .Some(c) { return say(c, c.nums[i]) }
+    if r.x is .Some(x) { return say(x, x.nums[i]) }
+    ""
+}
+
+pub fn is_placed(r: Ready) -> bool {
+    if r.mark == .Arrow || r.mark == .Rule { return false }
+    if r.rail { return true }
+    if r.mark == .Bar || r.mark == .Line || r.mark == .Area { return false }
+    if r.x.is_some() || r.y.is_some() { return false }
+    true
+}
+
+/// Row number of each row's parent in the same set, from a link to itself; roots point at themselves.
+pub fn parents_of(d: data.Data, set: u64) -> Option<Vec<u64>> {
+    let s = d.sets[set]
+    if s.link is .Some(k) {
+        if k.of == .Some(set) {
+            let own = lower(s.cols[k.from].name)
+            let up = match_rows(d, set, if own.contains("parent") || own.contains("manager") { k.from } else { k.to }, set, k.key)
+            return .Some(calm(Vec.from_fn(s.rows, { i => if up[i] == NONE { i } else { up[i].to_u64() } })))
+        }
+    }
+    let col = find_col(s, "parent") ?? find_col(s, "parent_id") ?? find_col(s, "manager") ?? s.cols.len()
+    if col >= s.cols.len() { return .None }
+    let hits: u64 = 0
+    let best: Vec<u32> = []
+    for k in 0..s.cols.len() {
+        if k == col { continue }
+        let w = lower(s.cols[k].name)
+        if w != "id" && w != "name" && w != "key" && !w.ends_with("id") && !w.ends_with("name") { continue }
+        let m = match_rows(d, set, col, set, k)
+        let n = m.count({ x => x != NONE })
+        if n > hits { hits = n; best = m }
+    }
+    if hits * 2 < s.rows { return .None }
+    .Some(calm(Vec.from_fn(s.rows, { i => if best[i] == NONE { i } else { best[i].to_u64() } })))
+}
+
+/// Cuts loops so every chain of parents ends.
+priv fn calm(move out: Vec<u64>) -> Vec<u64> {
+    for i in 0..out.len() {
+        let at = i
+        let steps: u64 = 0
+        while out[at] != at { at = out[at]; steps += 1; if steps > out.len() { out[i] = i; break } }
+    }
+    out
+}
+
+/// Links between the items of a placed layer: which link item, and which two boxes.
+priv struct Join { priv from: u64, priv item: u64, priv a: u64, priv b: u64 }
+
+priv fn joins_for(d: data.Data, r: Ready, arrows: [Ready]) -> Vec<Join> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..r.n {
+        at.ensure(r.ids[i].clone(), i)
+        at.ensure("name/${name_of(d, r, i)}", i)
+        if r.single { let s = d.sets[r.set]; let k = name_col(s); if k < s.cols.len() { at.ensure("name/${cell(s.cols[k], r.row[i].to_u64())}", i) } }
+    }
+    let where_: Map<str, u64> = Map.new()
+    for k in 0..at.len() { where_.insert(at.keys_view()[k].clone(), at.values_view()[k]) }
+    let fake = Out.new(0.0)
+    for k in at.keys_view() { fake.spots.insert(k.clone(), place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) }
+    let out: Vec<Join> = []
+    for q in 0..arrows.len() {
+        let l = link_spots(d, arrows[q], fake)
+        for i in 0..l.len() {
+            if l[i] is .Some(e) {
+                let a = where_.lookup(e.2) ?? 0
+                let b = where_.lookup(e.3) ?? 0
+                out.push(Join { from: q, item: i, a, b })
+            }
+        }
+    }
+    out
+}
+
+/// Draws a placed layer with its arrows, and the pictures inside its boxes.
+pub fn place_layer(d: data.Data, r: Ready, kids: [Layer], arrows: [Ready], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let work = r.clone()
+    let joins = joins_for(d, work, arrows)
+    let how = work.place
+    if how == .Free || how == .Swarm {
+        how = if work.rail { .Free } else { if joins.len() > 0 { if work.mark == .Dot { Place.Web } else { Place.Layers } } else { if work.size.is_some() && work.mark != .Dot { Place.Pack } else { Place.Grid } } }
+        if how == .Pack || how == .Layers || how == .Web { add(mut s.guess, "placed with `${match how { .Pack => "pack", .Layers => "layers", _ => "web" }}`") }
+    }
+    if work.color.is_none() && (how == .Pack || how == .Ring) && work.ins.len() > 0 && work.ins[0].levels.len() > 1 && work.mark != .Text {
+        work.color = .Some(work.ins[0].clone())
+        if work.ins[0].levels.len() > 1 { add(mut s.guess, "coloured by ${soft(work.ins[0].title)}") }
+    }
+    let weight: Vec<f64> = if work.size is .Some(z) { z.nums.clone() } else { [] }
+    let paint = pal.paint(d, work, weight, mut s)
+    let w = Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r: work }
+    let used = if w.r.rail { rails(d, w, arrows, joins, at, mut o, mut s) } else {
+        match how {
+            .Pack => pack(d, w, kids, at, mini, mut o, mut s, mut pal)
+            .Layers | .Tree => flow(d, w, kids, arrows, joins, at, how, mini, mut o, mut s, mut pal)
+            .Web => web(d, w, arrows, joins, at, mut o, mut s, mut pal)
+            .Ring => if w.r.size.is_some() || w.r.ins.len() > 0 { sunburst(d, w, at, mut o, mut s) } else { wheel(d, w, arrows, joins, at, mut o, mut s, mut pal) }
+            _ => tiles(d, w, kids, arrows, joins, at, mini, mut o, mut s, mut pal)
+        }
+    }
+    if w.r.color is .Some(v) { if !mini { let grouped = how == .Pack && w.r.ins.len() > 0 && w.r.ins[0].title == v.title && w.paint.folded == 0 && o.legend.len() == 0 && heads_shown(o, v); if !grouped { let shown = present(v); o.key(w.paint, v, shown) } } }
+    used
+}
+
+/// True when every group already has its name on the page.
+priv fn heads_shown(o: Out, v: Vals) -> bool { v.levels.all({ l => o.spots.contains_str("head/$l") }) }
+
+/// The rows of `kid` that belong to item `i`.
+priv fn rows_inside(d: data.Data, r: Ready, i: u64, kid: u64) -> Vec<u32> {
+    let own: Vec<u32> = if r.rows.len() > i { r.rows[i].clone() } else { [r.row[i]] }
+    if kid == r.set { return own }
+    let s = d.sets[kid]
+    let have: Set<u32> = Set.new()
+    for x in own { have.insert(x) }
+    if s.up is .Some(u) {
+        if u.set == r.set { return [k.to_u32() for k in 0..s.rows if k < u.row.len() && have.contains(u.row[k])] }
+    }
+    let name = name_of(d, r, i)
+    let parent = d.sets[r.set]
+    for c in 0..s.cols.len() {
+        let col = s.cols[c]
+        if col.kind != .Text { continue }
+        let w = squash(col.name)
+        let p = squash(parent.name)
+        if !(w == p || "${w}s" == p || w == "${p}name" || w == "${p}id" || find_col(parent, col.name).is_some()) { continue }
+        let key = if find_col(parent, col.name) is .Some(k) { cell(parent.cols[k], r.row[i].to_u64()) } else { name.clone() }
+        let hit = [k.to_u32() for k in 0..s.rows if col.texts[k] == key]
+        if hit.len() > 0 { return hit }
+    }
+    []
+}
+
+/// Draws the nested layers inside every box, all on the same axes.
+priv fn fill_boxes(d: data.Data, r: Ready, kids: [Layer], boxes: [place.Rect], mut o: Out, mut s: Said, mut pal: Palette) {
+    if kids.len() == 0 { return }
+    let near = Option.Some(r.set)
+    let everyone: Vec<Ready> = []
+    let fed: u64 = 0
+    for k in kids {
+        let set = set_for(d, k, near)
+        for i in 0..r.n {
+            let own = rows_inside(d, r, i, set)
+            if own.len() == 0 { continue }
+            fed += 1
+            try { everyone.push(ready(d, k, near, .Some(own.view_of()), mut s)?) } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${k.at}: $why"); return } }
+        }
+    }
+    if fed == 0 { add(mut s.wrong, "line ${kids[0].at}: no rows of `${d.sets[set_for(d, kids[0], near)].name}` belong to `${d.sets[r.set].name}`; they need a shared column or to be nested in it"); return }
+    let flat = everyone.all({ k => !is_placed(k) && !is_polar(k) && k.mark != .Arrow })
+    let shared: Option<Frame> = .None
+    if flat {
+        let quiet = Out.new(100.0)
+        let hush = Said.new()
+        let w = if boxes.len() > 0 { boxes[0].w } else { 100.0 }
+        shared = .Some(draws(d, everyone.clone(), std.f64.max(w, 900.0), mut quiet, mut hush, mut pal).1)
+    }
+    for i in 0..r.n {
+        let b = boxes[i]
+        if b.w < 24.0 || b.h < 14.0 { continue }
+        let mini = b.w < 150.0 || b.h < 84.0
+        let done: Vec<Ready> = []
+        for k in kids {
+            let set = set_for(d, k, near)
+            let mine = rows_inside(d, r, i, set)
+            if mine.len() == 0 { continue }
+            let hush = Said.new()
+            try { done.push(ready(d, k, near, .Some(mine.view_of()), mut hush)?) } catch { Fault.Say { .. } => {} }
+        }
+        if done.len() == 0 { continue }
+        if flat { plot(d, move done, b, mini, if shared is .Some(f) { .Some(f) } else { .None }, mut o, mut s, mut pal) } else { compose(d, move done, kids, b, mini, mut o, mut s, mut pal) }
+    }
+}
+
+// Packs
+
+/// `loose` is one thing that sits right here, with no group of its own at this depth.
+priv struct Pile2 { priv name: str, priv idx: Vec<u64>, priv sum: f64, priv loose: bool = false }
+
+priv fn sizes_of(r: Ready, mut s: Said) -> Vec<f64> {
+    if r.size is .Some(z) {
+        if z.nums.any({ x => x < 0.0 }) { add(mut s.wrong, "${z.title} has negative values, which can't be areas; use bars") }
+        return [if x > 0.0 { x } else { 0.0 } for x in z.nums]
+    }
+    [c.to_f64() for c in r.count]
+}
+
+priv fn pack(d: data.Data, w: Drawn, kids: [Layer], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let h = if at.h > 0.0 { at.h } else { std.f64.clamp(at.w * 0.62, 300.0, 460.0) }
+    let size = sizes_of(w.r, mut s)
+    let inside: Set<u32> = Set.new()
+    if w.r.single && w.r.ins.len() > 0 { if parents_of(d, w.r.set) is .Some(up) { for i in 0..up.len() { if up[i] != i { inside.insert(up[i].to_u32()) } } } }
+    let all: Vec<u64> = [i for i in 0..w.r.n if size[i] > 0.0 && !inside.contains(w.r.row[i])]
+    let boxes: Vec<place.Rect> = Vec.filled(w.r.n, place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    let levels = w.r.ins.clone()
+    if w.r.mark == .Dot { bubbles(d, w, size, all, place.Rect { x: at.x, y: at.y, w: at.w, h }, mut o); return h }
+    pack_in(w, size, levels, all, 0, place.Rect { x: at.x, y: at.y, w: at.w, h }, mut boxes, mut o)
+    let inner: Vec<place.Rect> = []
+    let tiny: u64 = 0
+    for i in 0..w.r.n {
+        let b = boxes[i]
+        if !(b.w > 0.3 && b.h > 0.3) { inner.push(b); continue }
+        let c = hue(w, i)
+        let tip = o.tell(d, w.r, i)
+        o.rect(b, Look { c: if kids.len() > 0 { "card" } else { c.clone() }, id: w.r.ids[i].clone(), tip, r: std.f64.min(3.0, b.w / 4.0) })
+        keep_spot(mut o, w.r, i, b)
+        let name = name_of(d, w.r, i)
+        if kids.len() > 0 {
+            if b.w > 40.0 && b.h > 34.0 { o.text(b.x + 8.0, b.y + 12.0, cut(name, b.w - 14.0, "strong"), "start", "strong", "", "") }
+            inner.push(place.Rect { x: b.x + 6.0, y: b.y + 22.0, w: b.w - 12.0, h: b.h - 28.0 })
+            continue
+        }
+        inner.push(b)
+        let value = if w.r.size is .Some(z) { brief(z, z.nums[i]) } else { "" }
+        if !box_words(b, name, value, w.r.ids[i], c, mut o) { tiny += 1 }
+    }
+    o.hidden += tiny
+    fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal)
+    h
+}
+
+/// Writes a name, and the value under it, inside a box. False when not even the name fits.
+priv fn box_words(b: place.Rect, name: str, value: str, id: str, on: str, mut o: Out) -> bool {
+    let room = b.w - 10.0
+    if b.h < 15.0 || room < 18.0 { return false }
+    let lines = fold(name, room, if b.h > 50.0 { 3 } else { if b.h > 34.0 { 2 } else { 1 } })
+    if lines.len() == 0 { return false }
+    let y = b.y + 11.0
+    for t in lines { o.text(b.x + 6.0, y, t, "start", "inside", id, on); y += 14.0 }
+    if value != "" && y + 6.0 < b.y + b.h && width_of(value, "label") <= room { o.text(b.x + 6.0, y, value, "start", "label", id, on) }
+    true
+}
+
+/// Breaks a name at spaces, signs and CamelCase humps, never inside a word; empty when it can't be read in this room.
+pub fn fold(name: str, room: f64, most: u64) -> Vec<str> {
+    if width_of(name, "inside") <= room { return [name.clone()] }
+    let bits: Vec<str> = []
+    let from: u64 = 0
+    for i in 1..name.len() {
+        let a = name.byte(i - 1)
+        let b = name.byte(i)
+        if a < 128 && b < 128 && (a == 32 || a == 45 || a == 95 || a == 47 || a == 46 || (a >= 97 && a <= 122 && b >= 65 && b <= 90)) { bits.push(name[from..i].clone()); from = i }
+    }
+    bits.push(name[from..name.len()].clone())
+    let out: Vec<str> = []
+    let now = ""
+    for b in bits {
+        let next = "$now$b"
+        if width_of(next.trim(), "inside") <= room || now == "" { now = next } else { out.push(now.trim()); now = b.clone() }
+    }
+    if now != "" { out.push(now.trim()) }
+    if most > 1 && out.len() <= most && out.all({ t => width_of(t, "inside") <= room }) { return out }
+    let one = cut(name, room, "inside")
+    if one.len() >= 9 { [one] } else { [] }
+}
+
+priv fn split_by(v: Vals, idx: [u64], size: [f64]) -> Vec<Pile2> {
+    let at: Map<u64, u64> = Map.new()
+    let out: Vec<Pile2> = []
+    // Levels without a title come from a chain of parents, where a missing one means the chain ended.
+    for i in idx {
+        if v.title == "" && std.f64.is_nan(v.nums[i]) { at.insert(i + (1 << 63), 0); out.push(Pile2 { name: "", idx: [i], sum: size[i], loose: true }); continue }
+        let key = v.nums[i].to_bits()
+        let k = at.ensure(key, 0)
+        if k == out.len() { out.push(Pile2 { name: if std.f64.is_nan(v.nums[i]) { "Not given" } else { v.levels[v.nums[i].to_u64()].clone() }, idx: [], sum: 0.0 }) }
+        out[k].idx.push(i)
+        out[k].sum += size[i]
+    }
+    out
+}
+
+priv fn pack_in(w: Drawn, size: [f64], levels: [Vals], idx: [u64], depth: u64, at: place.Rect, mut boxes: Vec<place.Rect>, mut o: Out) {
+    if depth >= levels.len() {
+        let got = place.treemap([size[i] for i in idx], at, 2.0)
+        for k in 0..idx.len() { boxes[idx[k]] = got[k] }
+        return
+    }
+    let groups = split_by(levels[depth], idx, size)
+    let got = place.treemap([g.sum for g in groups], at, if depth == 0 { 6.0 } else { 3.0 })
+    for k in 0..groups.len() {
+        let g = groups[k]
+        let b = got[k]
+        if g.loose { boxes[g.idx[0]] = b; continue }
+        if !(b.w > 1.0 && b.h > 1.0) { continue }
+        let title = b.w > 44.0 && b.h > 40.0
+        if title {
+            o.text(b.x + 1.0, b.y + 7.0, cut(g.name, b.w - 4.0, "strong"), "start", "strong", "", "")
+            if width_of(g.name, "strong") <= b.w - 4.0 { o.spots.insert("head/${g.name}", b) }
+        }
+        let top = if title { 17.0 } else { 0.0 }
+        pack_in(w, size, levels, g.idx, depth + 1, place.Rect { x: b.x, y: b.y + top, w: b.w, h: b.h - top }, mut boxes, mut o)
+    }
+}
+
+priv fn bubbles(d: data.Data, w: Drawn, size: [f64], idx: [u64], at: place.Rect, mut o: Out) {
+    let sorted = idx.to_vec()
+    if w.r.ins.len() > 0 { let v = w.r.ins[0]; sorted.sort_by({ a, b => order(v.nums[a], v.nums[b]) }) }
+    let got = place.circles([size[i] for i in sorted], at, 2.0)
+    for k in 0..sorted.len() {
+        let i = sorted[k]
+        let b = got[k]
+        let c = hue(w, i)
+        let tip = o.tell(d, w.r, i)
+        o.dot(b.x + b.w / 2.0, b.y + b.h / 2.0, b.w / 2.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip })
+        keep_spot(mut o, w.r, i, b)
+        let name = name_of(d, w.r, i)
+        let t = cut(name, b.w - 8.0, "inside")
+        if b.w > 30.0 && t.len() > 3 { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0, t, "middle", "inside", w.r.ids[i], c) } else { o.hidden += 1 }
+    }
+}
+
+// Flows and trees
+
+priv struct Card { priv lines: Vec<str>, priv size: place.Pt }
+
+priv fn card(name: str, most: f64) -> Card {
+    let raw = name.split("\n")
+    let lines: Vec<str> = []
+    for k in 0..raw.len() { for t in place.wrap(raw[k], most, 12.0, k == 0, if k == 0 { 2 } else { 1 }) { lines.push(t.clone()) } }
+    let wide: f64 = 0.0
+    for k in 0..lines.len() { wide = std.f64.max(wide, place.text_w(lines[k], 12.0, true)) }
+    Card { size: place.Pt { x: std.f64.max(wide + 24.0, 56.0), y: lines.len().to_f64() * 15.0 + 17.0 }, lines }
+}
+
+priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Join], at: place.Rect, how: Place, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = w.r.n
+    if how == .Tree { return tree(d, w, arrows, joins, at, mut o, mut s, mut pal) }
+    let edges: Vec<place.Edge> = [place.Edge { a: j.a, b: j.b } for j in joins]
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let dots = w.r.mark == .Dot
+    let best: Option<(place.Laid, Vec<Card>, Vec<Frame2>)> = .None
+    let fit_w = at.w
+    let score_best = std.f64.INFINITY
+    for most in [150.0f64, 104.0, 78.0] {
+        let cards: Vec<Card> = [card(t, most) for t in names]
+        let sizes: Vec<place.Pt> = Vec.from_fn(n, { i => if kids.len() > 0 { place.Pt { x: 170.0, y: 110.0 } } else { if dots { place.Pt { x: 14.0, y: 14.0 } } else { cards[i].size } } })
+        for down in [true, false] {
+            if w.r.down is .Some(want) { if want != down { continue } }
+            let gap_a: f64 = if most < 90.0 { 12.0 } else { 20.0 }
+            let label_room = widest_label(arrows)
+            let along: f64 = if down { if label_room > 0.0 { 46.0 } else { 38.0 } } else { std.f64.clamp(label_room + 18.0, 40.0, 110.0) }
+            for way in 0u64..(if w.r.ins.len() > 0 { 2u64 } else { 1u64 }) {
+                let (laid, frames, clash): (place.Laid, Vec<Frame2>, u64) = if w.r.ins.len() == 0 { (place.layers(sizes, edges, [], down, gap_a, along), [], 0) } else {
+                    if way == 0 { woven(w.r.ins[0], sizes, edges, down, gap_a, along) } else { let (l, f) = clusters(w.r.ins[0], sizes, edges, down, gap_a, along); (move l, move f, 0) }
+                }
+                let over = std.f64.max(laid.w / fit_w, 1.0)
+                let score = (if over > 1.0 { over * 10.0 } else { 0.0 }) + laid.h / 520.0 + (if down { 0.0 } else { 0.15 }) + (150.0 - most) / 200.0 + laid.crossings.to_f64() * 0.02 + clash.to_f64() * 3.0 + way.to_f64() * 0.3
+                if score < score_best { score_best = score; best = .Some((move laid, cards.clone(), move frames)) }
+            }
+        }
+        if score_best < 9.0 { break }
+    }
+    let .Some((laid, cards, frames)) = move best else { return 0.0 }
+    if laid.w > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + laid.w); if laid.w > at.w * 1.35 { add(mut s.look, "the flow is ${fixed(laid.w / at.w, 1)} times wider than the page, so its text is small; filter it, group it with `in=`, or try `web`") } }
+    let dx = at.x + std.f64.max((at.w - laid.w) / 2.0, 0.0)
+    let dy = at.y + 2.0
+    for f in frames {
+        let b = moved(f.at, dx, dy)
+        o.rect(b, Look { c: "frame", r: 10.0 })
+        o.text(b.x + 10.0, b.y + 13.0, cut(f.name, b.w - 16.0, "strong"), "start", "strong", "", "")
+        o.solid.push(place.Rect { x: b.x, y: b.y, w: b.w, h: 20.0 })
+    }
+    let boxes: Vec<place.Rect> = [moved(b, dx, dy) for b in laid.boxes]
+    for b in boxes { o.solid.push(b) }
+    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal)
+    let inner: Vec<place.Rect> = []
+    for i in 0..n {
+        let b = boxes[i]
+        let tip = o.tell(d, w.r, i)
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "card" }
+        if dots {
+            o.dot(b.x + 7.0, b.y + 7.0, 6.0, Look { c: if c == "card" { "s1" } else { c }, id: w.r.ids[i].clone(), tip })
+            o.offer(b, "rdul", names[i], "label", w.r.ids[i], 100.0)
+        } else {
+            o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
+            if kids.len() > 0 {
+                o.text(b.x + 8.0, b.y + 12.0, cut(names[i], b.w - 14.0, "strong"), "start", "strong", w.r.ids[i], c)
+                inner.push(place.Rect { x: b.x + 8.0, y: b.y + 24.0, w: b.w - 16.0, h: b.h - 32.0 })
+            } else {
+                let m = cards[i].lines.len()
+                for k in 0..m { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0 + (k.to_f64() - (m - 1).to_f64() / 2.0) * 15.0, cards[i].lines[k], "middle", if k == 0 { "inside" } else { "label" }, w.r.ids[i], c) }
+            }
+        }
+        keep_spot(mut o, w.r, i, b)
+    }
+    fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal)
+    laid.h + 4.0
+}
+
+priv fn widest_label(arrows: [Ready]) -> f64 {
+    let w: f64 = 0.0
+    for a in arrows { if a.label is .Some(l) { for t in l.levels { w = std.f64.max(w, width_of(t, "note")) } } }
+    w
+}
+
+priv fn moved(b: place.Rect, dx: f64, dy: f64) -> place.Rect { place.Rect { x: b.x + dx, y: b.y + dy, w: b.w, h: b.h } }
+
+priv struct Frame2 { priv name: str, priv at: place.Rect }
+
+/// Lays everything out as one flow with groups kept together, then frames each group. Also counts frames that cover something foreign.
+priv fn woven(v: Vals, sizes: [place.Pt], edges: [place.Edge], down: bool, gap_a: f64, along: f64) -> (place.Laid, Vec<Frame2>, u64) {
+    let n = sizes.len()
+    let ones: Vec<f64> = Vec.filled(n, 1.0)
+    let groups = split_by(v, Vec.from_fn(n, { i => i }), ones)
+    let of: Vec<u64> = Vec.filled(n, 0)
+    for g in 0..groups.len() { for i in groups[g].idx { of[i] = g } }
+    let laid = place.layers(sizes, edges, of, down, gap_a, if down { along + 14.0 } else { along })
+    let frames: Vec<Frame2> = []
+    let clash: u64 = 0
+    for g in 0..groups.len() {
+        let x0 = std.f64.INFINITY
+        let y0 = std.f64.INFINITY
+        let x1: f64 = 0.0
+        let y1: f64 = 0.0
+        for i in groups[g].idx { let b = laid.boxes[i]; x0 = std.f64.min(x0, b.x); y0 = std.f64.min(y0, b.y); x1 = std.f64.max(x1, b.x + b.w); y1 = std.f64.max(y1, b.y + b.h) }
+        let at = place.Rect { x: x0 - 10.0, y: y0 - 24.0, w: std.f64.max(x1 - x0 + 20.0, width_of(groups[g].name, "strong") + 24.0), h: y1 - y0 + 34.0 }
+        for i in 0..n { if of[i] != g && hits(at, laid.boxes[i]) { clash += 1 } }
+        for f in frames { if hits(at, f.at) { clash += 1 } }
+        frames.push(Frame2 { name: groups[g].name.clone(), at })
+    }
+    let lx: f64 = 0.0
+    let ly: f64 = 0.0
+    let rx = laid.w
+    let ry = laid.h
+    for f in frames { lx = std.f64.min(lx, f.at.x); ly = std.f64.min(ly, f.at.y); rx = std.f64.max(rx, f.at.x + f.at.w); ry = std.f64.max(ry, f.at.y + f.at.h) }
+    let framed: Vec<Frame2> = [Frame2 { name: f.name.clone(), at: moved(f.at, -lx, -ly) } for f in frames]
+    (place.Laid { boxes: [moved(b, -lx, -ly) for b in laid.boxes], paths: [shift_path(p, -lx, -ly) for p in laid.paths], w: rx - lx, h: ry - ly, crossings: laid.crossings }, framed, clash)
+}
+
+priv fn hits(a: place.Rect, b: place.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// The point a share `t` of the way along a path of lines and curves.
+priv fn part_way(p: str, t: f64) -> place.Pt {
+    let ps: Vec<place.Pt> = []
+    let nums: Vec<f64> = []
+    let cmd: u8 = 77
+    let i: u64 = 0
+    while i <= p.len() {
+        let b = if i < p.len() { p.byte(i) } else { 90 }
+        let letter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+        if letter {
+            let last = if ps.len() > 0 { ps[ps.len() - 1] } else { place.Pt { x: 0.0, y: 0.0 } }
+            match cmd {
+                67 | 81 => {
+                    let step: u64 = if cmd == 67 { 6 } else { 4 }
+                    let k: u64 = 0
+                    while k + step <= nums.len() {
+                        let a = ps[ps.len() - 1]
+                        let z = place.Pt { x: nums[k + step - 2], y: nums[k + step - 1] }
+                        let c1 = if step == 6 { place.Pt { x: nums[k], y: nums[k + 1] } } else { place.Pt { x: (a.x + nums[k] * 2.0) / 3.0, y: (a.y + nums[k + 1] * 2.0) / 3.0 } }
+                        let c2 = if step == 6 { place.Pt { x: nums[k + 2], y: nums[k + 3] } } else { place.Pt { x: (z.x + nums[k] * 2.0) / 3.0, y: (z.y + nums[k + 1] * 2.0) / 3.0 } }
+                        for q in 1u64..13 {
+                            let u = q.to_f64() / 12.0
+                            let v = 1.0 - u
+                            ps.push(place.Pt { x: v * v * v * a.x + 3.0 * v * v * u * c1.x + 3.0 * v * u * u * c2.x + u * u * u * z.x, y: v * v * v * a.y + 3.0 * v * v * u * c1.y + 3.0 * v * u * u * c2.y + u * u * u * z.y })
+                        }
+                        k += step
+                    }
+                }
+                72 => { for x in nums { ps.push(place.Pt { x, y: last.y }) } }
+                86 => { for y in nums { ps.push(place.Pt { x: last.x, y }) } }
+                _ => { for k in 0..nums.len() / 2 { ps.push(place.Pt { x: nums[k * 2], y: nums[k * 2 + 1] }) } }
+            }
+            nums = []
+            cmd = b
+            i += 1
+            continue
+        }
+        if b == 45 || b == 46 || (b >= 48 && b <= 57) {
+            let j = i + 1
+            while j < p.len() && ((p.byte(j) >= 48 && p.byte(j) <= 57) || p.byte(j) == 46) { j += 1 }
+            nums.push(std.num.parse_f64(p[i..j]) ?? 0.0)
+            i = j
+        } else { i += 1 }
+    }
+    if ps.len() == 0 { return place.Pt { x: std.f64.NAN, y: std.f64.NAN } }
+    let total: f64 = 0.0
+    for k in 1..ps.len() { total += std.f64.hypot(ps[k].x - ps[k - 1].x, ps[k].y - ps[k - 1].y) }
+    let left = total * t
+    for k in 1..ps.len() {
+        let d = std.f64.hypot(ps[k].x - ps[k - 1].x, ps[k].y - ps[k - 1].y)
+        if d >= left && d > 0.0 { let u = left / d; return place.Pt { x: ps[k - 1].x + (ps[k].x - ps[k - 1].x) * u, y: ps[k - 1].y + (ps[k].y - ps[k - 1].y) * u } }
+        left -= d
+    }
+    ps[ps.len() - 1]
+}
+
+/// Lays out each group on its own, then the groups as big boxes, so every frame holds only its own things.
+priv fn clusters(v: Vals, sizes: [place.Pt], edges: [place.Edge], down: bool, gap_a: f64, along: f64) -> (place.Laid, Vec<Frame2>) {
+    let n = sizes.len()
+    let ones: Vec<f64> = Vec.filled(n, 1.0)
+    let groups = split_by(v, Vec.from_fn(n, { i => i }), ones)
+    let of: Vec<u64> = Vec.filled(n, 0)
+    let pos: Vec<u64> = Vec.filled(n, 0)
+    for g in 0..groups.len() { for k in 0..groups[g].idx.len() { of[groups[g].idx[k]] = g; pos[groups[g].idx[k]] = k } }
+    let inner: Vec<place.Laid> = []
+    let outer: Vec<place.Pt> = []
+    for g in 0..groups.len() {
+        let own: Vec<place.Edge> = [place.Edge { a: pos[e.a], b: pos[e.b] } for e in edges if of[e.a] == g && of[e.b] == g]
+        let list: Vec<place.Pt> = [sizes[i] for i in groups[g].idx]
+        let l = if own.len() == 0 && list.len() > 1 { shelf(list, down, gap_a) } else { place.layers(list, own, [], down, gap_a, std.f64.min(along, 34.0)) }
+        outer.push(place.Pt { x: std.f64.max(l.w + 24.0, width_of(groups[g].name, "strong") + 24.0), y: l.h + 38.0 })
+        inner.push(move l)
+    }
+    let across: Vec<place.Edge> = []
+    let seen: Set<Pair> = Set.new()
+    for e in edges { let a = of[e.a]; let b = of[e.b]; if a != b && seen.insert(Pair { a, b }) { across.push(place.Edge { a, b }) } }
+    let big = place.layers(outer, across, [], down, 26.0, along + 6.0)
+    let boxes: Vec<place.Rect> = Vec.filled(n, place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    let frames: Vec<Frame2> = []
+    for g in 0..groups.len() {
+        let b = big.boxes[g]
+        frames.push(Frame2 { name: groups[g].name.clone(), at: b })
+        for k in 0..groups[g].idx.len() { boxes[groups[g].idx[k]] = moved(inner[g].boxes[k], b.x + (b.w - inner[g].w) / 2.0, b.y + 26.0) }
+    }
+    let paths: Vec<str> = Vec.filled(edges.len(), "")
+    let own_at: Vec<u64> = Vec.filled(groups.len(), 0)
+    let crossed: u64 = big.crossings
+    for k in 0..edges.len() {
+        let e = edges[k]
+        let g = of[e.a]
+        if g == of[e.b] {
+            let j = own_at[g]
+            own_at[g] = j + 1
+            let b = big.boxes[g]
+            if j < inner[g].paths.len() { paths[k] = shift_path(inner[g].paths[j], b.x + (b.w - inner[g].w) / 2.0, b.y + 26.0) }
+        } else {
+            let avoid: Vec<place.Rect> = []
+            for i in 0..n { if i != e.a && i != e.b { avoid.push(boxes[i]) } }
+            let r = place.route(boxes[e.a], boxes[e.b], avoid, TIP)
+            crossed += r.touches * 3
+            paths[k] = r.d
+        }
+    }
+    (place.Laid { boxes, paths, w: big.w, h: big.h, crossings: crossed }, frames)
+}
+
+/// Things without links sit in short rows.
+priv fn shelf(sizes: [place.Pt], down: bool, gap: f64) -> place.Laid {
+    let area: f64 = 0.0
+    let widest_one: f64 = 0.0
+    for s in sizes { area += (s.x + gap) * (s.y + gap); widest_one = std.f64.max(widest_one, s.x) }
+    let most = std.f64.max(std.f64.sqrt(area * (if down { 2.6 } else { 0.7 })), widest_one)
+    let boxes: Vec<place.Rect> = []
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let row: f64 = 0.0
+    let wide: f64 = 0.0
+    for s in sizes {
+        if x > 0.0 && x + s.x > most { x = 0.0; y += row + 12.0; row = 0.0 }
+        boxes.push(place.Rect { x, y, w: s.x, h: s.y })
+        x += s.x + 12.0
+        wide = std.f64.max(wide, x - 12.0)
+        row = std.f64.max(row, s.y)
+    }
+    place.Laid { boxes, paths: [], w: wide, h: y + row, crossings: 0 }
+}
+
+/// Moves every coordinate pair of an absolute path.
+pub fn shift_path(p: str, dx: f64, dy: f64) -> str {
+    let out = ""
+    let i: u64 = 0
+    let is_y = false
+    let only: u8 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { out.push(p[i..i + 1]); only = b; is_y = b == 86; i += 1; continue }
+        if b == 32 || b == 44 { out.push(" "); i += 1; continue }
+        let j = i + 1
+        while j < p.len() && ((p.byte(j) >= 48 && p.byte(j) <= 57) || p.byte(j) == 46) { j += 1 }
+        let v = std.num.parse_f64(p[i..j]) ?? 0.0
+        out.push(px(v + (if is_y { dy } else { dx })))
+        if only != 86 && only != 72 { is_y = !is_y }
+        i = j
+    }
+    out
+}
+
+/// The points a path names, in order.
+priv fn points(p: str) -> Vec<place.Pt> {
+    let nums: Vec<f64> = []
+    let i: u64 = 0
+    while i < p.len() {
+        let b = p.byte(i)
+        if b == 45 || b == 46 || (b >= 48 && b <= 57) {
+            let j = i + 1
+            while j < p.len() && ((p.byte(j) >= 48 && p.byte(j) <= 57) || p.byte(j) == 46) { j += 1 }
+            nums.push(std.num.parse_f64(p[i..j]) ?? 0.0)
+            i = j
+        } else { i += 1 }
+    }
+    [place.Pt { x: nums[k * 2], y: nums[k * 2 + 1] } for k in 0..nums.len() / 2]
+}
+
+/// Draws arrows along ready paths, each with its label near the middle.
+priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette) {
+    let paints: Vec<Paint> = []
+    let most: Vec<f64> = []
+    for a in arrows {
+        paints.push(pal.paint(d, a, [], mut s))
+        most.push(if a.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 })
+        if a.color is .Some(c) { o.key(paints[paints.len() - 1], c, present(c)) }
+    }
+    let missing: u64 = 0
+    for a in arrows { missing += a.n }
+    missing -= std.num.min(joins.len(), missing)
+    if missing > 0 { add(mut s.look, "$missing links point at things that aren't shown") }
+    let busy = joins.len() > 80
+    let outs: Vec<u64> = Vec.filled(nodes.n, 0)
+    let ins: Vec<u64> = Vec.filled(nodes.n, 0)
+    for j in joins { outs[j.a] += 1; ins[j.b] += 1 }
+    for k in 0..joins.len() {
+        let j = joins[k]
+        let a = arrows[j.from]
+        let c = if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }
+        let sw = if a.size is .Some(z) { std.f64.clamp(z.nums[j.item] / most[j.from] * 5.5, 0.8, 5.5) } else { 1.4 }
+        let tip = o.link_tip(d, a, j, nodes)
+        let id = a.ids[j.item].clone()
+        o.path(paths[k], Look { c, sw, arrow: true, id: id.clone(), tip, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]", o: if busy { 0.6 } else { 1.0 } })
+        if a.label is .Some(l) {
+            let t = say(l, l.nums[j.item]).replace("\n", ", ")
+            if t == "" || t == "missing" { continue }
+            // Links that fan out are furthest apart near where they end, and the other way round.
+            let first = if outs[j.a] > ins[j.b] { 0.66 } else { if ins[j.b] > outs[j.a] { 0.34 } else { 0.5 } }
+            let tag = Tag { text: cut(t, 150.0, "note"), style: "note", id: id.clone(), rank: 50.0, spots: [], align: [] }
+            let tw = width_of(tag.text, "note")
+            let tries: Vec<f64> = [first, 0.5, first * 0.5 + 0.35, 1.0 - first, 0.8, 0.2]
+            for f in tries {
+                let q = part_way(paths[k], f)
+                if !std.f64.is_finite(q.x + q.y) { continue }
+                for side in [0.0f64, 1.0, -1.0] { tag.spots.push(place.Rect { x: q.x - tw / 2.0 + side * (tw / 2.0 + 5.0), y: q.y - 7.5, w: tw, h: 15.0 }); tag.align.push("middle") }
+            }
+            if tag.spots.len() > 0 { o.tags.push(move tag) }
+        }
+    }
+}
+
+/// A link's tooltip starts with who it joins.
+priv fn Out.link_tip(mut o: Out, d: data.Data, a: Ready, j: Join, nodes: Ready) -> u64 {
+    let (_, pairs) = tell(d, a, j.item)
+    let from = name_of(d, nodes, j.a).replace("\n", ", ")
+    let to = name_of(d, nodes, j.b).replace("\n", ", ")
+    let keep: Vec<(str, str)> = [p.clone() for p in pairs if p.1 != from && p.1 != to]
+    o.tip("$from → $to", keep)
+}
+
+priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = w.r.n
+    let parent: Vec<u64> = Vec.from_fn(n, { i => i })
+    if joins.len() > 0 {
+        for j in joins { if parent[j.b] == j.b && j.a != j.b { parent[j.b] = j.a } }
+    } else {
+        let at_row: Map<u32, u64> = Map.new()
+        for i in 0..n { at_row.ensure(w.r.row[i], i) }
+        let .Some(ps) = parents_of(d, w.r.set) else { add(mut s.wrong, "line ${w.r.at}: a tree needs a `parent` column or a set of links"); return 0.0 }
+        for i in 0..n { let p = ps[w.r.row[i].to_u64()].to_u32(); if at_row.get_cloned(p) is .Some(k) { parent[i] = k } }
+    }
+    for i in 0..n { let k = i; let steps: u64 = 0; while parent[k] != k { k = parent[k]; steps += 1; if steps > n { parent[i] = i; break } } }
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let has_kid: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n { if parent[i] != i { has_kid[parent[i]] = true } }
+    let boxed = w.r.mark == .Box && n <= 60
+    let down = if w.r.down is .Some(v) { v } else { boxed && n <= 24 }
+    let cards: Vec<Card> = [card(t, if boxed { 110.0 } else { 150.0 }) for t in names]
+    let sizes: Vec<place.Pt> = Vec.from_fn(n, { i => if boxed { cards[i].size } else { place.Pt { x: std.f64.min(width_of(names[i], "label"), 150.0) + 18.0, y: 15.0 } } })
+    let laid = place.tree(sizes, parent, down, if boxed { 12.0 } else { 3.0 }, if boxed { 34.0 } else { 26.0 })
+    if laid.w > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + laid.w) }
+    let dx = at.x + (if down { std.f64.max((at.w - laid.w) / 2.0, 0.0) } else { 0.0 })
+    for i in 0..n {
+        if parent[i] == i { continue }
+        let a = moved(laid.boxes[parent[i]], dx, at.y)
+        let b = moved(laid.boxes[i], dx, at.y)
+        let path = if down { let x1 = a.x + a.w / 2.0; let y1 = a.y + a.h; let x2 = b.x + b.w / 2.0; let my = (y1 + b.y) / 2.0; "M${px(x1)} ${px(y1)}C${px(x1)} ${px(my)} ${px(x2)} ${px(my)} ${px(x2)} ${px(b.y)}" } else { let x1 = if boxed { a.x + a.w } else { a.x + a.w - 4.0 }; let y1 = a.y + a.h / 2.0; let y2 = b.y + b.h / 2.0; let mx = (x1 + b.x) / 2.0; "M${px(x1)} ${px(y1)}C${px(mx)} ${px(y1)} ${px(mx)} ${px(y2)} ${px(b.x)} ${px(y2)}" }
+        o.path(path, Look { c: "axis", sw: 1.2, id: "up/${w.r.ids[i]}", ends: "[${quoted(w.r.ids[parent[i]])},${quoted(w.r.ids[i])}]" })
+    }
+    for i in 0..n {
+        let b = moved(laid.boxes[i], dx, at.y)
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { if boxed { "card" } else { if has_kid[i] { "s1" } else { "other" } } }
+        let tip = o.tell(d, w.r, i)
+        if boxed {
+            o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
+            let m = cards[i].lines.len()
+            for k in 0..m { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0 + (k.to_f64() - (m - 1).to_f64() / 2.0) * 15.0, cards[i].lines[k], "middle", "inside", w.r.ids[i], c) }
+        } else {
+            o.dot(b.x + 5.0, b.y + b.h / 2.0, if has_kid[i] { 4.0 } else { 3.0 }, Look { c, id: w.r.ids[i].clone(), tip })
+            o.text(b.x + 13.0, b.y + b.h / 2.0, cut(names[i], 150.0, "label"), "start", "label", w.r.ids[i], "")
+        }
+        keep_spot(mut o, w.r, i, b)
+    }
+    laid.h + 4.0
+}
+
+// Webs, wheels and tiles
+
+priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = w.r.n
+    let h = if at.h > 0.0 { at.h } else { std.f64.clamp(at.w * 0.7, 300.0, 520.0) }
+    let deg: Vec<f64> = Vec.filled(n, 0.0)
+    for j in joins { deg[j.a] += 1.0; deg[j.b] += 1.0 }
+    let base = std.f64.clamp(std.f64.sqrt(at.w * h / std.f64.max(n.to_f64(), 1.0)) * 0.11, 3.0, 8.0)
+    let most: f64 = if w.r.size is .Some(z) { range_of(z.nums).1 } else { range_of(deg).1 }
+    let r: Vec<f64> = Vec.from_fn(n, { i => let v = if w.r.size is .Some(z) { z.nums[i] } else { deg[i] }; if v > 0.0 && most > 0.0 { base * 0.75 + std.f64.sqrt(v / most) * base * 1.6 } else { base * 0.75 } })
+    let group: Vec<u64> = if w.r.ins.len() > 0 { [if std.f64.is_nan(x) { 0 } else { x.to_u64() } for x in w.r.ins[0].nums] } else { if w.r.color is .Some(c) { if c.kind == .Text { [if std.f64.is_nan(x) { 0 } else { x.to_u64() } for x in c.nums] } else { [] } } else { [] } }
+    let pts = place.web(r, [place.Edge { a: j.a, b: j.b } for j in joins], group, place.Rect { x: at.x + 6.0, y: at.y + 6.0, w: at.w - 12.0, h: h - 12.0 })
+    let boxes: Vec<place.Rect> = Vec.from_fn(n, { i => place.Rect { x: pts[i].x - r[i], y: pts[i].y - r[i], w: r[i] * 2.0, h: r[i] * 2.0 } })
+    straight_links(d, arrows, joins, pts, r, w.r, mut o, mut s, mut pal)
+    for i in 0..n { o.solid.push(boxes[i]) }
+    // The busiest few always get their name: a web nobody can read the hubs of says nothing.
+    let hubs: Vec<u64> = Vec.from_fn(n, { i => i })
+    hubs.sort_by({ a, b => order(r[b], r[a]) })
+    let named: Set<u64> = Set.new()
+    for k in 0..std.num.min(5, n) { named.insert(hubs[k]) }
+    for i in 0..n {
+        let tip = o.tell(d, w.r, i)
+        o.dot(pts[i].x, pts[i].y, r[i], Look { c: hue(w, i), id: w.r.ids[i].clone(), tip })
+        o.must = named.contains(i)
+        o.offer(boxes[i], if named.contains(i) { "rludULDRc" } else { "rlud" }, cut(name_of(d, w.r, i).replace("\n", ", "), 140.0, "label"), "label", w.r.ids[i], (if w.r.focus.len() > i && w.r.focus[i] == 1.0 { 1e6 } else { 0.0 }) + deg[i] + r[i])
+        o.must = false
+        keep_spot(mut o, w.r, i, boxes[i])
+    }
+    h
+}
+
+priv fn straight_links(d: data.Data, arrows: [Ready], joins: [Join], pts: [place.Pt], r: [f64], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette) {
+    let paths: Vec<str> = []
+    for j in joins {
+        let a = pts[j.a]
+        let b = pts[j.b]
+        let len = std.f64.max(std.f64.hypot(b.x - a.x, b.y - a.y), 0.01)
+        let ux = (b.x - a.x) / len
+        let uy = (b.y - a.y) / len
+        paths.push(if len < r[j.a] + r[j.b] { "" } else { "M${px(a.x + ux * r[j.a])} ${px(a.y + uy * r[j.a])}L${px(b.x - ux * r[j.b])} ${px(b.y - uy * r[j.b])}" })
+    }
+    let paints: Vec<Paint> = [pal.paint(d, a, [], mut s) for a in arrows]
+    let busy = std.f64.clamp(1.0 - joins.len().to_f64() / 700.0, 0.35, 1.0)
+    for k in 0..joins.len() {
+        let j = joins[k]
+        let a = arrows[j.from]
+        let most = if a.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 }
+        let sw = if a.size is .Some(z) { std.f64.clamp(z.nums[j.item] / most * 6.0, 0.6, 6.0) } else { 1.1 }
+        let tip = o.link_tip(d, a, j, nodes)
+        o.path(paths[k], Look { c: if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }, sw, id: a.ids[j.item].clone(), tip, o: busy, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]" })
+    }
+}
+
+/// Things around a circle, links across it.
+priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = w.r.n
+    let side = std.f64.min(at.w, if at.h > 0.0 { at.h } else { 560.0 })
+    let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+    let near = place.gather(n, [place.Edge { a: j.a, b: j.b } for j in joins], Vec.filled<f64>(joins.len(), 1.0))
+    let rank: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..n { rank[near[k]] = k.to_f64() }
+    idx.sort_by({ a, b => order(rank[a], rank[b]) })
+    if w.r.color is .Some(c) { if c.kind == .Text { idx.sort_by({ a, b => order(c.nums[a], c.nums[b]) }) } }
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let room: f64 = 0.0
+    for t in names { room = std.f64.max(room, std.f64.min(width_of(t, "label"), 120.0)) }
+    let cx = at.x + at.w / 2.0
+    let cy = at.y + side / 2.0
+    let radius = std.f64.max(std.f64.min(side / 2.0 - 18.0, at.w / 2.0 - room - 14.0), 40.0)
+    let pts: Vec<place.Pt> = Vec.filled(n, place.Pt { x: cx, y: cy })
+    let angle: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..n { let a = std.f64.TAU * k.to_f64() / n.to_f64() - std.f64.HALF_PI; angle[idx[k]] = a; pts[idx[k]] = place.Pt { x: cx + std.f64.cos(a) * radius, y: cy + std.f64.sin(a) * radius } }
+    let r = std.f64.clamp(std.f64.TAU * radius / std.f64.max(n.to_f64(), 1.0) * 0.32, 2.5, 7.0)
+    let paints: Vec<Paint> = [pal.paint(d, a, [], mut s) for a in arrows]
+    for j in joins {
+        let a = pts[j.a]
+        let b = pts[j.b]
+        let q = arrows[j.from]
+        let tip = o.link_tip(d, q, j, w.r)
+        let sw = if q.size is .Some(z) { std.f64.clamp(z.nums[j.item] / std.f64.max(range_of(z.nums).1, 1e-9) * 6.0, 0.6, 6.0) } else { 1.1 }
+        o.path("M${px(a.x)} ${px(a.y)}Q${px(cx + (a.x + b.x - cx * 2.0) * 0.12)} ${px(cy + (a.y + b.y - cy * 2.0) * 0.12)} ${px(b.x)} ${px(b.y)}", Look { c: if q.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }, sw, o: if joins.len() > 60 { 0.5 } else { 0.8 }, id: q.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
+    }
+    for i in 0..n {
+        let tip = o.tell(d, w.r, i)
+        o.dot(pts[i].x, pts[i].y, r, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip })
+        let b = place.Rect { x: pts[i].x - r, y: pts[i].y - r, w: r * 2.0, h: r * 2.0 }
+        o.solid.push(b)
+        o.offer(b, if std.f64.abs(std.f64.cos(angle[i])) < 0.2 { if std.f64.sin(angle[i]) < 0.0 { "urlUL" } else { "drl" } } else { if std.f64.cos(angle[i]) > 0.0 { "r" } else { "l" } }, cut(names[i], 120.0, "label"), "label", w.r.ids[i], 10.0)
+        keep_spot(mut o, w.r, i, b)
+    }
+    cy + radius + 20.0 - at.y
+}
+
+/// Equal boxes in rows, for cards and small pictures.
+priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Join], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = w.r.n
+    if n == 0 { return 0.0 }
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let cards: Vec<Card> = [card(t, 150.0) for t in names]
+    let need: f64 = 0.0
+    let tall: f64 = 0.0
+    for c in cards { need = std.f64.max(need, c.size.x); tall = std.f64.max(tall, c.size.y) }
+    if kids.len() > 0 { need = if at.w < 500.0 { 150.0 } else { 200.0 }; tall = 150.0 }
+    if w.r.mark == .Dot { need = 16.0; tall = 16.0 }
+    let gap = if w.r.mark == .Dot { 2.0 } else { 10.0 }
+    let cols = std.num.clamp(std.f64.floor((at.w + gap) / (need + gap)).to_u64(), 1, n)
+    if n > cols && n <= cols * 2 && cols > 2 && n % 2 == 0 && n / 2 >= cols - 2 { cols = n / 2 }
+    let wide = if w.r.mark == .Dot { need } else { std.f64.min((at.w - gap * (cols - 1).to_f64()) / cols.to_f64(), if kids.len() > 0 { 1e9 } else { 220.0 }) }
+    let boxes: Vec<place.Rect> = Vec.from_fn(n, { i => place.Rect { x: at.x + (i % cols).to_f64() * (wide + gap), y: at.y + (i / cols).to_f64() * (tall + gap), w: wide, h: tall } })
+    let paths: Vec<str> = []
+    for j in joins {
+        let avoid: Vec<place.Rect> = []
+        for i in 0..n { if i != j.a && i != j.b { avoid.push(boxes[i]) } }
+        paths.push(place.route(boxes[j.a], boxes[j.b], avoid, TIP).d.clone())
+    }
+    let inner: Vec<place.Rect> = []
+    for i in 0..n {
+        let b = boxes[i]
+        let tip = o.tell(d, w.r, i)
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { if w.r.mark == .Dot { "s1" } else { "card" } }
+        keep_spot(mut o, w.r, i, b)
+        if w.r.mark == .Dot { o.dot(b.x + 8.0, b.y + 8.0, 7.0, Look { c, id: w.r.ids[i].clone(), tip }); inner.push(b); continue }
+        if kids.len() > 0 {
+            o.text(b.x, b.y + 8.0, cut(names[i], b.w, "strong"), "start", "strong", w.r.ids[i], "")
+            inner.push(place.Rect { x: b.x, y: b.y + 20.0, w: b.w, h: b.h - 24.0 })
+            continue
+        }
+        o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
+        o.solid.push(b)
+        let m = cards[i].lines.len()
+        for k in 0..m { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0 + (k.to_f64() - (m - 1).to_f64() / 2.0) * 15.0, cut(cards[i].lines[k], b.w - 12.0, "inside"), "middle", if k == 0 { "inside" } else { "label" }, w.r.ids[i], c) }
+        inner.push(b)
+    }
+    if joins.len() > 0 { draw_links(d, arrows, joins, paths, boxes, w.r, mut o, mut s, mut pal) }
+    fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal)
+    ((n + cols - 1) / cols).to_f64() * (tall + gap) - gap
+}
+
+// Rails: things across the top, what passes between them in order below
+
+priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said) -> f64 {
+    let n = w.r.n
+    if n == 0 { return 0.0 }
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let col: Vec<u64> = Vec.from_fn(n, { i => i })
+    if w.r.x is .Some(x) { if x.kind != .Text { let idx: Vec<u64> = Vec.from_fn(n, { i => i }); idx.sort_by({ a, b => order(x.nums[a], x.nums[b]) }); for k in 0..n { col[idx[k]] = k } } }
+    let most = std.f64.clamp(at.w / n.to_f64() - 34.0, 60.0, 130.0)
+    let cards: Vec<Card> = [card(t, most) for t in names]
+    let tall: f64 = 0.0
+    for c in cards { tall = std.f64.max(tall, c.size.y) }
+    let half: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n { half[col[i]] = cards[i].size.x / 2.0 }
+    let gaps: Vec<f64> = Vec.from_fn(n, { k => if k == 0 { half[0] } else { half[k - 1] + half[k] + 14.0 } })
+    let texts: Vec<str> = Vec.from_fn(joins.len(), { k => let a = arrows[joins[k].from]; if a.label is .Some(l) { let t = say(l, l.nums[joins[k].item]); if t == "missing" { "" } else { t } } else { "" } })
+    for span in 1..n {
+        for k in 0..joins.len() {
+            let a = std.num.min(col[joins[k].a], col[joins[k].b])
+            let b = std.num.max(col[joins[k].a], col[joins[k].b])
+            if b - a != span { continue }
+            let have: f64 = 0.0
+            for g in a + 1..b + 1 { have += gaps[g] }
+            let want = std.f64.min(width_of(texts[k], "label"), 220.0) + 22.0
+            if want > have { for g in a + 1..b + 1 { gaps[g] += (want - have) / span.to_f64() } }
+        }
+    }
+    let total: f64 = half[n - 1]
+    for g in gaps { total += g }
+    let spare = at.w - total
+    if spare > 0.0 && n > 1 { let each = std.f64.min(spare / (n - 1).to_f64(), 90.0); for g in 1..n { gaps[g] += each }; total += each * (n - 1).to_f64() }
+    let loop_room = if joins.any({ j => j.a == j.b && col[j.a] == n - 1 }) { 60.0 } else { 0.0 }
+    if total + loop_room > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + total + loop_room) }
+    let xs: Vec<f64> = []
+    let run = at.x + std.f64.max((at.w - total - loop_room) / 2.0, 0.0)
+    for g in gaps { run += g; xs.push(run) }
+    let turn: Vec<u64> = Vec.from_fn(joins.len(), { k => k })
+    let when: Vec<f64> = Vec.from_fn(joins.len(), { k => let a = arrows[joins[k].from]; if a.y is .Some(y) { y.nums[joins[k].item] } else { joins[k].item.to_f64() } })
+    turn.sort_by({ a, b => order(when[a], when[b]) })
+    let step: f64 = 36.0
+    let top = at.y + tall + 14.0
+    let bottom = top + joins.len().to_f64() * step + 8.0
+    for i in 0..n { o.path("M${px(xs[col[i]])} ${px(at.y + tall)}V${px(bottom)}", Look { c: "axis", sw: 1.0, dash: true, ends: "[${quoted(w.r.ids[i])}]" }) }
+    let paints: Vec<Paint> = []
+    let quiet = Palette { known: Map.new() }
+    for a in arrows { paints.push(quiet.paint(d, a, [], mut s)); if a.color is .Some(c) { o.key(paints[paints.len() - 1], c, present(c)) } }
+    let y = top + 14.0
+    let open: Vec<(u64, u64, f64)> = []
+    for k in turn {
+        let j = joins[k]
+        let a = arrows[j.from]
+        let x1 = xs[col[j.a]]
+        let x2 = xs[col[j.b]]
+        let c = if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "s1" }
+        let tip = o.link_tip(d, a, j, w.r)
+        let ends = "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]"
+        let back = open.any({ p => p.0 == j.b && p.1 == j.a })
+        if back { open.retain({ p => !(p.0 == j.b && p.1 == j.a) }) } else { open.push((j.a, j.b, y)) }
+        let id = a.ids[j.item].clone()
+        if j.a == j.b {
+            o.path("M${px(x1 + 1.0)} ${px(y)}H${px(x1 + 24.0)}Q${px(x1 + 30.0)} ${px(y)} ${px(x1 + 30.0)} ${px(y + 6.0)}Q${px(x1 + 30.0)} ${px(y + 13.0)} ${px(x1 + 24.0)} ${px(y + 13.0)}H${px(x1 + TIP + 1.0)}", Look { c, sw: 1.6, arrow: true, id: id.clone(), tip, ends })
+            o.text(x1 + 36.0, y + 6.0, cut(texts[k], 180.0, "label"), "start", "label", id, "")
+        } else {
+            let dir = if x2 > x1 { 1.0 } else { -1.0 }
+            o.path("M${px(x1 + dir)} ${px(y)}L${px(x2 - dir * (TIP + 1.0))} ${px(y)}", Look { c, sw: 1.6, arrow: true, dash: back, id: id.clone(), tip, ends })
+            o.text((x1 + x2) / 2.0, y - 9.0, cut(texts[k], std.f64.abs(x2 - x1) - 14.0, "label"), "middle", "label", id, "")
+        }
+        y += step
+    }
+    for i in 0..n {
+        let b = place.Rect { x: xs[col[i]] - cards[i].size.x / 2.0, y: at.y, w: cards[i].size.x, h: tall }
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "card" }
+        let tip = o.tell(d, w.r, i)
+        o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
+        let m = cards[i].lines.len()
+        for k in 0..m { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0 + (k.to_f64() - (m - 1).to_f64() / 2.0) * 15.0, cards[i].lines[k], "middle", "inside", w.r.ids[i], c) }
+        keep_spot(mut o, w.r, i, b)
+    }
+    bottom - at.y
+}

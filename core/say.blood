@@ -1,0 +1,94 @@
+/// Numbers and dates the way people write them.
+namespace core
+
+priv fn trim_zeros(s: str) -> str {
+    if !s.contains(".") { return s.clone() }
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == 48 { end -= 1 }
+    if end > 0 && s.byte(end - 1) == 46 { end -= 1 }
+    s[0..end].clone()
+}
+
+/// `x` with exactly `places` decimals.
+pub fn fixed(x: f64, places: u64) -> str {
+    let k = std.f64.pow(10.0, places.to_f64())
+    let r = std.f64.round(std.f64.abs(x) * k)
+    if !(r < 9e15) { return "$x" }
+    let whole = (r / k).to_u64()
+    let sign = if x < 0.0 && r > 0.0 { "-" } else { "" }
+    if places == 0 { return "$sign$whole" }
+    let rest = "${(r - whole.to_f64() * k).to_u64()}"
+    "$sign$whole.${std.text.repeat("0", places - std.num.min(rest.len(), places))}$rest"
+}
+
+/// Digits only, no separators: for keys.
+pub fn plain(x: f64) -> str {
+    if std.f64.is_nan(x) { return "" }
+    trim_zeros(fixed(x, 6))
+}
+
+pub fn commas(s: str) -> str {
+    let neg = s.starts_with("-")
+    let from: u64 = if neg { 1 } else { 0 }
+    let dot = if (try std.text.find(s, ".")) is .Ok(k) { k } else { s.len() }
+    let out = if neg { "-" } else { "" }
+    for i in from..s.len() {
+        if i < dot && i > from && (dot - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out
+}
+
+/// Up to three or four telling digits: 12,345 or 1.24 or 0.0031.
+pub fn number(x: f64) -> str {
+    if std.f64.is_nan(x) { return "missing" }
+    let a = std.f64.abs(x)
+    if a >= 1e15 { return "${fixed(x / 1e12, 0)}T" }
+    if a >= 1000.0 || x == std.f64.floor(x) { return commas(fixed(x, 0)) }
+    if a >= 100.0 { return trim_zeros(fixed(x, 1)) }
+    if a >= 1.0 { return trim_zeros(fixed(x, 2)) }
+    let places = std.f64.clamp(2.0 - std.f64.floor(std.f64.log10(std.f64.max(a, 1e-12))), 2.0, 12.0)
+    trim_zeros(fixed(x, places.to_u64()))
+}
+
+/// Short for axes and labels: 12.4K, 3M.
+pub fn compact(x: f64) -> str {
+    if std.f64.is_nan(x) { return "missing" }
+    let a = std.f64.abs(x)
+    let (k, s): (f64, str) = if a >= 999500000000.0 { (1e12, "T") } else { if a >= 999500000.0 { (1e9, "B") } else { if a >= 999500.0 { (1e6, "M") } else { if a >= 10000.0 { (1e3, "K") } else { (1.0, "") } } } }
+    if s == "" { return number(x) }
+    let v = x / k
+    "${trim_zeros(fixed(v, if std.f64.abs(v) >= 100.0 { 0 } else { 1 }))}$s"
+}
+
+priv fn dress(t: str, u: Unit) -> str {
+    match u {
+        .Plain => t.clone()
+        .Dollar => if t.starts_with("-") { "-$$${t[1..t.len()]}" } else { "$$$t" }
+        .Percent => "$t%"
+    }
+}
+
+/// A value in full, for tooltips and the check.
+pub fn say(v: Vals, x: f64) -> str {
+    if std.f64.is_nan(x) { return "missing" }
+    match v.kind {
+        .Text => if x >= 0.0 && x.to_u64() < v.levels.len() { v.levels[x.to_u64()].clone() } else { "" }
+        .Flag => if x != 0.0 { "yes" } else { "no" }
+        .Time => say_time(x, v.grain)
+        .Num => {
+            if v.step > 0.0 { return "${dress(number(x), v.unit)} to ${dress(number(x + v.step), v.unit)}" }
+            if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
+            dress(if v.unit == .Percent && std.f64.abs(x) >= 10.0 { fixed(x, 0) } else { number(x) }, v.unit)
+        }
+    }
+}
+
+/// A value in few characters, for the picture itself.
+pub fn brief(v: Vals, x: f64) -> str {
+    if v.kind != .Num || std.f64.is_nan(x) || v.step > 0.0 { return say(v, x) }
+    if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
+    let a = std.f64.abs(x)
+    let t = if a >= 10000.0 { compact(x) } else { if a >= 100.0 { commas(fixed(x, 0)) } else { if a >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) } } }
+    dress(if v.unit == .Percent && a >= 10.0 { fixed(x, 0) } else { t }, v.unit)
+}

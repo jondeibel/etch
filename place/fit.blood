@@ -1,0 +1,57 @@
+namespace place
+
+/// A label and the places it may go, best first. Higher `rank` is placed first.
+pub struct Want { pub spots: Vec<Rect>, pub rank: f64 }
+
+/// Rects by the squares of the page they lie on.
+priv struct Tiles { priv cell: f64, priv page: Rect, priv cols: u64, priv rows: u64, priv at: Vec<Vec<u32>>, priv all: Vec<Rect> }
+
+priv fn Tiles.reach(t: Tiles, r: Rect) -> (u64, u64, u64, u64) {
+    let c = (t.cols - 1).to_f64()
+    let d = (t.rows - 1).to_f64()
+    (
+        std.f64.clamp((r.x - t.page.x) / t.cell, 0.0, c).to_u64(), std.f64.clamp((r.x + r.w - t.page.x) / t.cell, 0.0, c).to_u64(),
+        std.f64.clamp((r.y - t.page.y) / t.cell, 0.0, d).to_u64(), std.f64.clamp((r.y + r.h - t.page.y) / t.cell, 0.0, d).to_u64(),
+    )
+}
+
+priv fn Tiles.add(mut t: Tiles, r: Rect) {
+    let id = t.all.len().to_u32()
+    t.all.push(r)
+    let (x0, x1, y0, y1) = t.reach(r)
+    for y in y0..=y1 { for x in x0..=x1 { t.at[y * t.cols + x].push(id) } }
+}
+
+priv fn Tiles.free(t: Tiles, r: Rect) -> bool {
+    let (x0, x1, y0, y1) = t.reach(r)
+    for y in y0..=y1 { for x in x0..=x1 { for id in t.at[y * t.cols + x] { if touch(t.all[id.to_u64()], r) { return false } } } }
+    true
+}
+
+/// True when two rects share some area; rects that only meet at an edge don't.
+priv fn touch(a: Rect, b: Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// For each want, in priority order, the first of its spots that is inside `page` and touches no `solid` rect and no chosen label; None if none fits.
+/// Equal ranks go in input order.
+pub fn fit(wants: [Want], solid: [Rect], page: Rect) -> Vec<Option<u64>> {
+    let out: Vec<Option<u64>> = Vec.filled(wants.len(), Option<u64>.None)
+    let p = tidy(page)
+    let cell = std.f64.max(32.0, std.f64.max(p.w, p.h) / 100.0)
+    let cols = std.f64.ceil(p.w / cell).to_u64() + 1
+    let rows = std.f64.ceil(p.h / cell).to_u64() + 1
+    let t = Tiles { cell, page: p, cols, rows, at: [], all: [] }
+    for _ in 0..cols * rows { t.at.push([]) }
+    for s in solid { if is_rect(s) && touch(s, p) { t.add(s) } }
+    let order = [i for i in 0..wants.len()]
+    order.sort_by() { a, b => by_num(-wants[a].rank, -wants[b].rank).then(a.cmp(b)) }
+    for i in order {
+        for k in 0..wants[i].spots.len() {
+            let s = wants[i].spots[k]
+            if !is_rect(s) || s.x < p.x || s.y < p.y || s.x + s.w > p.x + p.w || s.y + s.h > p.y + p.h { continue }
+            if t.free(s) { t.add(s); out[i] = .Some(k); break }
+        }
+    }
+    out
+}
+
+priv fn is_rect(r: Rect) -> bool { r.w >= 0.0 && r.h >= 0.0 && std.f64.is_finite(r.x + r.y + r.w + r.h) }

@@ -1,0 +1,303 @@
+namespace place
+
+/// A path, how many avoided boxes it still crosses, and the point halfway along it.
+pub struct Route { pub d: str, pub touches: u64, pub mid: Pt }
+
+/// Room kept beside a box, and the least that still looks free.
+priv const CLEAR: f64 = 10.0
+priv const TIGHT: f64 = 3.0
+priv const BEND: f64 = 45.0
+
+/// Path from box a to box b that starts and ends exactly on the box edges (the end leaves `tip` px for an arrow head) and goes round the boxes in `avoid`.
+/// Straight if it can be, else one gentle curve, else straight pieces with round corners. `touches` is how many avoided boxes it still crosses.
+/// Boxes in `avoid` that hold a or b, or lie inside them, don't count.
+pub fn route(a: Rect, b: Rect, avoid: [Rect], tip: f64) -> Route {
+    let p = tidy(a)
+    let q = tidy(b)
+    let head = std.f64.clamp(sane(tip, 0.0), 0.0, 100.0)
+    let walls = [w for w in avoid if is_rect(w) && w.w > 0.0 && w.h > 0.0 && !holds(w, p) && !holds(w, q) && !holds(p, w) && !holds(q, w)]
+    if touch(p, q) || (p.x == q.x && p.y == q.y) { return round_side(p, q, walls, head) }
+    let best: Option<Route> = .None
+    // Boxes crossed count most, then boxes passed too closely.
+    let few = NONE
+    for way in 0..3 {
+        let line = if way == 0 { level_line(p, q, head) } else { bow(p, q, head, way == 1) }
+        if line.len() == 0 { continue }
+        let bent = way > 0
+        let close = hits(line, bent, walls, TIGHT)
+        if close == 0 { return drawn(line, bent, 0) }
+        let t = hits(line, bent, walls, -0.5)
+        if t * 1000 + close < few { few = t * 1000 + close; best = .Some(drawn(line, bent, t)) }
+    }
+    // Search round the walls met so far, and take in the new ones it runs into.
+    let met: Vec<Rect> = []
+    let known: Vec<bool> = Vec.filled(walls.len(), false)
+    for _ in 0..24 {
+        let line = search(p, q, met, head)
+        if line.len() < 2 { break }
+        let t = hits(line, false, walls, -0.5)
+        let close = hits(line, false, walls, TIGHT)
+        if t * 1000 + close <= few { few = t * 1000 + close; best = .Some(drawn(line, false, t)) }
+        if close == 0 { break }
+        let more = false
+        for k in 0..walls.len() { if !known[k] && met.len() < 40 && hits(line, false, walls[k..k + 1], TIGHT) > 0 { known[k] = true; met.push(walls[k]); more = true } }
+        if !more { break }
+    }
+    if best is .Some(r) { return r.clone() }
+    round_side(p, q, walls, head)
+}
+
+/// True when b lies wholly in a.
+priv fn holds(a: Rect, b: Rect) -> bool { b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h }
+
+/// A level or upright line between boxes that face each other, at a centre if possible.
+priv fn level_line(p: Rect, q: Rect, tip: f64) -> Vec<Pt> {
+    for up in [true, false] {
+        let (a, b) = if up { (p, q) } else { (flip(p), flip(q)) }
+        let gap = std.f64.max(b.y - a.y - a.h, a.y - b.y - b.h)
+        if gap < tip + 4.0 { continue }
+        let ca = a.x + a.w / 2.0
+        let cb = b.x + b.w / 2.0
+        let lo = std.f64.max(ca - reach(a.w), cb - reach(b.w))
+        let hi = std.f64.min(ca + reach(a.w), cb + reach(b.w))
+        if lo > hi { continue }
+        let x = if cb >= lo && cb <= hi && b.w <= a.w { cb } else if ca >= lo && ca <= hi { ca } else if cb >= lo && cb <= hi { cb } else { (lo + hi) / 2.0 }
+        let y0 = if b.y > a.y { a.y + a.h } else { a.y }
+        let y1 = if b.y > a.y { b.y - tip } else { b.y + b.h + tip }
+        return [turned_pt(x, y0, up), turned_pt(x, y1, up)]
+    }
+    []
+}
+
+priv fn flip(r: Rect) -> Rect { Rect { x: r.y, y: r.x, w: r.h, h: r.w } }
+priv fn turned_pt(x: f64, y: f64, up: bool) -> Pt { if up { Pt { x, y } } else { Pt { x: y, y: x } } }
+
+/// The four points of one S curve between facing sides. `wider` tries the direction with more room between the boxes, else the other.
+priv fn bow(p: Rect, q: Rect, tip: f64, wider: bool) -> Vec<Pt> {
+    let gy = std.f64.max(q.y - p.y - p.h, p.y - q.y - q.h)
+    let gx = std.f64.max(q.x - p.x - p.w, p.x - q.x - q.w)
+    let up = (gy >= gx) == wider
+    let (a, b) = if up { (p, q) } else { (flip(p), flip(q)) }
+    let gap = if up { gy } else { gx } - tip
+    let x0 = a.x + a.w / 2.0
+    let x1 = b.x + b.w / 2.0
+    if gap < 14.0 || std.f64.abs(x1 - x0) > 5.0 * gap { return [] }
+    let y0 = if b.y > a.y { a.y + a.h } else { a.y }
+    let y1 = if b.y > a.y { b.y - tip } else { b.y + b.h + tip }
+    let m = (y0 + y1) / 2.0
+    [turned_pt(x0, y0, up), turned_pt(x0, m, up), turned_pt(x1, m, up), turned_pt(x1, y1, up)]
+}
+
+/// For boxes that overlap: out at the right of a and back in at the right of b.
+priv fn round_side(p: Rect, q: Rect, walls: [Rect], tip: f64) -> Route {
+    let x0 = p.x + p.w
+    let x1 = q.x + q.w + tip
+    let y0 = p.y + p.h * 0.3
+    let y1 = q.y + q.h * 0.7
+    let out = std.f64.max(x0, x1) + 30.0
+    let line = [Pt { x: x0, y: y0 }, Pt { x: out, y: y0 }, Pt { x: out, y: y1 }, Pt { x: x1, y: y1 }]
+    drawn(line, true, hits(line, true, walls, -0.5))
+}
+
+priv fn on_curve(c: [Pt], t: f64) -> Pt {
+    let s = 1.0 - t
+    let (a, b, d, e) = (s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t)
+    Pt { x: a * c[0].x + b * c[1].x + d * c[2].x + e * c[3].x, y: a * c[0].y + b * c[1].y + d * c[2].y + e * c[3].y }
+}
+
+/// How many walls, grown by `grow`, the line meets. A bent line is one cubic curve.
+priv fn hits(line: [Pt], bent: bool, walls: [Rect], grow: f64) -> u64 {
+    let steps = if bent { 32 } else { line.len() - 1 }
+    let dots = if bent { [on_curve(line, k.to_f64() / 32.0) for k in 0..33u64] } else { line.to_vec() }
+    let count: u64 = 0
+    for w in walls {
+        let g = std.f64.max(grow, -0.4 * std.f64.min(w.w, w.h))
+        let r = Rect { x: w.x - g, y: w.y - g, w: w.w + 2.0 * g, h: w.h + 2.0 * g }
+        for k in 0..steps { if cuts(dots[k], dots[k + 1], r) { count += 1; break } }
+    }
+    count
+}
+
+/// True when the line from a to b passes through the inside of r.
+priv fn cuts(a: Pt, b: Pt, r: Rect) -> bool {
+    let from = 0.0
+    let to = 1.0
+    for up in [false, true] {
+        let (s, d, lo, hi) = if up { (a.y, b.y - a.y, r.y, r.y + r.h) } else { (a.x, b.x - a.x, r.x, r.x + r.w) }
+        if std.f64.abs(d) < 1.0e-12 { if s <= lo || s >= hi { return false }; continue }
+        let t0 = (lo - s) / d
+        let t1 = (hi - s) / d
+        from = std.f64.max(from, std.f64.min(t0, t1))
+        to = std.f64.min(to, std.f64.max(t0, t1))
+    }
+    from < to
+}
+
+priv fn drawn(line: [Pt], bent: bool, touches: u64) -> Route {
+    let pen = Pen { d: "", turn: false, dx: 0.0, dy: 0.0 }
+    pen_pt(mut pen, "M", line[0].x, line[0].y)
+    if bent {
+        pen_pt(mut pen, "C", line[1].x, line[1].y)
+        pen_pt(mut pen, " ", line[2].x, line[2].y)
+        pen_pt(mut pen, " ", line[3].x, line[3].y)
+        return Route { d: pen.d.clone(), touches, mid: on_curve(line, 0.5) }
+    }
+    let n = line.len()
+    let long = 0.0
+    for k in 1..n { long += std.f64.hypot(line[k].x - line[k - 1].x, line[k].y - line[k - 1].y) }
+    let mid = line[0]
+    let left = long / 2.0
+    for k in 1..n {
+        let a = line[k - 1]
+        let b = line[k]
+        let d = std.f64.hypot(b.x - a.x, b.y - a.y)
+        if left >= 0.0 && d > 0.0 { mid = Pt { x: a.x + (b.x - a.x) * std.f64.min(1.0, left / d), y: a.y + (b.y - a.y) * std.f64.min(1.0, left / d) } }
+        left -= d
+        if k + 1 == n { pen_pt(mut pen, "L", b.x, b.y); break }
+        // Round the corner at b, by no more than half of either piece.
+        let c = line[k + 1]
+        let e = std.f64.hypot(c.x - b.x, c.y - b.y)
+        let r = std.f64.min(10.0, std.f64.min(if k == 1 { d - 1.0 } else { d / 2.0 }, if k + 2 == n { e - 1.0 } else { e / 2.0 }))
+        if r <= 0.5 { pen_pt(mut pen, "L", b.x, b.y); continue }
+        pen_pt(mut pen, "L", b.x + (a.x - b.x) / d * r, b.y + (a.y - b.y) / d * r)
+        pen_pt(mut pen, "Q", b.x, b.y)
+        pen_pt(mut pen, " ", b.x + (c.x - b.x) / e * r, b.y + (c.y - b.y) / e * r)
+    }
+    Route { d: pen.d.clone(), touches, mid }
+}
+
+/// Lines a path may run along, sorted, each once.
+priv fn tracks(move at: Vec<f64>) -> Vec<f64> {
+    at.sort_unstable_by() { a, b => by_num(a, b) }
+    let out: Vec<f64> = []
+    for x in at { if out.len() == 0 || x - out[out.len() - 1] > 0.01 { out.push(x) } }
+    out
+}
+
+priv fn index(at: [f64], x: f64) -> u64 {
+    let lo: u64 = 0
+    let hi = at.len()
+    while lo + 1 < hi { let m = (lo + hi) / 2; if at[m] <= x + 0.005 { lo = m } else { hi = m } }
+    lo
+}
+
+/// Cheapest path of level and upright pieces from a to b round `walls`: short, few bends, not too close to boxes.
+priv fn search(a: Rect, b: Rect, walls: [Rect], tip: f64) -> Vec<Pt> {
+    let boxes = walls.to_vec()
+    boxes.push(a)
+    boxes.push(b)
+    let ca = Pt { x: a.x + a.w / 2.0, y: a.y + a.h / 2.0 }
+    let cb = Pt { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }
+    let xs: Vec<f64> = [ca.x, cb.x, (ca.x + cb.x) / 2.0]
+    let ys: Vec<f64> = [ca.y, cb.y, (ca.y + cb.y) / 2.0]
+    let far = tip + CLEAR
+    let near = tip + TIGHT
+    for m in [far, near] { xs.push(b.x - m); xs.push(b.x + b.w + m); ys.push(b.y - m); ys.push(b.y + b.h + m) }
+    for r in boxes { for m in [CLEAR, CLEAR / 2.0] { xs.push(r.x - m); xs.push(r.x + r.w + m); ys.push(r.y - m); ys.push(r.y + r.h + m) } }
+    // Midway between boxes that face each other, where links look best.
+    for r in boxes { for s in boxes {
+        if s.x > r.x + r.w && s.x < r.x + r.w + 80.0 && s.y < r.y + r.h && r.y < s.y + s.h { xs.push((r.x + r.w + s.x) / 2.0) }
+        if s.y > r.y + r.h && s.y < r.y + r.h + 80.0 && s.x < r.x + r.w && r.x < s.x + s.w { ys.push((r.y + r.h + s.y) / 2.0) }
+    } }
+    let x = tracks(move xs)
+    let y = tracks(move ys)
+    let w = x.len()
+    let h = y.len()
+    // What each step right and each step down costs beyond its length: closeness, and boxes in the way.
+    let right: Vec<f64> = Vec.filled(w * h, 1.0)
+    let down: Vec<f64> = Vec.filled(w * h, 1.0)
+    for r in boxes {
+        for (grow, cost) in [(CLEAR - 0.5, 1.2f64), (TIGHT, 30.0f64)] {
+            for j in 0..h {
+                let near_y = y[j] > r.y - grow && y[j] < r.y + r.h + grow
+                for i in 0..w {
+                    let near_x = x[i] > r.x - grow && x[i] < r.x + r.w + grow
+                    if near_y && i + 1 < w && x[i] < r.x + r.w + grow && x[i + 1] > r.x - grow { right[j * w + i] += cost }
+                    if near_x && j + 1 < h && y[j] < r.y + r.h + grow && y[j + 1] > r.y - grow { down[j * w + i] += cost }
+                }
+            }
+        }
+    }
+    // A state is a crossing of tracks and the way it was entered: 0 right, 1 down, 2 left, 3 up.
+    let cost: Vec<f64> = Vec.filled(w * h * 4, std.f64.INFINITY)
+    let from: Vec<u64> = Vec.filled(w * h * 4, NONE)
+    let heap: Vec<(f64, u64)> = []
+    // The least a path from here can still cost, so the search heads for b.
+    let ahead: Vec<f64> = Vec.with_capacity(w * h)
+    for j in 0..h { for i in 0..w {
+        let dx = std.f64.max(0.0, std.f64.max(b.x - far - x[i], x[i] - b.x - b.w - far))
+        let dy = std.f64.max(0.0, std.f64.max(b.y - far - y[j], y[j] - b.y - b.h - far))
+        ahead.push(dx + dy)
+    } }
+    for off in [CLEAR, CLEAR / 2.0] { for (way, px, py) in doors(a, ca, cb, off) {
+        let g = index(y, py) * w + index(x, px)
+        let c = off + (if px == ca.x || py == ca.y { 0.0 } else { 6.0 }) + (if off < CLEAR { 12.0 } else { 0.0 }) + 400.0 * blocked(px, py, way, off, walls)
+        if c < cost[g * 4 + way] { cost[g * 4 + way] = c; heap_push(mut heap, (c + ahead[g], g * 4 + way)) }
+    } }
+    let goal: Vec<f64> = Vec.filled(w * h * 4, std.f64.INFINITY)
+    let in_way: Vec<u64> = Vec.filled(w * h * 4, 0u64)
+    for off in [far, near] { for (way, px, py) in doors(b, cb, ca, off) {
+        // Doors point out of the box; the path comes in the other way, perhaps after one last turn.
+        let c = off + (if px == cb.x || py == cb.y { 0.0 } else { 6.0 }) + (if off < far { 12.0 } else { 0.0 }) + 400.0 * blocked(px, py, way, off, walls)
+        for d in 0..4 {
+            if d == way { continue }
+            let s = (index(y, py) * w + index(x, px)) * 4 + d
+            let all = c + (if d == (way + 2) % 4 { 0.0 } else { BEND })
+            if all < goal[s] { goal[s] = all; in_way[s] = (way + 2) % 4 }
+        }
+    } }
+    let end = NONE
+    let best = std.f64.INFINITY
+    while heap.len() > 0 {
+        let (all, s) = heap_pop(mut heap)
+        if all >= best { break }
+        let c = cost[s]
+        if all > c + ahead[s / 4] + 1.0e-6 { continue }
+        if c + goal[s] < best { best = c + goal[s]; end = s }
+        let way = s % 4
+        let i = s / 4 % w
+        let j = s / 4 / w
+        for d in [way, (way + 1) % 4, (way + 3) % 4] {
+            let (to, step) = if d == 0 { if i + 1 >= w { continue }; (s / 4 + 1, (x[i + 1] - x[i]) * right[j * w + i]) }
+                else if d == 1 { if j + 1 >= h { continue }; (s / 4 + w, (y[j + 1] - y[j]) * down[j * w + i]) }
+                else if d == 2 { if i == 0 { continue }; (s / 4 - 1, (x[i] - x[i - 1]) * right[j * w + i - 1]) }
+                else { if j == 0 { continue }; (s / 4 - w, (y[j] - y[j - 1]) * down[(j - 1) * w + i]) }
+            let t = to * 4 + d
+            let n = c + step + (if d == way { 0.0 } else { BEND })
+            if n < cost[t] - 1.0e-9 { cost[t] = n; from[t] = s; heap_push(mut heap, (n + ahead[to], t)) }
+        }
+    }
+    if end == NONE { return [] }
+    let out: Vec<Pt> = []
+    let s = end
+    let way = in_way[end]
+    let last = Pt { x: x[s / 4 % w], y: y[s / 4 / w] }
+    // Back over the end, to where the arrow head starts.
+    out.push(if way == 0 { Pt { x: b.x - tip, y: last.y } } else if way == 1 { Pt { x: last.x, y: b.y - tip } } else if way == 2 { Pt { x: b.x + b.w + tip, y: last.y } } else { Pt { x: last.x, y: b.y + b.h + tip } })
+    if way != end % 4 { out.push(last) }
+    while from[s] != NONE {
+        let p = from[s]
+        // Only the corners.
+        if p % 4 != s % 4 { out.push(Pt { x: x[p / 4 % w], y: y[p / 4 / w] }) }
+        s = p
+    }
+    let first = Pt { x: x[s / 4 % w], y: y[s / 4 / w] }
+    let go = s % 4
+    out.push(if go == 0 { Pt { x: a.x + a.w, y: first.y } } else if go == 1 { Pt { x: first.x, y: a.y + a.h } } else if go == 2 { Pt { x: a.x, y: first.y } } else { Pt { x: first.x, y: a.y } })
+    out.reverse()
+    out
+}
+
+/// Points `off` outside each side of r, at its centre and, where it can be, in line with the other box's centre.
+priv fn doors(r: Rect, own: Pt, other: Pt, off: f64) -> Vec<(u64, f64, f64)> {
+    let out: Vec<(u64, f64, f64)> = [(0u64, r.x + r.w + off, own.y), (1u64, own.x, r.y + r.h + off), (2u64, r.x - off, own.y), (3u64, own.x, r.y - off)]
+    if other.y != own.y && std.f64.abs(other.y - own.y) <= reach(r.h) { out.push((0u64, r.x + r.w + off, other.y)); out.push((2u64, r.x - off, other.y)) }
+    if other.x != own.x && std.f64.abs(other.x - own.x) <= reach(r.w) { out.push((1u64, other.x, r.y + r.h + off)); out.push((3u64, other.x, r.y - off)) }
+    out
+}
+
+/// 1 when a wall stands between a side and its door, else 0.
+priv fn blocked(x: f64, y: f64, way: u64, off: f64, walls: [Rect]) -> f64 {
+    let back = if way == 0 { Pt { x: x - off, y } } else if way == 1 { Pt { x, y: y - off } } else if way == 2 { Pt { x: x + off, y } } else { Pt { x, y: y + off } }
+    if hits([back, Pt { x, y }], false, walls, 0.0) > 0 { 1.0 } else { 0.0 }
+}

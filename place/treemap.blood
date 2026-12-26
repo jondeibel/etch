@@ -1,0 +1,69 @@
+namespace place
+
+/// Squarified treemap. Zero, negative or NaN sizes get an empty rect. `gap` is the space between neighbours; very thin boxes give up less of it.
+pub fn treemap(sizes: [f64], into: Rect, gap: f64) -> Vec<Rect> {
+    let page = tidy(into)
+    let space = std.f64.max(0.0, sane(gap, 0.0))
+    let out: Vec<Rect> = Vec.filled(sizes.len(), Rect { x: page.x, y: page.y, w: 0.0, h: 0.0 })
+    let most = largest(sizes)
+    if most == 0.0 || page.w <= 0.0 || page.h <= 0.0 { return out }
+    let order = [i for i in 0..sizes.len() if is_size(sizes[i])]
+    order.sort_by() { a, b => by_num(sizes[b], sizes[a]).then(a.cmp(b)) }
+    let left = 0.0
+    for i in order { left += sizes[i] / most }
+    let x = page.x
+    let y = page.y
+    let w = page.w
+    let h = page.h
+    let at: u64 = 0
+    while at < order.len() {
+        let short = std.f64.min(w, h)
+        // Area per unit of size in what is left; the row takes one more while its boxes get squarer.
+        let scale = w * h / left
+        let first = sizes[order[at]] / most
+        let sum = 0.0
+        let worst = std.f64.INFINITY
+        let end = at
+        while end < order.len() {
+            let s = sizes[order[end]] / most
+            let deep = (sum + s) * scale / short
+            let a = first * scale / (deep * deep)
+            let b = deep * deep / (s * scale)
+            let bad = std.f64.max(a, b)
+            if end > at && !(bad <= worst) { break }
+            worst = bad
+            sum += s
+            end += 1
+        }
+        let last = end == order.len()
+        let along = w >= h
+        let deep = if last { if along { w } else { h } } else { std.f64.min(sum * scale / short, if along { w } else { h }) }
+        let run = 0.0
+        for k in at..end {
+            let from = run / sum * short
+            run += sizes[order[k]] / most
+            let to = if k + 1 == end { short } else { run / sum * short }
+            let r = if along { Rect { x, y: y + from, w: deep, h: to - from } } else { Rect { x: x + from, y, w: to - from, h: deep } }
+            // Each side that faces a neighbour gives up half a gap.
+            let gx = std.f64.min(space / 2.0, r.w * 0.2)
+            let gy = std.f64.min(space / 2.0, r.h * 0.2)
+            let x0 = r.x + (if r.x > page.x + 1.0e-6 { gx } else { 0.0 })
+            let y0 = r.y + (if r.y > page.y + 1.0e-6 { gy } else { 0.0 })
+            let x1 = std.f64.min(r.x + r.w, page.x + page.w) - (if r.x + r.w < page.x + page.w - 1.0e-6 { gx } else { 0.0 })
+            let y1 = std.f64.min(r.y + r.h, page.y + page.h) - (if r.y + r.h < page.y + page.h - 1.0e-6 { gy } else { 0.0 })
+            out[order[k]] = Rect { x: x0, y: y0, w: std.f64.max(0.0, x1 - x0), h: std.f64.max(0.0, y1 - y0) }
+        }
+        if along { x += deep; w -= deep } else { y += deep; h -= deep }
+        left = std.f64.max(left - sum, 0.0)
+        at = end
+    }
+    out
+}
+
+priv fn is_size(x: f64) -> bool { x > 0.0 && std.f64.is_finite(x) }
+
+priv fn largest(sizes: [f64]) -> f64 {
+    let most = 0.0
+    for s in sizes { if is_size(s) && s > most { most = s } }
+    most
+}

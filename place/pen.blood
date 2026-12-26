@@ -1,0 +1,43 @@
+namespace place
+
+/// Room an arrow head needs at the end of a path.
+priv const TIP: f64 = 2.0
+
+/// Writes a number with at most one decimal.
+priv fn push_num(mut s: str, x: f64) {
+    let v = std.f64.round(sane(x, 0.0) * 10.0).to_i64()
+    if v < 0 { s.push("-"); v = -v }
+    std.text.push_i64(mut s, v / 10)
+    if v % 10 != 0 { s.push("."); std.text.push_i64(mut s, v % 10) }
+}
+
+/// Writes a path. `turn` swaps across and along, for pictures that flow to the right.
+priv struct Pen { priv d: str, priv turn: bool, priv dx: f64, priv dy: f64 }
+
+priv fn pen_pt(mut p: Pen, c: str, u: f64, v: f64) {
+    p.d.push(c)
+    let (x, y) = if p.turn { (v + p.dx, u + p.dy) } else { (u + p.dx, v + p.dy) }
+    push_num(mut p.d, x)
+    p.d.push(" ")
+    push_num(mut p.d, y)
+}
+
+/// A line through knots whose neighbours differ along the flow: straight where they line up, else a curve that leaves and arrives along the flow.
+priv fn pen_flow(mut p: Pen, knots: [Pt]) {
+    if knots.len() == 0 { return () }
+    pen_pt(mut p, "M", knots[0].x, knots[0].y)
+    for k in 1..knots.len() {
+        let a = knots[k - 1]
+        let b = knots[k]
+        if std.f64.abs(a.x - b.x) < 0.06 {
+            // Straight pieces in a row are one line.
+            if k + 1 < knots.len() && std.f64.abs(knots[k + 1].x - b.x) < 0.06 { continue }
+            pen_pt(mut p, "L", b.x, b.y)
+        } else {
+            let m = (a.y + b.y) / 2.0
+            pen_pt(mut p, "C", a.x, m)
+            pen_pt(mut p, " ", b.x, m)
+            pen_pt(mut p, " ", b.x, b.y)
+        }
+    }
+}

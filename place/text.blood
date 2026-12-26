@@ -1,0 +1,116 @@
+namespace place
+
+/// Width in px of text in the page font `system-ui, "Segoe UI", Roboto, sans-serif`: the widest it comes out on Windows, macOS or Android. `bold` is weight 600.
+pub fn text_w(t: str, size: f64, bold: bool) -> f64 {
+    let w = Widths { a: 0, b: 0, c: 0, joined: false }
+    for ch in t.chars() { w.add(ch, bold) }
+    w.most() * em(size)
+}
+
+/// Running width in each of the three fonts, in thousandths of the font size.
+@derive(Copy) priv struct Widths { priv a: u64, priv b: u64, priv c: u64, priv joined: bool }
+
+priv fn em(size: f64) -> f64 { std.f64.clamp(sane(size, 0.0), 0.0, 1.0e6) / 1000.0 }
+
+priv fn Widths.most(w: Widths) -> f64 { std.num.max(w.a, std.num.max(w.b, w.c)).to_f64() }
+
+priv fn Widths.add(mut w: Widths, c: u32, bold: bool) {
+    if c >= 32 && c < 127 {
+        let i = (c - 32).to_u64()
+        w.joined = false
+        if bold { w.a += SEGOE_BOLD[i].to_u64(); w.b += ROBOTO_BOLD[i].to_u64(); w.c += INTER_BOLD[i].to_u64() }
+        else { w.a += SEGOE[i].to_u64(); w.b += ROBOTO[i].to_u64(); w.c += INTER[i].to_u64() }
+        return ()
+    }
+    let same = other_w(c, bold)
+    // A joiner makes one picture of the emoji on both sides.
+    if w.joined { same = 0 }
+    w.joined = c == 0x200d
+    w.a += same
+    w.b += same
+    w.c += same
+}
+
+priv fn other_w(c: u32, bold: bool) -> u64 {
+    if c >= 160 && c <= 383 { let i = (c - 160).to_u64(); return if bold { LATIN_BOLD[i] } else { LATIN[i] }.to_u64() }
+    if c >= 0x384 && c <= 0x3ce { let i = (c - 0x384).to_u64(); return if bold { GREEK_BOLD[i] } else { GREEK[i] }.to_u64() }
+    if c >= 0x400 && c <= 0x45f { let i = (c - 0x400).to_u64(); return if bold { CYRIL_BOLD[i] } else { CYRIL[i] }.to_u64() }
+    // Marks on the letter before, joiners and variation signs take no room.
+    if (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) { return 0 }
+    // A line break or tab is drawn as a space.
+    if c < 32 { return 290 }
+    if c < 160 { return 0 }
+    for s in SIGNS { if s.0 == c { return if bold { s.2 } else { s.1 }.to_u64() } }
+    if c >= 0x1f000 && c <= 0x1faff { return 1400 }
+    if c >= 0x2600 && c <= 0x27bf { return 1400 }
+    1050
+}
+
+/// Cuts text with a trailing "…" to fit w, or returns it unchanged. Never cuts a character in half, nor an accent or a joined emoji from what it belongs to.
+/// Empty when not even one character and the "…" fit.
+pub fn clip(t: str, w: f64, size: f64, bold: bool) -> str {
+    let room = sane(w, 0.0)
+    if text_w(t, size, bold) <= room { return t.clone() }
+    let cut = fits(t, room, size, bold, true)
+    if cut == 0 { return "" }
+    let s = t[0..cut].trim()
+    // No comma or dash left hanging before the dots.
+    while s.len() > 1 && is_loose(s.byte(s.len() - 1)) { s = s[0..s.len() - 1].trim() }
+    if s.is_empty() { return "" }
+    s.push("…")
+    s
+}
+
+priv fn is_loose(b: u8) -> bool { b == 0x2c || b == 0x2d || b == 0x2e || b == 0x3a || b == 0x3b || b == 0x2f || b == 0x28 || b == 0x5f }
+
+/// How many bytes of `t` fit in `room`, with the "…" after them if `dots`. Ends where a reader sees a character end.
+priv fn fits(t: str, room: f64, size: f64, bold: bool, dots: bool) -> u64 {
+    let e = em(size)
+    let w = Widths { a: 0, b: 0, c: 0, joined: false }
+    let tail = if dots { other_w(0x2026, bold).to_f64() } else { 0.0 }
+    let best: u64 = 0
+    let at: u64 = 0
+    for c in t.chars() {
+        let glued = w.joined || (c >= 127 && other_w(c, bold) == 0)
+        if at > 0 && !glued && (w.most() + tail) * e <= room { best = at }
+        if !glued && w.most() * e > room { return best }
+        w.add(c, bold)
+        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+    }
+    if (w.most() + tail) * e <= room { t.len() } else { best }
+}
+
+/// Splits into at most `lines` lines of width w at spaces and around `-_/.`, clipping the last. A word longer than a line is cut where it has to be.
+pub fn wrap(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let left = t.trim()
+    let room = sane(w, 0.0)
+    while !left.is_empty() && out.len() < lines {
+        if out.len() + 1 == lines { let s = clip(left, room, size, bold); if !s.is_empty() { out.push(move s) }; break }
+        let most = fits(left, room, size, bold, false)
+        // One line is enough, unless the text itself breaks.
+        let cut = most
+        let hard = left.find("\n") catch { NotFound => NONE }
+        if hard <= most { cut = hard } else if most < left.len() {
+            if most == 0 { break }
+            cut = 0
+            for i in 1..=most { if left.is_char_boundary(i) && may_break(left, i) { cut = i } }
+            if cut == 0 { cut = most }
+        }
+        let head = left[0..cut].trim()
+        if !head.is_empty() { out.push(move head) }
+        left = left[cut..left.len()].trim()
+    }
+    out
+}
+
+/// A line may end before byte i: at a space, or beside a sign that joins words.
+priv fn may_break(t: str, i: u64) -> bool {
+    let a = t.byte(i - 1)
+    if a == 0x20 || (i < t.len() && t.byte(i) == 0x20) { return true }
+    if i < 2 || i + 1 >= t.len() { return false }
+    let b = t.byte(i)
+    // Digits stay together: 3.14, 2020-03.
+    if b >= 0x30 && b <= 0x39 && a != 0x2f && a != 0x5f { return false }
+    a == 0x2d || a == 0x5f || a == 0x2f || a == 0x2e
+}

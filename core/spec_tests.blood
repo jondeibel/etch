@@ -1,0 +1,49 @@
+namespace core
+
+priv fn read_one(s: str, mut wrong: Vec<str>) -> Vec<Sheet> {
+    parse(s, ["cars", "calls"], ["Horsepower", "Release Date", "Cost Total $"], mut wrong)
+}
+
+test "words come in any order and names with spaces need no quotes" {
+    let wrong: Vec<str> = []
+    let s = read_one("\"Fast cars\"\ncars dot x=Release Date y=Cost Total $ color=Origin where Horsepower > 100 and Origin=USA top 10 by Horsepower", mut wrong)
+    assert wrong.len() == 0
+    assert s[0].title == "Fast cars"
+    let l = s[0].layers[0]
+    assert l.set == .Some(0)
+    assert l.mark == .Dot
+    assert l.top == 10
+    assert l.filter.is_some()
+    let .Some(c) = l.chan(.X) else { assert false; return }
+    assert c.vals[0] is .Name("Release Date")
+}
+
+test "ranges, lists and dates" {
+    let wrong: Vec<str> = []
+    let s = read_one("bar x=start..end y=a,b,c\nrule x=2020-03 \"lockdown\"\ndot x=1..5", mut wrong)
+    assert wrong.len() == 0
+    let .Some(x) = s[0].layers[0].chan(.X) else { assert false; return }
+    assert x.to.is_some()
+    let .Some(y) = s[0].layers[0].chan(.Y) else { assert false; return }
+    assert y.vals.len() == 3
+    assert s[0].layers[1].quote == "lockdown"
+}
+
+test "indented lines nest and dashes split views" {
+    let wrong: Vec<str> = []
+    let s = read_one("cars box grid\n  line x=a y=b\n  dot x=a y=b\ncalls arrow\n--- Second\ndot x=a y=b", mut wrong)
+    assert wrong.len() == 0
+    assert s.len() == 2
+    assert s[0].layers.len() == 2
+    assert s[0].layers[0].kids.len() == 2
+    assert s[1].name == "Second"
+}
+
+test "complaints name the line, the word and the fix" {
+    let wrong: Vec<str> = []
+    read_one("dot x=a colr=b\npie x=a\ndot x=sun(a)", mut wrong)
+    assert wrong.len() == 3
+    assert wrong[0].contains("line 1") && wrong[0].contains("`color`")
+    assert wrong[1].contains("bar ring")
+    assert wrong[2].contains("`sum`")
+}

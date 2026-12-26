@@ -1,0 +1,217 @@
+namespace place
+
+/// Who hangs under whom, with bad links cut: `order` lists every parent before its children.
+priv struct Family { priv up: Vec<u64>, priv kids: Vec<Vec<u64>>, priv roots: Vec<u64>, priv order: Vec<u64>, priv deep: Vec<u64>, priv last: u64 }
+
+priv fn family(parent: [u64], n: u64) -> Family {
+    let up: Vec<u64> = [if i < parent.len() && parent[i] < n && parent[i] != i { parent[i] } else { NONE } for i in 0..n]
+    let kids: Vec<Vec<u64>> = []
+    for _ in 0..n { kids.push([]) }
+    for i in 0..n { if up[i] != NONE { kids[up[i]].push(i) } }
+    let f = Family { up: move up, kids: move kids, roots: [], order: Vec.with_capacity(n), deep: Vec.filled(n, NONE), last: 0 }
+    for i in 0..n { if f.up[i] == NONE { f.grow(i) } }
+    // Whatever is left hangs in a circle: cut it at its first thing.
+    for i in 0..n {
+        if f.deep[i] != NONE { continue }
+        let p = f.up[i]
+        f.kids[p].retain() { k => k != i }
+        f.up[i] = NONE
+        f.grow(i)
+    }
+    f
+}
+
+priv fn Family.grow(mut f: Family, root: u64) {
+    f.roots.push(root)
+    f.deep[root] = 0
+    let at = f.order.len()
+    f.order.push(root)
+    while at < f.order.len() {
+        let v = f.order[at]
+        at += 1
+        f.last = std.num.max(f.last, f.deep[v])
+        for k in f.kids[v] { if f.deep[k] == NONE { f.deep[k] = f.deep[v] + 1; f.order.push(k) } }
+    }
+}
+
+/// The outline of a subtree: how far it reaches either side at each level, deepest level first, measured from `off`.
+priv struct Outline { priv lo: Vec<f64>, priv hi: Vec<f64>, priv off: f64 }
+
+/// Tidy tree: children in input order, as close as their outlines allow and evenly spread, each parent over the middle of its children.
+/// parent[i] == i means root; several roots stand side by side. Boxes of one depth share a row and line up on the side the links come from.
+/// `paths` has one entry per box: the link from its parent, empty for a root. `crossings` is always 0.
+pub fn tree(sizes: [Pt], parent: [u64], down: bool, gap_across: f64, gap_along: f64) -> Laid {
+    let n = sizes.len()
+    if n == 0 { return Laid { boxes: [], paths: [], w: 0.0, h: 0.0, crossings: 0 } }
+    let across = [clean(if down { s.x } else { s.y }) for s in sizes]
+    let along = [clean(if down { s.y } else { s.x }) for s in sizes]
+    let gap_u = std.f64.clamp(sane(gap_across, 24.0), 0.0, 1.0e6)
+    let gap_v = std.f64.clamp(sane(gap_along, 48.0), 16.0, 1.0e6)
+    let f = family(parent, n)
+
+    // Each box's place relative to its parent, from the leaves up.
+    let rel: Vec<f64> = Vec.filled(n, 0.0)
+    let shape: Vec<Outline> = []
+    for _ in 0..n { shape.push(Outline { lo: [], hi: [], off: 0.0 }) }
+    for k in 0..n {
+        let v = f.order[n - 1 - k]
+        let kids = f.kids[v].clone()
+        let mid = 0.0
+        let o = Outline { lo: [], hi: [], off: 0.0 }
+        if kids.len() > 0 {
+            let at = beside_each(shape, kids, gap_u)
+            mid = at[kids.len() - 1] / 2.0
+            for j in 0..kids.len() { rel[kids[j]] = at[j] - mid }
+            o = join_all(mut shape, kids, at)
+            o.off -= mid
+        }
+        o.lo.push(-across[v] / 2.0 - o.off)
+        o.hi.push(across[v] / 2.0 - o.off)
+        shape[v] = move o
+    }
+    let tops = beside_each(shape, f.roots, gap_u * 1.5)
+    let u: Vec<f64> = Vec.filled(n, 0.0)
+    for j in 0..f.roots.len() { u[f.roots[j]] = tops[j] }
+    for v in f.order { if f.up[v] != NONE { u[v] = u[f.up[v]] + rel[v] } }
+    let least = std.f64.INFINITY
+    let most = std.f64.NEG_INFINITY
+    for i in 0..n { least = std.f64.min(least, u[i] - across[i] / 2.0); most = std.f64.max(most, u[i] + across[i] / 2.0) }
+
+    // Rows; a gap that links cross at a flat angle gets up to twice the room.
+    let thick: Vec<f64> = Vec.filled(f.last + 1, 0.0)
+    let slant: Vec<f64> = Vec.filled(f.last + 1, 0.0)
+    for i in 0..n {
+        let d = f.deep[i]
+        thick[d] = std.f64.max(thick[d], along[i])
+        if f.up[i] != NONE { slant[d - 1] = std.f64.max(slant[d - 1], std.f64.abs(rel[i])) }
+    }
+    let top: Vec<f64> = []
+    let v = 0.0
+    for d in 0..=f.last { top.push(v); v += thick[d] + std.f64.clamp(slant[d] * 0.22, gap_v, gap_v * 2.0) }
+    let long = top[f.last] + thick[f.last]
+
+    let boxes: Vec<Rect> = []
+    let paths: Vec<str> = []
+    for i in 0..n {
+        let d = f.deep[i]
+        let x = u[i] - least
+        let y = top[d] + along[i] / 2.0
+        let (cx, cy) = if down { (x, y) } else { (y, x) }
+        boxes.push(Rect { x: cx - clean(sizes[i].x) / 2.0, y: cy - clean(sizes[i].y) / 2.0, w: clean(sizes[i].x), h: clean(sizes[i].y) })
+        let p = f.up[i]
+        if p == NONE { paths.push(""); continue }
+        let px = u[p] - least
+        let pen = Pen { d: "", turn: !down, dx: 0.0, dy: 0.0 }
+        let knots = [Pt { x: px, y: top[d - 1] + along[p] }, Pt { x: px, y: top[d - 1] + thick[d - 1] }, Pt { x, y: top[d] }, Pt { x, y: y - along[i] / 2.0 }]
+        pen_flow(mut pen, shorten(knots, TIP))
+        paths.push(pen.d.clone())
+    }
+    let wide = most - least
+    Laid { boxes: move boxes, paths: move paths, w: if down { wide } else { long }, h: if down { long } else { wide }, crossings: 0 }
+}
+
+/// Places for things side by side from 0: the middle between packing them all to the left and all to the right.
+priv fn beside_each(shape: [Outline], who: [u64], gap: f64) -> Vec<f64> {
+    let m = who.len()
+    let at: Vec<f64> = Vec.filled(m, 0.0)
+    if m < 2 { return at }
+    let back: Vec<f64> = Vec.filled(m, 0.0)
+    // reach[t] is how far things placed so far reach at level t below the top.
+    let reach: Vec<f64> = []
+    for j in 0..m {
+        let o = shape[who[j]]
+        let k = o.lo.len()
+        let x = 0.0
+        if j > 0 {
+            x = std.f64.NEG_INFINITY
+            for t in 0..std.num.min(k, reach.len()) { x = std.f64.max(x, reach[t] + room_at(gap, t) - o.off - o.lo[k - 1 - t]) }
+        }
+        at[j] = x
+        for t in 0..k { let r = x + o.off + o.hi[k - 1 - t]; if t < reach.len() { reach[t] = std.f64.max(reach[t], r) } else { reach.push(r) } }
+    }
+    reach.clear()
+    for q in 0..m {
+        let j = m - 1 - q
+        let o = shape[who[j]]
+        let k = o.lo.len()
+        let x = 0.0
+        if q > 0 {
+            x = std.f64.INFINITY
+            for t in 0..std.num.min(k, reach.len()) { x = std.f64.min(x, reach[t] - room_at(gap, t) - o.off - o.hi[k - 1 - t]) }
+        }
+        back[j] = x
+        for t in 0..k { let r = x + o.off + o.lo[k - 1 - t]; if t < reach.len() { reach[t] = std.f64.min(reach[t], r) } else { reach.push(r) } }
+    }
+    let end = at[m - 1]
+    for j in 0..m { at[j] = (at[j] + back[j] + end) / 2.0 }
+    let zero = at[0]
+    for a in mut at { a -= zero }
+    at
+}
+
+/// Cousins stand a little further apart than brothers.
+priv fn room_at(gap: f64, level: u64) -> f64 { if level == 0 { gap } else { gap * 1.4 } }
+
+/// One outline round all children, reusing the deepest child's.
+priv fn join_all(mut shape: Vec<Outline>, who: [u64], at: [f64]) -> Outline {
+    let big: u64 = 0
+    for j in 0..who.len() { if shape[who[j]].lo.len() > shape[who[big]].lo.len() { big = j } }
+    let o = std.mem.replace(mut shape[who[big]], Outline { lo: [], hi: [], off: 0.0 })
+    o.off += at[big]
+    let k = o.lo.len()
+    for j in 0..who.len() {
+        if j == big { continue }
+        let c = std.mem.replace(mut shape[who[j]], Outline { lo: [], hi: [], off: 0.0 })
+        let m = c.lo.len()
+        let d = c.off + at[j] - o.off
+        for t in 1..=m { o.lo[k - t] = std.f64.min(o.lo[k - t], c.lo[m - t] + d); o.hi[k - t] = std.f64.max(o.hi[k - t], c.hi[m - t] + d) }
+    }
+    o
+}
+
+/// Radial tree in the largest square in the middle of `into`: the root in the centre, radius from depth, and room round the circle shared by the leaves.
+/// Several roots stand on the first ring.
+pub fn radial(parent: [u64], into: Rect) -> Vec<Pt> {
+    let n = parent.len()
+    let page = tidy(into)
+    let cx = page.x + page.w / 2.0
+    let cy = page.y + page.h / 2.0
+    let f = family(parent, n)
+    let many = f.roots.len() > 1
+    let rings = std.num.max(1, f.last + (if many { 1 } else { 0 })).to_f64()
+    let step = std.f64.min(page.w, page.h) / 2.0 / rings
+    // Walk the leaves in order; a leaf nearer the centre needs a wider angle for the same room.
+    let turn: Vec<f64> = Vec.filled(n, 0.0)
+    let run = 0.0
+    let first_need = 0.0
+    let before = NONE
+    let first = NONE
+    let need = 0.0
+    let stack: Vec<u64> = [f.roots[f.roots.len() - 1 - k] for k in 0..f.roots.len()]
+    while stack.len() > 0 {
+        let v = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        let m = f.kids[v].len()
+        for k in 0..m { stack.push(f.kids[v][m - 1 - k]) }
+        if m > 0 { continue }
+        let ring = std.num.max(1, f.deep[v] + (if many { 1 } else { 0 })).to_f64()
+        let mine = 0.5 / ring
+        if before == NONE { first = v; first_need = mine } else { run += (need + mine) * (if f.up[before] == f.up[v] { 1.0 } else { 1.6 }) }
+        turn[v] = run
+        before = v
+        need = mine
+    }
+    let around = run + (need + first_need) * (if before != NONE && f.up[before] == f.up[first] { 1.0 } else { 1.6 })
+    for k in 0..n {
+        let v = f.order[n - 1 - k]
+        let m = f.kids[v].len()
+        if m > 0 { turn[v] = (turn[f.kids[v][0]] + turn[f.kids[v][m - 1]]) / 2.0 }
+    }
+    let out: Vec<Pt> = []
+    for i in 0..n {
+        let r = (f.deep[i] + (if many { 1 } else { 0 })).to_f64() * step
+        let (s, c) = std.f64.sin_cos(turn[i] / std.f64.max(around, 1.0e-9) * std.f64.TAU - std.f64.HALF_PI)
+        out.push(Pt { x: cx + r * c, y: cy + r * s })
+    }
+    out
+}

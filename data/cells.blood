@@ -1,0 +1,331 @@
+/// Turns a column's raw cells into numbers, times, flags or text.
+namespace data
+
+/// Set on `Span.len` when the text sits in `Raw.side` because quotes or escapes had to be undone.
+priv const SIDE: u32 = 0x8000_0000
+/// Integers above this lose digits as an f64, so they stay text.
+priv const EXACT: u64 = 9_007_199_254_740_992
+
+/// Where one cell's text sits. Length 0 is a blank cell.
+@derive(Copy) priv struct Span { priv at: u32, priv len: u32 }
+priv struct Raw { priv src: view str, priv side: str }
+
+@inline
+priv fn cell(r: Raw, s: Span) -> view str from { r } {
+    let at = s.at.to_u64()
+    if s.len >= SIDE { r.side[at..at + (s.len - SIDE).to_u64()] } else { r.src[at..at + s.len.to_u64()] }
+}
+
+priv fn own_cell(r: Raw, s: Span) -> str { cell(r, s).to_owned() }
+
+priv const POW10: [f64; 23] = [
+    1.0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+]
+
+/// What a cell looks like as a number. `id` marks digits a number would damage: leading zeros. `big` marks more digits than an f64 keeps.
+@derive(Copy) priv struct Look { priv ok: bool, priv x: f64, priv id: bool = false, priv big: bool = false, priv pct: bool = false }
+
+@inline @overflow(wrap)
+priv fn digit(b: u8) -> bool { b - 48 <= 9 }
+
+@inline
+priv fn nan() -> f64 { std.f64.from_bits(0x7FF8_0000_0000_0000) }
+
+/// Reads `12`, `-3.5`, `1,234`, `$5`, `12%`, `(40)`, `1e6`. With `comma`, a comma is the decimal point and dots group thousands.
+@overflow(wrap)
+priv fn look_num(b: [u8], comma: bool) -> Look {
+    let n = b.len
+    let no = Look { ok: false, x: 0.0 }
+    // Plain digits with at most one point and 15 digits: exact in one division.
+    if !comma && n > 0 && n <= 17 {
+        let i: u64 = if b[0] == '-' { 1 } else { 0 }
+        let first = i
+        let w: u64 = 0
+        let point: u64 = n
+        while i < n {
+            let c = b[i]
+            if digit(c) { w = w * 10 + (c - 48).to_u64() } else if c == '.' && point == n { point = i } else { break }
+            i += 1
+        }
+        if i == n && n - first <= 16 && n > first && digit(b[first]) {
+            let places = if point < n { n - point - 1 } else { 0 }
+            let id = b[first] == '0' && first + 1 < n && digit(b[first + 1]) && point == n
+            if w <= EXACT {
+                let x = w.to_f64() / POW10[std.num.min(places, 22)]
+                return Look { ok: !id, x: if first == 1 { 0.0 - x } else { x }, id }
+            }
+        }
+    }
+    look_num_slow(b, comma, no)
+}
+
+/// Skips one currency sign and the space after it.
+@overflow(wrap)
+priv fn skip_money(b: [u8], at: u64) -> u64 {
+    let n = b.len
+    let i = at
+    if i < n && b[i] == '$' { i += 1 }
+    else if i + 1 < n && b[i] == 0xC2 && (b[i + 1] == 0xA3 || b[i + 1] == 0xA5) { i += 2 }
+    else if i + 2 < n && b[i] == 0xE2 && b[i + 1] == 0x82 && b[i + 2] == 0xAC { i += 3 }
+    else { return at }
+    while i < n && b[i] == ' ' { i += 1 }
+    i
+}
+
+@inline(never) @overflow(wrap)
+priv fn look_num_slow(all: [u8], comma: bool, no: Look) -> Look {
+    let b = std.bytes.trim_ascii(all)
+    let n = b.len
+    if n == 0 { return no }
+    let i: u64 = 0
+    let neg = false
+    let paren = b[0] == '(' && b[n - 1] == ')'
+    if paren { i = 1; n -= 1; neg = true }
+    // Sign and currency in either order: -$5 and $-5.
+    let signed = false
+    for _pass in 0u64..2 {
+        i = skip_money(b, i)
+        if !signed && !paren && i < n {
+            if b[i] == '-' { neg = true; signed = true; i += 1 }
+            else if b[i] == '+' { signed = true; i += 1 }
+            else if i + 2 < n && b[i] == 0xE2 && b[i + 1] == 0x88 && b[i + 2] == 0x92 { neg = true; signed = true; i += 3 }
+        }
+    }
+    let sep: u8 = if comma { '.' } else { ',' }
+    let dec: u8 = if comma { ',' } else { '.' }
+    let start = i
+    let w: u64 = 0
+    let digits: u64 = 0
+    let whole: u64 = 0
+    let places: u64 = 0
+    let group: u64 = 0
+    let grouped = false
+    let point = false
+    while i < n {
+        let c = b[i]
+        if digit(c) {
+            digits += 1
+            if digits <= 19 { w = w * 10 + (c - 48).to_u64() }
+            if point { places += 1 } else { whole += 1; group += 1 }
+        } else if c == sep && !point && group > 0 {
+            if grouped { if group != 2 && group != 3 { return no } } else if group > 3 || b[start] == '0' { return no }
+            grouped = true
+            group = 0
+        } else if c == dec && !point {
+            point = true
+        } else { break }
+        i += 1
+    }
+    if digits == 0 || (grouped && group != 3) { return no }
+    let last = i
+    let e: i64 = 0
+    if i < n && (b[i] == 'e' || b[i] == 'E') {
+        let j = i + 1
+        let eneg = j < n && b[j] == '-'
+        if j < n && (b[j] == '-' || b[j] == '+') { j += 1 }
+        if j >= n || !digit(b[j]) { return no }
+        while j < n && digit(b[j]) {
+            if e < 100000 { e = e * 10 + (b[j] - 48).to_i64() }
+            j += 1
+        }
+        if eneg { e = 0 - e }
+        i = j
+    }
+    let sci = i > last
+    while i < n && b[i] == ' ' { i += 1 }
+    let pct = i < n && b[i] == '%'
+    if pct { i += 1 } else { i = skip_money(b, i) }
+    if i != n { return no }
+    let id = !point && !grouped && !sci && whole > 1 && b[start] == '0'
+    let big = !point && !sci && (digits > 19 || w > EXACT)
+    let ex = e - places.to_i64()
+    let x: f64 = 0.0
+    if digits <= 19 && w <= EXACT && ex >= -22 && ex <= 22 {
+        x = if ex >= 0 { w.to_f64() * POW10[ex.to_u64()] } else { w.to_f64() / POW10[(0 - ex).to_u64()] }
+    } else {
+        let clean = std.bytes.Bytes.new()
+        for k in start..last { if b[k] == dec { clean.push_byte('.') } else if b[k] != sep { clean.push_byte(b[k]) } }
+        clean.push_byte('e')
+        clean.push_i64(e)
+        x = std.num.parse_f64_bytes(clean.view_of()) ?? nan()
+        if !x.is_finite() { x = nan() }
+    }
+    Look { ok: !id, x: if neg { 0.0 - x } else { x }, id, big, pct }
+}
+
+/// Words people write for "no value". They only count as missing in a column that is otherwise numbers, times or flags.
+priv fn blank(b: [u8]) -> bool {
+    if b.len == 0 { return true }
+    if digit(b[0]) || b.len > 9 { return false }
+    let t = std.bytes.trim_ascii(b)
+    if t.len == 0 { return true }
+    let low: [u8; 9] = [0u8; 9]
+    for i in 0..t.len { low[i] = std.text.ascii_lower(t[i]) }
+    let l = low[0..t.len]
+    match t.len {
+        1 => l[0] == '-' || l[0] == '.' || l[0] == '?',
+        2 => std.bytes.eq(l, "na") || std.bytes.eq(l, "--"),
+        3 => std.bytes.eq(l, "n/a") || std.bytes.eq(l, "nan") || std.bytes.eq(l, "inf") || std.bytes.eq(l, "\u{2013}") || std.bytes.eq(l, "\u{2014}"),
+        4 => std.bytes.eq(l, "null") || std.bytes.eq(l, "none") || std.bytes.eq(l, "#n/a") || std.bytes.eq(l, "-inf") || std.bytes.eq(l, "<na>"),
+        8 => std.bytes.eq(l, "infinity"),
+        9 => std.bytes.eq(l, "-infinity"),
+        _ => false,
+    }
+}
+
+/// 1 for true, 0 for false, 2 for anything else.
+priv fn look_flag(b: [u8]) -> u8 {
+    if std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(b), "true") { 1 } else if std.text.eq_ignore_ascii_case(std.text.from_utf8_lossy(b), "false") { 0 } else { 2 }
+}
+
+/// Gives a column its kind. `euro` is set for files split by semicolons, where a comma is usually the decimal point; `tabbed` tries that second.
+priv fn type_col(move name: str, cells: Vec<Span>, r: Raw, euro: bool, tabbed: bool, mut notes: Vec<str>) -> Col {
+    let commas = euro && any_comma(cells, r)
+    if commas { if as_nums(name, cells, r, true, mut notes) is .Some(c) { return c } }
+    if as_nums(name, cells, r, false, mut notes) is .Some(c) { return c }
+    if tabbed && any_comma(cells, r) { if as_nums(name, cells, r, true, mut notes) is .Some(c) { return c } }
+    if as_flags(name, cells, r) is .Some(c) { return c }
+    if as_times(name, cells, r, mut notes) is .Some(c) { return c }
+    note_nearly(name, cells, r, mut notes)
+    Col { name: move name, kind: .Text, nums: [], texts: all_texts(cells, r) }
+}
+
+priv fn all_texts(cells: Vec<Span>, r: Raw) -> Vec<str> {
+    let out = Vec.with_capacity<str>(cells.len())
+    for s in cells { out.push(cell(r, s).to_owned()) }
+    out
+}
+
+priv fn any_comma(cells: Vec<Span>, r: Raw) -> bool {
+    for s in cells { if s.len != 0 && cell(r, s).contains(",") { return true } }
+    false
+}
+
+priv fn as_nums(name: str, cells: Vec<Span>, r: Raw, comma: bool, mut notes: Vec<str>) -> Option<Col> {
+    let nums = Vec.with_capacity<f64>(cells.len())
+    let timed = time_named(name)
+    let present: u64 = 0
+    let pct: u64 = 0
+    let point = false
+    for s in cells {
+        let x = nan()
+        if s.len != 0 {
+            let b: [u8] = cell(r, s)
+            let l = look_num(b, comma)
+            if l.id || (l.big && !timed) {
+                // Codes such as 00123 and very long ids would lose digits as numbers.
+                if l.big && !l.id { note_big(name, cells, r, mut notes) }
+                return .None
+            }
+            if l.ok {
+                x = l.x
+                present += 1
+                if l.pct { pct += 1 }
+                if comma && !point { point = std.bytes.rfind_byte(b, ',') is .Some(_) }
+            } else if !blank(b) { return .None }
+        }
+        nums.push(x)
+    }
+    if present == 0 { return .None }
+    if timed {
+        if epoch(nums) is .Some(e) {
+            let (div, unit) = e
+            for x in mut nums { x = x / div }
+            notes.push("$name holds long numbers, read as times ($unit).")
+            return .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: all_texts(cells, r) })
+        }
+        if packed_days(nums) is .Some(days) {
+            notes.push("$name holds dates written as YYYYMMDD.")
+            return .Some(Col { name: name.clone(), kind: .Time, nums: move days, texts: all_texts(cells, r) })
+        }
+    }
+    if comma && point { notes.push("Commas in $name are read as decimal points (1,5 is 1.5).") }
+    if pct > 0 { notes.push("Percent signs in $name are dropped, so 12% is 12.") }
+    .Some(Col { name: name.clone(), kind: .Num, nums: move nums, texts: [] })
+}
+
+priv fn note_big(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) {
+    for s in cells {
+        let b: [u8] = cell(r, s)
+        if !look_num(b, false).ok && !blank(b) { return }
+    }
+    notes.push("$name has numbers too long to keep every digit, so it is read as text.")
+}
+
+/// Text that is mostly numbers usually means a few bad cells, and the agent should hear about it.
+priv fn note_nearly(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) {
+    let n = cells.len()
+    let step = n / 64 + 1
+    let seen: u64 = 0
+    let good: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: [u8] = cell(r, cells[i])
+        if !blank(b) { seen += 1; if look_num(b, false).ok { good += 1 } }
+        i += step
+    }
+    if good * 10 < seen * 7 || good == 0 { return }
+    let total: u64 = 0
+    let bad: u64 = 0
+    let first: str = ""
+    for s in cells {
+        let b: [u8] = cell(r, s)
+        if blank(b) { continue }
+        total += 1
+        let l = look_num(b, false)
+        if l.id || l.big { return }
+        if !l.ok {
+            if bad == 0 { first = clip(own_cell(r, s), 24) }
+            bad += 1
+        }
+    }
+    if bad * 10 > total * 3 || bad == 0 { return }
+    notes.push("$name is read as text because ${count(bad)} of ${count(total)} values ${if bad == 1 { "isn't a number" } else { "aren't numbers" }} (\"$first\").")
+}
+
+priv fn as_flags(name: str, cells: Vec<Span>, r: Raw) -> Option<Col> {
+    let nums = Vec.with_capacity<f64>(cells.len())
+    let present: u64 = 0
+    for s in cells {
+        let b: [u8] = cell(r, s)
+        let f: u8 = if b.len == 4 || b.len == 5 { look_flag(b) } else { 2 }
+        if f < 2 { nums.push(f.to_f64()); present += 1 } else if blank(b) { nums.push(nan()) } else { return .None }
+    }
+    if present == 0 { return .None }
+    .Some(Col { name: name.clone(), kind: .Flag, nums: move nums, texts: [] })
+}
+
+priv fn as_times(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) -> Option<Col> {
+    let month = try_times(cells, r, false)
+    let nums: Vec<f64> = []
+    if month is .Some(m) {
+        let (xs, slashes) = m
+        if slashes {
+            if try_times(cells, r, true) is .Some(_) { notes.push("Dates in $name could be month/day or day/month; read as month/day/year.") }
+        }
+        nums = xs.clone()
+    } else if try_times(cells, r, true) is .Some(d) {
+        let (xs, _s) = d
+        nums = xs.clone()
+    } else { return .None }
+    let texts = Vec.with_capacity<str>(cells.len())
+    for i in 0..cells.len() { texts.push(if nums[i].is_nan() { "" } else { cell(r, cells[i]).to_owned() }) }
+    .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: move texts })
+}
+
+/// The times, and whether any was written like 1/2/2020 where day and month could swap.
+priv fn try_times(cells: Vec<Span>, r: Raw, day_first: bool) -> Option<(Vec<f64>, bool)> {
+    let nums = Vec.with_capacity<f64>(cells.len())
+    let present: u64 = 0
+    let slashes = false
+    for s in cells {
+        let b: [u8] = cell(r, s)
+        if look_time(b, day_first) is .Some(t) {
+            present += 1
+            if t.swappable { slashes = true }
+            nums.push(t.ms)
+        } else if blank(b) { nums.push(nan()) } else { return .None }
+    }
+    if present == 0 { .None } else { .Some((move nums, slashes)) }
+}

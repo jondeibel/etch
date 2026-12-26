@@ -1,0 +1,1253 @@
+(() => {
+'use strict'
+
+// ---- Small helpers
+
+const NS = 'http://www.w3.org/2000/svg'
+const root = document.documentElement
+const page = document.getElementById('page')
+const framed = window.parent !== window
+root.classList.add(framed ? 'framed' : 'alone')
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text != null) e.textContent = text
+  return e
+}
+function svg(tag, cls) {
+  const e = document.createElementNS(NS, tag)
+  if (cls) e.setAttribute('class', cls)
+  return e
+}
+const mix = (a, b, k) => a + (b - a) * k
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
+const n2 = v => Math.round(v * 100) / 100
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+
+// ---- Colour
+
+const SLOTS = {
+  light: ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'],
+  dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
+}
+const RAMP = ['#cce3fd', '#b6d5f8', '#9dc8f7', '#84b9f3', '#6aabf1', '#519ced', '#338ced', '#257de0', '#2370cd', '#1b64be', '#1757ac', '#0f4a96', '#0e3d7e']
+const POLES = {
+  light: { low: ['#efefef', '#84b9f3', '#2370cd'], high: ['#efefef', '#f39f9c', '#d03a3c'] },
+  dark: { low: ['#383838', '#2a64a8', '#6aabf1'], high: ['#383838', '#a5403f', '#f08582'] },
+}
+const FIXED = { light: { other: '#a0a0a0', good: '#0aac23', bad: '#dc3c3d' }, dark: { other: '#727272', good: '#0aac23', bad: '#dc3c3d' } }
+
+const probe = document.createElement('canvas')
+probe.width = probe.height = 1
+const ink2d = probe.getContext('2d', { willReadFrequently: true })
+/** Any CSS colour as [r, g, b], or undefined when it isn't one. */
+function rgbOf(css) {
+  if (!css || !CSS.supports('color', css)) return
+  ink2d.clearRect(0, 0, 1, 1)
+  ink2d.fillStyle = css
+  ink2d.fillRect(0, 0, 1, 1)
+  const p = ink2d.getImageData(0, 0, 1, 1).data
+  if (p[3] > 200) return [p[0], p[1], p[2]]
+}
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
+const css = c => `rgb(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])})`
+const blend = (a, b, k) => [0, 1, 2].map(i => mix(a[i], b[i], k))
+const along = (stops, k) => {
+  const at = clamp(k, 0, 1) * (stops.length - 1), i = Math.min(Math.floor(at), stops.length - 2)
+  return blend(hex(stops[i]), hex(stops[i + 1]), at - i)
+}
+const luma = c => 0.2126 * (c[0] / 255) ** 2.4 + 0.7152 * (c[1] / 255) ** 2.4 + 0.0722 * (c[2] / 255) ** 2.4
+
+let mode = 'light', surface = [255, 255, 255], ink = [25, 25, 25], soft = [102, 102, 102]
+let known = new Map()
+
+function tone(c) {
+  let v = known.get(c)
+  if (!v) known.set(c, v = findTone(String(c)))
+  return v
+}
+function findTone(c) {
+  let m
+  if ((m = /^s([1-8])$/.exec(c))) return hex(SLOTS[mode][m[1] - 1])
+  if ((m = /^q(\d+(?:\.\d+)?)$/.exec(c))) return along(mode === 'dark' ? [...RAMP].reverse() : RAMP, m[1] / 100)
+  if ((m = /^d(-?\d+(?:\.\d+)?)$/.exec(c))) return along(POLES[mode][m[1] < 0 ? 'low' : 'high'], Math.abs(m[1]) / 100)
+  if (FIXED[mode][c]) return hex(FIXED[mode][c])
+  const dark = mode === 'dark'
+  switch (c) {
+    case 'soft': return soft
+    case 'grid': return blend(surface, ink, dark ? 0.11 : 0.1)
+    case 'axis': return blend(surface, ink, dark ? 0.22 : 0.26)
+    case 'frame': return blend(surface, ink, dark ? 0.055 : 0.035)
+    case 'card': return blend(surface, dark ? ink : [255, 255, 255], dark ? 0.09 : 1)
+    case 'surface': return surface
+  }
+  return ink
+}
+
+/** Perceived contrast of text on a fill (APCA), signed. It ranks white on mid-tones the way people do; WCAG's ratio doesn't. */
+function reads(text, back) {
+  const y = c => { const v = luma(c); return v > 0.022 ? v : v + (0.022 - v) ** 1.414 }
+  const t = y(text), b = y(back)
+  return Math.abs(b > t ? b ** 0.56 - t ** 0.57 : b ** 0.65 - t ** 0.62)
+}
+const PAPER = [255, 255, 255], NIGHT = [11, 11, 11]
+/** Near a tie white wins, so neighbouring blocks don't flip between the two. */
+const onFill = back => (reads(PAPER, back) >= reads(NIGHT, back) * 0.85 ? PAPER : NIGHT)
+
+const darkPage = matchMedia('(prefers-color-scheme: dark)')
+let hostTheme, hostVars = {}
+
+function readTheme() {
+  const own = getComputedStyle(root)
+  const pick = (...names) => {
+    for (const n of names) { const c = rgbOf((hostVars[n] || own.getPropertyValue(n) || '').trim()); if (c) return c }
+  }
+  const back = pick('--color-background-primary', '--background')
+  mode = hostTheme === 'dark' || hostTheme === 'light' ? hostTheme : back ? (luma(back) < 0.2 ? 'dark' : 'light') : darkPage.matches ? 'dark' : 'light'
+  const dark = mode === 'dark'
+  surface = back || (dark ? [25, 25, 25] : [255, 255, 255])
+  ink = pick('--color-text-primary', '--foreground') || (dark ? [239, 239, 239] : [25, 25, 25])
+  soft = pick('--color-text-secondary', '--muted-foreground') || (dark ? [156, 156, 156] : [102, 102, 102])
+  known = new Map()
+  const set = (n, c) => root.style.setProperty(n, css(c))
+  root.style.colorScheme = mode
+  set('--ink', ink); set('--soft', soft); set('--surface', surface)
+  set('--line', blend(surface, ink, dark ? 0.16 : 0.13))
+  set('--wash', blend(surface, ink, 0.05))
+  set('--raised', dark ? blend(surface, ink, 0.07) : surface)
+  set('--focus', tone('s1'))
+}
+
+// ---- Paths. A shape in motion is a list of commands and a list of numbers, all absolute.
+
+const SIZE = { M: 2, L: 2, C: 6, Q: 4, Z: 0 }
+
+function parse(d) {
+  const c = [], n = []
+  let x = 0, y = 0, sx = 0, sy = 0
+  for (const [, cmd, rest] of String(d).matchAll(/([a-zA-Z])([^a-zA-Z]*(?:e-?\d[^a-zA-Z]*)*)/g)) {
+    const v = (rest.match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?/g) || []).map(Number)
+    const rel = cmd !== cmd.toUpperCase()
+    let C = cmd.toUpperCase()
+    if (C === 'Z') { c.push('Z'); x = sx; y = sy; continue }
+    if (C === 'H' || C === 'V') {
+      for (const a of v) {
+        if (C === 'H') x = rel ? x + a : a; else y = rel ? y + a : a
+        c.push('L'); n.push(x, y)
+      }
+      continue
+    }
+    const step = SIZE[C]
+    if (!step) return sampled(d)
+    for (let i = 0; i + step <= v.length; i += step) {
+      const p = v.slice(i, i + step)
+      if (rel) for (let k = 0; k < step; k += 2) { p[k] += x; p[k + 1] += y }
+      x = p[step - 2]; y = p[step - 1]
+      if (C === 'M') { sx = x; sy = y }
+      c.push(C); n.push(...p)
+      if (C === 'M') C = 'L'
+    }
+  }
+  return { c, n }
+}
+/** Arcs and shorthand curves: let the browser walk them. */
+function sampled(d) {
+  const p = svg('path')
+  p.setAttribute('d', d)
+  const len = p.getTotalLength(), c = [], n = [], steps = clamp(Math.round(len / 5), 12, 96)
+  for (let i = 0; i <= steps; i++) {
+    const q = p.getPointAtLength(len * i / steps)
+    c.push(i ? 'L' : 'M'); n.push(q.x, q.y)
+  }
+  if (/z\s*$/i.test(d)) c.push('Z')
+  return { c, n }
+}
+function write(p) {
+  let out = '', i = 0
+  for (const c of p.c) {
+    out += c
+    for (let k = SIZE[c]; k > 0; k--) out += n2(p.n[i++]) + (k > 1 ? ' ' : '')
+  }
+  return out
+}
+/** Straight pieces, one list of points per stroke. */
+function flat(p) {
+  const all = []
+  let at = null, i = 0, x = 0, y = 0
+  for (const c of p.c) {
+    if (c === 'Z') { if (at) at.push(at[0], at[1]); continue }
+    const v = p.n.slice(i, i += SIZE[c])
+    if (c === 'M') all.push(at = [v[0], v[1]])
+    else if (c === 'L') at.push(v[0], v[1])
+    else for (let k = 1; k <= 10; k++) {
+      const t = k / 10, u = 1 - t
+      at.push(...[0, 1].map(o => c === 'C'
+        ? u * u * u * [x, y][o] + 3 * u * u * t * v[o] + 3 * u * t * t * v[2 + o] + t * t * t * v[4 + o]
+        : u * u * [x, y][o] + 2 * u * t * v[o] + t * t * v[2 + o]))
+    }
+    x = v[v.length - 2]; y = v[v.length - 1]
+  }
+  return all
+}
+/** `count` points spaced evenly along the longest stroke. */
+function evenly(p, count) {
+  const pts = flat(p).sort((a, b) => b.length - a.length)[0] || [0, 0]
+  const far = [0]
+  for (let i = 2; i < pts.length; i += 2) far.push(far[far.length - 1] + Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]))
+  const total = far[far.length - 1], out = []
+  for (let i = 0, s = 0; i < count; i++) {
+    const want = total * i / (count - 1)
+    while (s < far.length - 2 && far[s + 1] < want) s++
+    const span = far[s + 1] - far[s] || 1, k = far.length > 1 ? clamp((want - far[s]) / span, 0, 1) : 0
+    const a = s * 2, b = Math.min(a + 2, pts.length - 2)
+    out.push(mix(pts[a], pts[b], k), mix(pts[a + 1], pts[b + 1], k))
+  }
+  return out
+}
+const joined = (pts, closed) => ({ c: pts.reduce((c, _, i) => (i % 2 ? c : (c.push(i ? 'L' : 'M'), c)), []).concat(closed ? ['Z'] : []), n: pts })
+/** Two outlines as the same number of points, started so that the fewest cross over on the way. */
+function paired(a, b, closed, count) {
+  if (a.c.join('') === b.c.join('')) return [a, b]
+  const p = evenly(a, count), q = evenly(b, count)
+  if (!closed) return [joined(p), joined(q)]
+  const area = v => { let s = 0; for (let i = 0; i < v.length; i += 2) { const j = (i + 2) % v.length; s += v[i] * v[j + 1] - v[j] * v[i + 1] } return s }
+  const mid = v => { let x = 0, y = 0; for (let i = 0; i < v.length; i += 2) { x += v[i]; y += v[i + 1] } return [x * 2 / v.length, y * 2 / v.length] }
+  p.length -= 2; q.length -= 2
+  if (area(p) * area(q) < 0) { const r = []; for (let i = p.length - 2; i >= 0; i -= 2) r.push(p[i], p[i + 1]); p.splice(0, p.length, ...r) }
+  const [ax, ay] = mid(p), [bx, by] = mid(q)
+  let best = 0, least = Infinity
+  for (let s = 0; s < p.length; s += 2) {
+    let sum = 0
+    for (let i = 0; i < p.length; i += 2) { const j = (i + s) % p.length; sum += (p[j] - ax - q[i] + bx) ** 2 + (p[j + 1] - ay - q[i + 1] + by) ** 2 }
+    if (sum < least) { least = sum; best = s }
+  }
+  return [joined([...p.slice(best), ...p.slice(0, best)], true), joined(q, true)]
+}
+function arrowhead(x, y, dx, dy, sw) {
+  const len = 5 + sw * 1.5, far = Math.hypot(dx, dy) || 1, ux = dx / far, uy = dy / far, bx = x - ux * len, by = y - uy * len, half = len * 0.46
+  return `M${n2(x)} ${n2(y)}L${n2(bx - uy * half)} ${n2(by + ux * half)}L${n2(bx + uy * half)} ${n2(by - ux * half)}Z`
+}
+/** The line stops inside its arrowhead, so its round end never shows past the tip. */
+function withHead(p, sw) {
+  const n = p.n.slice(), e = n.length
+  const x = n[e - 2], y = n[e - 1]
+  let k = e - 4
+  while (k > 0 && Math.hypot(x - n[k], y - n[k + 1]) < 0.5) k -= 2
+  const dx = x - n[k], dy = y - n[k + 1], far = Math.hypot(dx, dy) || 1, back = Math.min((5 + sw * 1.5) * 0.7, far * 0.9)
+  n[e - 2] = x - dx / far * back; n[e - 1] = y - dy / far * back
+  return [write({ c: p.c, n }), arrowhead(x, y, dx, dy, sw)]
+}
+
+/** A rectangle with four corner sizes; a dot is one whose corners meet. */
+function box(v) {
+  const [x, y, w, h, a, b, c, d] = v, k = 0.5523, X = x + w, Y = y + h
+  if (!(a || b || c || d)) return `M${n2(x)} ${n2(y)}H${n2(X)}V${n2(Y)}H${n2(x)}Z`
+  const corner = (r, s) => (r ? s : '')
+  return `M${n2(x + a)} ${n2(y)}H${n2(X - b)}` + corner(b, `C${n2(X - b + b * k)} ${n2(y)} ${n2(X)} ${n2(y + b - b * k)} ${n2(X)} ${n2(y + b)}`) +
+    `V${n2(Y - c)}` + corner(c, `C${n2(X)} ${n2(Y - c + c * k)} ${n2(X - c + c * k)} ${n2(Y)} ${n2(X - c)} ${n2(Y)}`) +
+    `H${n2(x + d)}` + corner(d, `C${n2(x + d - d * k)} ${n2(Y)} ${n2(x)} ${n2(Y - d + d * k)} ${n2(x)} ${n2(Y - d)}`) +
+    `V${n2(y + a)}` + corner(a, `C${n2(x)} ${n2(y + a - a * k)} ${n2(x + a - a * k)} ${n2(y)} ${n2(x + a)} ${n2(y)}`) + 'Z'
+}
+
+// ---- A scene made ready to draw: geometry, layers and lookups, worked out once per scene
+
+const FONT = { label: '400 12px', strong: '600 12px', tick: '400 11px', axis: '400 11px', head: '600 13px', inside: '600 12px', note: '400 12px' }
+const family = 'system-ui, "Segoe UI", Roboto, sans-serif'
+const wide2d = document.createElement('canvas').getContext('2d')
+function textWidth(t, s) {
+  wide2d.font = `${FONT[s] || FONT.label} ${family}`
+  return wide2d.measureText(t).width
+}
+const isShape = it => it.k === 'rect' || it.k === 'dot'
+const plain = new Set(['grid', 'axis', 'frame'])
+const who = it => it.id ?? (it.tip != null ? 'tip ' + it.tip : undefined)
+
+const ready = new WeakMap()
+function prepare(scene) {
+  let s = ready.get(scene)
+  if (s) return s
+  const items = (scene.items || []).filter(it => it && it.k)
+  const dots = items.reduce((n, it) => n + (it.k === 'dot'), 0)
+  s = { scene, w: scene.w || 720, h: scene.h || 400, items, tips: scene.tips || [], byId: new Map(), linked: new Map(), cross: [].concat(scene.cross || []).filter(c => c.stops && c.stops.length) }
+  s.parts = items.map((it, i) => {
+    const p = { it, i, who: who(it) }
+    if (isShape(it)) {
+      p.g = 'shape'
+      if (it.k === 'dot') {
+        const r = it.r || 4
+        p.v = [it.x - r, it.y - r, 2 * r, 2 * r, r, r, r, r]
+        p.ring = r < 2.5 ? 0 : dots > 150 ? 1 : 2
+      } else {
+        const inset = it.c === 'card' ? 0.5 : 0, w = Math.max(0, it.w - 2 * inset), h = Math.max(0, it.h - 2 * inset), side = it.round || 'all'
+        const r = Math.min(it.r || 0, w / (side === 'left' || side === 'right' ? 1 : 2), h / (side === 'top' || side === 'bottom' ? 1 : 2))
+        const on = names => (names.includes(side) ? r : 0)
+        p.v = [it.x + inset, it.y + inset, w, h, on(['all', 'top', 'left']), on(['all', 'top', 'right']), on(['all', 'bottom', 'right']), on(['all', 'bottom', 'left'])]
+        p.ring = 0
+      }
+      p.b = [p.v[0], p.v[1], p.v[0] + p.v[2], p.v[1] + p.v[3]]
+    } else if (it.k === 'text') {
+      p.g = 'text'
+      p.tw = textWidth(it.t, it.s)
+      p.dx = it.a === 'end' ? -p.tw : it.a === 'middle' ? -p.tw / 2 : 0
+      p.b = [it.x + p.dx, it.y - 10, it.x + p.dx + p.tw, it.y + 3]
+    } else {
+      p.g = it.k === 'area' ? 'area' : 'path'
+      p.p = parse(it.d)
+      p.f = flat(p.p)
+      p.sw = it.sw ?? (plain.has(it.c) ? 1 : 2)
+      let b = [Infinity, Infinity, -Infinity, -Infinity]
+      for (const l of p.f) for (let k = 0; k < l.length; k += 2) b = [Math.min(b[0], l[k]), Math.min(b[1], l[k + 1]), Math.max(b[2], l[k]), Math.max(b[3], l[k + 1])]
+      p.b = b
+      p.crisp = plain.has(it.c) && p.f.every(l => l.every((v, k) => k < 2 || v === l[k - 2] || (k % 2 ? l[k - 1] === l[k - 3] : l[k + 1] === l[k - 1])))
+    }
+    if (p.who !== undefined) (s.byId.get(p.who) || s.byId.set(p.who, []).get(p.who)).push(p)
+    if (it.ends) for (const e of it.ends) (s.linked.get(e) || s.linked.set(e, []).get(e)).push(p)
+    return p
+  })
+  // Grid and axes don't fade when something is picked out: they are how the rest is read.
+  const context = p => p.who === undefined && !p.it.ends && !/^(s\d|q|d-?\d)/.test(p.it.c || '')
+  let a = 0, b = s.parts.length
+  while (a < b && context(s.parts[a])) a++
+  while (b > a && context(s.parts[b - 1])) b--
+  for (const p of s.parts) p.layer = p.i < a ? 'back' : p.i >= b || (context(p) && (p.it.s === 'tick' || p.it.s === 'axis')) ? 'front' : 'main'
+  // What each piece of text lies on decides its ink and its halo.
+  const fills = s.parts.filter(p => p.g === 'shape' && (p.it.o ?? 1) >= 0.6)
+  for (const p of s.parts) {
+    if (p.g !== 'text') continue
+    if (p.it.on) { p.on = p.it.on; continue }
+    const x = (p.b[0] + p.b[2]) / 2, y = p.it.y - 4
+    for (let k = fills.length - 1; k >= 0; k--) {
+      const f = fills[k]
+      if (f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3]) { p.on = f.it.c; break }
+    }
+  }
+  s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2])
+  const named = id => { const l = s.byId.get(id) || [], t = l.find(p => p.it.tip != null && s.tips[p.it.tip]); return t ? s.tips[t.it.tip][0] : l.find(p => p.g === 'text')?.it.t }
+  s.tipOf = id => {
+    const l = s.byId.get(id) || []
+    for (const p of l) if (p.it.tip != null && s.tips[p.it.tip]) return s.tips[p.it.tip]
+    const arrow = l.find(p => p.it.ends), ends = arrow && arrow.it.ends.map(named)
+    if (ends && ends[0] && ends[1]) return [`${ends[0]} → ${ends[1]}`]
+  }
+  ready.set(scene, s)
+  return s
+}
+/** Marks drawn later and lying inside this one. */
+function inside(s, p) {
+  if (p.inner) return p.inner
+  const b = p.b, e = 0.5
+  return p.inner = p.it.k !== 'rect' ? [] : s.parts.filter(q => q.i > p.i && q.who !== p.who && q.b[0] >= b[0] - e && q.b[1] >= b[1] - e && q.b[2] <= b[2] + e && q.b[3] <= b[3] + e)
+}
+
+function colourOf(p) {
+  const it = p.it
+  if (p.g !== 'text') return tone(it.c)
+  if (it.s === 'inside' || (p.on && !/^(card|frame|grid|surface)$/.test(p.on))) return onFill(p.on ? tone(p.on) : surface)
+  if (it.c && it.c !== 'ink') return tone(it.c)
+  return it.s === 'tick' || it.s === 'axis' ? soft : ink
+}
+const haloOf = p => (p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
+
+// ---- What is on the screen
+
+const top = {
+  tabs: el('div', 'tabs'), title: el('h1'), sub: el('p', 'sub'), legend: el('div', 'legend'), ramp: el('div', 'ramp'),
+  stage: el('div', 'stage'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
+}
+top.tabs.setAttribute('role', 'tablist')
+top.said.setAttribute('aria-live', 'polite')
+top.tip.setAttribute('aria-hidden', 'true')
+const layers = {}
+for (const name of ['back', 'main', 'over', 'front']) {
+  layers[name] = svg('svg', name)
+  layers[name].setAttribute('aria-hidden', 'true')
+  top.stage.append(layers[name])
+}
+const ghosts = svg('g'), crossline = svg('g')
+const crowd = el('canvas')
+crowd.setAttribute('aria-hidden', 'true')
+crowd.hidden = true
+layers.back.after(crowd)
+const crowd2d = crowd.getContext('2d')
+top.stage.tabIndex = 0
+top.stage.setAttribute('role', 'group')
+
+let picture = { wide: [], narrow: [], data: '', spec: '' }
+let at = 0, narrow = false, now = null, nodes = [], leaving = [], scale = 1
+let canCall = false
+
+function paint(n, rgb, o) {
+  n.rgb = rgb; n.o = o
+  if (!n.e) return
+  const c = css(rgb)
+  if (n.c !== c) {
+    n.c = c
+    if (n.p.g === 'path') n.e.setAttribute('stroke', c); else n.e.setAttribute('fill', c)
+    if (n.head) n.head.setAttribute('fill', c)
+  }
+  if (n.so !== o) {
+    n.so = o
+    for (const e of n.head ? [n.e, n.head] : [n.e]) if (o >= 1) e.removeAttribute('opacity'); else e.setAttribute('opacity', n2(o))
+  }
+}
+function edges(n) {
+  const p = n.p
+  if (p.g === 'shape') {
+    const card = p.it.c === 'card'
+    if (!card && !p.ring) n.e.removeAttribute('stroke')
+    else {
+      n.e.setAttribute('stroke', css(card ? tone('axis') : surface))
+      n.e.setAttribute('stroke-width', card ? 2 : p.ring * 2)
+    }
+  } else if (p.g === 'text') {
+    const h = haloOf(p)
+    if (h) { n.e.setAttribute('stroke', css(h)); n.e.setAttribute('stroke-width', 3) }
+  }
+}
+function rest(n) {
+  const p = n.p
+  if (!n.e) { n.geo = p.v; return }
+  if (p.g === 'shape') { n.geo = p.v; n.e.setAttribute('d', box(p.v)) }
+  else if (p.g === 'text') {
+    n.geo = [p.it.x + p.dx, p.it.y]
+    n.e.setAttribute('x', p.it.x); n.e.setAttribute('y', p.it.y)
+    if (p.it.a && p.it.a !== 'start') n.e.setAttribute('text-anchor', p.it.a)
+  } else {
+    n.geo = p.p
+    if (n.head) { const [d, h] = withHead(p.p, p.sw); n.e.setAttribute('d', d); n.head.setAttribute('d', h) }
+    else n.e.setAttribute('d', p.it.d)
+  }
+}
+const make = p => dress({ p, geo: null, rgb: null, o: 1 })
+function dress(n) {
+  const p = n.p, it = p.it
+  if (p.g === 'text') {
+    n.e = svg('text', FONT[it.s] ? it.s : 'label')
+    n.e.textContent = it.t
+  } else {
+    n.e = svg('path', p.g === 'shape' ? 'shape' : p.crisp ? 'crisp' : '')
+    if (p.g === 'path') {
+      n.e.setAttribute('fill', 'none')
+      n.e.setAttribute('stroke-width', p.sw)
+      if (it.dash) n.e.setAttribute('stroke-dasharray', '6 4')
+      if (it.arrow) n.head = svg('path')
+    }
+  }
+  edges(n)
+  return n
+}
+
+/** Marks keep their identity by id; labels by id and words; grid and ticks by being the same thing in the same place. */
+function keyed(list) {
+  const keys = new Map(), count = new Map()
+  for (const n of list) {
+    const it = n.p.it
+    let k
+    if (n.p.who !== undefined) k = (n.p.g === 'text' ? 'text ' + it.t : n.p.g === 'path' ? 'path' : 'fill') + '\n' + n.p.who
+    else k = JSON.stringify([it.k, it.t, it.s, it.x, it.y, it.w, it.h, it.d, it.c])
+    const seen = count.get(k) || 0
+    count.set(k, seen + 1)
+    keys.set(k + '\n' + seen, n)
+  }
+  return keys
+}
+
+const TIME = 360
+const ease = k => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2)
+const easeOut = k => 1 - (1 - k) ** 3
+let motion = null
+
+function show(scene, how) {
+  const s = prepare(scene), first = !now
+  drop()
+  const old = [...nodes, ...leaving]
+  const interrupted = !!motion
+  if (motion) { cancelAnimationFrame(motion.frame); for (const n of leaving) n.o *= motion.gone }
+  const moving = how === 'move' && !first && !calm.matches && document.visibilityState !== 'hidden'
+  const from = moving ? keyed(old) : new Map()
+  now = s
+  for (const l of Object.values(layers)) l.replaceChildren()
+  ghosts.replaceChildren()
+  leaving = []
+  // Past this many shapes the move is drawn on a canvas, and the shapes become elements again when they arrive.
+  const shapes = l => l.reduce((c, n) => c + ((n.p || n).g === 'shape'), 0)
+  const heavy = moving && shapes(s.parts) + shapes(old) > 800
+  nodes = s.parts.map(p => (heavy && p.g === 'shape' ? { p, geo: null, rgb: null, o: 1, e: null } : make(p)))
+  const group = { back: [], main: [], front: [] }, moves = [], fresh = []
+  const to = keyed(nodes), used = new Set()
+  if (moving) for (const [k, n] of to) {
+    const m = from.get(k)
+    if (m && m.geo) { n.was = m; used.add(m) }
+  }
+  const paths = nodes.reduce((c, n) => c + (n.was && n.p.p ? 1 : 0), 0), fine = paths > 150 ? 16 : 48
+  let i = 0
+  for (const n of nodes) {
+    const goal = colourOf(n.p), o = n.p.it.o ?? 1, m = n.was
+    if (n.e) group[n.p.layer].push(n.e)
+    if (n.head) group[n.p.layer].push(n.head)
+    rest(n)
+    if (m) {
+      const move = { n, rgb0: m.rgb, rgb1: goal, o0: m.o, o1: o, wait: 0, same: m.rgb.every((v, j) => v === goal[j]) }
+      const a = m.geo, b = n.geo
+      if (Array.isArray(a) && Array.isArray(b)) { move.a = a; move.b = b; move.still = a.every((v, j) => Math.abs(v - b[j]) < 0.05) }
+      else {
+        const closed = n.p.g !== 'path'
+        ;[move.a, move.b] = paired(Array.isArray(a) ? parse(box(a)) : a, Array.isArray(b) ? parse(box(b)) : b, closed, fine)
+        move.still = m.p.it.d !== undefined && m.p.it.d === n.p.it.d
+      }
+      if (move.still && move.o0 === o && move.same) { paint(n, goal, o); continue }
+      if (n.p.who !== undefined) move.wait = i++
+      n.was = null
+      moves.push(move)
+      // A halo in the colour of where the label is going would blot it out on the way.
+      if (n.p.g === 'text') n.e.removeAttribute('stroke')
+      step(move, 0)
+    } else if (moving) { paint(n, goal, 0); fresh.push([n, o]) }
+    else paint(n, goal, o)
+  }
+  for (const m of moves) m.wait = i > 1 ? m.wait / i * 70 : 0
+  for (const m of old) if (moving && !used.has(m) && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
+  layers.main.append(ghosts)
+  for (const [name, list] of Object.entries(group)) layers[name].append(...list)
+  layers.front.append(crossline)
+  const tall = moving && motion ? Math.max(motion.h, s.h) : moving ? Math.max(shownHeight, s.h) : s.h
+  fit(tall)
+  if (!moving) { motion = null; crowd.hidden = true; settled(); return }
+  top.stage.setAttribute('aria-busy', 'true')
+  const flying = heavy ? [leaving.filter(n => !n.e), nodes.filter(n => !n.e)] : null
+  crowd.hidden = !heavy
+  if (heavy) swarm(flying, 1)
+  const run = motion = { moves, fresh, h: tall, gone: 1, start: performance.now(), curve: interrupted ? easeOut : ease }
+  const tick = t => {
+    const ms = t - run.start
+    let live = false
+    for (const m of moves) {
+      const k = clamp((ms - m.wait) / TIME, 0, 1)
+      if (k < 1) live = true
+      if (!m.done) step(m, k === 1 ? 1 : run.curve(k))
+      if (k === 1 && !m.done) { m.done = true; if (m.n.e) edges(m.n); rest(m.n) }
+    }
+    run.gone = 1 - clamp(ms / 130, 0, 1)
+    ghosts.setAttribute('opacity', n2(run.gone))
+    const come = clamp((ms - TIME * 0.65) / (TIME * 0.45), 0, 1)
+    if (come !== run.come) for (const [n, o] of fresh) paint(n, n.rgb, o * come)
+    run.come = come
+    if (heavy) swarm(flying, run.gone)
+    if (live || come < 1) { run.frame = requestAnimationFrame(tick); return }
+    motion = null
+    leaving = []
+    ghosts.replaceChildren()
+    if (heavy) {
+      const full = { back: [], main: [ghosts], front: [] }
+      for (const n of nodes) {
+        if (!n.e) { const { rgb, o } = n; dress(n); rest(n); paint(n, rgb, o) }
+        full[n.p.layer].push(n.e)
+        if (n.head) full[n.p.layer].push(n.head)
+      }
+      for (const [name, list] of Object.entries(full)) layers[name].replaceChildren(...list)
+      layers.front.append(crossline)
+      crowd.hidden = true
+    }
+    fit(s.h)
+    settled()
+  }
+  run.frame = requestAnimationFrame(tick)
+}
+const inks = new WeakMap()
+function swarm([old, fresh], gone) {
+  const k = scale * (window.devicePixelRatio || 1), w = Math.round(now.w * k), h = Math.round(shownHeight * k), g = crowd2d
+  if (crowd.width !== w || crowd.height !== h) { crowd.width = w; crowd.height = h; crowd.style.width = now.w * scale + 'px'; crowd.style.height = shownHeight * scale + 'px' }
+  g.setTransform(1, 0, 0, 1, 0, 0)
+  g.clearRect(0, 0, w, h)
+  g.setTransform(k, 0, 0, k, 0, 0)
+  g.strokeStyle = css(surface)
+  const put = (n, fade) => {
+    const o = n.o * fade, [x, y, w, h, a, b, c, d] = n.geo
+    if (o < 0.01) return
+    g.globalAlpha = o
+    let ink = inks.get(n.rgb)
+    if (!ink) inks.set(n.rgb, ink = css(n.rgb))
+    g.fillStyle = ink
+    g.beginPath()
+    if (a === b && b === c && c === d) { if (a * 2 >= w - 0.01 && w === h) g.arc(x + a, y + a, a, 0, 7); else if (a) g.roundRect(x, y, w, h, a); else g.rect(x, y, w, h) } else g.roundRect(x, y, w, h, [a, b, c, d])
+    const gap = n.p.ring * 2 + (n.gap || 0)
+    if (gap > 0.1) { g.lineWidth = gap; g.stroke() }
+    g.fill()
+  }
+  if (gone > 0) for (const n of old) put(n, gone)
+  for (const n of fresh) put(n, 1)
+}
+function step(m, k) {
+  const n = m.n
+  // Marks crossing each other in one colour stay apart by a hairline of background that comes and goes with the move.
+  n.gap = 2 * Math.sin(Math.PI * k)
+  if (!m.still) {
+    if (Array.isArray(m.a)) {
+      const g = n.geo = m.g || (m.g = m.a.slice())
+      for (let i = 0; i < g.length; i++) g[i] = mix(m.a[i], m.b[i], k)
+      if (!n.e) { /* The canvas draws it. */ }
+      else if (n.p.g === 'shape') {
+        n.e.setAttribute('d', box(g))
+        if (n.p.it.c !== 'card') { if (!m.ring) n.e.setAttribute('stroke', m.ring = css(surface)); n.e.setAttribute('stroke-width', n2(n.p.ring * 2 + n.gap)) }
+      }
+      else { n.e.setAttribute('x', n2(g[0] - n.p.dx)); n.e.setAttribute('y', n2(g[1])) }
+    } else {
+      const g = n.geo = { c: m.b.c, n: m.a.n.map((v, i) => mix(v, m.b.n[i], k)) }
+      if (n.head) { const [d, h] = withHead(g, n.p.sw); n.e.setAttribute('d', d); n.head.setAttribute('d', h) }
+      else n.e.setAttribute('d', write(g))
+    }
+  }
+  paint(n, m.same ? m.rgb1 : blend(m.rgb0, m.rgb1, k), mix(m.o0, m.o1, k))
+}
+function settled() {
+  top.stage.removeAttribute('aria-busy')
+  if (pinned && !(pinned.tone ? now.parts.some(p => p.it.c === pinned.tone) : now.byId.has(pinned.id))) pinned = null
+  light()
+  if (pointer) point(pointer)
+}
+
+let shownHeight = 0
+function fit(h) {
+  if (!now) return
+  const room = page.clientWidth
+  // Small screens may draw a little larger than life; a wide scene is only ever made smaller.
+  scale = room ? Math.min(room / now.w, narrow ? 1.2 : 1) : 1
+  shownHeight = h ?? shownHeight
+  const w = now.w * scale
+  for (const l of Object.values(layers)) {
+    l.setAttribute('viewBox', `0 0 ${now.w} ${shownHeight}`)
+    l.setAttribute('width', w); l.setAttribute('height', shownHeight * scale)
+  }
+  top.stage.style.width = w + 'px'
+  top.stage.style.height = shownHeight * scale + 'px'
+}
+
+// ---- Picking things out: hover, focus, pin, follow
+
+let hovered = null, pinned = null, pointer = null, lit = null
+
+/** Everything on the way to and from these ids, with how many steps away it is. */
+function flow(s, id) {
+  const far = new Map(), counts = [0, 0]
+  const start = (s.byId.get(id) || []).filter(p => p.it.ends)
+  const walk = (seeds, out) => {
+    const seen = new Set(seeds)
+    let edge = seeds, hop = 1
+    while (edge.length) {
+      const next = []
+      for (const a of edge) for (const p of s.linked.get(a) || []) {
+        if (p.it.ends[out ? 0 : 1] !== a) continue
+        const b = p.it.ends[out ? 1 : 0]
+        if (p.who !== undefined && !far.has(p.who)) far.set(p.who, hop - 0.5)
+        if (p.who === undefined) far.set(p, hop - 0.5)
+        if (seen.has(b)) continue
+        seen.add(b); next.push(b)
+        if (!far.has(b)) far.set(b, hop)
+      }
+      edge = next; hop++
+    }
+    return seen.size - seeds.length
+  }
+  far.set(id, 0)
+  if (start.length) {
+    const [a, b] = start[0].it.ends
+    far.set(a, 0.5); far.set(b, 0.5)
+    walk([a], false); walk([b], true)
+    return { far }
+  }
+  const seeds = [id, ...(s.byId.get(id) || []).flatMap(p => inside(s, p)).map(p => p.who).filter(w => w !== undefined)]
+  for (const w of seeds) far.set(w, 0)
+  const all = [...new Set(seeds)]
+  counts[0] = walk(all, false); counts[1] = walk(all, true)
+  return { far, counts }
+}
+function around(s, id) {
+  const far = new Map([[id, 0]])
+  const own = s.byId.get(id) || [], ids = [id]
+  for (const p of own) {
+    if (p.it.ends) for (const e of p.it.ends) far.set(e, 1)
+    for (const q of inside(s, p)) { if (q.who !== undefined) { far.set(q.who, 0); ids.push(q.who) } else far.set(q, 0) }
+  }
+  for (const a of ids) for (const p of s.linked.get(a) || []) {
+    far.set(p.who ?? p, 0.5)
+    for (const e of p.it.ends) if (!far.has(e)) far.set(e, 1)
+  }
+  return far
+}
+
+/** Shows `want` at full strength over a faded picture. The fading is one layer's opacity, so it costs the same with 3,000 marks as with 3. */
+function light() {
+  if (!now || motion) return
+  const pick = pinned || (hovered && !hovered.cross ? hovered : null)
+  const key = pick && (pick.tone ? 'tone ' + pick.tone : 'id ' + pick.id) + (pinned ? ' pinned' : '')
+  mark(pick)
+  if (key === lit) return
+  lit = key
+  for (const g of layers.over.children) {
+    if (g.classList.contains('out')) continue
+    g.classList.add('out')
+    setTimeout(() => g.remove(), calm.matches ? 0 : 160)
+  }
+  if (!pick) { layers.main.style.opacity = ''; return }
+  const s = now, g = svg('g')
+  let far
+  if (pick.tone) {
+    far = new Map()
+    for (const p of s.parts) if (p.it.c === pick.tone && p.layer === 'main') far.set(p.who ?? p, 0)
+  } else far = pinned ? flow(s, pick.id).far : around(s, pick.id)
+  let links = false
+  for (const n of nodes) {
+    const p = n.p, hop = far.get(p) ?? (p.who !== undefined ? far.get(p.who) : undefined)
+    if (hop === undefined || p.layer !== 'main') continue
+    if (p.it.ends) links = true
+    for (const e of n.head ? [n.e, n.head] : [n.e]) {
+      const c = e.cloneNode(true)
+      if (pinned && hop > 0) { c.classList.add('hop'); c.style.animationDelay = Math.min(hop * 70, 700) + 'ms' }
+      if (!pick.tone && p.who === pick.id && e === n.e && p.g === 'path' && !p.it.ends) c.setAttribute('stroke-width', p.sw + 1)
+      g.append(c)
+    }
+  }
+  if (!pick.tone) for (const p of s.byId.get(pick.id) || []) if (p.g === 'shape' || p.g === 'area') {
+    const o = svg('path')
+    o.setAttribute('d', p.g === 'shape' ? box(p.v) : p.it.d)
+    o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', 1.5)
+    g.append(o)
+  }
+  layers.over.append(g)
+  layers.main.style.opacity = pinned || pick.tone ? 0.14 : links ? 0.3 : 0.45
+}
+/** The legend and the ramp answer too. */
+function mark(pick) {
+  const c = pick && (pick.tone || (now.byId.get(pick.id) || []).map(p => p.it.c).find(c => legendTones.has(c)))
+  top.legend.classList.toggle('some', !!c)
+  for (const [t, b] of legendTones) { b.classList.toggle('on', t === c); b.setAttribute('aria-pressed', String(!!pinned && pinned.tone === t)) }
+  if (!top.ramp.hidden && rampAt) {
+    const id = hovered && !hovered.cross ? hovered.id : pinned && pinned.id
+    const q = id !== undefined && id !== null && (now.byId.get(id) || []).map(p => /^(q|d)(-?[\d.]+)$/.exec(p.it.c)).find(Boolean)
+    rampAt.hidden = !q
+    if (q) rampAt.style.left = (q[1] === 'q' ? +q[2] : (+q[2] + 100) / 2) + '%'
+  }
+}
+function drop() {
+  hovered = null; lit = null
+  layers.main.style.opacity = ''
+  crossline.replaceChildren()
+  hideTip()
+}
+
+function toLine(f, x, y) {
+  let best = Infinity
+  for (const l of f) for (let i = 0; i + 3 < l.length; i += 2) {
+    const dx = l[i + 2] - l[i], dy = l[i + 3] - l[i + 1], k = clamp(((x - l[i]) * dx + (y - l[i + 1]) * dy) / (dx * dx + dy * dy || 1), 0, 1)
+    best = Math.min(best, Math.hypot(l[i] + dx * k - x, l[i + 1] + dy * k - y))
+  }
+  return best
+}
+function within(f, x, y) {
+  let odd = false
+  for (const l of f) for (let i = 0, j = l.length - 2; i < l.length; j = i, i += 2) {
+    if ((l[i + 1] > y) !== (l[j + 1] > y) && x < (l[j] - l[i]) * (y - l[i + 1]) / (l[j + 1] - l[i + 1]) + l[i]) odd = !odd
+  }
+  return odd
+}
+/** The mark under the pointer, or the nearest small one within a 24 px target. */
+function nearest(x, y) {
+  const reach = 12 / scale
+  let under = null, near = null, close = reach
+  for (const p of now.pick) {
+    const b = p.b
+    if (x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach) continue
+    if (p.it.k === 'dot') {
+      const d = Math.hypot(x - p.it.x, y - p.it.y)
+      if (d <= Math.max(reach, p.v[2] / 2)) { const over = d <= p.v[2] / 2 ? d / 1000 : d; if (over <= close) { close = over; near = p } }
+    } else if (p.g === 'path') {
+      const d = toLine(p.f, x, y)
+      if (d < close) { close = d; near = p }
+    } else if (p.g === 'area') { if (within(p.f, x, y)) under = p }
+    else {
+      const dx = Math.max(b[0] - x, 0, x - b[2]), dy = Math.max(b[1] - y, 0, y - b[3]), d = Math.hypot(dx, dy)
+      if (d === 0) under = p; else if (p.g === 'shape' && d < close) { close = d; near = p }
+    }
+  }
+  if (!under || !near) return near || under
+  if (near.i < under.i) return under
+  return near.it.k === 'dot' || close <= 3 || inside(now, under).some(q => q.who !== undefined && q.g !== 'text') ? near : under
+}
+function yAt(p, x) {
+  for (const l of p.f) for (let i = 0; i + 3 < l.length; i += 2) {
+    const a = l[i], b = l[i + 2]
+    if (x >= Math.min(a, b) - 0.5 && x <= Math.max(a, b) + 0.5) return a === b ? l[i + 1] : mix(l[i + 1], l[i + 3], clamp((x - a) / (b - a), 0, 1))
+  }
+}
+function crossUnder(x, y) {
+  for (const c of now.cross) {
+    if (x < c.x0 - 6 || x > c.x1 + 6 || y < c.y0 || y > c.y1) continue
+    let i = 0
+    c.stops.forEach((s, k) => { if (Math.abs(s[0] - x) < Math.abs(c.stops[i][0] - x)) i = k })
+    return { cross: c, i, y }
+  }
+}
+
+/** `where` is in scene units; `anchor` puts the tooltip on the thing instead of the pointer. */
+function hover(h) {
+  hovered = h
+  crossline.replaceChildren()
+  if (h && h.cross) readCross(h)
+  else if (h) readTip(h)
+  else if (pinned && !pinned.tone) readTip({ id: pinned.id })
+  else hideTip()
+  light()
+}
+function point(e) {
+  if (!now || motion) return
+  const r = top.stage.getBoundingClientRect(), x = (e.x - r.left) / scale, y = (e.y - r.top) / scale
+  const c = crossUnder(x, y)
+  if (c) { top.stage.classList.toggle('can', !!lineNear(x, y)); hover(c); return }
+  const p = nearest(x, y)
+  top.stage.classList.toggle('can', !!p)
+  hover(p ? { id: p.who, p, x, y } : null)
+}
+/** The line a click on a crosshair chart means. */
+function lineNear(x, y) {
+  let best = null, close = 14 / scale
+  for (const p of now.parts) if (p.g === 'path' && !plain.has(p.it.c) && !/^(ink|soft)$/.test(p.it.c)) { const d = toLine(p.f, x, y); if (d < close) { close = d; best = p } }
+  return best
+}
+function pin(p) {
+  pinned = p
+  hovered = null
+  light()
+  if (p && !p.tone) readTip(p)
+}
+
+// ---- Tooltip
+
+function key(c) {
+  const i = el('i')
+  i.style.color = css(tone(c))
+  return i
+}
+function readTip(h) {
+  const s = now, parts = s.byId.get(h.id) || [], tip = s.tipOf(h.id)
+  const p = h.p || parts.find(q => q.g !== 'text') || parts[0]
+  const follow = pinned && !pinned.tone && pinned.id === h.id ? flow(s, h.id).counts : null
+  if (!p || (!tip && !follow)) { hideTip(); return }
+  const list = [], [name, ...rows] = tip || ['']
+  if (name !== '' && name != null) {
+    const b = el('b', '', name), c = parts.map(q => q.it.c).find(c => /^(s\d|q|d-?\d|good|bad|other)/.test(c || ''))
+    if (c) b.prepend(key(c))
+    list.push(b)
+  }
+  if (rows.length) {
+    const dl = el('dl')
+    for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v))
+    list.push(dl)
+  }
+  if (follow && follow[0] + follow[1]) {
+    const words = []
+    if (follow[0]) words.push(`${follow[0]} lead here`.replace(/^1 lead /, '1 leads '))
+    if (follow[1]) words.push(`leads to ${follow[1]}`)
+    list.push(el('p', '', words.join(', ')))
+  }
+  if (!list.length) { hideTip(); return }
+  const small = p.g === 'shape' && p.v[2] < 120 && p.v[3] < 120, b = p.b
+  const free = !h.p || small
+  const spot = free ? [(b[0] + b[2]) / 2, b[1], b[3]] : [h.x, h.y - 4, h.y + 12]
+  placeTip(list, spot[0], spot[1], spot[2])
+}
+function readCross({ cross, i, y }) {
+  const [x, name, vals] = cross.stops[i]
+  const line = svg('path', 'crisp')
+  line.setAttribute('d', `M${n2(x)} ${cross.y0}V${cross.y1}`)
+  line.setAttribute('stroke', css(tone('axis')))
+  crossline.append(line)
+  let rows = vals.map(([c, t, v]) => {
+    let at
+    for (const p of now.parts) if (p.g === 'path' && p.it.c === c && !p.it.dash && (at = yAt(p, x)) !== undefined && at >= cross.y0 - 1 && at <= cross.y1 + 1) break
+    return { c, t, v, at }
+  })
+  for (const r of rows) if (r.at !== undefined) {
+    const d = svg('circle')
+    d.setAttribute('cx', x); d.setAttribute('cy', n2(r.at)); d.setAttribute('r', 4)
+    d.setAttribute('fill', css(tone(r.c))); d.setAttribute('stroke', css(surface)); d.setAttribute('stroke-width', 2)
+    crossline.append(d)
+  }
+  if (rows.every(r => r.at !== undefined)) rows.sort((a, b) => a.at - b.at)
+  const gap = r => (r.at === undefined || y === undefined ? Infinity : Math.abs(r.at - y))
+  const best = rows.reduce((a, r) => (gap(r) < gap(a) ? r : a), rows[0])
+  const hidden = rows.length - 12
+  if (hidden > 0) { const keep = new Set([...rows].sort((a, b) => gap(a) - gap(b)).slice(0, 12)); rows = rows.filter(r => keep.has(r)) }
+  const dl = el('dl')
+  for (const r of rows) {
+    const dt = el('dt', rows.length > 1 && r === best && gap(r) < Infinity ? 'near' : '', r.t)
+    dt.prepend(key(r.c))
+    dl.append(dt, el('dd', '', r.v))
+  }
+  const list = [el('b', '', name), dl]
+  if (hidden > 0) list.push(el('p', '', `${hidden} more`))
+  placeTip(list, x, y ?? cross.y0 + 20, null)
+}
+/** `low` is where a tooltip that doesn't fit above may start; without it the tooltip goes beside x. */
+function placeTip(list, x, y, low) {
+  const t = top.tip, r = top.stage.getBoundingClientRect()
+  t.replaceChildren(...list)
+  const w = t.offsetWidth, h = t.offsetHeight, W = root.clientWidth, H = window.innerHeight
+  let left = r.left + x * scale, up = r.top + y * scale
+  if (low === null) {
+    left = left + 14 + w > W - 4 ? left - 14 - w : left + 14
+    up -= h / 2
+  } else {
+    left -= w / 2
+    if (up - h - 10 >= 2) up -= h + 10
+    else if (r.top + low * scale + 10 + h <= H - 2) up = r.top + low * scale + 10
+    else { up -= h / 2; left = r.left + x * scale + 16 + w <= W ? r.left + x * scale + 16 : r.left + x * scale - 16 - w }
+  }
+  t.style.transform = `translate(${Math.round(clamp(left, 4, Math.max(4, W - w - 4)))}px,${Math.round(clamp(up, 2, Math.max(2, H - h - 2)))}px)`
+  t.classList.add('on')
+}
+function hideTip() { top.tip.classList.remove('on') }
+
+// ---- Pointer and keys
+
+let queued = 0
+top.stage.addEventListener('pointermove', e => {
+  pointer = { x: e.clientX, y: e.clientY }
+  if (!queued) queued = requestAnimationFrame(() => { queued = 0; if (pointer) point(pointer) })
+})
+top.stage.addEventListener('pointerleave', e => {
+  if (e.pointerType === 'touch') return
+  pointer = null
+  if (now && !motion) hover(null)
+})
+top.stage.addEventListener('pointerdown', e => {
+  if (e.pointerType === 'touch') { pointer = { x: e.clientX, y: e.clientY }; point(pointer) }
+})
+document.addEventListener('click', e => {
+  if (!now || motion || e.target.closest('button, textarea, a, .panel')) return
+  let want = null
+  if (top.stage.contains(e.target)) {
+    const r = top.stage.getBoundingClientRect(), x = (e.clientX - r.left) / scale, y = (e.clientY - r.top) / scale
+    if (crossUnder(x, y)) {
+      const l = lineNear(x, y)
+      if (l) want = l.who !== undefined && !legendTones.has(l.it.c) ? { id: l.who } : { tone: l.it.c }
+    } else { const p = nearest(x, y); if (p) want = { id: p.who, p, x, y } }
+  }
+  const same = want && pinned && (want.tone ? want.tone === pinned.tone : want.id === pinned.id)
+  if (!want && !pinned) return
+  pin(same ? null : want)
+  if (!pinned && pointer) point(pointer)
+})
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && (pinned || hovered)) { pinned = null; hover(null); e.preventDefault() }
+})
+let keyed_at = null
+top.stage.addEventListener('keydown', e => {
+  const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
+  if (!now || motion || !(way || e.key === 'Enter' || e.key === ' ')) return
+  e.preventDefault()
+  if (now.cross.length) {
+    if (!way) return
+    const last = hovered && hovered.cross ? hovered : { cross: now.cross[0], i: way[0] < 0 ? now.cross[0].stops.length : -1 }
+    const h = { cross: last.cross, i: clamp(last.i + (way[0] || -way[1]), 0, last.cross.stops.length - 1) }
+    hover(h)
+    const [, name, vals] = h.cross.stops[h.i]
+    top.said.textContent = [name, ...vals.map(v => `${v[1]} ${v[2]}`)].join(', ')
+    return
+  }
+  let marks = now.pick.filter(p => p.g !== 'text' && !p.it.ends)
+  if (!marks.length) marks = now.pick
+  if (!marks.length) return
+  if (!way) { const p = keyed_at && now.byId.has(keyed_at) ? keyed_at : null; if (p) pin(pinned && pinned.id === p ? null : { id: p }); return }
+  const mid = p => [(p.b[0] + p.b[2]) / 2, (p.b[1] + p.b[3]) / 2]
+  const from = marks.find(p => p.who === keyed_at)
+  let best = null, least = Infinity
+  if (!from) best = marks[0]
+  else {
+    const [x, y] = mid(from)
+    for (const p of marks) {
+      if (p.who === keyed_at) continue
+      const [a, b] = mid(p), go = (a - x) * way[0] + (b - y) * way[1], off = Math.abs((a - x) * way[1]) + Math.abs((b - y) * way[0])
+      if (go > 0.5 && go + off * 2.5 < least) { least = go + off * 2.5; best = p }
+    }
+  }
+  if (!best) return
+  keyed_at = best.who
+  hover({ id: best.who })
+  const tip = now.tipOf(best.who)
+  if (tip) top.said.textContent = [tip[0], ...tip.slice(1).map(r => r.join(' '))].join(', ')
+})
+top.stage.addEventListener('blur', () => { keyed_at = null; if (!pointer && now && !motion) hover(null) })
+
+// ---- Everything around the picture
+
+let legendTones = new Map(), rampAt = null, open = false, draft = null, reply = ''
+
+const views = () => (narrow && picture.narrow && picture.narrow.length ? picture.narrow : picture.wide)
+function setText(e, t) { e.textContent = t || ''; e.hidden = !t }
+
+function drawTabs() {
+  const list = views(), focused = top.tabs.contains(document.activeElement)
+  top.tabs.hidden = list.length < 2
+  const own = list.map((v, i) => [v, i]).filter(([v]) => !v.made), made = list.map((v, i) => [v, i]).filter(([v]) => v.made)
+  top.tabs.replaceChildren(...[...own, ...made].map(([v, i], k) => {
+    const b = el('button', v.made ? 'made' + (k === own.length && own.length ? ' first-made' : '') : '', v.name)
+    b.dataset.t = v.name
+    b.setAttribute('role', 'tab')
+    b.setAttribute('aria-selected', String(i === at))
+    b.tabIndex = i === at ? 0 : -1
+    b.addEventListener('click', () => go(i))
+    return b
+  }))
+  if (focused) top.tabs.querySelector('[aria-selected=true]').focus()
+}
+top.tabs.addEventListener('keydown', e => {
+  const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+  if (!d) return
+  const all = [...top.tabs.children], i = all.indexOf(document.activeElement)
+  if (i < 0) return
+  e.preventDefault()
+  all[(i + d + all.length) % all.length].click()
+})
+function drawLegend(scene) {
+  legendTones = new Map()
+  const list = scene.legend || []
+  top.legend.hidden = !list.length
+  top.legend.replaceChildren(...list.map(({ c, t }) => {
+    const b = el('button', '', t), first = (scene.items || []).find(it => it.c === c && it.k !== 'text')
+    const i = el('i', first && first.k === 'path' ? 'line' : first && first.k === 'dot' ? 'dot' : '')
+    i.style.color = css(tone(c))
+    b.prepend(i)
+    b.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch' && !pinned) hover({ tone: c }) })
+    b.addEventListener('pointerleave', () => { if (!pinned && hovered && hovered.tone === c) hover(null) })
+    b.addEventListener('focus', () => { if (!pinned && b.matches(':focus-visible')) hover({ tone: c }) })
+    b.addEventListener('blur', () => { if (!pinned && hovered && hovered.tone === c) hover(null) })
+    b.addEventListener('click', () => { if (!motion) { hideTip(); pin(pinned && pinned.tone === c ? null : { tone: c }) } })
+    legendTones.set(c, b)
+    return b
+  }))
+  const r = scene.ramp
+  top.ramp.hidden = !r
+  if (!r) return
+  const two = /^d/.test(r.c), bar = el('span', 'bar'), stops = []
+  for (let k = 0; k <= 10; k++) stops.push(css(tone(two ? 'd' + (k * 20 - 100) : 'q' + k * 10)))
+  bar.style.background = `linear-gradient(90deg,${stops.join(',')})`
+  rampAt = el('span', 'at')
+  rampAt.hidden = true
+  bar.append(rampAt)
+  top.ramp.replaceChildren(...(r.t ? [el('b', '', r.t)] : []), el('span', '', r.lo), bar, el('span', '', r.hi))
+}
+
+const numeric = v => /^[-+−$€£]?\s?[\d.,]+\s?[%a-zA-Z°]{0,3}$/.test(String(v).trim())
+function tables(s) {
+  const kinds = new Map()
+  s.tips.forEach((t, i) => {
+    const heads = t.slice(1).map(r => r[0]), k = heads.join('\n')
+    if (!kinds.has(k)) kinds.set(k, { heads, rows: [] })
+    kinds.get(k).rows.push([i, t[0], ...t.slice(1).map(r => r[1])])
+  })
+  for (const c of s.cross) {
+    const heads = [...new Set(c.stops.flatMap(p => p[2].map(v => v[1])))]
+    kinds.set(c, { heads, rows: c.stops.map(p => [null, p[1], ...heads.map(h => (p[2].find(v => v[1] === h) || [])[2] ?? '')]) })
+  }
+  return [...kinds.values()].map(({ heads, rows }) => {
+    const wrap = el('div', 'rows'), table = el('table'), thead = el('thead'), hr = el('tr'), body = el('tbody')
+    wrap.tabIndex = 0
+    const right = heads.map((_, k) => rows.slice(0, 50).every(r => r[k + 2] === '' || numeric(r[k + 2])))
+    const corner = el('td')
+    corner.append(el('span', 'unseen', 'Name'))
+    hr.append(corner)
+    heads.forEach((h, k) => { const th = el('th', right[k] ? 'n' : '', h); th.scope = 'col'; hr.append(th) })
+    thead.append(hr)
+    for (const [tip, name, ...vals] of rows) {
+      const tr = el('tr'), th = el('th', '', name)
+      th.scope = 'row'
+      tr.append(th, ...vals.map((v, k) => el('td', right[k] ? 'n' : '', v)))
+      const p = tip !== null && s.parts.find(q => q.it.tip === tip)
+      if (p) {
+        tr.addEventListener('pointerenter', () => { if (!pinned && now === s && !motion) { hovered = { id: p.who }; light() } })
+        tr.addEventListener('pointerleave', () => { if (!pinned && now === s && !motion) { hovered = null; light() } })
+      }
+      body.append(tr)
+    }
+    table.append(thead, body)
+    wrap.append(table)
+    return wrap
+  })
+}
+function drawMore() {
+  // Drawn afresh each time, so whoever is typing or tabbing in here keeps their place.
+  const held = top.more.contains(document.activeElement) ? document.activeElement : null, caret = held && held.selectionStart
+  fillMore()
+  const again = held && top.more.querySelector(held.tagName === 'TEXTAREA' ? 'textarea' : held.className === 'go' ? 'textarea' : 'button')
+  if (again) { again.focus({ preventScroll: true }); if (held.tagName === 'TEXTAREA') again.setSelectionRange(caret, caret) }
+}
+function fillMore() {
+  const view = views()[at], s = now
+  const has = s && (s.tips.length || s.cross.length), spec = picture.spec || (view && view.spec) || ''
+  top.more.hidden = !has && !spec
+  if (top.more.hidden) return
+  const b = el('button', '', open ? 'Hide data' : 'Show data')
+  b.setAttribute('aria-expanded', String(open))
+  b.addEventListener('click', () => { open = !open; drawMore() })
+  top.more.replaceChildren(b)
+  if (!open) return
+  const panel = el('div', 'panel')
+  if (canCall && picture.data) {
+    const label = el('label', '', 'What to draw'), area = el('textarea'), row = el('div', 'row'), run = el('button', 'go', 'Redraw'), said = el('p', 'said', reply)
+    label.htmlFor = area.id = 'spec'
+    area.spellcheck = false
+    area.value = draft ?? spec
+    area.rows = clamp(area.value.split('\n').length, 1, 12)
+    said.setAttribute('role', 'status')
+    const send = () => { if (!run.disabled) redraw(picture.data, area.value) }
+    const ready = () => { run.disabled = working || area.value === picture.spec }
+    area.addEventListener('input', () => { draft = area.value; area.rows = clamp(area.value.split('\n').length, 1, 12); ready() })
+    area.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send() } })
+    run.addEventListener('click', send)
+    ready()
+    row.append(run, said)
+    panel.append(label, area, row)
+  } else if (spec) panel.append(el('div', 'what', 'Drawn from'), el('pre', '', spec))
+  if (has) panel.append(...tables(s))
+  top.more.append(panel)
+}
+
+function draw(how) {
+  const list = views()
+  at = clamp(at, 0, Math.max(0, list.length - 1))
+  const view = list[at]
+  if (!view) { now = null; for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'more']) top[k].hidden = true; return }
+  const scene = view.scene
+  top.stage.hidden = false
+  setText(top.lost, '')
+  drawTabs()
+  setText(top.title, scene.title); setText(top.sub, scene.sub)
+  document.title = scene.title || view.name || 'Picture'
+  top.stage.setAttribute('aria-label', `${scene.title || view.name}. Arrow keys move through it, Enter keeps a choice.`)
+  drawLegend(scene)
+  show(scene, how)
+  drawMore()
+}
+function go(i) {
+  if (i === at) return
+  at = i
+  draw('move')
+}
+function load(p, how) {
+  const name = (views()[at] || {}).name
+  picture = p
+  at = Math.max(0, views().findIndex(v => v.name === name))
+  draw(how)
+}
+
+let settling = 0, room0 = 0
+function resized() {
+  const room = page.clientWidth, thin = room < 520
+  if (!room || !now || room === room0) return
+  room0 = room
+  if (thin !== narrow && picture.narrow && picture.narrow.length) { narrow = thin; draw('move') } else fit()
+  if (!motion && (hovered || pinned)) { clearTimeout(settling); hideTip(); settling = setTimeout(() => { if (!motion) hover(pointer || keyed_at ? hovered : null) }, 120) }
+}
+function rethemed() {
+  readTheme()
+  if (!now) return
+  // Colours are worked out per theme, so a picture in motion is finished first.
+  if (motion) { cancelAnimationFrame(motion.frame); motion = null }
+  drawLegend(now.scene)
+  show(now.scene, 'cut')
+}
+
+// ---- The host: JSON-RPC over postMessage (MCP Apps)
+
+const waiting = new Map()
+let calls = 0, greeted = false, working = false
+const post = m => window.parent.postMessage({ jsonrpc: '2.0', ...m }, '*')
+const ask = (method, params) => new Promise((done, fail) => { const id = ++calls; waiting.set(id, { done, fail }); post({ id, method, params }) })
+
+let sent = ''
+function report() {
+  if (!framed || !greeted) return
+  const width = Math.ceil(root.clientWidth), height = Math.ceil(document.body.getBoundingClientRect().height), k = width + ' ' + height
+  if (!height || k === sent) return
+  sent = k
+  post({ method: 'ui/notifications/size-changed', params: { width, height } })
+}
+function context(c) {
+  if (!c) return
+  if (c.theme) hostTheme = c.theme
+  if (c.styles && c.styles.variables) hostVars = { ...hostVars, ...c.styles.variables }
+  if (c.theme || c.styles) rethemed()
+}
+/** T3 Code reads the page once per call from one address, so two calls at once can leave this page holding the other one's picture. */
+function belongs(args) {
+  const d = String(args.data ?? ''), mine = picture.data || ''
+  return (picture.spec || '') === String(args.spec ?? '') && (mine === d || (mine[0] === '#' && +mine.split('-')[1] === new TextEncoder().encode(d).length))
+}
+async function redraw(data, spec, swap) {
+  if (working) return
+  working = true
+  reply = ''
+  if (swap) { top.stage.hidden = true; top.title.hidden = top.sub.hidden = top.legend.hidden = top.ramp.hidden = top.more.hidden = top.tabs.hidden = true }
+  else { top.stage.classList.add('busy'); const b = top.more.querySelector('.go'); if (b) b.disabled = true }
+  let p, trouble = ''
+  try {
+    const r = await ask('tools/call', { name: 'redraw', arguments: { data, spec } })
+    p = r.structuredContent
+    if (r.isError || !p) trouble = (r.content || []).map(c => c.text).filter(Boolean).join('\n') || 'Nothing came back.'
+  } catch (e) { trouble = e.message || 'Nothing came back.' }
+  working = false
+  top.stage.classList.remove('busy')
+  if (p && p.check && !/^OK\b/.test(p.check)) reply = p.check
+  if (trouble) reply = trouble
+  if (p && p.wide && p.wide.length) { draft = reply ? spec : null; load(p, swap ? 'cut' : 'move') }
+  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
+  else { draft = spec; drawMore() }
+}
+window.addEventListener('message', e => {
+  const m = e.data
+  if (e.source !== window.parent || !framed || !m || m.jsonrpc !== '2.0') return
+  if (m.method === undefined) {
+    const w = waiting.get(m.id)
+    if (!w) return
+    waiting.delete(m.id)
+    if (m.error) w.fail(new Error(m.error.message)); else w.done(m.result || {})
+    return
+  }
+  if (m.id !== undefined) {
+    if (m.method === 'ping' || m.method === 'ui/resource-teardown') post({ id: m.id, result: {} })
+    else post({ id: m.id, error: { code: -32601, message: 'Method not found' } })
+    return
+  }
+  if (m.method === 'ui/notifications/host-context-changed') context(m.params)
+  if (m.method === 'ui/notifications/tool-input' && m.params && m.params.arguments && !belongs(m.params.arguments)) {
+    const a = m.params.arguments
+    if (canCall) redraw(String(a.data ?? ''), String(a.spec ?? ''), true)
+  }
+})
+
+// ---- Start
+
+readTheme()
+for (const e of [top.tabs, top.title, top.sub, top.legend, top.ramp, top.stage, top.more, top.lost, top.said, top.tip]) page.append(e)
+top.lost.hidden = true
+narrow = page.clientWidth > 0 && page.clientWidth < 520
+try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = p } catch { /* No picture yet: the host's tool-input brings one. */ }
+room0 = page.clientWidth
+draw('cut')
+new ResizeObserver(resized).observe(page)
+new ResizeObserver(report).observe(document.body)
+darkPage.addEventListener('change', rethemed)
+if (framed) {
+  ask('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'splat', version: '1' }, appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] } }).then(r => {
+    canCall = !!(r.hostCapabilities && r.hostCapabilities.serverTools)
+    context(r.hostContext)
+    greeted = true
+    post({ method: 'ui/notifications/initialized', params: {} })
+    report()
+    if (open || canCall) drawMore()
+  }, () => {})
+  // A plain HTML frame never answers, but may still listen for the height.
+  setTimeout(() => { greeted = true; report() }, 300)
+}
+})()

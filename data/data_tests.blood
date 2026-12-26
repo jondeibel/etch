@@ -1,0 +1,372 @@
+/// One test per shape the reader accepts and per way real files are untidy.
+namespace data
+
+/// Each set as `name(rows) col:Kind col:Kind`, one per line.
+priv fn shape(d: Data) -> str {
+    let out: str = ""
+    for s in d.sets {
+        if !out.is_empty() { out.push(" / ") }
+        out.push("${s.name}(${s.rows})")
+        for c in s.cols { out.push(" ${c.name}:${match c.kind { .Num => "Num", .Time => "Time", .Text => "Text", .Flag => "Flag" }}") }
+    }
+    out
+}
+
+/// A column's cells joined with `|`.
+priv fn cells_of(d: Data, set: u64, name: str) -> str {
+    let c = find(d.sets[set], name) ?? return "no column $name"
+    let out: str = ""
+    for r in 0..d.sets[set].rows {
+        if r > 0 { out.push("|") }
+        out.push(cell_text(d.sets[set].cols[c], r))
+    }
+    out
+}
+
+/// `from>to @ set.key`, or `none`.
+priv fn link_of(d: Data, set: u64) -> str {
+    let s = d.sets[set]
+    let l = s.link ?? return "none"
+    let of = if l.of is .Some(o) { "${d.sets[o].name}.${d.sets[o].cols[l.key].name}" } else { "nothing" }
+    "${s.cols[l.from].name}>${s.cols[l.to].name} @ $of"
+}
+
+priv fn up_of(d: Data, set: u64) -> str {
+    if d.sets[set].up is .Some(u) { "${d.sets[u.set].name} ${u.row}" } else { "none" }
+}
+
+priv fn broken(text: str) -> str {
+    try { let _d = read(text, "t")?; "read" } catch { Bad.Unreadable { at, why } => "$at $why", Bad.Empty => "empty" }
+}
+
+priv fn says(d: Data, want: str) -> bool {
+    for n in d.notes { if n == want { return true } }
+    false
+}
+
+// CSV
+
+test "csv: kinds, values and the file name as the set name" {
+    let d = read("name,price,on,open\nA,1.5,2020-01-02,true\nB,20,2020-01-03,false\n", "x/My shop.csv")?
+    assert shape(d) == "My_shop(2) name:Text price:Num on:Time open:Flag"
+    assert cells_of(d, 0, "price") == "1.5|20"
+    assert cells_of(d, 0, "open") == "true|false"
+    assert d.sets[0].cols[2].nums[0] == 1577923200000.0
+    assert d.notes.is_empty()
+}
+
+test "csv: BOM, CRLF, quoted commas, quotes and line breaks, unicode" {
+    let d = read("\u{FEFF}name,note\r\n\"Ann, B\",\"one\r\ntwo\"\r\n\"say \"\"hi\"\"\",é日本\r\n", "t")?
+    assert shape(d) == "t(2) name:Text note:Text"
+    assert cells_of(d, 0, "name") == "Ann, B|say \"hi\""
+    assert cells_of(d, 0, "note") == "one\r\ntwo|é日本"
+}
+
+test "csv: tabs, semicolons with decimal commas, and a sep line" {
+    let t = read("name\tv\nx, y\t5\nz\t6\n", "t")?
+    assert cells_of(t, 0, "name") == "x, y|z"
+    let s = read("name;price\nx;1,5\ny;1.012,25\n", "t")?
+    assert cells_of(s, 0, "price") == "1.5|1012.25"
+    assert says(s, "Commas in price are read as decimal points (1,5 is 1.5).")
+    assert cells_of(read("sep=|\na|b\n1,0|2\n", "t")?, 0, "b") == "2"
+}
+
+test "csv: repeated and empty header names" {
+    let d = read("a,a,,b\n1,2,3,4\n", "t")?
+    assert shape(d) == "t(1) a:Num a_2:Num column_3:Num b:Num"
+    assert says(d, "Repeated column names are numbered: a_2.")
+    assert says(d, "Columns with no name in the header are called column_3.")
+}
+
+test "csv: rows of uneven length" {
+    let d = read("a,b,c\n1,2\n1,2,3,9\n4,5,6\n", "t")?
+    assert cells_of(d, 0, "c") == "|3|6"
+    assert cells_of(d, 0, "column_4") == "|9|"
+    assert says(d, "1 row has more values than the header, first on line 3; the extra values are in column_4.")
+    assert says(d, "1 row is shorter than the header; the rest of each is blank.")
+}
+
+test "csv: a title above, a source line below, blank rows between" {
+    let d = read("Sales by region 2020\n\nregion,q1,q2\nEU,\"1,234\",$5\nUS,\"2,000\",$6.5\n,,\n\nSource: me\n", "t")?
+    assert shape(d) == "t(2) region:Text q1:Num q2:Num"
+    assert cells_of(d, 0, "q1") == "1234|2000"
+    assert says(d, "Skipped the title line \"Sales by region 2020\" above the header.")
+    assert says(d, "Skipped 1 line below the table, starting \"Source: me\".")
+}
+
+test "csv: trailing commas and blank lines leave nothing behind" {
+    let d = read("a,b,\n1,2,\n3,4,\n\n\n", "t")?
+    assert shape(d) == "t(2) a:Num b:Num"
+    assert d.notes.is_empty()
+}
+
+test "csv: no header, and headers that are years or dates" {
+    let d = read("AAPL,2020-01-02,5.5\nMSFT,2020-01-03,6.5\n", "t")?
+    assert shape(d) == "t(2) column_1:Text column_2:Time column_3:Num"
+    assert shape(read("country,1990,1991\nKenya,5,6\n", "t")?) == "t(1) country:Text 1990:Num 1991:Num"
+    assert shape(read("state,1/22/20,1/23/20\nNY,1,2\n", "t")?) == "t(1) state:Text 1/22/20:Num 1/23/20:Num"
+    assert shape(read("3\n4\n5.5\n", "t")?) == "t(3) at:Num value:Num"
+}
+
+test "csv: a quote that never closes costs one cell, not the file" {
+    let d = read("a,b\n1,\"oops\n2,fine\n3,ok\n", "t")?
+    assert cells_of(d, 0, "b") == "\"oops|fine|ok"
+    assert says(d, "Line 2 has a quote that doesn't close, kept as plain text.")
+}
+
+test "csv: a header with no rows" {
+    let d = read("a,b\n", "t")?
+    assert shape(d) == "t(0) a:Text b:Text"
+    assert says(d, "There is a header line but no rows under it.")
+}
+
+// Kinds
+
+test "numbers: money, percent, thousands, brackets, exponents and missing words" {
+    let d = read("v\n\"$1,234.50\"\n-$5\n(40)\n1e3\n12%\nNA\nnull\n-\n\u{20AC}7\n+.5\n", "t")?
+    assert d.sets[0].cols[0].kind == Kind.Num
+    assert cells_of(d, 0, "v") == "1234.5|-5|-40|1000|12||||7|0.5"
+    assert says(d, "3 of 10 values in v are missing.")
+    assert says(d, "Percent signs in v are dropped, so 12% is 12.")
+}
+
+test "numbers: leading zeros, long ids and bad cells stay text" {
+    let d = read("zip,id,v,w\n00501,1234567890123456789,5,1\n10001,1234567890123456788,x,2\n10002,3,7,3\n10003,4,8,4\n", "t")?
+    assert shape(d) == "t(4) zip:Text id:Text v:Text w:Num"
+    assert cells_of(d, 0, "id") == "1234567890123456789|1234567890123456788|3|4"
+    assert says(d, "v is read as text because 1 of 4 values isn't a number (\"x\").")
+    assert says(d, "id has numbers too long to keep every digit, so it is read as text.")
+}
+
+test "text keeps words that would be missing in a number column" {
+    assert cells_of(read("code,v\nNA,1\nUS,2\n,3\n", "t")?, 0, "code") == "NA|US|"
+}
+
+test "times: every written form gives the right moment" {
+    let day: f64 = 1580428800000.0
+    for t in ["2020-01-31", "2020/1/31", "1/31/2020", "31/1/2020", "1/31/20", "31.1.2020", "Jan 31 2020", "January 31, 2020", "31 Jan 2020", "31-Jan-20",
+        "Fri, 31 Jan 2020 00:00:00 GMT", "2020-01-31T00:00:00.000Z", "2020-01-31T01:30:00+01:30", "2020-01-30 19:00:00-0500", "1/31/2020 12:00 AM"] {
+        let w = look_time(t, t == "31/1/2020") ?? When { ms: -1.0 }
+        std.test.assert_eq(t, "${w.ms}", "$day")
+    }
+    for t in ["2020-03", "Mar 2020", "March 2020", "3/2020", "2020/03"] {
+        let w = look_time(t, false) ?? When { ms: -1.0 }
+        std.test.assert_eq(t, "${w.ms}", "1583020800000.0")
+    }
+    for t in ["2020-13-01", "2020-02-30", "13:45", "1.2.3", "Marble 2020", "2020-01-31x", "5/6", "Jan 5", "2020-01-31T25:00"] { assert look_time(t, false) is .None }
+}
+
+test "times: day first when the column proves it, a note when nothing does" {
+    let d = read("a,b\n31/12/2020,1/2/2020\n01/02/2021,3/4/2020\n", "t")?
+    assert d.sets[0].cols[0].nums[1] == 1612137600000.0
+    assert d.sets[0].cols[1].nums[0] == 1577923200000.0
+    assert d.notes == ["Dates in b could be month/day or day/month; read as month/day/year."]
+}
+
+test "times: epoch numbers only in columns named like time, and year stays a number" {
+    let d = read("year,created_at,ts,size\n2019,1580000000,1580000000000,1580000000\n", "t")?
+    assert shape(d) == "t(1) year:Num created_at:Time ts:Time size:Num"
+    assert d.sets[0].cols[1].nums[0] == 1580000000000.0
+    assert d.sets[0].cols[2].nums[0] == 1580000000000.0
+    assert cells_of(d, 0, "created_at") == "1580000000"
+}
+
+// JSON
+
+test "json: records with missing keys, nested objects and inner lists" {
+    let d = read(r#"[{"id":1,"team":{"name":"x","region":"EU"},"items":[{"sku":"a","qty":2},{"sku":"b","qty":1}],"tags":["t1","t2"]},
+        {"id":2,"team":{"name":"y"},"items":[{"sku":"c","qty":5}],"tags":[]}]"#, "orders.json")?
+    assert shape(d) == "orders(2) id:Num team.name:Text team.region:Text / items(3) sku:Text qty:Num / tags(2) at:Num value:Text"
+    assert up_of(d, 1) == "orders [0, 0, 1]"
+    assert up_of(d, 2) == "orders [0, 0]"
+    assert cells_of(d, 0, "Team.Region") == "EU|"
+}
+
+test "json: lookups of objects, numbers and lists" {
+    let a = read(r#"{"alice":{"age":3,"pets":[{"n":"rex"}]},"bob":{"age":4,"pets":[]}}"#, "people")?
+    assert shape(a) == "people(2) key:Text age:Num / pets(1) n:Text"
+    assert a.notes == ["people is read as a lookup: one row per name, with the name in the column key."]
+    let b = read(r#"{"a":1,"b":2,"c":3,"d":4,"e":5}"#, "t")?
+    assert shape(b) == "t(5) key:Text value:Num"
+    let c = read(r#"{"2019":[{"v":5}],"2020":[{"v":6},{"v":7}]}"#, "t")?
+    assert shape(c) == "t(2) key:Num / items(3) v:Num"
+    assert up_of(c, 1) == "t [0, 1, 1]"
+}
+
+test "json: a few plain values are one row, not a lookup" {
+    assert shape(read(r#"{"width":87,"name":"x"}"#, "t")?) == "t(1) width:Num name:Text"
+}
+
+test "json: several lists, ends that are an index column" {
+    let d = read(r#"{"nodes":[{"name":"M","index":0},{"name":"N","index":1}],"links":[{"source":1,"target":0,"value":4}]}"#, "miserables.json")?
+    assert shape(d) == "nodes(2) name:Text index:Num / links(1) source:Num target:Num value:Num"
+    assert link_of(d, 1) == "source>target @ nodes.index"
+    assert d.notes.is_empty()
+}
+
+test "json: ends that are ids, names or row numbers" {
+    let ids = read(r#"{"nodes":[{"id":35,"n":"a"},{"id":4,"n":"b"}],"links":[{"source":35,"target":4}]}"#, "t")?
+    assert link_of(ids, 1) == "source>target @ nodes.id"
+    let names = read(r#"{"links":[{"from":"b","to":"a"}],"parts":[{"name":"a"},{"name":"b"}]}"#, "t")?
+    assert link_of(names, 0) == "from>to @ parts.name"
+    let rows = read(r#"{"nodes":[{"name":"a"},{"name":"b"},{"name":"c"}],"links":[{"source":0,"target":2}]}"#, "t")?
+    assert link_of(rows, 1) == "source>target @ nodes.row"
+    assert cells_of(rows, 0, "row") == "0|1|2"
+    assert says(rows, "The ends of links are read as row numbers of nodes, counting from 0 (its column row).")
+    let from_one = read(r#"{"nodes":[{"name":"a"},{"name":"b"}],"links":[{"source":1,"target":2}]}"#, "t")?
+    assert cells_of(from_one, 0, "row") == "1|2"
+}
+
+test "json: ends that name nothing are counted" {
+    let d = read(r#"{"nodes":[{"id":"a"},{"id":"b"}],"links":[{"source":"a","target":"b"},{"source":"a","target":"zz"}]}"#, "t")?
+    assert link_of(d, 1) == "source>target @ nodes.id"
+    assert says(d, "1 of 3 names in links is not in nodes.")
+}
+
+test "links without a set of things, and from/to that are dates" {
+    assert link_of(read(r#"[{"source":35,"target":4},{"source":190,"target":4}]"#, "t")?, 0) == "source>target @ nothing"
+    assert link_of(read("caller,callee,n\na,b,1\nb,c,2\n", "t")?, 0) == "caller>callee @ nothing"
+    assert link_of(read("task,from,to\nx,2020-01-01,2020-02-01\n", "t")?, 0) == "none"
+}
+
+test "parents by id, by name and by row number" {
+    let ids = read(r#"[{"id":1,"name":"flare"},{"id":2,"name":"x","parent":1},{"id":3,"name":"y","parent":2,"size":9}]"#, "flare")?
+    assert link_of(ids, 0) == "parent>id @ flare.id"
+    assert link_of(read("name,parent\na,\nb,a\nc,a\n", "t")?, 0) == "parent>name @ t.name"
+    assert link_of(read(r#"[{"name":"r","parent":null},{"name":"a","parent":0},{"name":"b","parent":1}]"#, "t")?, 0) == "parent>row @ t.row"
+}
+
+test "json: things inside things become one set" {
+    let d = read(r#"{"name":"root","children":[{"name":"a","size":1,"children":[{"name":"b","size":2}]},{"name":"c","size":3}]}"#, "tree")?
+    assert shape(d) == "tree(4) name:Text size:Num parent:Text depth:Num"
+    assert cells_of(d, 0, "name") == "root|a|b|c"
+    assert cells_of(d, 0, "parent") == "|root|a|root"
+    assert cells_of(d, 0, "depth") == "0|1|2|1"
+    assert link_of(d, 0) == "parent>name @ tree.name"
+}
+
+test "json: things inside things with repeated names link by row" {
+    let d = read(r#"{"name":"r","children":[{"name":"x","children":[{"name":"k"}]},{"name":"y","children":[{"name":"k"}]}]}"#, "t")?
+    assert link_of(d, 0) == "parent_row>row @ t.row"
+    assert cells_of(d, 0, "parent") == "|r|x|r|y"
+    assert cells_of(d, 0, "parent_row") == "|0|1|0|3"
+}
+
+test "json: replies nest among themselves, inside their post" {
+    let d = read(r#"[{"title":"p","body":"b","replies":[{"text":"hi","replies":[{"text":"yo","replies":[]}]}]},{"title":"q","body":"c","replies":[]}]"#, "posts")?
+    assert shape(d) == "posts(2) title:Text body:Text / replies(2) text:Text parent:Text depth:Num"
+    assert up_of(d, 1) == "posts [0, 0]"
+    assert cells_of(d, 1, "parent") == "|hi"
+}
+
+test "json: lists of names become links" {
+    let own = read(r#"[{"name":"app","deps":["core","ui"]},{"name":"ui","deps":["core"]},{"name":"core","deps":[]}]"#, "packages")?
+    assert shape(own) == "packages(3) name:Text / deps(3) from:Text to:Text"
+    assert cells_of(own, 1, "from") == "app|app|ui"
+    assert cells_of(own, 1, "to") == "core|ui|core"
+    assert link_of(own, 1) == "from>to @ packages.name"
+    let map = read(r#"{"app":["core","ui"],"ui":["core"],"core":[]}"#, "deps")?
+    assert shape(map) == "deps(3) key:Text / links(3) from:Text to:Text"
+    assert link_of(map, 1) == "from>to @ deps.key"
+    let other = read(r#"{"people":[{"name":"Al","knows":["go","c"]}],"skills":[{"name":"go"},{"name":"c"}]}"#, "t")?
+    assert shape(other) == "people(1) name:Text / knows(2) from:Text to:Text / skills(2) name:Text"
+    assert link_of(other, 1) == "from>to @ nothing"
+}
+
+test "json: columns side by side, alone and inside series" {
+    assert shape(read(r#"{"day":["2020-01-01","2020-01-02"],"temp":[1.5,2]}"#, "t")?) == "t(2) day:Time temp:Num"
+    let d = read(r#"[{"name":"A","x":[1,2,3],"y":[4,5,6]},{"name":"B","x":[1,2],"y":[7,8]}]"#, "t")?
+    assert shape(d) == "t(2) name:Text / points(5) x:Num y:Num"
+    assert up_of(d, 1) == "t [0, 0, 0, 1, 1]"
+    assert cells_of(d, 1, "y") == "4|5|6|7|8"
+}
+
+test "json: grids, tables with a header row, and a flat grid with its sizes" {
+    let g = read("[[1,2,3],[4,5,6]]", "t")?
+    assert shape(g) == "t(6) row:Num col:Num value:Num"
+    assert cells_of(g, 0, "col") == "0|1|2|0|1|2"
+    let t = read(r#"[["name","v"],["a",1],["b",2]]"#, "t")?
+    assert shape(t) == "t(2) name:Text v:Num"
+    let v = read(r#"{"width":3,"height":2,"values":[1,2,3,4,5,6]}"#, "volcano")?
+    assert shape(v) == "volcano(1) width:Num height:Num / values(6) row:Num col:Num value:Num"
+    assert cells_of(v, 1, "row") == "0|0|0|1|1|1"
+}
+
+test "json: plain values, pairs as edges, and pandas layouts" {
+    assert cells_of(read(r#"["a","b"]"#, "t")?, 0, "value") == "a|b"
+    let e = read(r#"{"nodes":["a","b","c"],"edges":[["a","b"],["b","c"]]}"#, "t")?
+    assert link_of(e, 1) == "from>to @ nodes.value"
+    assert shape(read(r#"{"a":{"0":1,"1":2},"b":{"0":"x","1":"y"}}"#, "t")?) == "t(2) a:Num b:Text"
+    assert cells_of(read(r#"{"columns":["a","b"],"data":[[1,"x"],[2,"y"]]}"#, "t")?, 0, "b") == "x|y"
+}
+
+test "json: one value per line" {
+    let d = read("{\"a\":1,\"b\":\"x\"}\n{\"a\":2}\n\n{\"a\":3,\"b\":\"z\"}\n", "log.jsonl")?
+    assert shape(d) == "log(3) a:Num b:Text"
+    assert cells_of(d, 0, "b") == "x||z"
+}
+
+test "json: mixed kinds, empty lists and lone values" {
+    let m = read(r#"[1,"a",{"x":2},[3,4],null,true]"#, "t")?
+    assert shape(m) == "t(6) at:Num value:Text x:Num / items(2) at:Num value:Num"
+    assert cells_of(m, 0, "value") == "1|a||||true"
+    let e = read(r#"{"rows":[{"a":1}],"extra":[]}"#, "t")?
+    assert shape(e) == "rows(1) a:Num"
+    assert e.notes == ["extra is an empty list, so it has no set."]
+    assert shape(read("42", "t")?) == "t(1) value:Num"
+    assert shape(read("\"hi, you\"", "t")?) == "t(1) value:Text"
+    for t in ["", " \n ", "\u{FEFF}", "[]", "{}", "null"] { assert broken(t) == "empty" }
+}
+
+test "json: a column that is null everywhere stays, in its place" {
+    let d = read(r#"[{"a":1,"b":null,"c":2}]"#, "t")?
+    assert shape(d) == "t(1) a:Num b:Text c:Num"
+    assert d.notes == ["b has no values."]
+}
+
+test "json: Python's NaN and Infinity are missing, inside strings they are text" {
+    let d = read(r#"[{"a":NaN,"b":"NaN, x"},{"a":-Infinity,"b":"y"},{"a":2,"b":"z"}]"#, "t")?
+    assert cells_of(d, 0, "a") == "||2"
+    assert cells_of(d, 0, "b") == "NaN, x|y|z"
+    assert says(d, "NaN and Infinity are read as missing values.")
+}
+
+test "json: broken text says where and why" {
+    std.test.assert_eq("cut off", broken("[{\"a\":1},{\"a\":2"), "15 The JSON stops before it is finished.")
+    std.test.assert_eq("after a wide letter", broken("{\"é\":1,\n\"b\":}"), "12 Line 2 should have a value where it has }.")
+    std.test.assert_eq("extra comma", broken("[1,2,]"), "5 There is a comma with nothing after it on line 1.")
+    std.test.assert_eq("single quotes", broken("{'a':1}"), "1 Line 1 uses single quotes; JSON needs double quotes.")
+    std.test.assert_eq("second line", broken("{\"a\":1}\n{\"a\":tru}\n"), "13 Line 2 should have a value where it has tru.")
+    std.test.assert_eq("text after", broken("[1,2]]"), "5 Line 1 should have nothing more where it has ].")
+}
+
+test "json: very deep nesting is read or refused, never a crash" {
+    let ok = read("${std.text.repeat("[", 250)}1${std.text.repeat("]", 250)}", "t")?
+    assert ok.sets.len() == 200
+    assert read("${std.text.repeat("{\"a\":", 250)}1${std.text.repeat("}", 250)}", "t")?.sets[0].cols.len() == 1
+    assert broken(std.text.repeat("[", 5000)) == "256 The JSON on line 1 is nested more than 256 levels deep."
+}
+
+// What the engine and the agent ask
+
+test "find: exact first, then without case, spaces or underscores" {
+    let d = read("unit price,Unit_Price,b\n1,2,3\n", "t")?
+    assert find(d.sets[0], "Unit_Price") == Option.Some(1)
+    assert find(d.sets[0], "unitprice") == Option.Some(0)
+    assert find(d.sets[0], "nope") is .None
+    assert cell_text(d.sets[0].cols[0], 99) == ""
+}
+
+test "describe: kinds, ranges, parents and links in a few lines" {
+    let d = read(r#"{"nodes":[{"name":"M x","n":1200,"on":"2020-01-01","ok":true},{"name":"N","n":-3.25,"on":"2020-03-01","ok":null}],"links":[{"source":"N","target":"M x"}]}"#, "t")?
+    std.test.assert_eq("describe", describe(d), "nodes: 2 rows\n  name Text 2: \"M x\" N; n -3.25..1,200; on 2020-01..2020-03; ok 1 of 1 true (1 missing)\nlinks: 1 row, links source to target (nodes name)\n  source Text 1: N; target Text 1: \"M x\"\n")
+}
+
+test "describe: wide data stays under 60 lines" {
+    let head: str = "c0"
+    let row: str = "0"
+    for i in 1u64..3000 { head.push(",a_rather_long_column_name_$i"); row.push(",$i") }
+    let d = read("$head\n$row\n", "t")?
+    assert d.sets[0].cols.len() == 3000
+    assert describe(d).lines().len() < 60
+}

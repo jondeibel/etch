@@ -1,0 +1,88 @@
+// A headless Chrome driven over the DevTools protocol. Nothing opens on the desktop.
+import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+
+export async function browser() {
+  const home = mkdtempSync(join(tmpdir(), 'splat-chrome-'))
+  const run = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${home}`, '--no-first-run', '--hide-scrollbars', '--force-color-profile=srgb', '--disable-features=IsolateSandboxedIframes',
+    '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+  const url = await new Promise((done, fail) => {
+    let said = ''
+    run.stderr.on('data', b => { said += b; const m = /ws:\/\/\S+/.exec(said); if (m) done(m[0]) })
+    run.on('exit', () => fail(new Error('Chrome ended: ' + said)))
+  })
+  const ws = new WebSocket(url), waiting = new Map(), hear = new Set()
+  await new Promise(r => (ws.onopen = r))
+  let id = 0
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data)
+    if (m.id) { const w = waiting.get(m.id); waiting.delete(m.id); m.error ? w.fail(new Error(m.error.message)) : w.done(m.result) } else for (const h of hear) h(m)
+  }
+  const send = (method, params = {}, sessionId) => new Promise((done, fail) => { waiting.set(++id, { done, fail }); ws.send(JSON.stringify({ id, method, params, sessionId })) })
+
+  async function tab(file, { width = 728, height = 900, dark = false, calm = false, touch = false, scale = 1 } = {}) {
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
+    const S = (m, p) => send(m, p, sessionId), errors = []
+    hear.add(m => {
+      if (m.sessionId !== sessionId) return
+      if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text)
+      if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value).join(' '))
+      if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') errors.push(m.params.entry.text)
+    })
+    const size = (w, h = height) => S('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: scale, mobile: touch })
+    const theme = d => S('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: d ? 'dark' : 'light' }, { name: 'prefers-reduced-motion', value: calm ? 'reduce' : 'no-preference' }] })
+    await Promise.all([S('Emulation.setFocusEmulationEnabled', { enabled: true }), S('Page.enable'), S('Runtime.enable'), S('Log.enable'), size(width), theme(dark)])
+    if (touch) await S('Emulation.setTouchEmulationEnabled', { enabled: true })
+    const loaded = new Promise(done => { const h = m => { if (m.sessionId === sessionId && m.method === 'Page.loadEventFired') { hear.delete(h); done() } }; hear.add(h) })
+    await S('Page.navigate', { url: 'file:///' + file.replace(/\\/g, '/') })
+    await loaded
+    const t = {
+      errors, size, theme, send: S,
+      wait: ms => new Promise(r => setTimeout(r, ms)),
+      /** Runs in the page; `inner` runs it in the app's frame of the fake host. */
+      async eval(code) {
+        const r = await S('Runtime.evaluate', { expression: code, awaitPromise: true, returnByValue: true })
+        if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text)
+        return r.result.value
+      },
+      async until(code, what = code, ms = 4000) {
+        const end = Date.now() + ms
+        while (Date.now() < end) { if (await t.eval(code)) return; await t.wait(20) }
+        throw new Error('Never happened: ' + what)
+      },
+      move: (x, y) => S('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
+      async click(x, y) {
+        await t.move(x, y)
+        await S('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+        await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+      },
+      async press(key, code = key, extra = {}) {
+        const vk = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Escape: 27, Tab: 9 }[key]
+        const text = key === 'Enter' ? { text: '\r' } : {}
+        await S('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: vk, ...text, ...extra })
+        await S('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, ...extra })
+      },
+      async shot(to) {
+        const { data } = await S('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false })
+        writeFileSync(to, Buffer.from(data, 'base64'))
+      },
+      close: () => send('Target.closeTarget', { targetId }),
+    }
+    return t
+  }
+  return {
+    tab,
+    async close() {
+      const gone = new Promise(r => run.on('exit', r))
+      send('Browser.close').catch(() => {})
+      await gone
+      ws.close()
+      try { rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* Windows may still hold a file; it is only a temporary profile. */ }
+    },
+  }
+}

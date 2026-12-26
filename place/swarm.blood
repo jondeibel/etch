@@ -1,0 +1,96 @@
+namespace place
+
+/// Beeswarm: fixed x (centre), returns y offsets around 0 so circles of radius r don't overlap.
+/// The circle that can sit closest to the middle goes first, each time, which gives a dense swarm with a smooth outline.
+pub fn swarm(xs: [f64], r: f64, gap: f64) -> Vec<f64> {
+    let n = xs.len()
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    let need = 2.0 * std.f64.max(0.0, sane(r, 0.0)) + std.f64.max(0.0, sane(gap, 0.0))
+    if n == 0 || need <= 0.0 { return out }
+    let order = [i for i in 0..n]
+    order.sort_by() { a, b => by_num(sane(xs[a], 0.0), sane(xs[b], 0.0)).then(a.cmp(b)) }
+    let x = [sane(xs[i], 0.0) for i in order]
+    let y: Vec<f64> = Vec.filled(n, 0.0)
+    let set: Vec<bool> = Vec.filled(n, false)
+    // The lowest free height at or above the middle, and the highest at or below it.
+    let above: Vec<f64> = Vec.filled(n, 0.0)
+    let below: Vec<f64> = Vec.filled(n, 0.0)
+    let near: Vec<(f64, f64)> = []
+    let up = true
+    // A swarm this crowded would take too long to look for the best one each time: take them as they come.
+    let crowd: u64 = 0
+    let from: u64 = 0
+    for i in 0..n { while x[from] <= x[i] - need { from += 1 }; crowd += i - from }
+    let calm = (crowd / n) * crowd <= 8_000_000
+    // Then the order skips about, so that no side of the swarm fills first.
+    let skip = (n.to_f64() * 0.618).to_u64() + 1
+    while !coprime(skip, n) { skip += 1 }
+    for turn in 0..n {
+        let i = turn * skip % n
+        if !calm {
+            taken(x, y, set, i, need, mut near)
+            above[i] = climb(mut near, 0.0)
+            for s in mut near { s = (-s.1, -s.0) }
+            below[i] = -climb(mut near, 0.0)
+        } else {
+            let best = std.f64.INFINITY
+            for k in 0..n { if !set[k] { let v = std.f64.min(above[k], -below[k]); if v < best - 1.0e-9 { best = v; i = k } } }
+        }
+        let (hi, lo) = (above[i], below[i])
+        y[i] = if hi < -lo { hi } else if -lo < hi { lo } else if up { hi } else { lo }
+        if y[i] != 0.0 { up = !up }
+        set[i] = true
+        if !calm { continue }
+        // Neighbours whose place this one takes look for a new one.
+        for side in [false, true] {
+            let j = i
+            while if side { j + 1 < n } else { j > 0 } {
+                j = if side { j + 1 } else { j - 1 }
+                let dx = std.f64.abs(x[i] - x[j])
+                if dx >= need { break }
+                if set[j] { continue }
+                let h = std.f64.sqrt(std.f64.max(0.0, need * need - dx * dx))
+                let hit_up = y[i] - h < above[j] && y[i] + h > above[j]
+                let hit_down = y[i] - h < below[j] && y[i] + h > below[j]
+                if !hit_up && !hit_down { continue }
+                taken(x, y, set, j, need, mut near)
+                if hit_up { above[j] = climb(mut near, above[j]) }
+                if hit_down { for s in mut near { s = (-s.1, -s.0) }; below[j] = -climb(mut near, -below[j]) }
+            }
+        }
+    }
+    for i in 0..n { out[order[i]] = y[i] }
+    out
+}
+
+/// Heights taken by the placed circles near j in x.
+priv fn taken(x: [f64], y: [f64], set: [bool], j: u64, need: f64, mut near: Vec<(f64, f64)>) {
+    near.clear()
+    for side in [false, true] {
+        let k = j
+        while if side { k + 1 < x.len() } else { k > 0 } {
+            k = if side { k + 1 } else { k - 1 }
+            let dx = std.f64.abs(x[k] - x[j])
+            if dx >= need { break }
+            if !set[k] { continue }
+            let h = std.f64.sqrt(std.f64.max(0.0, need * need - dx * dx))
+            near.push((y[k] - h, y[k] + h))
+        }
+    }
+}
+
+/// The first free height from `at` up.
+priv fn climb(mut near: Vec<(f64, f64)>, at: f64) -> f64 {
+    near.retain() { s => s.1 > at }
+    near.sort_unstable_by() { a, b => by_num(a.0, b.0) }
+    let y = at
+    for s in near { if s.0 >= y { break }; if s.1 > y { y = s.1 } }
+    y
+}
+
+priv fn coprime(a: u64, b: u64) -> bool {
+    let p = a
+    let q = b
+    while q > 0 { let r = p % q; p = q; q = r }
+    p == 1
+}

@@ -1,0 +1,447 @@
+/// Walks a JSON document once and records what each place in it holds, then decides which places become sets.
+namespace data
+
+priv const NO: u64 = 0xFFFF_FFFF
+/// Past this many different names in one object, further ones share a shape.
+priv const MAX_NAMES: u64 = 4096
+
+/// How an object is read.
+@derive(Copy, Eq) priv enum Reads {
+    Undecided
+    /// Its fields are columns of the row it sits in.
+    Fields
+    /// A lookup: each field is a row, with its name in `key`.
+    Keyed
+    /// Lists of equal length side by side: each field is a column.
+    Columns
+    /// Every field is an object with the same names 0, 1, 2: a table turned on its side.
+    Frame
+    /// One field lists the column names and another the rows.
+    Split
+}
+
+/// How a list is read.
+@derive(Copy, Eq) priv enum Lists { Undecided, Nothing, Rows, Values, Grid, Table, Pairs, Groups, Mixed }
+
+/// Everything seen at one place, such as "the `tags` of a post".
+priv struct Shape {
+    priv key: str
+    /// The nearest list this sits in, or `NO`.
+    priv within: u64
+    priv nulls: u64 = 0
+    priv nums: u64 = 0
+    priv texts: u64 = 0
+    priv flags: u64 = 0
+    priv objs: u64 = 0
+    priv arrs: u64 = 0
+    priv min_len: u64 = 0xFFFF_FFFF
+    priv max_len: u64 = 0
+    /// The first list here was all text, as a header is.
+    priv headed: bool = false
+    /// The last whole number seen here, for grid sizes.
+    priv whole: u64 = 0
+    /// Fields seen over all objects, and how many objects had every list equally long.
+    priv fields: u64 = 0
+    priv even: u64 = 0
+    priv names: Vec<str> = []
+    priv kids: Vec<u64> = []
+    priv index: Map<str, u64>
+    priv elem: u64 = 0xFFFF_FFFF
+    /// The shared shape of a lookup's values.
+    priv value: u64 = 0xFFFF_FFFF
+    /// The first few texts, to see whether they name something.
+    priv sample: Vec<str> = []
+    priv reads: Reads = .Undecided
+    priv lists: Lists = .Undecided
+    /// The list whose items are the same kind of thing as this object.
+    priv same: u64 = 0xFFFF_FFFF
+    /// The column name inside its set, and where that column is.
+    priv path: str = ""
+    priv set: u64 = 0xFFFF_FFFF
+    priv col: u64 = 0xFFFF_FFFF
+}
+
+priv fn scalars(s: Shape) -> u64 { s.nums + s.texts + s.flags }
+
+priv fn new_shape(mut sh: Vec<Shape>, key: str, within: u64) -> u64 {
+    sh.push(Shape { key: key.clone(), within, index: Map.new() })
+    sh.len() - 1
+}
+
+/// The number of field `key` in shape `o`. `hint` is where it was in the last object.
+priv fn field_no(sh: Vec<Shape>, o: u64, key: [u8], hint: u64) -> Option<u64> {
+    let s = sh[o]
+    if hint < s.names.len() && std.bytes.eq(s.names[hint], key) { return .Some(hint) }
+    if s.names.len() < 8 {
+        for i in 0..s.names.len() { if std.bytes.eq(s.names[i], key) { return .Some(i) } }
+        return .None
+    }
+    if s.index.lookup_bytes(key) is .Some(i) { return .Some(i) }
+    if s.names.len() > MAX_NAMES { .Some(MAX_NAMES) } else { .None }
+}
+
+priv fn add_field(mut sh: Vec<Shape>, o: u64, key: str, kid: u64) -> u64 {
+    let i = sh[o].names.len()
+    sh[o].names.push(key.clone())
+    sh[o].kids.push(kid)
+    // Small objects are searched directly, so their index is only built when they grow.
+    if i == 7 { for k in 0u64..7 { let had = sh[o].names[k].clone(); sh[o].index.insert(move had, k) } }
+    if i >= 7 { sh[o].index.insert(key.clone(), i) }
+    i
+}
+
+priv fn observe(mut sh: Vec<Shape>, id: u64, n: std.json.DocNode) {
+    match n.kind() {
+        .Null => { sh[id].nulls += 1 },
+        .Number => { sh[id].nums += 1; sh[id].whole = n.as_u64() ?? 0 },
+        .Bool => { sh[id].flags += 1 },
+        .Str => {
+            sh[id].texts += 1
+            if sh[id].sample.len() < 8 { if n.as_str() is .Some(t) { sh[id].sample.push(t.clone()) } }
+        },
+        .Array => observe_list(mut sh, id, n),
+        .Object => observe_object(mut sh, id, n),
+    }
+}
+
+priv fn observe_list(mut sh: Vec<Shape>, id: u64, n: std.json.DocNode) {
+    let first = sh[id].arrs == 0
+    if sh[id].elem == NO {
+        let e = new_shape(mut sh, "items", id)
+        sh[id].elem = e
+    }
+    let e = sh[id].elem
+    let len: u64 = 0
+    let words = true
+    let it = n.elems()
+    while it.next(n) is .Some(x) {
+        len += 1
+        if first && words { words = x.is_str() }
+        observe(mut sh, e, x)
+    }
+    if first { sh[id].headed = words && len > 0 }
+    sh[id].arrs += 1
+    if len < sh[id].min_len { sh[id].min_len = len }
+    if len > sh[id].max_len { sh[id].max_len = len }
+}
+
+priv fn observe_object(mut sh: Vec<Shape>, id: u64, n: std.json.DocNode) {
+    let within = sh[id].within
+    let hint: u64 = 0
+    let lists: u64 = 0
+    let len: u64 = 0
+    let even = true
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let v = f.value
+        let list = v.is_array()
+        // A list inside an item of a list with the same name is the same list, one level down.
+        let again = list && within != NO && !sh[within].key.is_empty() && f.key_eq(sh[within].key)
+        let i = if field_no(sh, id, f.key(), hint) is .Some(i) { i } else {
+            let key = if sh[id].names.len() == MAX_NAMES { "*" } else { f.key_str() }
+            let kid = if again { within } else { new_shape(mut sh, key, within) }
+            add_field(mut sh, id, key, kid)
+        }
+        hint = i + 1
+        if again && sh[id].kids[i] != within { sh[id].kids[i] = within }
+        sh[id].fields += 1
+        if list {
+            let l = v.len()
+            if lists == 0 { len = l } else if l != len { even = false }
+            lists += 1
+        }
+        let kid = sh[id].kids[i]
+        observe(mut sh, kid, v)
+    }
+    sh[id].objs += 1
+    if even && lists >= 2 { sh[id].even += 1 }
+}
+
+/// Adds what was seen at `from` to `into`. `done` pairs up shapes already joined, so lists that hold themselves end.
+priv fn join(mut sh: Vec<Shape>, into: u64, from: u64, mut done: Map<u64, u64>) {
+    if into == from || done.contains(from) { return }
+    done.insert(from, into)
+    let nulls = sh[from].nulls; let nums = sh[from].nums; let texts = sh[from].texts; let flags = sh[from].flags
+    let objs = sh[from].objs; let arrs = sh[from].arrs; let fields = sh[from].fields; let even = sh[from].even
+    let min_len = sh[from].min_len; let max_len = sh[from].max_len; let headed = sh[from].headed
+    if sh[into].arrs == 0 { sh[into].headed = headed }
+    sh[into].nulls += nulls; sh[into].nums += nums; sh[into].texts += texts; sh[into].flags += flags
+    sh[into].objs += objs; sh[into].arrs += arrs; sh[into].fields += fields; sh[into].even += even
+    sh[into].min_len = std.num.min(sh[into].min_len, min_len)
+    sh[into].max_len = std.num.max(sh[into].max_len, max_len)
+    let k: u64 = 0
+    while k < sh[from].sample.len() && sh[into].sample.len() < 8 {
+        let t = sh[from].sample[k].clone()
+        sh[into].sample.push(move t)
+        k += 1
+    }
+    let e = sh[from].elem
+    if e != NO {
+        if sh[into].elem == NO { let fresh = new_shape(mut sh, "items", into); sh[into].elem = fresh }
+        let ie = sh[into].elem
+        join(mut sh, ie, e, mut done)
+    }
+    let i: u64 = 0
+    while i < sh[from].names.len() {
+        let key = sh[from].names[i].clone()
+        let kid = sh[from].kids[i]
+        let within = sh[into].within
+        let at = if field_no(sh, into, key, i) is .Some(j) { j } else {
+            let fresh = if done.lookup(kid) is .Some(d) { d } else { new_shape(mut sh, key, within) }
+            add_field(mut sh, into, key, fresh)
+        }
+        let to = sh[into].kids[at]
+        join(mut sh, to, kid, mut done)
+        i += 1
+    }
+    // The joined shape speaks for this one from here on.
+    sh[from].key = ""
+}
+
+priv fn only_objects(s: Shape) -> bool { s.objs > 0 && s.arrs == 0 && scalars(s) == 0 }
+priv fn only_lists(s: Shape) -> bool { s.arrs > 0 && s.objs == 0 && scalars(s) == 0 }
+
+/// A list whose items are plain values.
+priv fn plain_list(sh: Vec<Shape>, a: u64) -> bool {
+    if sh[a].arrs == 0 || sh[a].objs > 0 || sh[a].elem == NO { return false }
+    let e = sh[a].elem
+    sh[e].objs == 0 && sh[e].arrs == 0 && scalars(sh[e]) + sh[e].nulls > 0
+}
+
+/// How much the objects in `kids` share their field names: 1 when all have the same ones.
+priv fn alike(sh: Vec<Shape>, kids: Vec<u64>) -> f64 {
+    let names: std.Set<str> = std.Set.new()
+    let total: u64 = 0
+    for k in kids {
+        total += sh[k].names.len()
+        for n in sh[k].names { if !names.contains(n) { names.insert(n.clone()) } }
+    }
+    let all = names.len() * kids.len()
+    if all == 0 { 0.0 } else { total.to_f64() / all.to_f64() }
+}
+
+/// Names that read as values, such as years, dates and ids, never as field names.
+priv fn value_names(names: Vec<str>) -> bool {
+    for n in names { if !look_num(n, false).ok && !look_num(n, false).id && look_time(n, false) is .None { return false } }
+    names.len() >= 2
+}
+
+priv fn counted_names(names: Vec<str>) -> bool {
+    for i in 0..names.len() { if names[i] != "$i" { return false } }
+    names.len() >= 2
+}
+
+/// The field holding column names and the one holding rows, for `{"columns": [..], "data": [[..]]}`.
+priv fn split_table(sh: Vec<Shape>, o: u64) -> Option<(u64, u64)> {
+    let head = NO
+    let body = NO
+    for i in 0..sh[o].names.len() {
+        let n = plain_name(sh[o].names[i])
+        let k = sh[o].kids[i]
+        if !only_lists(sh[k]) || sh[k].arrs != 1 || sh[k].elem == NO { continue }
+        let e = sh[k].elem
+        if n == "columns" || n == "cols" || n == "header" || n == "headers" || n == "fields" {
+            if sh[e].arrs == 0 && (sh[e].texts == sh[k].max_len || (sh[e].texts == 0 && sh[e].objs == sh[k].max_len && field_no(sh, e, "name", 0) is .Some(_))) { head = i }
+        } else if (n == "data" || n == "rows" || n == "values" || n == "records") && only_lists(sh[e]) { body = i }
+    }
+    if head == NO || body == NO { return .None }
+    let hk = sh[o].kids[head]
+    let bk = sh[o].kids[body]
+    let be = sh[bk].elem
+    if sh[hk].max_len == 0 || sh[be].max_len > sh[hk].max_len + 1 { return .None }
+    .Some((head, body))
+}
+
+/// The fields of `o` that are plain lists of one length, when there are at least two and no other plain lists.
+priv fn columns_of(sh: Vec<Shape>, o: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let len = NO
+    for i in 0..sh[o].names.len() {
+        let k = sh[o].kids[i]
+        if !only_lists(sh[k]) { continue }
+        if !plain_list(sh, k) { if sh[k].max_len > 0 { return [] } else { continue } }
+        if sh[k].min_len != sh[k].max_len { return [] }
+        if len == NO { len = sh[k].max_len } else if sh[k].max_len != len { return [] }
+        out.push(i)
+    }
+    if out.len() < 2 || len == 0 { [] } else { out }
+}
+
+/// Whether most of the texts in the lists of `o` are names of its own fields, as in `{"app": ["core"], "core": []}`.
+priv fn names_itself(sh: Vec<Shape>, o: u64) -> bool {
+    let seen: u64 = 0
+    let hit: u64 = 0
+    for k in sh[o].kids {
+        if sh[k].elem == NO { continue }
+        let e = sh[k].elem
+        if sh[e].texts == 0 && scalars(sh[e]) + sh[e].objs + sh[e].arrs > 0 { return false }
+        for t in sh[e].sample {
+            seen += 1
+            if field_no(sh, o, t, NO) is .Some(_) { hit += 1 }
+        }
+    }
+    hit * 2 >= seen && hit > 0
+}
+
+/// `one` is true while nothing above repeats, so the object happens once in the document.
+priv fn decide(sh: Vec<Shape>, o: u64, one: bool) -> Reads {
+    let n = sh[o].names.len()
+    if n < 2 || sh[o].objs == 0 { return .Fields }
+    if one && split_table(sh, o) is .Some(_) { return .Split }
+    let objects = true
+    let lists = true
+    let nums = true
+    let texts = true
+    for k in sh[o].kids {
+        let s = sh[k]
+        if s.objs + s.arrs + scalars(s) == 0 { if s.nulls > 0 { continue } else { return .Fields } }
+        if !only_objects(s) { objects = false }
+        if !only_lists(s) { lists = false }
+        if s.nums == 0 || s.objs + s.arrs + s.texts + s.flags > 0 { nums = false }
+        if s.texts == 0 || s.objs + s.arrs + s.nums + s.flags > 0 { texts = false }
+    }
+    // Field names that differ from object to object are values, not names.
+    let varied = sh[o].objs > 1 && n >= 4 && n * sh[o].objs * 2 > sh[o].fields * 3
+    if objects && !lists {
+        let share = alike(sh, sh[o].kids)
+        if one {
+            let first = sh[o].kids[0]
+            if share == 1.0 && counted_names(sh[first].names) && !counted_names(sh[o].names) {
+                let flat = true
+                for k in sh[o].kids { for g in sh[k].kids { if sh[g].objs + sh[g].arrs > 0 { flat = false } } }
+                if flat { return .Frame }
+            }
+            if share >= 0.5 || (n >= 8 && share >= 0.2) { return .Keyed }
+        } else if share >= 0.5 && (varied || n >= 12) { return .Keyed }
+        return .Fields
+    }
+    if lists && !objects {
+        if names_itself(sh, o) { return .Keyed }
+        if one && columns_of(sh, o).len() == n { return .Columns }
+        let first = sh[o].kids[0]
+        let plain = plain_list(sh, first)
+        let match_all = true
+        let elems: Vec<u64> = []
+        for k in sh[o].kids {
+            if sh[k].max_len > 0 && plain_list(sh, k) != plain { match_all = false }
+            if sh[k].elem != NO && sh[sh[k].elem].objs > 0 { elems.push(sh[k].elem) }
+        }
+        if match_all && (n >= 8 || value_names(sh[o].names)) && (plain || (elems.len() > 0 && alike(sh, elems) >= 0.5)) { return .Keyed }
+    }
+    if nums && ((one && n >= 5) || varied || n >= 50) { return .Keyed }
+    if texts && ((one && n >= 12) || (varied && n >= 20) || n >= 50) { return .Keyed }
+    if one && columns_of(sh, o).len() >= 2 { return .Columns }
+    if !one && sh[o].even == sh[o].objs {
+        // x and y lists inside every series belong together, point by point.
+        let plain: u64 = 0
+        let longest: u64 = 0
+        for k in sh[o].kids {
+            if only_lists(sh[k]) { if !plain_list(sh, k) { return .Fields }; plain += 1; longest = std.num.max(longest, sh[k].max_len) }
+        }
+        if plain >= 2 && longest >= 3 && (sh[o].objs > 1 || longest >= 5) { return .Columns }
+    }
+    .Fields
+}
+
+priv fn list_word(key: str) -> bool {
+    let k = plain_name(key)
+    k == "links" || k == "edges" || k == "connections" || k == "arcs" || k == "pairs"
+}
+
+priv fn decide_list(sh: Vec<Shape>, a: u64) -> Lists {
+    if sh[a].max_len == 0 || sh[a].elem == NO { return .Nothing }
+    let e = sh[a].elem
+    let plain = scalars(sh[e])
+    if sh[e].objs > 0 && sh[e].arrs == 0 && plain == 0 { return .Rows }
+    if sh[e].objs == 0 && sh[e].arrs == 0 { return .Values }
+    if sh[e].arrs > 0 && sh[e].objs == 0 && plain == 0 && sh[e].elem != NO {
+        let i = sh[e].elem
+        if sh[i].arrs == 0 && sh[i].objs == 0 {
+            if sh[e].max_len == 0 { return .Nothing }
+            if list_word(sh[a].key) && sh[e].min_len == sh[e].max_len && (sh[e].max_len == 2 || sh[e].max_len == 3) { return .Pairs }
+            if sh[i].texts + sh[i].flags == 0 { return .Grid }
+            return .Table
+        }
+        if sh[i].arrs == 0 && scalars(sh[i]) == 0 { return .Groups }
+    }
+    .Mixed
+}
+
+/// Whether an object and the items of a list look like the same kind of thing.
+priv fn same_kind(sh: Vec<Shape>, o: u64, e: u64) -> bool {
+    let mine: u64 = 0
+    let shared: u64 = 0
+    let theirs: u64 = 0
+    for i in 0..sh[o].names.len() {
+        if scalars(sh[sh[o].kids[i]]) == 0 { continue }
+        mine += 1
+        if field_no(sh, e, sh[o].names[i], i) is .Some(_) { shared += 1 }
+    }
+    for k in sh[e].kids { if scalars(sh[k]) > 0 { theirs += 1 } }
+    shared > 0 && shared * 2 >= std.num.min(mine, theirs)
+}
+
+/// The list in `o` holding more things like `o`, if one does.
+priv fn finds_itself(sh: Vec<Shape>, o: u64) -> u64 {
+    for i in 0..sh[o].names.len() {
+        let a = sh[o].kids[i]
+        if a == sh[o].within || sh[a].elem == NO { continue }
+        let e = sh[a].elem
+        if sh[e].objs == 0 { continue }
+        let nested = sh[e].kids.contains(a)
+        if (nested || plain_name(sh[a].key) == "children") && same_kind(sh, o, e) { return a }
+    }
+    NO
+}
+
+/// Decides how everything under object `o` is read. `prefix` starts its column names; `row` is true when `o` is a whole row.
+priv fn plan(mut sh: Vec<Shape>, o: u64, one: bool, prefix: str, row: bool, as_fields: bool) {
+    if sh[o].reads != .Undecided { return }
+    let how: Reads = if as_fields { .Fields } else { decide(sh, o, one) }
+    if as_fields {
+        // An item of a list is always a row, but lists side by side in it still pair up.
+        let could = decide(sh, o, one)
+        if could is .Columns { how = could }
+    }
+    sh[o].reads = how
+    if row { let same = finds_itself(sh, o); sh[o].same = same }
+    if how is .Keyed {
+        let key = sh[o].key.clone()
+        let within = sh[o].within
+        let v = new_shape(mut sh, key, within)
+        sh[o].value = v
+        let done: Map<u64, u64> = Map.new()
+        let i: u64 = 0
+        while i < sh[o].kids.len() {
+            let kid = sh[o].kids[i]
+            join(mut sh, v, kid, mut done)
+            i += 1
+        }
+        sh[v].path = "value"
+        if sh[v].objs > 0 { plan(mut sh, v, false, "", true, true) }
+        if sh[v].arrs > 0 { sh[v].key = "items"; plan_list(mut sh, v, false) }
+        return
+    }
+    let i: u64 = 0
+    while i < sh[o].kids.len() {
+        let kid = sh[o].kids[i]
+        let path = "$prefix${sh[o].names[i]}"
+        if sh[kid].path.is_empty() { sh[kid].path = path.clone() }
+        if sh[kid].objs > 0 { plan(mut sh, kid, one, "$path.", false, false) }
+        if sh[kid].arrs > 0 { plan_list(mut sh, kid, one) }
+        i += 1
+    }
+}
+
+priv fn plan_list(mut sh: Vec<Shape>, a: u64, one: bool) {
+    if sh[a].lists != .Undecided { return }
+    let how = decide_list(sh, a)
+    sh[a].lists = how
+    if sh[a].elem == NO { return }
+    let e = sh[a].elem
+    sh[e].path = "value"
+    if sh[e].objs > 0 { plan(mut sh, e, false, "", true, true) }
+    if sh[e].arrs > 0 {
+        plan_list(mut sh, e, false)
+    }
+}

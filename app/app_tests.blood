@@ -1,0 +1,146 @@
+namespace app
+
+priv fn sent(mut d: Desk, line: str) -> std.json.Value needs { std.sys.Fs } {
+    let reply = answer(mut d, std.bytes.of_str(line)) ?? "null"
+    std.json.decode<std.json.Value>(reply) ?? std.json.Value.Null
+}
+/// The value at a path like `/result/tools/0`, or null.
+priv fn value_at(v: std.json.Value, at: str) -> std.json.Value {
+    let here = v.clone()
+    for step in at.split("/") {
+        if step == "" { continue }
+        let n: u64 = std.num.parse_u64(step) ?? 99
+        here = if n < 99 { here.at(n) ?? std.json.Value.Null } else { here.get(step) ?? std.json.Value.Null }
+    }
+    here
+}
+priv fn view_of(n: u64, made: bool) -> core.View { core.View { name: "v", spec: "s", scene: "{\"x\":\"${std.text.join(Vec.filled(n, "a"), "")}\"}", made } }
+priv fn code(v: std.json.Value) -> i64 { value_at(v, "/error/code").as_i64() ?? 0 }
+priv fn text_at(v: std.json.Value, at: str) -> str { value_at(v, at).as_str() ?? "" }
+
+test "a call answers with the check and nothing else, and the page then carries that picture" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.csv", "name,n\nx,1\ny,2\n")?
+        let d = Desk.new()
+        let reply = answer(mut d, std.bytes.of_str(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"draw","arguments":{"data":"/a.csv","spec":"bar x=n y=name"}}}"#)) ?? ""
+        assert reply.starts_with(r#"{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"OK"#)
+        assert reply.ends_with(r#""}]}}"#) && !reply.contains("\"scene\"") && !reply.contains("\n")
+        let page = text_at(sent(mut d, r#"{"jsonrpc":"2.0","id":"p","method":"resources/read","params":{"uri":"ui://splat/view"}}"#), "/result/contents/0/text")
+        assert page.starts_with("<!doctype html>")
+        assert page.contains(r#""data":"/a.csv","spec":"bar x=n y=name"}</script>"#)
+    }
+}
+
+test "a redraw brings the picture and leaves the page of the last call alone" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        let _ = sent(mut d, r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"draw","arguments":{"data":"a,b\n1,2","spec":"one"}}}"#)
+        let r = sent(mut d, r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"redraw","arguments":{"data":"name,n\nx,1\ny,2","spec":"bar x=n y=name"}}}"#)
+        assert text_at(r, "/result/structuredContent/spec") == "bar x=n y=name"
+        assert text_at(r, "/result/structuredContent/check").starts_with("OK")
+        assert text_at(r, "/result/structuredContent/wide/0/scene/items/0/k") != ""
+        assert d.shown.contains(r#""spec":"one""#)
+    }
+}
+
+test "bad input gets a JSON-RPC error and the server carries on" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        assert code(sent(mut d, "{nope")) == -32700
+        assert code(sent(mut d, "[]")) == -32600
+        assert code(sent(mut d, "3")) == -32600
+        assert code(sent(mut d, r#"{"id":1}"#)) == -32600
+        assert code(sent(mut d, r#"{"id":{},"method":"ping"}"#)) == -32600
+        assert code(sent(mut d, r#"{"id":1,"method":"nope"}"#)) == -32601
+        assert code(sent(mut d, r#"{"id":1,"method":"tools/call","params":{"name":"nope"}}"#)) == -32602
+        assert code(sent(mut d, r#"{"id":1,"method":"tools/call"}"#)) == -32602
+        assert code(sent(mut d, r#"{"id":1,"method":"resources/read","params":{"uri":"ui://other"}}"#)) == -32002
+        let bad: [u8; 4] = ['{', 0xff, 0xfe, '}']
+        assert (answer(mut d, bad) ?? "").contains("-32700")
+        assert answer(mut d, std.bytes.of_str(r#"{"method":"notifications/initialized"}"#)) is .None
+        assert answer(mut d, std.bytes.of_str(r#"{"id":4,"result":{}}"#)) is .None
+        assert answer(mut d, std.bytes.of_str("  \r")) is .None
+        assert (answer(mut d, std.bytes.of_str(r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#)) ?? "") == r#"{"jsonrpc":"2.0","id":9,"result":{}}"#
+    }
+}
+
+test "wrong arguments come back as words the agent can act on" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        for args in ["{}", r#"{"data":4}"#, r#"{"data":""}"#, r#"{"data":"/no.csv"}"#, r#"{"data":"[1, 2"}"#] {
+            let r = sent(mut d, "{\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"draw\",\"arguments\":$args}}")
+            assert value_at(r, "/result/isError").as_bool() ?? false
+            assert text_at(r, "/result/content/0/text").len() > 10
+        }
+        assert text_at(sent(mut d, r#"{"id":1,"method":"tools/call","params":{"name":"draw","arguments":{"data":"/no.csv"}}}"#), "/result/content/0/text").starts_with("No file at /no.csv")
+    }
+}
+
+test "the lists are valid and the page can call only what it needs" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        let r = sent(mut d, r#"{"id":1,"method":"tools/list"}"#)
+        assert text_at(r, "/result/tools/0/name") == "draw"
+        assert text_at(r, "/result/tools/0/_meta/ui/resourceUri") == VIEW
+        assert text_at(r, "/result/tools/1/_meta/ui/visibility/0") == "app"
+        assert text_at(sent(mut d, r#"{"id":1,"method":"resources/list"}"#), "/result/resources/0/uri") == VIEW
+        assert text_at(sent(mut d, r#"{"id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#), "/result/protocolVersion") == "2025-06-18"
+        assert text_at(sent(mut d, r#"{"id":1,"method":"initialize","params":{"protocolVersion":"1999"}}"#), "/result/protocolVersion") == "2025-11-25"
+    }
+}
+
+test "a file is read again only when it changes" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.csv", "n\n1\n")?
+        let d = Desk.new()
+        assert d.draw("/a.csv", "s")? == 0
+        assert d.draw("/a.csv", "s")? == 0
+        assert d.sources.len() == 1
+        std.sys.write_text("/a.csv", "n\n1\n2\n3\n")?
+        assert d.draw("/a.csv", "s")? == 1
+        assert d.sources.len() == 1
+        assert d.sources[0].data.sets[0].rows == 3
+        for i in 0u64..20 { let _ = d.draw("/a.csv", "s$i")? }
+        assert d.drawn.len() == 8
+    }
+}
+
+test "long text is named by a tag that finds it again" {
+    provide { std.sys.MemFs } {
+        let text = "n\n"
+        while text.len() <= LONG_TEXT { text.push("12345\n") }
+        let d = Desk.new()
+        let a = d.draw(text, "s")?
+        let tag = d.drawn[a].data.clone()
+        assert tag.starts_with("#") && tag.ends_with("-${text.len()}")
+        assert d.draw(tag, "s")? == a
+        let b = d.draw(tag, "t")?
+        assert d.drawn[b].data == tag
+    }
+}
+
+test "a page too large for the host gives up suggestions first, then the narrow pictures" {
+    let wide: Vec<core.View> = [view_of(1000, false), view_of(1000, true)]
+    let narrow: Vec<core.View> = [view_of(1000, false)]
+    let (all, _) = pack(wide, narrow, "d", "s", 100_000)
+    assert all.contains("\"made\":true")
+    let (fewer, _) = pack(wide, narrow, "d", "s", 2_500)
+    assert !fewer.contains("\"made\":true") && !fewer.contains("\"narrow\":[]")
+    let (one, fits) = pack(wide, narrow, "d", "s", 1_500)
+    assert fits && one.contains("\"narrow\":[]")
+    let (none, ok) = pack(wide, narrow, "d", "s", 500)
+    assert !ok && none == r#"{"wide":[],"narrow":[],"data":"d","spec":"s"}"#
+}
+
+test "nothing in the data can end the script it sits in" {
+    let page = page_of(r#"{"wide":[],"spec":"</script><b>"}"#)
+    assert page.contains(r#""\u003c/script>\u003cb>""#)
+}
+
+test "text in other encodings" {
+    assert decoded([0xFF, 0xFE, 0x61, 0, 0xE9, 0]) == "aé"
+    assert decoded([0xFE, 0xFF, 0, 0x61]) == "a"
+    assert decoded([0x63, 0x61, 0x66, 0xE9, 0x20, 0x80]) == "café €"
+    assert decoded(std.bytes.of_str("é")) == "é"
+    assert leaf("C:\\x\\y.csv") == "y.csv" && leaf("/a/b") == "b" && leaf("c") == "c"
+}

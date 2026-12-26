@@ -1,0 +1,162 @@
+/// Turns values into places along a line, with ticks people can read.
+namespace core
+
+@derive(Copy, Eq, Show) pub enum Along { Nothing, Band, Amount, Time }
+
+pub struct Axis {
+    pub kind: Along
+    pub levels: Vec<str>
+    pub lo: f64 = 0.0
+    pub hi: f64 = 1.0
+    pub log: bool = false
+    pub title: str = ""
+    /// Stands for the axis when writing values.
+    pub like: Vals
+    /// Pixels; `b` may be above `a`.
+    pub a: f64 = 0.0
+    pub b: f64 = 1.0
+    pub zero: bool = false
+    /// Two mirrored sides, both counted up from the middle.
+    pub both: bool = false
+    /// The other axis lists the same names in the same order.
+    pub same: bool = false
+}
+
+pub struct Tick { pub at: f64, pub text: str }
+
+pub fn no_axis() -> Axis { Axis { kind: .Nothing, levels: [], like: numbers([], "") } }
+
+pub fn Axis.set(mut x: Axis, a: f64, b: f64) { x.a = a; x.b = b }
+
+/// Width of one slot, without sign.
+pub fn Axis.slot(x: Axis) -> f64 { std.f64.abs(x.b - x.a) / std.f64.max(x.levels.len().to_f64(), 1.0) }
+
+/// Where a value sits. On a band axis the value is a level number and the answer is the slot's middle.
+pub fn Axis.pos(x: Axis, v: f64) -> f64 {
+    match x.kind {
+        .Nothing => (x.a + x.b) / 2.0
+        .Band => x.a + (x.b - x.a) * (v + 0.5) / std.f64.max(x.levels.len().to_f64(), 1.0)
+        .Amount | .Time => {
+            if x.log {
+                if !(v > 0.0) { return std.f64.NAN }
+                let lo = std.f64.log10(x.lo)
+                return x.a + (x.b - x.a) * (std.f64.log10(v) - lo) / (std.f64.log10(x.hi) - lo)
+            }
+            x.a + (x.b - x.a) * (v - x.lo) / (if x.hi == x.lo { 1.0 } else { x.hi - x.lo })
+        }
+    }
+}
+
+/// Makes room for these numbers and rounds the ends to whole ticks.
+pub fn Axis.fit(mut x: Axis, nums: [f64], zero: bool, exact: bool, reach: bool) {
+    let (lo, hi) = range_of([n for n in nums if !x.log || n > 0.0])
+    if x.log {
+        x.lo = std.f64.pow(10.0, std.f64.floor(std.f64.log10(lo) + 1e-9))
+        x.hi = std.f64.pow(10.0, std.f64.ceil(std.f64.log10(hi) - 1e-9))
+        if x.lo * 5.0 <= lo { x.lo = x.lo * 5.0 } else { if x.lo * 2.0 <= lo { x.lo = x.lo * 2.0 } }
+        if x.hi / 5.0 >= hi { x.hi = x.hi / 5.0 } else { if x.hi / 2.0 >= hi { x.hi = x.hi / 2.0 } }
+        if x.lo >= x.hi { x.hi = x.lo * 10.0 }
+        return
+    }
+    if x.kind == .Time { x.lo = lo; x.hi = if hi > lo { hi } else { lo + DAY }; return }
+    if zero || (reach && lo > 0.0 && lo < hi * 0.3) { lo = std.f64.min(lo, 0.0); hi = std.f64.max(hi, 0.0) }
+    x.zero = lo <= 0.0 && hi >= 0.0
+    if lo == hi { lo -= if lo == 0.0 { 0.0 } else { std.f64.abs(lo) * 0.1 }; hi += if hi == 0.0 { 1.0 } else { std.f64.abs(hi) * 0.1 } }
+    if exact { x.lo = lo; x.hi = hi; return }
+    let step = nice_step(lo, hi, 5.0)
+    x.lo = std.f64.floor(lo / step + 1e-9) * step
+    x.hi = std.f64.ceil(hi / step - 1e-9) * step
+    let half = step / 2.0
+    if x.hi - half >= hi && x.hi - half > x.lo { x.hi -= half }
+    if x.lo + half <= lo && x.lo != 0.0 { x.lo += half }
+}
+
+/// Decimals a step needs: 0.25 needs two.
+priv fn places_of(step: f64) -> u64 {
+    let k: u64 = 0
+    let v = step
+    while k < 9 && std.f64.abs(v - std.f64.round(v)) > 1e-6 * std.f64.max(v, 1.0) { v *= 10.0; k += 1 }
+    k
+}
+
+/// Ticks no closer than `gap` pixels.
+pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
+    let out: Vec<Tick> = []
+    let len = std.f64.abs(x.b - x.a)
+    match x.kind {
+        .Nothing => {}
+        .Band => { for i in 0..x.levels.len() { out.push(Tick { at: i.to_f64(), text: if x.levels[i] == "" { "Not given" } else { x.levels[i].clone() } }) } }
+        .Amount => {
+            if x.log {
+                let decades = std.f64.log10(x.hi) - std.f64.log10(x.lo)
+                let per = len / std.f64.max(decades, 0.1)
+                let muls: Vec<f64> = if per > gap * 3.4 { [1.0, 2.0, 5.0] } else { [1.0] }
+                let skip = std.f64.max(std.f64.ceil(gap / per), 1.0)
+                let e = std.f64.floor(std.f64.log10(x.lo) + 1e-9)
+                let k: f64 = 0.0
+                while e + k <= std.f64.log10(x.hi) + 1e-9 {
+                    for m in muls {
+                        let v = std.f64.pow(10.0, e + k) * m
+                        if v >= x.lo * 0.999 && v <= x.hi * 1.001 { out.push(Tick { at: v, text: brief(x.like, v) }) }
+                    }
+                    k += skip
+                }
+                return out
+            }
+            let step = nice_step(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0))
+            if (x.like.counted || lower(x.title).ends_with("year")) && step < 1.0 { step = 1.0 }
+            let like = x.like.clone()
+            like.step = 0.0
+            let places = places_of(step)
+            let big = std.f64.max(std.f64.abs(x.lo), std.f64.abs(x.hi)) >= 10000.0
+            let k = std.f64.ceil(x.lo / step - 1e-6)
+            while k * step <= x.hi + step * 1e-6 {
+                let v = k * step
+                let shown = if x.both { std.f64.abs(v) } else { v }
+                let t = if places == 0 || big { brief(like, shown) } else {
+                    let s = fixed(v, places)
+                    match like.unit { .Dollar => if v < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", .Plain => s }
+                }
+                out.push(Tick { at: v, text: t })
+                k += 1.0
+            }
+        }
+        .Time => { return time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0)) }
+    }
+    out
+}
+
+priv fn time_ticks(lo: f64, hi: f64, want: f64) -> Vec<Tick> {
+    let span = std.f64.max(hi - lo, 1.0)
+    let steps: Vec<(Grain, i64, f64)> = [(.Second, 1, 1000.0), (.Second, 15, 15000.0), (.Minute, 1, 60000.0), (.Minute, 5, 300000.0), (.Minute, 15, 900000.0), (.Hour, 1, 3600000.0), (.Hour, 3, 10800000.0), (.Hour, 6, 21600000.0), (.Hour, 12, 43200000.0), (.Day, 1, 86400000.0), (.Day, 2, 172800000.0), (.Week, 1, 604800000.0), (.Week, 2, 1209600000.0), (.Month, 1, 2628000000.0), (.Month, 2, 5256000000.0), (.Month, 3, 7884000000.0), (.Month, 6, 15768000000.0), (.Year, 1, 31536000000.0), (.Year, 2, 63072000000.0), (.Year, 5, 157766400000.0), (.Year, 10, 315532800000.0), (.Year, 20, 631152000000.0), (.Year, 50, 1577836800000.0), (.Year, 100, 3155673600000.0)]
+    let pick = steps.len() - 1
+    for i in 0..steps.len() { if span / steps[i].2 <= want { pick = i; break } }
+    let g = steps[pick].0
+    let n = steps[pick].1
+    let out: Vec<Tick> = []
+    let at = floor_to(lo, if g == .Month { .Year } else { if g == .Hour || g == .Minute { .Day } else { g } })
+    if g == .Year { let y = civil(lo).y; at = ms_of(y - ((y % n) + n) % n, 1, 1) }
+    if g == .Day { at = floor_to(lo, .Month) }
+    let guard: u64 = 0
+    let last_year: i64 = -99999
+    while at <= hi && guard < 4000 {
+        guard += 1
+        if at >= lo - 1.0 {
+            let c = civil(at)
+            let t = match g {
+                .Year | .Quarter => "${c.y}"
+                .Month => if c.y != last_year { if c.m == 1 { "${c.y}" } else { "${month_name(c.m)} ${c.y}" } } else { month_name(c.m) }
+                .Week | .Day => "${month_name(c.m)} ${c.d}"
+                .Hour => if c.h == 0 { "${month_name(c.m)} ${c.d}" } else { "${c.h}:00" }
+                .Minute => "${c.h}:${pad2(c.min)}"
+                .Second => "${c.h}:${pad2(c.min)}:${pad2(c.s)}"
+            }
+            last_year = c.y
+            out.push(Tick { at, text: t })
+        }
+        let next = step_from(at, g, n)
+        if g == .Day && civil(next).m != civil(at).m && n > 1 { next = floor_to(next, .Month) }
+        at = next
+    }
+    out
+}

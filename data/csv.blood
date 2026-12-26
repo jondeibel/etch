@@ -1,0 +1,315 @@
+/// Reads delimited text: finds the separator, the header and the rows, and gives one set.
+namespace data
+
+/// Rows as cell spans. Row `i` is `cells[ends[i-1]..ends[i]]` and starts at byte `starts[i]`. Blank rows are left out.
+priv struct Grid {
+    priv cells: Vec<Span>
+    priv ends: Vec<u32>
+    priv starts: Vec<u32>
+    priv side: std.bytes.Bytes
+    /// Quotes that never close properly, read as plain characters.
+    priv torn: u64
+    priv torn_at: u64
+}
+
+priv fn Grid.rows(g: Grid) -> u64 { g.ends.len() }
+@inline
+priv fn Grid.first(g: Grid, row: u64) -> u64 { if row == 0 { 0 } else { g.ends[row - 1].to_u64() } }
+@inline
+priv fn Grid.width(g: Grid, row: u64) -> u64 { g.ends[row].to_u64() - g.first(row) }
+@inline
+priv fn Grid.at(g: Grid, row: u64, col: u64) -> Span {
+    let i = g.first(row) + col
+    if i < g.ends[row].to_u64() { g.cells[i] } else { Span { at: 0, len: 0 } }
+}
+
+/// Where a quoted cell's text is and where scanning goes on, or `None` when its quote never closes.
+@derive(Copy) priv struct Quoted { priv span: Span, priv next: u64 }
+
+priv fn read_quoted(t: [u8], open: u64, delim: u8, one_line: bool, mut side: std.bytes.Bytes) -> Option<Quoted> {
+    let n = t.len
+    let from = open + 1
+    let j = from
+    let doubled = false
+    let broke = false
+    while true {
+        if j >= n { return .None }
+        let c = t[j]
+        if c == '"' {
+            if j + 1 < n && t[j + 1] == '"' { doubled = true; j += 2; continue }
+            break
+        }
+        if c == '\n' { if one_line { return .None }; broke = true }
+        j += 1
+    }
+    let k = j + 1
+    while k < n && t[k] == ' ' { k += 1 }
+    let clean = k >= n || t[k] == delim || t[k] == '\n' || t[k] == '\r'
+    if clean && !doubled { return .Some(Quoted { span: Span { at: from.to_u32(), len: (j - from).to_u32() }, next: k }) }
+    // Text after the closing quote is kept, unless the quote ran over a line: then it wasn't an opening quote at all.
+    if !clean && broke { return .None }
+    let at = side.len()
+    let i = from
+    while i < j {
+        side.push_byte(t[i])
+        i += if t[i] == '"' { 2 } else { 1 }
+    }
+    if !clean {
+        k = j + 1
+        while k < n && t[k] != delim && t[k] != '\n' && t[k] != '\r' { side.push_byte(t[k]); k += 1 }
+    }
+    .Some(Quoted { span: Span { at: at.to_u32(), len: SIDE + (side.len() - at).to_u32() }, next: k })
+}
+
+priv fn scan(t: [u8], delim: u8, max_rows: u64) -> Grid {
+    let n = t.len
+    let g = Grid { cells: Vec.with_capacity(n / 8 + 8), ends: [], starts: [], side: std.bytes.Bytes.new(), torn: 0, torn_at: 0 }
+    let i: u64 = 0
+    while i < n && g.ends.len() < max_rows {
+        let start = i
+        let before = g.cells.len()
+        let any = false
+        while true {
+            let a = i
+            while a < n && (t[a] == ' ' || (t[a] == '\t' && delim != '\t')) { a += 1 }
+            let done = false
+            if a < n && t[a] == '"' {
+                if read_quoted(t, a, delim, g.torn > 20, mut g.side) is .Some(q) {
+                    g.cells.push(q.span)
+                    any = true
+                    i = q.next
+                    done = true
+                } else {
+                    if g.torn == 0 { g.torn_at = a }
+                    g.torn += 1
+                }
+            }
+            if !done {
+                i = a
+                while i < n && t[i] != delim && t[i] != '\n' && t[i] != '\r' { i += 1 }
+                let e = i
+                while e > a && (t[e - 1] == ' ' || t[e - 1] == '\t') { e -= 1 }
+                if e > a { any = true }
+                g.cells.push(Span { at: a.to_u32(), len: (e - a).to_u32() })
+            }
+            if i < n && t[i] == delim { i += 1; continue }
+            break
+        }
+        if i < n && t[i] == '\r' { i += 1; if i < n && t[i] == '\n' { i += 1 } } else if i < n { i += 1 }
+        if any { g.ends.push(g.cells.len().to_u32()); g.starts.push(start.to_u32()) } else { g.cells.truncate(before) }
+    }
+    g
+}
+
+/// The most common number of cells in a row, and how many of the rows have it.
+priv fn usual_width(g: Grid) -> (u64, u64) {
+    let tally: Map<u64, u64> = Map.new()
+    for r in 0..g.rows() {
+        let w = g.width(r)
+        let had = tally.get(w) ?? 0
+        tally.insert(w, had + 1)
+    }
+    let best: (u64, u64) = (1, 0)
+    for e in tally.entries() {
+        let (w, k) = e
+        if k > best.1 || (k == best.1 && w > best.0) { best = (w, k) }
+    }
+    best
+}
+
+/// The separator that splits a sample of the text into the most even rows.
+priv fn sniff(text: str) -> u8 {
+    let end = std.num.min(text.len(), 262_144)
+    let sample: [u8] = text
+    let best: u8 = ','
+    let score: f64 = 0.0
+    let width: u64 = 1
+    for d in [44u8, '\t', ';', '|'] {
+        let g = scan(sample[0..end], d, 60)
+        if g.rows() == 0 { continue }
+        let (w, k) = usual_width(g)
+        if w < 2 { continue }
+        let s = k.to_f64() / g.rows().to_f64()
+        if s > score || (s == score && w > width) { best = d; score = s; width = w }
+    }
+    best
+}
+
+priv fn line_of(text: [u8], at: u64) -> u64 {
+    let line: u64 = 1
+    let i: u64 = 0
+    while i < at && i < text.len {
+        if text[i] == '\n' || (text[i] == '\r' && !(i + 1 < text.len && text[i + 1] == '\n')) { line += 1 }
+        i += 1
+    }
+    line
+}
+
+priv fn read_csv(whole: str, name: str, mut notes: Vec<str>) -> Set {
+    let skip: u64 = 0
+    let told: Option<u8> = .None
+    // Excel's first line can name the separator: sep=;
+    if whole.len() > 5 && whole.starts_with("sep=") && (whole.byte(5) == '\n' || whole.byte(5) == '\r') && whole.byte(4) < 128 {
+        told = .Some(whole.byte(4))
+        skip = 6
+    }
+    let text: view str = whole[skip..whole.len()]
+    let delim = if told is .Some(d) { d } else { sniff(text) }
+    let g = scan(text, delim, std.u64.MAX)
+    let side = std.bytes.Bytes.into_str_lossy(std.mem.replace(mut g.side, std.bytes.Bytes.new()))
+    let r = Raw { src: text, side: move side }
+    if g.torn > 0 {
+        notes.push("Line ${line_of(whole, skip + g.torn_at)} has a quote that doesn't close, kept as plain text${if g.torn > 1 { " (${count(g.torn)} like it)" } else { "" }}.")
+    }
+    let (width, _k) = usual_width(g)
+    let top: u64 = 0
+    while top + 1 < g.rows() && top < 20 && is_title(g, r, top, width) { top += 1 }
+    if top > 0 {
+        let words = clip(own_cell(r, g.cells[g.first(0)]), 60)
+        notes.push(if top == 1 { "Skipped the title line \"$words\" above the header." } else { "Skipped $top lines above the header, starting \"$words\"." })
+    }
+    let last = g.rows()
+    while width >= 3 && last > top + 2 && g.width(last - 1) == 1 { last -= 1 }
+    if last < g.rows() {
+        let words = clip(own_cell(r, g.cells[g.first(last)]), 60)
+        notes.push("Skipped ${plural(g.rows() - last, "line")} below the table, starting \"$words\".")
+    }
+    let headed = top < last && has_header(g, r, top, last)
+    let body = if headed { top + 1 } else { top }
+    let named = if headed { g.width(top) } else { 0 }
+    let rows = if last > body { last - body } else { 0 }
+
+    // How wide the rows really are, and which don't match the header.
+    let wide = named
+    let short: u64 = 0
+    let long: u64 = 0
+    let long_line: u64 = 0
+    for row in body..last {
+        let w = g.width(row)
+        let f = g.first(row)
+        while w > named && g.cells[f + w - 1].len & (SIDE - 1) == 0 { w -= 1 }
+        if headed && w < named && g.width(row) < named { short += 1 }
+        if headed && w > named { long += 1; if long_line == 0 { long_line = line_of(whole, skip + g.starts[row].to_u64()) } }
+        if w > wide { wide = w }
+    }
+    let kept = fit_cols(wide, rows, whole.len())
+    let names: Vec<str> = []
+    let renamed: Vec<str> = []
+    let unnamed: Vec<str> = []
+    let cols: Vec<Col> = []
+    let taken: std.Set<str> = std.Set.new()
+    if !headed && wide == 1 {
+        names.push("at")
+        cols.push(counting("at", rows))
+        taken.insert("at")
+    }
+    for c in 0..kept {
+        let cells = Vec.with_capacity<Span>(rows)
+        let any = false
+        for row in body..last {
+            let s = g.at(row, c)
+            if s.len & (SIDE - 1) != 0 { any = true }
+            cells.push(s)
+        }
+        let label = if c < named { tidy(own_cell(r, g.at(top, c))) } else { "" }
+        if label.is_empty() {
+            if !any { continue }
+            label = if !headed && wide == 1 { "value" } else { "column_${c + 1}" }
+            if headed { unnamed.push(label.clone()) }
+        }
+        let own = unique(label, taken)
+        if own != label { renamed.push(own.clone()) }
+        taken.insert(own.clone())
+        cols.push(type_col(move own, cells, r, delim == ';', delim == '\t', mut notes))
+    }
+    if rows == 0 { notes.push("There is a header line but no rows under it.") }
+    if !headed && wide > 1 { notes.push("No header line found, so the columns are named column_1 to column_$wide.") }
+    if renamed.len() > 0 { notes.push("Repeated column names are numbered: ${list(renamed, 6)}.") }
+    if long > 0 { notes.push("${plural(long, "row")} ${if long == 1 { "has" } else { "have" }} more values than the header, first on line $long_line; the extra values are in ${list(unnamed, 6)}.") }
+    else if unnamed.len() > 0 { notes.push("Columns with no name in the header are called ${list(unnamed, 6)}.") }
+    if short > 0 { notes.push("${plural(short, "row")} ${if short == 1 { "is" } else { "are" }} shorter than the header; the rest of each is blank.") }
+    if kept < wide { notes.push("Only the first ${count(kept)} of ${count(wide)} columns are kept.") }
+    data.Set { name: name.clone(), rows, cols: move cols, up: .None, link: .None }
+}
+
+/// 0, 1, 2 and so on.
+priv fn counting(name: str, rows: u64) -> Col {
+    let nums = Vec.with_capacity<f64>(rows)
+    for i in 0..rows { nums.push(i.to_f64()) }
+    Col { name: name.clone(), kind: .Num, nums: move nums, texts: [] }
+}
+
+/// A line above the header: a lone cell over a wider table, or a short or padded line with a full row of names under it.
+priv fn is_title(g: Grid, r: Raw, row: u64, width: u64) -> bool {
+    if width < 2 || g.width(row) > width { return false }
+    let filled: u64 = 0
+    for c in 0..g.width(row) { if g.at(row, c).len & (SIDE - 1) != 0 { filled += 1 } }
+    if g.width(row) == 1 {
+        // A lone cell above a table is a title, whatever follows.
+        return g.width(row + 1) == 1 || g.width(row + 1) * 2 > width
+    }
+    let padded = filled == 1 && width >= 3 && g.at(row, 0).len & (SIDE - 1) != 0
+    let sentence = g.width(row) * 2 <= width || (padded && g.width(row) == width)
+    sentence && all_words(g, r, row + 1, width)
+}
+
+/// Every cell is filled, and none is a number or a date: what a header looks like.
+priv fn all_words(g: Grid, r: Raw, row: u64, width: u64) -> bool {
+    if g.width(row) < width { return false }
+    for c in 0..width {
+        let b: [u8] = cell(r, g.at(row, c))
+        if b.len == 0 || look_num(b, false).ok || look_time(b, false) is .Some(_) { return false }
+    }
+    true
+}
+
+priv fn year_like(x: f64) -> bool { x >= 1000.0 && x <= 2999.0 && x == x.floor() }
+
+/// Whether row `top` names the columns. It doesn't when a cell in it is the same kind of value as the cells under it.
+priv fn has_header(g: Grid, r: Raw, top: u64, last: u64) -> bool {
+    let till = std.num.min(last, top + 51)
+    let for_data: u64 = 0
+    let for_header: u64 = 0
+    let nums: Vec<f64> = []
+    let words = false
+    for c in 0..std.num.min(g.width(top), 2000) {
+        let b: [u8] = cell(r, g.at(top, c))
+        if b.len == 0 { continue }
+        let l = look_num(b, false)
+        let num = l.ok || l.id
+        let time = !num && look_time(b, false) is .Some(_)
+        if !num && !time { words = true; continue }
+        if num { nums.push(l.x) }
+        let seen: u64 = 0
+        let same: u64 = 0
+        let years: u64 = 0
+        for row in top + 1..till {
+            let v: [u8] = cell(r, g.at(row, c))
+            if blank(v) { continue }
+            seen += 1
+            if num {
+                let vl = look_num(v, false)
+                if vl.ok || vl.id { same += 1; if year_like(vl.x) { years += 1 } }
+            } else if look_time(v, false) is .Some(_) { same += 1 }
+        }
+        let alike = if num && l.ok && year_like(l.x) && b.len == 4 { seen == 0 || years == seen } else { same * 2 >= seen }
+        if alike { for_data += 1 } else { for_header += 1 }
+    }
+    if for_data == 0 { return true }
+    // 0, 5, 10, 15 across the top of a table with a word before them are names, not values.
+    if words && nums.len() >= 3 && last - top > 1 && even_steps(nums) {
+        let next: Vec<f64> = []
+        for c in 0..std.num.min(g.width(top + 1), 2000) {
+            let l = look_num(cell(r, g.at(top + 1, c)), false)
+            if l.ok { next.push(l.x) }
+        }
+        if !even_steps(next) { return true }
+    }
+    for_header > for_data
+}
+
+priv fn even_steps(xs: Vec<f64>) -> bool {
+    if xs.len() < 3 || xs[1] == xs[0] { return false }
+    for i in 2..xs.len() { if xs[i] - xs[i - 1] != xs[1] - xs[0] { return false } }
+    true
+}

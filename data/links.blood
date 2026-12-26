@@ -1,0 +1,357 @@
+/// Finds which columns name rows of a set.
+namespace data
+
+/// What the JSON reader knows about a set beyond its cells.
+priv struct More { priv key: str, priv nested: bool, priv parent: Vec<u32>, priv depth: Vec<u32>, priv names_only: bool }
+
+/// Last steps shared by every reader: links between sets, then the note on missing values.
+priv fn finish_data(move sets: Vec<Set>, move notes: Vec<str>) -> Data {
+    for i in 0..sets.len() { if sets[i].link is .None { link_pair(mut sets, i, mut notes) } }
+    for i in 0..sets.len() { if sets[i].link is .None { link_parent(mut sets, i, mut notes) } }
+    for s in sets { note_missing(s, sets.len() > 1, mut notes) }
+    if notes.len() > 30 {
+        let extra = notes.len() - 29
+        notes.truncate(29)
+        notes.push("$extra more notes are left out.")
+    }
+    Data { sets: move sets, notes: move notes }
+}
+
+priv fn missing(c: Col) -> u64 {
+    let n: u64 = 0
+    if c.kind is .Text { for t in c.texts { if t.is_empty() { n += 1 } } } else { for x in c.nums { if x.is_nan() { n += 1 } } }
+    n
+}
+
+priv fn note_missing(s: Set, many: bool, mut notes: Vec<str>) {
+    let gaps: Vec<str> = []
+    let empty: Vec<str> = []
+    let one: str = ""
+    for i in 0..s.cols.len() {
+        let c = s.cols[i]
+        // A root has no parent, which is normal.
+        if s.link is .Some(l) { if i == l.from || i == l.to { continue } }
+        if c.name == "parent" { continue }
+        let n = missing(c)
+        if n == 0 { continue }
+        if n == s.rows { empty.push(c.name.clone()); continue }
+        if gaps.is_empty() { one = "${count(n)} of ${count(s.rows)} values in ${c.name}${if many { " (${s.name})" } else { "" }} ${if n == 1 { "is" } else { "are" }} missing." }
+        gaps.push("${c.name} ${count(n)}")
+    }
+    if gaps.len() == 1 { notes.push(move one) }
+    else if gaps.len() > 1 { notes.push("Missing values${if many { " in ${s.name}" } else { "" }}, of ${count(s.rows)} rows: ${list(gaps, 10)}.") }
+    if empty.len() > 0 { notes.push("${list(empty, 10)} ${if empty.len() == 1 { "has" } else { "have" }} no values${if many { " in ${s.name}" } else { "" }}.") }
+}
+
+/// The distinct values of a column as text, or `None` when a row is blank or a value repeats.
+priv fn all_different(c: Col) -> Option<std.Set<str>> {
+    let seen: std.Set<str> = std.Set.new()
+    let n = if c.kind is .Text { c.texts.len() } else { c.nums.len() }
+    for i in 0..n {
+        let t = cell_text(c, i)
+        if t.is_empty() || !seen.insert(move t) { return .None }
+    }
+    .Some(move seen)
+}
+
+/// How well a column's name suits a key: 0 is best, 9 is not at all for a number.
+priv fn key_rank(name: str) -> u64 {
+    let n = plain_name(name)
+    if n == "id" || n == "key" { return 0 }
+    if n == "name" { return 1 }
+    if n == "index" || n == "idx" || n == "uid" || n == "uuid" || n == "node" || n == "row" { return 2 }
+    if n == "code" || n == "label" || n == "title" || n == "slug" || n == "number" || n == "no" { return 3 }
+    if n.ends_with("id") || n.ends_with("key") || n.ends_with("index") || n.ends_with("name") { return 4 }
+    9
+}
+
+/// The best column to name a row of `s` by, when one is different in every row.
+priv fn key_of(s: Set) -> Option<u64> {
+    for rank in [1u64, 0, 2, 3, 4, 9] {
+        for i in 0..s.cols.len() {
+            let c = s.cols[i]
+            if key_rank(c.name) != rank || (rank == 9 && !(c.kind is .Text)) || c.kind is .Flag { continue }
+            if all_different(c) is .Some(_) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// A set and column whose values a column's values name, and how many of them it has.
+@derive(Copy) priv struct Match { priv set: u64, priv col: u64, priv hits: u64 }
+
+priv fn match_in(s: Set, at: u64, wanted: std.Set<str>, but: u64) -> Option<Match> {
+    let best: Option<Match> = .None
+    let best_rank: u64 = 10
+    for i in 0..s.cols.len() {
+        let c = s.cols[i]
+        let rank = key_rank(c.name)
+        if i == but || c.kind is .Flag | .Time || (c.kind is .Num && rank == 9) { continue }
+        let have = all_different(c) ?? continue
+        let hits: u64 = 0
+        for v in wanted.items_view() { if have.contains(v) { hits += 1 } }
+        if hits == 0 { continue }
+        let top = if best is .Some(b) { b.hits } else { 0 }
+        if hits > top || (hits == top && rank < best_rank) { best = .Some(Match { set: at, col: i, hits }); best_rank = rank }
+    }
+    best
+}
+
+priv const PAIRS: [(str, str); 19] = [
+    ("source", "target"), ("from", "to"), ("src", "dst"), ("caller", "callee"), ("parent", "child"),
+    ("source.id", "target.id"), ("source.name", "target.name"), ("sourceid", "targetid"), ("fromid", "toid"),
+    ("srcid", "dstid"), ("parentid", "childid"), ("callerid", "calleeid"), ("sourcename", "targetname"),
+    ("src", "dest"), ("source", "destination"), ("origin", "destination"), ("origin", "dest"), ("sender", "receiver"),
+    ("fromnode", "tonode"),
+]
+
+priv fn plain_col(s: Set, want: str) -> u64 {
+    for i in 0..s.cols.len() { if plain_name(s.cols[i].name) == want { return i } }
+    NO
+}
+
+/// Row numbers and ids are whole. Times, fractions and flags never name a row.
+priv fn can_name(c: Col) -> bool {
+    match c.kind {
+        .Text => true,
+        .Num => { for x in c.nums { if !x.is_nan() && x != x.floor() { return false } }; true },
+        .Time | .Flag => false,
+    }
+}
+
+priv fn wanted_of(s: Set, cols: Vec<u64>) -> std.Set<str> {
+    let out: std.Set<str> = std.Set.new()
+    for i in cols { for r in 0..s.rows { let t = cell_text(s.cols[i], r); if !t.is_empty() { out.insert(move t) } } }
+    out
+}
+
+/// Fills `link` for a set with two columns such as `source` and `target`.
+priv fn link_pair(mut sets: Vec<Set>, at: u64, mut notes: Vec<str>) {
+    if sets[at].rows == 0 { return }
+    for p in PAIRS {
+        let from = plain_col(sets[at], p.0)
+        let to = plain_col(sets[at], p.1)
+        if from == NO || to == NO || !can_name(sets[at].cols[from]) || !can_name(sets[at].cols[to]) { continue }
+        let wanted = wanted_of(sets[at], [from, to])
+        if wanted.len() == 0 { continue }
+        let mixed = sets[at].cols[from].kind != sets[at].cols[to].kind
+        let hit = best_match(sets, at, wanted)
+        if hit is .Some(m) {
+            if m.hits == wanted.len() {
+                sets[at].link = .Some(Link { from, to, of: .Some(m.set), key: m.col })
+                return
+            }
+        }
+        if by_row(mut sets, at, [from, to], notes) is .Some(m) {
+            tell_rows(sets, at, m, mut notes)
+            sets[at].link = .Some(Link { from, to, of: .Some(m.set), key: m.col })
+            return
+        }
+        if hit is .Some(m) {
+            if m.hits * 2 >= wanted.len() {
+                note_strays(sets, at, m, wanted.len(), mut notes)
+                sets[at].link = .Some(Link { from, to, of: .Some(m.set), key: m.col })
+                return
+            }
+        }
+        if mixed { continue }
+        sets[at].link = .Some(Link { from, to, of: .None, key: 0 })
+        return
+    }
+}
+
+priv fn note_strays(sets: Vec<Set>, at: u64, m: Match, wanted: u64, mut notes: Vec<str>) {
+    let gone = wanted - m.hits
+    notes.push("${count(gone)} of ${count(wanted)} names in ${sets[at].name} ${if gone == 1 { "is" } else { "are" }} not in ${sets[m.set].name}.")
+}
+
+priv fn best_match(sets: Vec<Set>, at: u64, wanted: std.Set<str>) -> Option<Match> {
+    let best: Option<Match> = .None
+    for i in 0..sets.len() {
+        if i == at { continue }
+        if match_in(sets[i], i, wanted, NO) is .Some(m) {
+            let top = if best is .Some(b) { b.hits } else { 0 }
+            if m.hits > top { best = .Some(m) }
+        }
+    }
+    best
+}
+
+/// Treats numeric ends as row numbers of the most likely other set, giving that set a `row` column to match them with.
+priv fn by_row(mut sets: Vec<Set>, at: u64, ends: Vec<u64>, _notes: Vec<str>) -> Option<Match> {
+    let lo: f64 = 1e300
+    let hi: f64 = -1.0
+    for i in ends {
+        if !(sets[at].cols[i].kind is .Num) { return .None }
+        for x in sets[at].cols[i].nums { if x < lo { lo = x }; if x > hi { hi = x } }
+    }
+    if lo < 0.0 || hi < 0.0 { return .None }
+    let pick = NO
+    let others: u64 = 0
+    for i in 0..sets.len() {
+        if i == at || sets[i].rows.to_f64() < hi { continue }
+        let n = plain_name(sets[i].name)
+        if n.ends_with("nodes") || n.ends_with("vertices") || n.ends_with("points") { pick = i; others = 1; break }
+        if sets[i].rows < 2 || sets[i].up is .Some(_) { continue }
+        others += 1
+        if pick == NO { pick = i }
+    }
+    if pick == NO || others != 1 { return .None }
+    let ones = lo >= 1.0 && hi == sets[pick].rows.to_f64()
+    if !ones && hi >= sets[pick].rows.to_f64() { return .None }
+    .Some(Match { set: pick, col: row_col(mut sets[pick], if ones { 1 } else { 0 }), hits: 0 })
+}
+
+/// The column of `s` that counts its rows from `base`, added when there is none.
+priv fn row_col(mut s: Set, base: u64) -> u64 {
+    for i in 0..s.cols.len() {
+        // A column such as `depth` can happen to count the rows; only one that is named like a key may stand for them.
+        if !(s.cols[i].kind is .Num) || (key_rank(s.cols[i].name) == 9 && s.cols[i].name != "at") { continue }
+        let counts = true
+        for r in 0..s.rows { if s.cols[i].nums[r] != (r + base).to_f64() { counts = false; break } }
+        if counts { return i }
+    }
+    let taken: std.Set<str> = std.Set.new()
+    for c in s.cols { taken.insert(c.name.clone()) }
+    let c = counting(unique("row", taken), s.rows)
+    for x in mut c.nums { x = x + base.to_f64() }
+    s.cols.push(move c)
+    s.cols.len() - 1
+}
+
+priv fn tell_rows(sets: Vec<Set>, at: u64, m: Match, mut notes: Vec<str>) {
+    let c = sets[m.set].cols[m.col]
+    let base = if c.nums.len() > 0 { num_text(c.nums[0]) } else { "0" }
+    notes.push("The ends of ${sets[at].name} are read as row numbers of ${sets[m.set].name}, counting from $base (its column ${c.name}).")
+}
+
+/// Fills `link` for a set whose rows each name another row of the same set as `parent`.
+priv fn link_parent(mut sets: Vec<Set>, at: u64, mut notes: Vec<str>) {
+    if sets[at].rows < 2 { return }
+    for want in ["parent", "parentid", "parentname", "parentkey", "parentnode", "manager", "managerid", "reportsto"] {
+        let from = plain_col(sets[at], want)
+        if from == NO || !can_name(sets[at].cols[from]) { continue }
+        let wanted = wanted_of(sets[at], [from])
+        if wanted.len() == 0 { continue }
+        let hit = match_in(sets[at], at, wanted, from)
+        if hit is .Some(m) {
+            if m.hits * 2 >= wanted.len() {
+                if m.hits < wanted.len() { note_strays(sets, at, m, wanted.len(), mut notes) }
+                sets[at].link = .Some(Link { from, to: m.col, of: .Some(at), key: m.col })
+                return
+            }
+        }
+        if !want.starts_with("parent") || !(sets[at].cols[from].kind is .Num) { continue }
+        let fits = true
+        for x in sets[at].cols[from].nums { if x < 0.0 || x >= sets[at].rows.to_f64() { fits = false } }
+        if fits {
+            let key = row_col(mut sets[at], 0)
+            tell_rows(sets, at, Match { set: at, col: key, hits: 0 }, mut notes)
+            sets[at].link = .Some(Link { from, to: key, of: .Some(at), key })
+            return
+        }
+    }
+}
+
+/// Adds `parent` and `depth` to a set of things inside things, and links each row to its parent.
+priv fn add_parents(mut s: Set, at: u64, m: More, mut notes: Vec<str>) {
+    let taken: std.Set<str> = std.Set.new()
+    for c in s.cols { taken.insert(c.name.clone()) }
+    let own = unique("parent", taken)
+    let deep = unique("depth", taken)
+    let depth = [d.to_f64() for d in m.depth]
+    let key = key_of(s)
+    // Without a column that is different in every row, a name can't say which row is meant, so row numbers do.
+    let label = if key is .Some(k) { k } else { name_col(s) }
+    if label != NO {
+        let kind = s.cols[label].kind
+        let nums: Vec<f64> = []
+        let texts: Vec<str> = []
+        for p in m.parent {
+            let i = p.to_u64()
+            if !(kind is .Text) { nums.push(if p == NONE { nan() } else { s.cols[label].nums[i] }) }
+            if kind is .Text | .Time { texts.push(if p == NONE { "" } else { s.cols[label].texts[i].clone() }) }
+        }
+        s.cols.push(Col { name: own.clone(), kind, nums: move nums, texts: move texts })
+        s.cols.push(Col { name: move deep, kind: .Num, nums: move depth, texts: [] })
+        if key is .Some(k) {
+            s.link = .Some(Link { from: s.cols.len() - 2, to: k, of: .Some(at), key: k })
+            return
+        }
+    } else { s.cols.push(Col { name: move deep, kind: .Num, nums: move depth, texts: [] }) }
+    let nums = [if p == NONE { nan() } else { p.to_f64() } for p in m.parent]
+    for c in s.cols { taken.insert(c.name.clone()) }
+    let by = if label == NO { own } else { unique("parent_row", taken) }
+    s.cols.push(Col { name: by.clone(), kind: .Num, nums: move nums, texts: [] })
+    let from = s.cols.len() - 1
+    let to = row_col(mut s, 0)
+    if label != NO { notes.push("Names in ${s.cols[label].name} repeat, so $by gives each row's parent as a row number (column ${s.cols[to].name}).") }
+    s.link = .Some(Link { from, to, of: .Some(at), key: to })
+}
+
+/// The column that reads most like a name, even if it repeats.
+priv fn name_col(s: Set) -> u64 {
+    for want in ["name", "title", "label", "id", "key"] {
+        let i = plain_col(s, want)
+        if i != NO { return i }
+    }
+    for i in 0..s.cols.len() { if s.cols[i].kind is .Text { return i } }
+    NO
+}
+
+/// Field names whose lists usually hold names of other things.
+priv fn link_word(key: str) -> bool {
+    let k = plain_name(key)
+    for w in ["deps", "dependencies", "depends", "dependson", "dependents", "links", "linksto", "edges", "imports", "importedby", "exports", "requires",
+        "parents", "children", "refs", "references", "targets", "sources", "to", "from", "calls", "calledby", "callers", "callees", "neighbors",
+        "neighbours", "follows", "followers", "following", "friends", "connections", "connectedto", "connects", "related", "blocks", "blockedby",
+        "uses", "usedby", "inputs", "outputs", "next", "prev", "previous", "successors", "predecessors", "adjacent", "items"] {
+        if k == w { return true }
+    }
+    k.ends_with("ids")
+}
+
+/// Turns a list of values inside each row into links, when the values name rows.
+priv fn names_to_links(mut sets: Vec<Set>, at: u64, key: str, mut notes: Vec<str>) {
+    let owner = if sets[at].up is .Some(u) { u.set } else { return }
+    let v = plain_col(sets[at], "value")
+    if v == NO || sets[at].rows == 0 || !can_name(sets[at].cols[v]) { return }
+    let likely = link_word(key)
+    let wanted = wanted_of(sets[at], [v])
+    if wanted.len() == 0 || (sets[at].cols[v].kind is .Num && !likely) { return }
+    let hit = match_in(sets[owner], owner, wanted, NO)
+    let own = if hit is .Some(m) { m.hits } else { 0 }
+    if own < wanted.len() {
+        if best_match(sets, at, wanted) is .Some(m) { if m.hits > own { hit = .Some(m) } }
+    }
+    let m = hit ?? return
+    if m.hits < wanted.len() && !(likely && m.hits * 2 >= wanted.len()) { return }
+    let from_col = if m.set == owner { m.col } else { key_of(sets[owner]) ?? return }
+    if m.hits < wanted.len() { note_strays(sets, at, m, wanted.len(), mut notes) }
+
+    let rows: Vec<u32> = if sets[at].up is .Some(u) { u.row.clone() } else { [] }
+    let from = pick_rows(sets[owner].cols[from_col], rows, "from")
+    let to = sets[at].cols[v].clone()
+    to.name = "to"
+    sets[at].cols = [move from, move to]
+    sets[at].link = .Some(Link { from: 0, to: 1, of: if m.set == owner { .Some(owner) } else { .None }, key: if m.set == owner { m.col } else { 0 } })
+    if sets[at].name == "items" { rename(mut sets, at, "links") }
+}
+
+priv fn rename(mut sets: Vec<Set>, at: u64, name: str) {
+    let taken: std.Set<str> = std.Set.new()
+    for s in sets { taken.insert(s.name.clone()) }
+    sets[at].name = unique(name, taken)
+}
+
+/// Column `c` with one value per entry of `rows`.
+priv fn pick_rows(c: Col, rows: Vec<u32>, name: str) -> Col {
+    let nums: Vec<f64> = []
+    let texts: Vec<str> = []
+    for r in rows {
+        let i = r.to_u64()
+        if !(c.kind is .Text) { nums.push(c.nums[i]) }
+        if c.kind is .Text | .Time { texts.push(c.texts[i].clone()) }
+    }
+    Col { name: name.clone(), kind: c.kind, nums: move nums, texts: move texts }
+}

@@ -1,0 +1,450 @@
+/// Pictures with an x and a y. Every mark goes through the same axes, stacks and panels.
+namespace core
+
+/// A layer with its values moved onto the shared axes.
+pub struct Drawn {
+    pub r: Ready
+    pub paint: Paint
+    /// Bars and areas grow up from the x axis; otherwise sideways from the y axis.
+    pub up: bool
+    pub x: Vec<f64>
+    pub x2: Vec<f64>
+    pub y: Vec<f64>
+    pub y2: Vec<f64>
+    /// Series of each item, in legend order, and how many there are.
+    pub run: Vec<u32>
+    pub runs: u64
+    /// Side by side instead of on top of each other.
+    pub apart: bool
+    pub piled: bool
+}
+
+pub struct Frame { pub x: Axis, pub y: Axis }
+
+/// The x or the y channel.
+pub fn Ready.on(r: Ready, side_x: bool) -> Option<view Vals> {
+    if side_x { if r.x is .Some(v) { return .Some(v) } } else { if r.y is .Some(v) { return .Some(v) } }
+    .None
+}
+pub fn Ready.far(r: Ready, side_x: bool) -> Option<view Vals> {
+    if side_x { if r.x2 is .Some(v) { return .Some(v) } } else { if r.y2 is .Some(v) { return .Some(v) } }
+    .None
+}
+
+priv fn is_name(v: Vals) -> bool { v.kind == .Text || v.kind == .Flag }
+
+priv fn some_name(v: Option<Vals>) -> bool { if v is .Some(k) { is_name(k) } else { false } }
+
+priv fn grows_up(r: Ready) -> bool {
+    if r.y2.is_some() && r.x2.is_none() { return true }
+    if r.x2.is_some() { return false }
+    let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else { return r.y.is_some() }
+    if is_name(y) { return false }
+    if is_name(x) { return true }
+    !(x.counted || (y.step > 0.0 && x.step == 0.0) || (y.kind == .Time && x.kind == .Num) || (x.kind == .Num && !y.counted && x.step == 0.0 && even_steps(y) && !even_steps(x)))
+}
+
+priv fn swap_axes(mut r: Ready) {
+    let x = std.mem.replace(mut r.x, Option.None)
+    let x2 = std.mem.replace(mut r.x2, Option.None)
+    r.x = std.mem.replace(mut r.y, move x)
+    r.x2 = std.mem.replace(mut r.y2, move x2)
+}
+
+/// All values of one axis, with names merged across layers.
+priv fn axis_of(rs: [Ready], side_x: bool) -> Axis {
+    let ax = no_axis()
+    let band = false
+    let named = false
+    let all_ordered = true
+    for r in rs {
+        let v = r.on(side_x)
+        let .Some(k) = v else { continue }
+        if k.base != "" && ax.like.base == k.base && ax.title != k.title { ax.title = k.base.clone(); ax.like.title = k.base.clone() }
+        if ax.kind == .Nothing || (ax.title == "" && k.title != "") { ax.like = Vals { nums: [], ..k.to_owned() }; ax.title = k.title.clone() }
+        if k.kind == .Time { ax.kind = .Time } else { if ax.kind == .Nothing { ax.kind = .Amount } }
+        if k.log { ax.log = true }
+        if is_name(k) { band = true }
+    }
+    if !band { return ax }
+    ax.kind = .Band
+    ax.log = false
+    let at: Map<str, u64> = Map.new()
+    for r in rs {
+        let v = r.on(side_x)
+        let .Some(k) = v else { continue }
+        let w = as_levels(k)
+        if !w.ordered { all_ordered = false }
+        let used: Vec<bool> = Vec.filled(w.levels.len(), false)
+        for n in w.nums { if !std.f64.is_nan(n) { used[n.to_u64()] = true } }
+        let keep_gaps = w.ordered && w.levels.len() <= 12 && k.kind == .Text
+        for i in 0..w.levels.len() { if used[i] || keep_gaps { at.ensure(w.levels[i].clone(), 0) } }
+        named = named || is_name(k)
+    }
+    ax.levels = at.keys()
+    ax.like = Vals { ordered: all_ordered, levels: ax.levels.clone(), kind: .Text, ..ax.like.clone() }
+    ax
+}
+
+/// The layer's values as places on the axis.
+priv fn onto(ax: Axis, v: Option<Vals>) -> Vec<f64> {
+    let .Some(k) = v else { return [] }
+    if ax.kind != .Band { return k.nums.clone() }
+    let at: Map<str, u64> = Map.new()
+    for l in ax.levels { at.ensure(l.clone(), 0) }
+    let w = as_levels(k)
+    let to: Vec<f64> = [if at.index_of_str_opt(l) is .Some(i) { i.to_f64() } else { std.f64.NAN } for l in w.levels]
+    [if std.f64.is_nan(n) { n } else { to[n.to_u64()] } for n in w.nums]
+}
+
+/// Orders names that have no order of their own: by the asked-for value, else largest first.
+priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
+    if ax.kind != .Band { return }
+    let n = ax.levels.len()
+    let asked = rs.any({ r => r.sorted && r.mark != .Line })
+    if ax.like.ordered && !asked { return }
+    let sum: Vec<f64> = Vec.filled(n, 0.0)
+    let lists: Vec<Vec<f64>> = Vec.from_fn(n, { _ => Vec.new<f64>() })
+    let words: Vec<str> = Vec.filled(n, "")
+    let by_text = false
+    let down = true
+    let done = false
+    for r in rs {
+        if done { break }
+        if asked && !r.sorted { continue }
+        let own = r.on(side_x)
+        let other = r.on(!side_x)
+        let .Some(o) = own else { continue }
+        let at = onto(ax, .Some(o.to_owned()))
+        let v: Vals = if r.sorted { r.sort.clone() ?? numbers([], "") } else {
+            if r.mark == .Cell || r.mark == .Arrow { return }
+            let .Some(m) = other else { continue }
+            if is_name(m) || m.kind == .Time { continue }
+            if r.far(!side_x) is .Some(far) { if r.mark == .Bar { Vals { nums: far.nums.clone(), ..m.to_owned() } } else { m.to_owned() } } else { m.to_owned() }
+        }
+        if r.sorted { down = r.sort_down; by_text = v.kind == .Text }
+        for i in 0..at.len() {
+            if std.f64.is_nan(at[i]) || i >= v.nums.len() || std.f64.is_nan(v.nums[i]) { continue }
+            let k = at[i].to_u64()
+            if by_text { words[k] = v.levels[v.nums[i].to_u64()].clone() }
+            sum[k] += v.nums[i]
+            lists[k].push(v.nums[i])
+        }
+        if r.mark == .Dot || r.mark == .Rule || (r.sorted && !v.adds) { for k in 0..n { let l = std.mem.replace(mut lists[k], []); l.sort_by({ a, b => order(a, b) }); sum[k] = quantile(l, 0.5) } }
+        done = true
+    }
+    if !done { return }
+    let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+    if by_text { idx.sort_by({ a, b => if down { std.text.cmp(words[b], words[a]) } else { std.text.cmp(words[a], words[b]) } }) } else {
+        idx.sort_by({ a, b => if down || std.f64.is_nan(sum[a]) { order(if std.f64.is_nan(sum[b]) { std.f64.NEG_INFINITY } else { sum[b] }, if std.f64.is_nan(sum[a]) { std.f64.NEG_INFINITY } else { sum[a] }) } else { order(sum[a], sum[b]) } })
+    }
+    let names: Vec<str> = [ax.levels[i].clone() for i in idx]
+    ax.levels = names
+    if !asked && n > 2 { add(mut s.guess, "${soft(ax.title)} sorted largest first (`sort=` changes it)") }
+}
+
+/// Stacks, centres, mirrors or fills one layer, writing both ends of every bar or band.
+priv fn pile(mut w: Drawn, mode: Pile, each: [f64]) {
+    let along = if w.up { w.x.clone() } else { w.y.clone() }
+    let top = if w.up { w.y.clone() } else { w.x.clone() }
+    let n = w.r.n
+    let base: Vec<f64> = Vec.filled(n, 0.0)
+    if w.piled {
+        let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+        idx.sort_by({ a, b => w.run[a].cmp(w.run[b]) })
+        let at: Map<Pair, (f64, f64)> = Map.new()
+        for i in idx {
+            let v = if std.f64.is_nan(top[i]) { 0.0 } else { top[i] }
+            let k = Pair { a: along[i].to_bits(), b: if each.len() == n { each[i].to_bits() } else { 0 } }
+            let (up, down) = at.lookup(k) ?? (0.0, 0.0)
+            if v >= 0.0 { base[i] = up; top[i] = up + v; at.insert(k, (up + v, down)) } else { base[i] = down; top[i] = down + v; at.insert(k, (up, down + v)) }
+        }
+        if mode == .Fill || mode == .Center {
+            for i in 0..n {
+                let k = Pair { a: along[i].to_bits(), b: if each.len() == n { each[i].to_bits() } else { 0 } }
+                let (up, _) = at.lookup(k) ?? (0.0, 0.0)
+                if mode == .Fill { if up > 0.0 { base[i] = base[i] / up * 100.0; top[i] = top[i] / up * 100.0 } } else { base[i] -= up / 2.0; top[i] -= up / 2.0 }
+            }
+        }
+    }
+    if mode == .Mirror { for i in 0..n { if w.run[i] == 0 { top[i] = -top[i]; base[i] = -base[i] } } }
+    if w.up { w.y = top; w.y2 = base } else { w.x = top; w.x2 = base }
+}
+
+/// What a tooltip says about one item: its name, then every value shown and a few more.
+pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
+    let title = ""
+    let out: Vec<(str, str)> = []
+    let set = d.sets[r.set]
+    let row = r.row[i].to_u64()
+    if r.label is .Some(l) { title = say(l, l.nums[i]).replace("\n", ", ") }
+    if title == "" && r.single { let k = name_col(set); if k < set.cols.len() && set.cols[k].kind == .Text { title = cell(set.cols[k], row) } }
+    if title == "" { if r.by is .Some(b) { title = say(b, b.nums[i]) } }
+    if title == "" { if r.x is .Some(x) { if x.kind != .Num { title = say(x, x.nums[i]) } } }
+    if title == "" { if r.y is .Some(y) { if y.kind != .Num { title = say(y, y.nums[i]) } } }
+    tell_one(mut out, title, r.x, r.x2, i)
+    tell_one(mut out, title, r.y, r.y2, i)
+    tell_one(mut out, title, r.color, .None, i)
+    tell_one(mut out, title, r.size, .None, i)
+    tell_one(mut out, title, r.by, .None, i)
+    if r.each is .Some(e) { tell_one(mut out, title, .Some(e.clone()), .None, i) }
+    for v in r.ins { tell_one(mut out, title, .Some(v.clone()), .None, i) }
+    if r.single {
+        let more: u64 = 0
+        for c in set.cols {
+            if more >= 4 || out.len() >= 8 { break }
+            let name = pretty(c.name)
+            let v = cell(c, row)
+            if v == "" || v == title || v.len() > 60 || out.any({ p => p.0 == name }) { continue }
+            let t = if c.kind == .Num && row < c.nums.len() { say(numbers([], name), c.nums[row]) } else { v }
+            out.push((name, t))
+            more += 1
+        }
+    } else { if !out.any({ p => p.0.starts_with("Number of") }) && r.count[i] > 1 { out.push(("Rows", number(r.count[i].to_f64()))) } }
+    (title, out)
+}
+
+priv fn tell_one(mut out: Vec<(str, str)>, title: str, v: Option<Vals>, far: Option<Vals>, i: u64) {
+    let .Some(k) = v else { return }
+    let t = say(k, k.nums[i])
+    if far is .Some(f) { t = "$t to ${say(f, f.nums[i])}" }
+    if t == title || t == "" { return }
+    let name = if k.title == "" { "Value" } else { k.title.clone() }
+    if out.any({ p => p.0 == name && p.1 == t }) { return }
+    out.push((name, t))
+}
+
+/// Smallest distance between neighbouring positions.
+priv fn min_gap(xs: [f64]) -> f64 {
+    let s: Vec<f64> = [x for x in xs if std.f64.is_finite(x)]
+    s.sort_by({ a, b => order(a, b) })
+    let g = std.f64.INFINITY
+    for i in 1..std.num.max(s.len(), 1) { if s[i] > s[i - 1] { g = std.f64.min(g, s[i] - s[i - 1]) } }
+    if std.f64.is_finite(g) { g } else { 1.0 }
+}
+
+/// Puts layers on shared axes.
+pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said, mut pal: Palette) -> (Vec<Drawn>, Frame) {
+    for r in mut rs { tidy_cells(mut r, mut s) }
+    let bars = rs.any({ r => r.mark == .Bar || r.mark == .Dot || r.mark == .Rule })
+    let only = rs.all({ r => r.mark == .Bar || r.mark == .Dot || r.mark == .Rule || r.mark == .Text || (r.mark == .Arrow && r.x.is_none() && r.y.is_none()) })
+    if rs.any({ r => r.mark == .Arrow }) { gather_ends(d, mut rs) }
+    if bars && only && rs.all({ r => !some_name(r.y) }) && rs.any({ r => some_name(r.x) }) && !rs.any({ r => r.polar || r.place == .Ring }) {
+        let ax = axis_of(rs, true)
+        let slot = (w - 40.0) / ax.levels.len().to_f64()
+        let widest: f64 = 0.0
+        for l in ax.levels { widest = std.f64.max(widest, width_of(l, "tick")) }
+        if !ax.like.ordered && (widest > slot - 8.0 || ax.levels.len() > 14) {
+            for r in mut rs { swap_axes(mut r) }
+            add(mut s.guess, "turned sideways so the names read straight")
+        }
+    }
+    let ax = axis_of(rs, true)
+    let ay = axis_of(rs, false)
+    rank_levels(mut ax, rs, true, mut s)
+    rank_levels(mut ay, rs, false, mut s)
+    let out: Vec<Drawn> = []
+    for r in move rs {
+        let up = if r.mark == .Bar || r.mark == .Area { grows_up(r) } else { true }
+        let measure: Option<Vals> = if up { r.y.clone() } else { r.x.clone() }
+        let weight: Vec<f64> = if measure is .Some(m) { if m.kind == .Num { m.nums.clone() } else { [] } } else { [] }
+        let paint = pal.paint(d, r, weight, mut s)
+        let runs_v = series_of(r, false)
+        let run = in_paint_order(r, paint, runs_v)
+        let runs: u64 = 0
+        for k in run { runs = std.num.max(runs, k.to_u64() + 1) }
+        let ranged = r.x2.is_some() || r.y2.is_some()
+        let solid = (r.mark == .Bar || r.mark == .Area) && !ranged
+        let adds = if measure is .Some(m) { m.adds || m.counted } else { false }
+        let shared = same_place(r, up, run)
+        let stack = solid && shared && (r.pile == .Stack || r.pile == .Fill || r.pile == .Center || (r.pile == .Auto && adds))
+        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)" } else { "bars side by side, since ${soft(if measure is .Some(m) { m.title } else { "" })} can't be added up" }) }
+        let w = Drawn { x: onto(ax, r.x), x2: onto(ax, r.x2), y: onto(ay, r.y), y2: onto(ay, r.y2), r, paint, up, run, runs, apart: solid && shared && !stack && r.mark == .Bar && runs > 1, piled: stack }
+        if solid { let mode = w.r.pile; let each: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }; pile(mut w, mode, each) }
+        out.push(move w)
+    }
+    let fill = out.any({ w => w.r.pile == .Fill && w.piled })
+    if fill { if out.any({ w => w.up }) { ay.title = "Share of ${soft(ay.title)}"; ay.like = Vals { unit: .Percent, ..numbers([], ay.title) } } else { ax.title = "Share of ${soft(ax.title)}"; ax.like = Vals { unit: .Percent, ..numbers([], ax.title) } } }
+    if out.any({ w => w.r.pile == .Mirror || w.r.pile == .Center }) { if out.any({ w => w.up }) { ay.both = true } else { ax.both = true } }
+    matrix(d, mut out, mut ax, mut ay)
+    fit_axis(mut ax, out, true, fill)
+    fit_axis(mut ay, out, false, fill)
+    (out, Frame { x: ax, y: ay })
+}
+
+/// Names on a line with links between them go in an order that keeps linked ones close.
+priv fn gather_ends(d: data.Data, mut rs: Vec<Ready>) {
+    let links: Option<u64> = .None
+    for r in rs { if r.mark == .Arrow { links = .Some(r.set) } }
+    let .Some(ls) = links else { return }
+    let .Some(k) = d.sets[ls].link else { return }
+    let .Some(e) = ends_of(d, ls) else { return }
+    for i in 0..rs.len() {
+        if rs[i].mark != .Dot || !rs[i].single || rs[i].sorted || k.of != .Some(rs[i].set) { continue }
+        let one = some_name(rs[i].x) != some_name(rs[i].y)
+        if !one || (rs[i].x.is_some() && rs[i].y.is_some()) { continue }
+        let at: Map<u32, u64> = Map.new()
+        for q in rs[i].row { at.ensure(q, 0) }
+        let edges: Vec<place.Edge> = []
+        for q in 0..e.0.len() { if at.index_of_opt(e.0[q]) is .Some(a) { if at.index_of_opt(e.1[q]) is .Some(b) { edges.push(place.Edge { a, b }) } } }
+        let ones: Vec<f64> = Vec.filled(edges.len(), 1.0)
+        let turn = place.gather(rs[i].n, edges, ones)
+        let rank: Vec<f64> = Vec.filled(rs[i].n, 0.0)
+        for q in 0..turn.len() { rank[turn[q]] = q.to_f64() }
+        rs[i].sorted = true
+        rs[i].sort = .Some(Vals { adds: false, ..numbers(move rank, "") })
+    }
+}
+
+/// True when two series share a position, so they need stacking or splitting.
+priv fn same_place(r: Ready, up: bool, run: [u32]) -> bool {
+    let along: Option<Vals> = if up { r.x.clone() } else { r.y.clone() }
+    let .Some(k) = along else { return true }
+    let seen: Set<Pair> = Set.new()
+    for i in 0..r.n {
+        let e = if r.each is .Some(p) { p.nums[i].to_bits() } else { 0 }
+        if !seen.insert(Pair { a: k.nums[i].to_bits(), b: e }) { return true }
+    }
+    false
+}
+
+/// Numbers a run by its colour's place in the legend, so stacks and legends agree.
+priv fn in_paint_order(r: Ready, p: Paint, run: Vec<u32>) -> Vec<u32> {
+    let n: u64 = 0
+    for k in run { n = std.num.max(n, k.to_u64() + 1) }
+    let rank: Vec<f64> = Vec.filled(n, 0.0)
+    if r.color is .Some(c) {
+        if p.job == .Which || p.job == .Step {
+            let w = as_levels(c)
+            for i in 0..r.n {
+                if std.f64.is_nan(w.nums[i]) { rank[run[i].to_u64()] = 1e9; continue }
+                let at = w.nums[i].to_u64()
+                let t = if at < p.tokens.len() { p.tokens[at].clone() } else { "other" }
+                rank[run[i].to_u64()] = (if t == "other" { 1000.0 } else { if t.starts_with("s") { t.byte(1).to_f64() - 48.0 } else { 0.0 } }) * 1000.0 + at.to_f64()
+            }
+        }
+    }
+    let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+    idx.sort_by({ a, b => order(rank[a], rank[b]) })
+    let to: Vec<u32> = Vec.filled(n, 0)
+    for k in 0..n { to[idx[k]] = k.to_u32() }
+    [to[k.to_u64()] for k in run]
+}
+
+/// Cells need slots: few numbers become names, many become bins.
+priv fn tidy_cells(mut r: Ready, mut s: Said) {
+    if r.mark != .Cell { return }
+    for side in 0u64..2 {
+        let v: Option<Vals> = if side == 0 { r.x.clone() } else { r.y.clone() }
+        let .Some(k) = v else { continue }
+        if k.kind != .Num || k.step > 0.0 { continue }
+        if distinct(k) <= 100 {
+            let l = as_levels(k)
+            if side == 0 { r.x = .Some(move l) } else { r.y = .Some(move l) }
+        }
+    }
+}
+
+/// Links as a matrix: the same things in the same order both ways, close ones side by side.
+priv fn matrix(d: data.Data, mut ws: Vec<Drawn>, mut ax: Axis, mut ay: Axis) {
+    if ws.len() != 1 || ws[0].r.mark != .Cell || ws[0].r.sorted || d.sets[ws[0].r.set].link.is_none() { return }
+    let (tx, ty) = (ws[0].r.on(true), ws[0].r.on(false))
+    let (Option.Some(x), Option.Some(y)) = (tx, ty) else { return }
+    let ends = x.title == "To" && y.title == "From" || x.title == "From" && y.title == "To"
+    if !ends { return }
+    let at: Map<str, u64> = Map.new()
+    for l in ay.levels { at.ensure(l.clone(), 0) }
+    for l in ax.levels { at.ensure(l.clone(), 0) }
+    let names = at.keys()
+    let n = names.len()
+    let edges: Vec<place.Edge> = []
+    let weight: Vec<f64> = []
+    for i in 0..ws[0].r.n {
+        if std.f64.is_nan(x.nums[i]) || std.f64.is_nan(y.nums[i]) { continue }
+        edges.push(place.Edge { a: at.index_of_str_opt(x.levels[x.nums[i].to_u64()]) ?? 0, b: at.index_of_str_opt(y.levels[y.nums[i].to_u64()]) ?? 0 })
+        weight.push(if ws[0].r.color is .Some(c) { if c.kind == .Num && c.nums[i] > 0.0 { c.nums[i] } else { 1.0 } } else { 1.0 })
+    }
+    let turn = place.gather(n, edges, weight)
+    ax.levels = [names[i].clone() for i in turn]
+    ay.levels = ax.levels.clone()
+    ax.same = true
+    let nx = onto(ax, ws[0].r.x)
+    let ny = onto(ay, ws[0].r.y)
+    ws[0].x = nx
+    ws[0].y = ny
+}
+
+priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
+    if ax.kind == .Band || ax.kind == .Nothing { return }
+    let all: Vec<f64> = []
+    let zero = false
+    let maps = false
+    for w in ws {
+        let a = if side_x { w.x.view_of() } else { w.y.view_of() }
+        let b = if side_x { w.x2.view_of() } else { w.y2.view_of() }
+        for v in a { all.push(v) }
+        for v in b { all.push(v) }
+        let along = (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x
+        if along && w.r.x2.is_none() && w.r.y2.is_none() { zero = true }
+        let wide = if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }
+        if !along && (w.r.mark == .Bar || w.r.mark == .Cell) && wide > 0.0 {
+            let (lo, hi) = range_of(a)
+            let left = if w.r.on(side_x) is .Some(v) { v.step > 0.0 || (v.kind == .Time) } else { false }
+            all.push(if left { lo } else { lo - wide / 2.0 })
+            all.push(if left { hi + wide } else { hi + wide / 2.0 })
+        }
+    }
+    let t = lower(ax.title)
+    maps = t.contains("longitude") || t.contains("latitude") || t == "lon" || t == "lat" || t == "lng"
+    if fill && zero { ax.lo = 0.0; ax.hi = 100.0; ax.zero = true; return }
+    let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
+    ax.fit(all, zero, maps || (binned && !zero), !binned || zero)
+    if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad }
+    if maps { let pad = (ax.hi - ax.lo) * 0.03; ax.lo -= pad; ax.hi += pad }
+}
+
+/// Width of a bar or cell in axis units when the axis is a number line.
+priv fn step_of(v: Option<Vals>, at: [f64]) -> f64 {
+    let .Some(k) = v else { return 0.0 }
+    if is_name(k) { return 0.0 }
+    if k.step > 0.0 { return k.step }
+    if k.kind == .Time {
+        return match k.grain { .Year => 365.25 * DAY, .Quarter => 91.0 * DAY, .Month => 30.4 * DAY, .Week => 7.0 * DAY, .Day => std.f64.min(min_gap(at), 31.0 * DAY), _ => min_gap(at) }
+    }
+    min_gap(at)
+}
+
+/// Colours stay with their names across every layer and view that uses them.
+pub struct Palette { pub known: Map<str, Paint> }
+
+pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
+    let .Some(c) = r.color else { return one_paint(if r.mark == .Rule || r.mark == .Text { "ink" } else { if r.mark == .Arrow { "axis" } else { if r.smooth { "ink" } else { "s1" } } }) }
+    let as_name = (r.mark == .Line || r.mark == .Bar && distinct(c) <= 12) && c.kind == .Num
+    let v = if as_name { as_levels(c) } else { c.clone() }
+    let kind = if is_name(v) { "name" } else { "amount" }
+    let key = "$kind ${c.title}"
+    if is_name(v) {
+        if p.known.lookup(key) is .Some(old) {
+            if v.levels.all({ l => view_index(old.names, l) < old.names.len() }) { return old }
+        }
+    }
+    let every = full_levels(d, r.set, c.title)
+    let made = paint_of(v, weight, every, r.mark == .Line && v.levels.len() <= 8 && !as_name && false)
+    if made.folded > 0 { add(mut s.guess, "colours for the 7 largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
+    p.known.insert(key, made.clone())
+    made
+}
+
+/// Every value of a text column in the whole set, most common first, so a filter never repaints.
+priv fn full_levels(d: data.Data, set: u64, title: str) -> Vec<str> {
+    for c in d.sets[set].cols {
+        if c.kind != .Text || pretty(c.name) != title { continue }
+        let count: Map<str, u64> = Map.new()
+        for t in c.texts { if t != "" { let k = count.lookup(t) ?? 0; count.insert(t.clone(), k + 1) } }
+        if count.len() > 400 { return [] }
+        let all = count.entries()
+        all.sort_by({ a, b => b.1.cmp(a.1) })
+        return [e.0.clone() for e in all]
+    }
+    []
+}

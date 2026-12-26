@@ -1,0 +1,108 @@
+/// Small helpers for names, notes and numbers in text.
+namespace data
+
+/// The most columns one set keeps.
+priv const MAX_COLS: u64 = 5000
+
+/// Bounds a table's memory: a real table never has many more cells than bytes of text, only very sparse ones do.
+priv fn fit_cols(cols: u64, rows: u64, bytes: u64) -> u64 {
+    let room = std.num.max(8_000_000, bytes) / std.num.max(rows, 1)
+    std.num.min(cols, std.num.min(MAX_COLS, std.num.max(room, 1)))
+}
+
+/// 12345 as 12,345.
+priv fn count(n: u64) -> str {
+    let raw = "$n"
+    let out: str = ""
+    for i in 0..raw.len() {
+        if i > 0 && (raw.len() - i) % 3 == 0 { out.push(",") }
+        out.push(raw[i..i + 1])
+    }
+    out
+}
+
+priv fn plural(n: u64, one: str) -> str { if n == 1 { "1 $one" } else { "${count(n)} ${one}s" } }
+
+/// The first `most` of a list, joined with commas, then how many more there are.
+priv fn list(xs: Vec<str>, most: u64) -> str {
+    let out: str = ""
+    for i in 0..std.num.min(xs.len(), most) {
+        if i > 0 { out.push(", ") }
+        out.push(xs[i])
+    }
+    if xs.len() > most { out.push(" and ${count(xs.len() - most)} more") }
+    out
+}
+
+/// One line of at most `most` bytes, cut at a character.
+priv fn clip(s: str, most: u64) -> str {
+    let t = tidy(s)
+    if t.len() <= most { return t }
+    let cut = t.floor_char_boundary(most)
+    "${t[0..cut]}\u{2026}"
+}
+
+/// A name on one line: trimmed, with runs of spaces and line breaks as one space.
+priv fn tidy(s: str) -> str {
+    let b: [u8] = s
+    let plain = true
+    for i in 0..b.len {
+        if b[i] < 32 || (b[i] == ' ' && (i == 0 || i + 1 == b.len || b[i + 1] == ' ')) { plain = false; break }
+    }
+    if plain { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(b.len)
+    let gap = false
+    for i in 0..b.len {
+        if b[i] <= 32 { gap = true; continue }
+        if gap && out.len() > 0 { out.push_byte(' ') }
+        gap = false
+        out.push_byte(b[i])
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// `name`, or `name_2`, `name_3` when it is taken.
+priv fn unique(name: str, taken: std.Set<str>) -> str {
+    if !taken.contains(name) { return name.clone() }
+    let k: u64 = 2
+    while true {
+        let next = "${name}_$k"
+        if !taken.contains(next) { return next }
+        k += 1
+    }
+    name.clone()
+}
+
+/// Lower case with spaces, underscores and dashes gone, so `Unit Price` and `unit_price` meet.
+priv fn plain_name(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let b: [u8] = s
+    for i in 0..b.len { if b[i] != ' ' && b[i] != '_' && b[i] != '-' { out.push_byte(std.text.ascii_lower(b[i])) } }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// 12.0 as 12, 3.5 as 3.5.
+priv fn num_text(x: f64) -> str {
+    if x.is_nan() { return "" }
+    if x == x.floor() && x.abs() < 1e15 { return "${x.to_i64()}" }
+    let s = "$x"
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
+/// The set name a file gives: `gallery/miserables.json` is `miserables`.
+priv fn stem(name: str) -> str {
+    let b: [u8] = name
+    let from: u64 = 0
+    for i in 0..b.len { if b[i] == '/' || b[i] == '\\' { from = i + 1 } }
+    let s = name[from..name.len()].clone()
+    for ext in [".json", ".jsonl", ".ndjson", ".geojson", ".csv", ".tsv", ".tab", ".txt"] {
+        if std.text.ascii_lower_str(s).ends_with(ext) { s = s[0..s.len() - ext.len()].clone(); break }
+    }
+    set_name(s)
+}
+
+/// Set names are one word in a spec, so spaces become underscores.
+priv fn set_name(s: str) -> str {
+    let t = tidy(s).replace(" ", "_")
+    if t.is_empty() { "data" } else { t }
+}

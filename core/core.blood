@@ -6,10 +6,137 @@ pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool }
 /// `check` is the text the agent reads. `ok` is false when the picture would mislead or a line couldn't be used; `views` still holds what could be drawn.
 pub struct Answer { pub ok: bool, pub check: str, pub views: Vec<View> }
 
+/// Draws ready layers together: placed ones first with their arrows, then everything on shared axes.
+pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let placed: Vec<Ready> = []
+    let round: Vec<Ready> = []
+    let arrows: Vec<Ready> = []
+    let flat: Vec<Ready> = []
+    for r in move rs {
+        if is_polar(r) { round.push(move r); continue }
+        if is_placed(r) { placed.push(move r); continue }
+        if r.mark == .Arrow && r.x2.is_none() && r.y2.is_none() { arrows.push(move r) } else { flat.push(move r) }
+    }
+    let used: f64 = 0.0
+    if placed.len() == 0 && flat.len() == 0 && round.len() == 0 && arrows.len() > 0 {
+        placed.push(ends_layer(d, arrows, mut s))
+        add(mut s.guess, "drew the ends of the links as boxes")
+    }
+    let first = true
+    for r in placed {
+        let kids: Vec<Layer> = []
+        for l in layers { if l.at == r.at { kids = l.kids.clone() } }
+        let own: Vec<Ready> = if first || arrows.len() == 0 { arrows.clone() } else { [] }
+        if !first { used += 18.0 }
+        used += place_layer(d, r, kids, own, place.Rect { x: at.x, y: at.y + used, w: at.w, h: if placed.len() == 1 { at.h } else { 0.0 } }, mini, mut o, mut s, mut pal)
+        first = false
+    }
+    if flat.len() > 0 {
+        if placed.len() == 0 { for a in arrows { flat.push(a.clone()) } }
+        if used > 0.0 { used += 18.0 }
+        used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal)
+    }
+    if round.len() > 0 {
+        if used > 0.0 { used += 18.0 }
+        used += polar_plot(d, move round, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, mut o, mut s, mut pal)
+    }
+    used
+}
+
+/// Boxes for everything a set of links names, when no line draws them.
+priv fn ends_layer(d: data.Data, arrows: [Ready], mut s: Said) -> Ready {
+    let a = arrows[0]
+    if a.from.is_none() {
+        if d.sets[a.set].link is .Some(k) {
+            if k.of is .Some(of) {
+                let l = Layer { at: 0, depth: 0, set: .Some(of), mark: .Box, place: a.place, down: a.down, chans: [], kids: [] }
+                try { return ready(d, l, .None, .None, mut s)? } catch { Fault.Say { .. } => {} }
+            }
+        }
+    }
+    let names: Map<str, u64> = Map.new()
+    for r in arrows {
+        for i in 0..r.n {
+            for first in [true, false] {
+                let own: Option<Vals> = if first { r.from.clone() } else { r.to.clone() }
+                let t = if own is .Some(v) { say(v, v.nums[i]) } else { if d.sets[r.set].link is .Some(k) { cell(d.sets[r.set].cols[if first { k.from } else { k.to }], r.row[i].to_u64()) } else { "" } }
+                if t != "" && t != "missing" { names.ensure(t, 0) }
+            }
+        }
+    }
+    let list = names.keys()
+    let n = list.len()
+    Ready { at: 0, set: a.set, mark: .Box, place: a.place, pile: .Auto, polar: false, rail: a.rail, free: false, down: a.down, quote: "", n, ins: [], focus: [], row: Vec.filled(n, 0), count: Vec.filled(n, 1), single: false, ids: ["name/$t" for t in list], rows: [], label: .Some(from_texts(list, "Name")) }
+}
+
+priv struct Drew { priv scene: str, priv said: Said, priv title: str }
+
+priv fn sheet(d: data.Data, sh: Sheet, w: f64, mut pal: Palette) -> Drew {
+    let s = Said.new()
+    let o = Out.new(w)
+    let rs: Vec<Ready> = []
+    let near: Option<u64> = .None
+    for l in sh.layers {
+        try {
+            let r = ready(d, l, near, .None, mut s)?
+            if r.mark != .Arrow && near.is_none() { near = .Some(r.set) }
+            if r.n == 0 { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } else { rs.push(move r) }
+        } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
+    }
+    let rail = rs.any({ r => r.rail })
+    // A path through time makes no claim about how its two sides move together.
+    let path = rs.any({ r => r.sorted && r.mark == .Line })
+    for r in rs { if !(rail && r.mark == .Arrow) && !(path && r.mark == .Dot) { facts(d, r, mut s) } }
+    let title = if sh.title != "" { sh.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
+    let shown: Vec<str> = []
+    for r in rs { shown.push(shows(d, r)) }
+    let h = compose(d, move rs, sh.layers, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
+    o.h = h + 4.0
+    let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
+    o.settle(page)
+    if o.hidden > 0 { add(mut s.look, "${o.hidden} names hidden for lack of room (hover shows them)") }
+    let sub = if sh.sub != "" || sh.title != "" { sh.sub.clone() } else { s.first.clone() }
+    s.facts.reverse()
+    s.facts.push("drew ${std.text.join(shown, "; ")}")
+    s.facts.reverse()
+    Drew { scene: o.json(title, sub), said: s, title }
+}
+
+/// "406 cars as dots": what one layer put on the page.
+priv fn shows(d: data.Data, r: Ready) -> str {
+    let name = soft(pretty(d.sets[r.set].name))
+    let marks = match r.mark { .Dot => "dots", .Bar => "bars", .Line => "lines", .Area => "areas", .Box => "boxes", .Cell => "cells", .Arrow => "arrows", .Text => "labels", .Rule => "rules" }
+    let n = if r.mark == .Line || r.mark == .Area { let m: u64 = 0; for k in series_of(r, true) { m = std.num.max(m, k.to_u64() + 1) }; m } else { r.n }
+    let rows: u64 = 0
+    for c in r.count { rows += c.to_u64() }
+    let one = if n == 1 { if marks == "boxes" { "box" } else { marks[0..marks.len() - 1].clone() } } else { marks }
+    if rows == n { "$n $one from $name" } else { "$n $one from ${commas("$rows")} $name" }
+}
+
 /// Draws every view in `spec` for a page `w` pixels wide. An empty spec describes the data and draws a first picture.
 pub fn draw(d: data.Data, spec: str, w: f64) -> Answer {
-    let scene = r#"{"title":"Two bars","w":720,"h":120,"items":[{"k":"rect","x":80,"y":10,"w":300,"h":24,"r":4,"round":"right","c":"s1","id":"a:0","tip":0},{"k":"rect","x":80,"y":44,"w":180,"h":24,"r":4,"round":"right","c":"s1","id":"a:1","tip":1},{"k":"text","x":72,"y":26,"t":"One","a":"end","s":"label"},{"k":"text","x":72,"y":60,"t":"Two","a":"end","s":"label"}],"tips":[["One",["lines","300"]],["Two",["lines","180"]]]}"#
-    let views: Vec<View> = Vec.new()
-    views.push(View { name: "Bars", spec: spec.clone(), scene: scene.to_owned(), made: false })
-    Answer { ok: true, check: "OK 2 rows, bars.".to_owned(), views }
+    let wrong: Vec<str> = []
+    let sets: Vec<str> = [s.name.clone() for s in d.sets]
+    let names: Vec<str> = []
+    for s in d.sets { for c in s.cols { names.push(c.name.clone()) } }
+    let sheets = parse(spec, sets, names, mut wrong)
+    let pal = Palette { known: Map.new() }
+    let views: Vec<View> = []
+    let check = ""
+    let ok = wrong.len() == 0
+    let k: u64 = 0
+    for sh in sheets {
+        k += 1
+        let r = sheet(d, sh, w, mut pal)
+        if r.said.wrong.len() > 0 { ok = false }
+        let name = if sh.name != "" { sh.name.clone() } else { if r.title != "" { r.title.clone() } else { "View $k" } }
+        if sheets.len() > 1 { check.push("[$name]\n") }
+        for f in r.said.facts { check.push("$f\n") }
+        if r.said.guess.len() > 0 { check.push("Guessed: ${std.text.join(r.said.guess, "; ")}.\n") }
+        if r.said.look.len() > 0 { check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
+        for t in r.said.wrong { wrong.push(t.clone()) }
+        views.push(View { name, spec: sh.text.clone(), scene: r.scene.clone(), made: false })
+    }
+    let head = if ok { "OK\n" } else { "WRONG\n${std.text.join(wrong, "\n")}\n" }
+    Answer { ok, check: "$head$check", views }
 }

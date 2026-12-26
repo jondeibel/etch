@@ -1,0 +1,55 @@
+namespace place
+
+/// Moves label centres along one axis as little as possible so none overlap within [lo, hi].
+/// When they can't all fit, the gaps shrink first, then the labels share the room evenly.
+pub fn spread(at: [f64], size: [f64], gap: f64, lo: f64, hi: f64) -> Vec<f64> {
+    let n = at.len()
+    if n == 0 { return [] }
+    let a = sane(lo, 0.0)
+    let b = std.f64.max(a, sane(hi, a))
+    let half = [if i < size.len() { std.f64.max(0.0, sane(size[i], 0.0)) / 2.0 } else { 0.0 } for i in 0..n]
+    let full = 0.0
+    for h in half { full += 2.0 * h }
+    let space = std.f64.max(0.0, sane(gap, 0.0))
+    let squeeze = 1.0
+    if n > 1 { space = std.f64.min(space, std.f64.max(0.0, (b - a - full) / (n - 1).to_f64())) }
+    if full > b - a { squeeze = (b - a) / full }
+    let order = [i for i in 0..n]
+    let want = [std.f64.clamp(sane(v, (a + b) / 2.0), a - 1.0e9, b + 1.0e9) for v in at]
+    order.sort_by() { p, q => by_num(want[p], want[q]).then(p.cmp(q)) }
+    let line = [want[i] for i in order]
+    let need: Vec<f64> = []
+    for k in 1..n { need.push((half[order[k - 1]] + half[order[k]]) * squeeze + space) }
+    let set = line_up(line, need, Vec.filled<f64>(n, 1.0), a + half[order[0]] * squeeze, b - half[order[n - 1]] * squeeze)
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..n { out[order[k]] = set[k] }
+    out
+}
+
+/// The nearest positions to `want` (least squares, by `heft`) with at least need[k] between k and k+1, inside [lo, hi].
+priv fn line_up(want: [f64], need: [f64], heft: [f64], lo: f64, hi: f64) -> Vec<f64> {
+    let n = want.len()
+    let shift: Vec<f64> = Vec.with_capacity(n)
+    let run = 0.0
+    for k in 0..n { if k > 0 { run += need[k - 1] }; shift.push(run) }
+    // Runs of things that touch: how many, their total heft and their mean place.
+    let runs: Vec<(u64, f64, f64)> = []
+    for k in 0..n {
+        let now = (1u64, heft[k], want[k] - shift[k])
+        while runs.len() > 0 {
+            let last = runs[runs.len() - 1]
+            if last.2 < now.2 { break }
+            let w = last.1 + now.1
+            now = (last.0 + now.0, w, (last.2 * last.1 + now.2 * now.1) / w)
+            runs.truncate(runs.len() - 1)
+        }
+        runs.push(now)
+    }
+    let out: Vec<f64> = Vec.with_capacity(n)
+    let top = std.f64.max(lo, hi - run)
+    for r in runs {
+        let base = std.f64.clamp(r.2, lo, top)
+        for _ in 0..r.0 { out.push(base + shift[out.len()]) }
+    }
+    out
+}

@@ -1,0 +1,188 @@
+/// Collects a scene: shapes, tooltips, labels waiting for room, and the legend.
+namespace core
+
+/// A label that is drawn only if one of its spots is free. `align` goes with `spots`.
+pub struct Tag { pub text: str, pub style: str, pub id: str, pub rank: f64, pub spots: Vec<place.Rect>, pub align: Vec<str>, pub color: str = "", pub must: bool = false }
+
+pub struct Out {
+    pub items: str
+    pub n: u64
+    pub tips: str
+    pub tip_n: u64
+    pub tags: Vec<Tag>
+    pub solid: Vec<place.Rect>
+    /// Where each thing ended up, by id and by name, so arrows can find it.
+    pub spots: Map<str, place.Rect>
+    pub w: f64
+    pub h: f64
+    pub legend: Vec<(str, str)>
+    pub ramp: str
+    pub cross: str
+    pub hidden: u64
+    pub shown: u64
+    /// Labels offered while this is on are drawn even when nothing is free, in the last of their spots.
+    pub must: bool = false
+}
+
+pub fn Out.new(w: f64) -> Out {
+    Out { items: "", n: 0, tips: "", tip_n: 0, tags: [], solid: [], spots: Map.new(), w, h: 0.0, legend: [], ramp: "", cross: "", hidden: 0, shown: 0 }
+}
+
+pub fn quoted(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        if c == 34 { out.push("\\\""); continue }
+        if c == 92 { out.push("\\\\"); continue }
+        if c == 10 { out.push("\\n"); continue }
+        if c < 32 { out.push(" "); continue }
+        if c == 60 { out.push("\\u003c"); continue }
+        out.push(std.text.from_scalar(c))
+    }
+    out.push("\"")
+    out
+}
+
+/// A coordinate with at most one decimal.
+pub fn px(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "0" }
+    let r = std.f64.round(x * 10.0)
+    let a = std.f64.abs(r).to_u64()
+    let sign = if r < 0.0 { "-" } else { "" }
+    if a % 10 == 0 { "$sign${a / 10}" } else { "$sign${a / 10}.${a % 10}" }
+}
+
+/// How one shape looks and what it stands for. `tip` is one more than its tooltip's number.
+pub struct Look { pub c: str, pub id: str = "", pub tip: u64 = 0, pub o: f64 = 1.0, pub r: f64 = 0.0, pub round: str = "", pub sw: f64 = 0.0, pub dash: bool = false, pub arrow: bool = false, pub ends: str = "" }
+
+priv fn Out.open(mut o: Out, kind: str) {
+    if o.n > 0 { o.items.push(",") }
+    o.n += 1
+    o.items.push("{\"k\":\"$kind\"")
+}
+
+priv fn Out.look(mut o: Out, l: Look) {
+    o.items.push(",\"c\":\"${l.c}\"")
+    if l.id != "" { o.items.push(",\"id\":${quoted(l.id)}") }
+    if l.tip > 0 { o.items.push(",\"tip\":${l.tip - 1}") }
+    if l.o < 1.0 { o.items.push(",\"o\":${fixed(l.o, 2)}") }
+    if l.round != "" { o.items.push(",\"round\":\"${l.round}\"") }
+    if l.sw > 0.0 { o.items.push(",\"sw\":${px(l.sw)}") }
+    if l.dash { o.items.push(",\"dash\":1") }
+    if l.arrow { o.items.push(",\"arrow\":1") }
+    if l.ends != "" { o.items.push(",\"ends\":${l.ends}") }
+    o.items.push("}")
+}
+
+pub fn Out.rect(mut o: Out, r: place.Rect, l: Look) {
+    if !(r.w > 0.0) || !(r.h > 0.0) { return }
+    o.open("rect")
+    o.items.push(",\"x\":${px(r.x)},\"y\":${px(r.y)},\"w\":${px(r.w)},\"h\":${px(r.h)}")
+    if l.r > 0.0 { o.items.push(",\"r\":${px(l.r)}") }
+    o.look(l)
+}
+
+pub fn Out.dot(mut o: Out, x: f64, y: f64, r: f64, l: Look) {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return }
+    o.open("dot")
+    o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"r\":${px(r)}")
+    o.look(l)
+}
+
+pub fn Out.path(mut o: Out, d: str, l: Look) {
+    if d == "" { return }
+    o.open("path")
+    o.items.push(",\"d\":\"$d\"")
+    o.look(l)
+}
+
+pub fn Out.area(mut o: Out, d: str, l: Look) {
+    if d == "" { return }
+    o.open("area")
+    o.items.push(",\"d\":\"$d\"")
+    o.look(l)
+}
+
+/// `y` is the middle of the line of text.
+pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: str, on: str) {
+    if t == "" { return }
+    o.open("text")
+    o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\"")
+    if align != "start" { o.items.push(",\"a\":\"$align\"") }
+    if id != "" { o.items.push(",\"id\":${quoted(id)}") }
+    if on != "" { o.items.push(",\"on\":\"$on\"") }
+    o.items.push("}")
+}
+
+pub fn size_of(style: str) -> f64 { match style { "tick" => 11.0, "axis" => 11.0, "head" => 13.0, _ => 12.0 } }
+pub fn bold_of(style: str) -> bool { style == "strong" || style == "head" || style == "inside" }
+pub fn width_of(t: str, style: str) -> f64 { place.text_w(t, size_of(style), bold_of(style)) }
+pub fn cut(t: str, w: f64, style: str) -> str { place.clip(t, w, size_of(style), bold_of(style)) }
+
+/// Adds a tooltip and gives back its number plus one.
+pub fn Out.tip(mut o: Out, title: str, pairs: [(str, str)]) -> u64 {
+    if o.tip_n > 0 { o.tips.push(",") }
+    o.tip_n += 1
+    o.tips.push("[${quoted(title)}")
+    for p in pairs { o.tips.push(",[${quoted(p.0)},${quoted(p.1)}]") }
+    o.tips.push("]")
+    o.tip_n
+}
+
+/// Offers a label at the given sides of a box or dot, best side first.
+pub fn Out.offer(mut o: Out, at: place.Rect, sides: str, text: str, style: str, id: str, rank: f64) {
+    let w = width_of(text, style)
+    let h = size_of(style) + 3.0
+    let cy = at.y + at.h / 2.0
+    let cx = at.x + at.w / 2.0
+    let spots: Vec<place.Rect> = []
+    let align: Vec<str> = []
+    for c in sides.chars() {
+        let (x, y, a): (f64, f64, str) = match c {
+            114 => (at.x + at.w + 5.0, cy - h / 2.0, "start")
+            108 => (at.x - 5.0 - w, cy - h / 2.0, "end")
+            117 => (cx - w / 2.0, at.y - h - 2.0, "middle")
+            100 => (cx - w / 2.0, at.y + at.h + 2.0, "middle")
+            85 => (at.x + at.w + 2.0, at.y - h * 0.8, "start")
+            76 => (at.x - 2.0 - w, at.y - h * 0.8, "end")
+            68 => (at.x - 2.0 - w, at.y + at.h - h * 0.2, "end")
+            82 => (at.x + at.w + 2.0, at.y + at.h - h * 0.2, "start")
+            _ => (cx - w / 2.0, cy - h / 2.0, "middle")
+        }
+        spots.push(place.Rect { x, y, w, h })
+        align.push(a)
+    }
+    o.tags.push(Tag { text: text.clone(), style: style.clone(), id: id.clone(), rank, spots, align, must: o.must })
+}
+
+/// Draws the labels that fit and counts the ones that don't.
+pub fn Out.settle(mut o: Out, page: place.Rect) {
+    let tags = std.mem.replace(mut o.tags, [])
+    if tags.len() == 0 { return }
+    let wants: Vec<place.Want> = [place.Want { spots: t.spots.clone(), rank: t.rank } for t in tags]
+    let got = place.fit(wants, o.solid, page)
+    // Those that must show take their last spot, and whatever label was there gives way.
+    let forced: Vec<place.Rect> = []
+    for i in 0..tags.len() { if tags[i].must && got[i].is_none() && tags[i].spots.len() > 0 { let k = tags[i].spots.len() - 1; got[i] = .Some(k); forced.push(tags[i].spots[k]) } }
+    for i in 0..tags.len() { if got[i] is .Some(k) { if !tags[i].must && forced.any({ f => hits(f, tags[i].spots[k]) }) { got[i] = .None } } }
+    for i in 0..tags.len() {
+        let t = tags[i]
+        let k: Option<u64> = if i < got.len() { got[i] } else { .None }
+        let .Some(at) = k else { o.hidden += 1; continue }
+        let s = t.spots[at]
+        let x = match t.align[at] { "end" => s.x + s.w, "middle" => s.x + s.w / 2.0, _ => s.x }
+        o.text(x, s.y + s.h / 2.0, t.text, t.align[at], t.style, t.id, "")
+        o.solid.push(s)
+        o.shown += 1
+    }
+}
+
+pub fn Out.json(o: Out, title: str, sub: str) -> str {
+    let s = "{\"title\":${quoted(title)},\"sub\":${quoted(sub)},\"w\":${px(o.w)},\"h\":${px(o.h)}"
+    if o.legend.len() > 0 {
+        s.push(",\"legend\":[${std.text.join(["{\"c\":\"${l.0}\",\"t\":${quoted(l.1)}}" for l in o.legend], ",")}]")
+    }
+    if o.ramp != "" { s.push(",\"ramp\":${o.ramp}") }
+    if o.cross != "" { s.push(",\"cross\":${o.cross}") }
+    s.push(",\"items\":[${o.items}],\"tips\":[${o.tips}]}")
+    s
+}

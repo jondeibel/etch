@@ -1,0 +1,499 @@
+namespace place
+
+// Properties of every layout: nothing overlaps, everything is inside, order is kept, lines go where they should.
+
+priv fn dice(mut seed: u64, lo: f64, hi: f64) -> f64 { lo + (hi - lo) * draw(mut seed, 1_000_000).to_f64() / 1.0e6 }
+
+priv fn overlap(a: Rect, b: Rect, slack: f64) -> bool {
+    a.x + slack < b.x + b.w && b.x + slack < a.x + a.w && a.y + slack < b.y + b.h && b.y + slack < a.y + a.h
+}
+
+priv fn within(r: Rect, page: Rect, slack: f64) -> bool {
+    r.x >= page.x - slack && r.y >= page.y - slack && r.x + r.w <= page.x + page.w + slack && r.y + r.h <= page.y + page.h + slack
+}
+
+priv fn clear_of_each_other(rs: [Rect]) -> bool {
+    for i in 0..rs.len() { for j in 0..i { if overlap(rs[i], rs[j], 0.01) { return false } } }
+    true
+}
+
+/// Numbers of a path, and its letters.
+priv fn read_path(d: str) -> (Vec<Pt>, str) {
+    let nums: Vec<f64> = []
+    let marks = ""
+    let at: u64 = 0
+    while at < d.len() {
+        let b = d.byte(at)
+        if b == 0x20 { at += 1; continue }
+        if b >= 0x41 { marks.push_byte(b); at += 1; continue }
+        let end = at
+        while end < d.len() && d.byte(end) != 0x20 && d.byte(end) < 0x41 { end += 1 }
+        let word = d[at..end].clone()
+        // At most one decimal.
+        let dot = word.find(".") catch { NotFound => word.len() }
+        if dot < word.len() && word.len() - dot > 2 { marks.push("!") }
+        nums.push(std.num.parse_f64(word) catch { Malformed => std.f64.NAN })
+        at = end
+    }
+    ([Pt { x: nums[2 * k], y: nums[2 * k + 1] } for k in 0..nums.len() / 2], move marks)
+}
+
+/// Points along a path, close together.
+priv fn trace(d: str) -> Vec<Pt> {
+    let (p, marks) = read_path(d)
+    let out: Vec<Pt> = []
+    let at: u64 = 0
+    for k in 0..marks.len() {
+        let m = marks.byte(k)
+        if m == 0x4d { out.push(p[at]); at += 1; continue }
+        let from = p[at - 1]
+        let c = if m == 0x4c { [from, from, p[at], p[at]] } else if m == 0x51 { [from, p[at], p[at], p[at + 1]] } else { [from, p[at], p[at + 1], p[at + 2]] }
+        for t in 1..=40u64 { out.push(on_curve(c, t.to_f64() / 40.0)) }
+        at += if m == 0x4c { 1 } else if m == 0x51 { 2 } else { 3 }
+    }
+    out
+}
+
+/// How far a point is from the outline of a rect.
+priv fn off_edge(p: Pt, r: Rect) -> f64 {
+    let dx = std.f64.max(r.x - p.x, p.x - r.x - r.w)
+    let dy = std.f64.max(r.y - p.y, p.y - r.y - r.h)
+    if dx > 0.0 || dy > 0.0 { return std.f64.hypot(std.f64.max(dx, 0.0), std.f64.max(dy, 0.0)) }
+    -std.f64.max(dx, dy)
+}
+
+priv fn in_rect(p: Pt, r: Rect, slack: f64) -> bool { p.x > r.x + slack && p.x < r.x + r.w - slack && p.y > r.y + slack && p.y < r.y + r.h - slack }
+
+/// Empty when a flow is good, else what is wrong with it.
+priv fn faults(l: Laid, sizes: [Pt], edges: [Edge], group: [u64]) -> str {
+    let n = sizes.len()
+    if l.boxes.len() != n || l.paths.len() != edges.len() { return "wrong count" }
+    let page = Rect { x: 0.0, y: 0.0, w: l.w, h: l.h }
+    for i in 0..n {
+        if std.f64.abs(l.boxes[i].w - sizes[i].x) > 1.0e-6 || std.f64.abs(l.boxes[i].h - sizes[i].y) > 1.0e-6 { return "box $i has another size" }
+        if !within(l.boxes[i], page, 0.01) { return "box $i is off the page" }
+    }
+    if !clear_of_each_other(l.boxes) { return "boxes overlap" }
+    for k in 0..edges.len() {
+        let e = edges[k]
+        let line = trace(l.paths[k])
+        let (_, marks) = read_path(l.paths[k])
+        if marks.contains("!") { return "path $k has long numbers" }
+        if line.len() < 2 { return "path $k is empty" }
+        if off_edge(line[0], l.boxes[e.a]) > 0.1 { return "path $k does not start on its box: ${l.paths[k]}" }
+        if std.f64.abs(off_edge(line[line.len() - 1], l.boxes[e.b]) - 2.0) > 0.12 { return "path $k does not end 2 px from its box: ${l.paths[k]}" }
+        for p in line {
+            if p.x < -0.1 || p.y < -0.1 || p.x > l.w + 0.1 || p.y > l.h + 0.1 { return "path $k leaves the page" }
+            for i in 0..n { if in_rect(p, l.boxes[i], 0.1) { return "path $k passes through box $i" } }
+        }
+    }
+    // The frame round a group (12 px, and 26 px above for its title) holds no other box, stays on the page, and meets no other frame.
+    let frames: Map<u64, Rect> = Map.new()
+    for i in 0..group.len() {
+        if group[i] == NONE { continue }
+        let b = l.boxes[i]
+        let b = Rect { x: b.x - 12.0, y: b.y - 26.0, w: b.w + 24.0, h: b.h + 38.0 }
+        let f = frames.lookup(group[i]) ?? b
+        let x = std.f64.min(f.x, b.x)
+        let y = std.f64.min(f.y, b.y)
+        frames.insert(group[i], Rect { x, y, w: std.f64.max(f.x + f.w, b.x + b.w) - x, h: std.f64.max(f.y + f.h, b.y + b.h) - y })
+    }
+    for i in 0..group.len() { for (g, f) in frames.entries() { if group[i] != g && overlap(l.boxes[i], f, 0.01) { return "box $i is in the frame of group $g" } } }
+    for (g, f) in frames.entries() {
+        if !within(f, page, 0.01) { return "the frame of group $g is off the page" }
+        for (h, o) in frames.entries() { if g != h && overlap(f, o, 0.01) { return "the frames of groups $g and $h overlap" } }
+    }
+    ""
+}
+
+priv fn links(flat: [u64]) -> Vec<Edge> { [Edge { a: flat[2 * k], b: flat[2 * k + 1] } for k in 0..flat.len() / 2] }
+
+priv fn some_sizes(n: u64, mut seed: u64) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    for _ in 0..n { let x = std.f64.round(dice(mut seed, 30.0, 160.0)); out.push(Pt { x, y: std.f64.round(dice(mut seed, 24.0, 70.0)) }) }
+    out
+}
+
+test "layers: tricky graphs, both ways" {
+    let graphs: Vec<Vec<u64>> = [
+        [0, 1, 1, 2, 2, 3, 3, 0],
+        [0, 1, 1, 2, 2, 3, 3, 4, 0, 4, 0, 2, 1, 4, 0, 3],
+        [0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8],
+        [1, 0, 2, 0, 3, 0, 4, 0, 5, 0],
+        [0, 1, 0, 2, 3, 4, 4, 5],
+        [0, 0, 0, 1, 1, 1, 1, 1, 1, 2],
+        [0, 1, 0, 1, 0, 1, 1, 0, 1, 2, 0, 2, 0, 2, 2, 0],
+        [0, 3, 0, 4, 0, 5, 1, 3, 1, 4, 1, 5, 2, 3, 2, 4, 2, 5],
+        [0, 1, 1, 0, 1, 2, 2, 1, 2, 0, 0, 2],
+    ]
+    for g in graphs {
+        let edges = links(g)
+        let n: u64 = 7
+        for e in edges { n = std.num.max(n, std.num.max(e.a, e.b) + 1) }
+        for down in [true, false] {
+            let seed = 77u64 + n
+            let sizes = some_sizes(n, mut seed)
+            let l = layers(sizes, edges, [], down, 24.0, 40.0)
+            assert faults(l, sizes, edges, []) == ""
+        }
+    }
+}
+
+test "layers: known best crossings" {
+    let s = Vec.filled(8, Pt { x: 60.0, y: 30.0 })
+    assert layers(s, links([0, 1, 0, 2, 1, 3, 2, 3]), [], true, 20.0, 40.0).crossings == 0
+    assert layers(s, links([0, 2, 0, 3, 1, 2, 1, 3]), [], true, 20.0, 40.0).crossings == 1
+    assert layers(s, links([0, 3, 0, 4, 0, 5, 1, 3, 1, 4, 1, 5, 2, 3, 2, 4, 2, 5]), [], true, 20.0, 40.0).crossings == 9
+    // Drawn in the worst order, still a plane picture.
+    assert layers(s, links([0, 7, 1, 6, 2, 5, 3, 4, 0, 6, 1, 5, 2, 4]), [], true, 20.0, 40.0).crossings == 0
+}
+
+test "layers: a chain is one straight line and a parent stands over the middle" {
+    let s = [Pt { x: 60.0, y: 30.0 }, Pt { x: 120.0, y: 30.0 }, Pt { x: 40.0, y: 30.0 }, Pt { x: 90.0, y: 30.0 }]
+    let l = layers(s, links([0, 1, 1, 2, 2, 3]), [], true, 20.0, 40.0)
+    for b in l.boxes { assert std.f64.abs(b.x + b.w / 2.0 - 60.0) < 0.3 }
+    assert !l.paths[0].contains("C")
+    let t = layers(s, links([0, 2, 0, 3]), [], true, 20.0, 40.0)
+    let mid = (t.boxes[2].x + t.boxes[2].w / 2.0 + t.boxes[3].x + t.boxes[3].w / 2.0) / 2.0
+    assert std.f64.abs(t.boxes[0].x + t.boxes[0].w / 2.0 - mid) < 0.3
+}
+
+test "layers: random graphs" (seed: u64) {
+    let s = seed * 7919 + 13
+    let n = 4 + draw(mut s, 26)
+    let m = draw(mut s, 2 * n)
+    let sizes = some_sizes(n, mut s)
+    let edges: Vec<Edge> = []
+    for _ in 0..m { let a = draw(mut s, n); edges.push(Edge { a, b: draw(mut s, n) }) }
+    for down in [true, false] {
+        let l = layers(sizes, edges, [], down, 20.0, 36.0)
+        assert faults(l, sizes, edges, []) == ""
+        // Same input, same picture.
+        let again = layers(sizes, edges, [], down, 20.0, 36.0)
+        assert again.paths == l.paths
+    }
+}
+
+test "layers: groups keep to themselves" (seed: u64) {
+    let s = seed * 104729 + 5
+    let n = 8 + draw(mut s, 20)
+    let sizes = some_sizes(n, mut s)
+    let group: Vec<u64> = []
+    for _ in 0..n { let g = draw(mut s, 5); group.push(if g == 4 { NONE } else { g }) }
+    let edges: Vec<Edge> = []
+    for _ in 0..n + 6 { let a = draw(mut s, n); edges.push(Edge { a, b: draw(mut s, n) }) }
+    for down in [true, false] { assert faults(layers(sizes, edges, group, down, 20.0, 36.0), sizes, edges, group) == "" }
+}
+
+test "layers: odd input" {
+    let none = layers([], [], [], true, 20.0, 40.0)
+    assert none.boxes.len() == 0 && none.w == 0.0
+    let bad = layers([Pt { x: std.f64.NAN, y: -5.0 }, Pt { x: 1.0e300, y: 10.0 }], links([0, 9, 0, 1]), [3], true, std.f64.NAN, -1.0)
+    assert bad.paths[0] == "" && bad.paths[1] != "" && std.f64.is_finite(bad.w + bad.h)
+}
+
+test "settle: as cheap as trying everything" (seed: u64) {
+    let s = seed * 31 + 7
+    for _ in 0..40 {
+        let n: u64 = 4
+        let pulls: Vec<Pull> = []
+        // Rules only run from lower to higher numbers, so they never contradict.
+        for _ in 0..3 { let a = draw(mut s, 3); pulls.push(Pull { a, b: a + 1 + draw(mut s, 3 - a), len: draw(mut s, 3).to_i64(), cap: RULE }) }
+        for _ in 0..5 { let a = draw(mut s, 4); let b = (a + 1 + draw(mut s, 3)) % 4; pulls.push(Pull { a, b, len: draw(mut s, 5).to_i64() - 2, cap: 1 + draw(mut s, 4).to_i64() }) }
+        let got = pull_cost(settle(n, pulls), pulls)
+        let best = std.i64.MAX
+        for code in 0..2401u64 {
+            let x = [(code % 7).to_i64(), (code / 7 % 7).to_i64(), (code / 49 % 7).to_i64(), (code / 343).to_i64()]
+            best = std.num.min(best, pull_cost(x, pulls))
+        }
+        assert got <= best
+        assert got < RULE
+    }
+}
+
+priv fn pull_cost(x: [i64], pulls: [Pull]) -> i64 {
+    let sum: i64 = 0
+    for p in pulls { sum += p.cap * std.num.max(0i64, p.len - (x[p.b] - x[p.a])) }
+    sum
+}
+
+test "arrange: counts crossings right" (seed: u64) {
+    let s = seed + 3
+    let row: Vec<u64> = [k / 7 for k in 0..21]
+    let ls: Vec<Edge> = []
+    for _ in 0..24 { let a = draw(mut s, 14); ls.push(Edge { a, b: (a / 7 + 1) * 7 + draw(mut s, 7) }) }
+    let net = net_of(row.clone(), Vec.filled(21, NONE), 0, ls)
+    let (orders, count) = arrange(net, 3, 4)
+    for o in orders {
+        let pos: Vec<u64> = Vec.filled(21, 0u64)
+        for r in o { for k in 0..r.len() { pos[r[k]] = k } }
+        let slow: u64 = 0
+        for i in 0..ls.len() { for j in 0..i {
+            let (p, q) = (ls[i], ls[j])
+            if row[p.a] == row[q.a] && ((pos[p.a] < pos[q.a] && pos[p.b] > pos[q.b]) || (pos[p.a] > pos[q.a] && pos[p.b] < pos[q.b])) { slow += 1 }
+        } }
+        assert slow == count
+    }
+}
+
+test "treemap: fills the page in proportion" (seed: u64) {
+    let s = seed + 11
+    let sizes: Vec<f64> = []
+    for _ in 0..80 { sizes.push(std.f64.exp(dice(mut s, 0.0, 6.0))) }
+    let page = Rect { x: 10.0, y: 20.0, w: 400.0, h: 250.0 }
+    let sum = 0.0
+    for v in sizes { sum += v }
+    let rs = treemap(sizes, page, 0.0)
+    assert clear_of_each_other(rs)
+    for i in 0..80 {
+        assert within(rs[i], page, 1.0e-6)
+        assert std.f64.abs(rs[i].w * rs[i].h - sizes[i] / sum * 100000.0) < 0.01
+    }
+    let spaced = treemap(sizes, page, 3.0)
+    for i in 0..80 { assert within(spaced[i], page, 1.0e-6) && spaced[i].w > 0.0 && spaced[i].h > 0.0 }
+    assert clear_of_each_other(spaced)
+    let odd = treemap([0.0, -3.0, std.f64.NAN, 5.0, 1.0e300, std.f64.INFINITY], page, 2.0)
+    assert odd[0].w == 0.0 && odd[1].w == 0.0 && odd[2].w == 0.0 && odd[5].w == 0.0 && odd[4].w > 390.0
+    assert treemap([], page, 2.0).len() == 0
+}
+
+test "circles: in proportion, apart, and as big as fits" (seed: u64) {
+    let s = seed + 21
+    let n = 1 + draw(mut s, 60)
+    let sizes: Vec<f64> = []
+    for _ in 0..n { sizes.push(std.f64.exp(dice(mut s, 0.0, 5.0))) }
+    let page = Rect { x: 5.0, y: 5.0, w: 500.0, h: 300.0 }
+    let cs = circles(sizes, page, 3.0)
+    let scale = cs[0].w * cs[0].w / sizes[0]
+    let most = 0.0
+    for i in 0..n {
+        assert within(cs[i], page, 0.01)
+        assert std.f64.abs(cs[i].w * cs[i].w / sizes[i] / scale - 1.0) < 0.001
+        for j in 0..i { assert std.f64.hypot(cs[i].x + cs[i].w / 2.0 - cs[j].x - cs[j].w / 2.0, cs[i].y + cs[i].w / 2.0 - cs[j].y - cs[j].w / 2.0) >= (cs[i].w + cs[j].w) / 2.0 + 2.5 }
+        most += cs[i].w * cs[i].w
+    }
+    // A blob, not a string: the circles cover a good part of the round they fit in.
+    assert n < 10 || most > 0.55 * 300.0 * 300.0
+    assert circles([0.0, std.f64.NAN, 2.0], page, 0.0)[2].w > 299.0
+}
+
+test "tree: tidy" (seed: u64) {
+    let s = seed + 31
+    let n = 2 + draw(mut s, 50)
+    let sizes = some_sizes(n, mut s)
+    let parent: Vec<u64> = [0]
+    for i in 1..n { parent.push(if draw(mut s, 12) == 0 { i } else { draw(mut s, i) }) }
+    for down in [true, false] {
+        let l = tree(sizes, parent, down, 12.0, 30.0)
+        assert clear_of_each_other(l.boxes)
+        for i in 0..n {
+            assert within(l.boxes[i], Rect { x: 0.0, y: 0.0, w: l.w, h: l.h }, 0.01)
+            if parent[i] == i { assert l.paths[i] == ""; continue }
+            let line = trace(l.paths[i])
+            assert off_edge(line[0], l.boxes[parent[i]]) < 0.1
+            assert std.f64.abs(off_edge(line[line.len() - 1], l.boxes[i]) - 2.0) < 0.12
+            for p in line { for b in l.boxes { assert !in_rect(p, b, 0.1) } }
+            // Brothers keep their order.
+            for j in 0..i { if parent[j] == parent[i] && parent[j] != j { assert if down { l.boxes[j].x < l.boxes[i].x } else { l.boxes[j].y < l.boxes[i].y } } }
+        }
+    }
+    // Parents in a circle, or that don't exist.
+    assert tree(sizes[0..2], [1, 0], true, 12.0, 30.0).paths[1] != ""
+    assert tree(sizes[0..2], [9], true, 12.0, 30.0).boxes.len() == 2
+}
+
+test "radial: on its rings" {
+    let parent: Vec<u64> = [0, 0, 0, 1, 1, 2, 3, 3]
+    let deep: Vec<f64> = [0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0]
+    let at = radial(parent, Rect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 })
+    for i in 0..8 { assert std.f64.abs(std.f64.hypot(at[i].x - 150.0, at[i].y - 100.0) - deep[i] * 100.0 / 3.0) < 0.001 }
+    for i in 0..8 { for j in 0..i { assert std.f64.hypot(at[i].x - at[j].x, at[i].y - at[j].y) > 15.0 } }
+    assert radial([], Rect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 }).len() == 0
+    assert radial([1, 0, 7], Rect { x: 0.0, y: 0.0, w: 300.0, h: 200.0 }).len() == 3
+}
+
+test "web: apart, inside, linked things closer" (seed: u64) {
+    let s = seed + 41
+    let n = 2 + draw(mut s, 90)
+    let r: Vec<f64> = []
+    let edges: Vec<Edge> = []
+    for _ in 0..n { r.push(dice(mut s, 2.0, 11.0)); let a = draw(mut s, n); edges.push(Edge { a, b: draw(mut s, n) }) }
+    let page = Rect { x: 10.0, y: 10.0, w: 500.0, h: 360.0 }
+    let at = web(r, edges, [], page)
+    let near = 0.0
+    let all = 0.0
+    for i in 0..n {
+        assert at[i].x - r[i] >= 9.999 && at[i].x + r[i] <= 510.001 && at[i].y - r[i] >= 9.999 && at[i].y + r[i] <= 370.001
+        for j in 0..i { let d = std.f64.hypot(at[i].x - at[j].x, at[i].y - at[j].y); assert d >= r[i] + r[j] - 1.0e-6; all += d }
+    }
+    for e in edges { near += std.f64.hypot(at[e.a].x - at[e.b].x, at[e.a].y - at[e.b].y) }
+    assert n < 12 || near / edges.len().to_f64() < 0.7 * all / (n * (n - 1) / 2).to_f64()
+    // A page they only just fit on, and one they don't.
+    let tight = web(Vec.filled<f64>(100, 9.0), [], [], Rect { x: 0.0, y: 0.0, w: 190.0, h: 190.0 })
+    for i in 0..100 { for j in 0..i { assert std.f64.hypot(tight[i].x - tight[j].x, tight[i].y - tight[j].y) >= 17.999 } }
+    assert web(Vec.filled<f64>(50, 30.0), edges, [], Rect { x: 0.0, y: 0.0, w: 50.0, h: 50.0 }).len() == 50
+}
+
+test "swarm: apart and close to the middle" (seed: u64) {
+    let s = seed + 51
+    let xs: Vec<f64> = []
+    for _ in 0..150 { xs.push(std.f64.round(dice(mut s, 0.0, 200.0))) }
+    let ys = swarm(xs, 3.0, 1.0)
+    let sum = 0.0
+    for i in 0..150 { sum += ys[i]; for j in 0..i { assert std.f64.hypot(xs[i] - xs[j], ys[i] - ys[j]) >= 6.9999 } }
+    assert std.f64.abs(sum / 150.0) < 5.0
+    let same = swarm(Vec.filled<f64>(9, 5.0), 3.0, 1.0)
+    for y in same { assert std.f64.abs(y) <= 28.001 }
+    assert swarm([1.0, 50.0], 3.0, 1.0) == [0.0, 0.0]
+    assert swarm([], 3.0, 1.0).len() == 0
+}
+
+test "route: edge to edge and round the rest" (seed: u64) {
+    let s = seed + 61
+    let boxes: Vec<Rect> = []
+    for _ in 0..200 {
+        let b = Rect { x: std.f64.round(dice(mut s, 0.0, 600.0)), y: std.f64.round(dice(mut s, 0.0, 400.0)), w: std.f64.round(dice(mut s, 40.0, 110.0)), h: std.f64.round(dice(mut s, 24.0, 60.0)) }
+        let wide = Rect { x: b.x - 20.0, y: b.y - 20.0, w: b.w + 40.0, h: b.h + 40.0 }
+        if boxes.find_index({ c => overlap(c, wide, 0.0) }) is .None { boxes.push(b) }
+    }
+    for i in 0..boxes.len() { for j in 0..boxes.len() {
+        if i == j { continue }
+        let avoid = [boxes[k] for k in 0..boxes.len() if k != i && k != j]
+        let r = route(boxes[i], boxes[j], avoid, 2.0)
+        assert r.touches == 0
+        let line = trace(r.d)
+        assert off_edge(line[0], boxes[i]) < 0.1
+        assert std.f64.abs(off_edge(line[line.len() - 1], boxes[j]) - 2.0) < 0.12
+        for p in line { for b in avoid { assert !in_rect(p, b, 0.1) } }
+        let _ = r.mid
+    } }
+}
+
+test "route: odd input" {
+    let a = Rect { x: 0.0, y: 0.0, w: 50.0, h: 30.0 }
+    // Itself, a box inside it, a closed ring of walls, and no size at all.
+    assert route(a, a, [], 6.0).d != ""
+    assert route(a, Rect { x: 10.0, y: 10.0, w: 5.0, h: 5.0 }, [], 6.0).d != ""
+    let far = Rect { x: 200.0, y: 0.0, w: 50.0, h: 30.0 }
+    let ring = [Rect { x: 170.0, y: -60.0, w: 10.0, h: 160.0 }, Rect { x: 270.0, y: -60.0, w: 10.0, h: 160.0 }, Rect { x: 170.0, y: -70.0, w: 110.0, h: 10.0 }, Rect { x: 170.0, y: 100.0, w: 110.0, h: 10.0 }]
+    assert route(a, far, ring, 6.0).touches == 1
+    assert route(Rect { x: std.f64.NAN, y: 0.0, w: -1.0, h: 0.0 }, far, [a, Rect { x: std.f64.INFINITY, y: 0.0, w: 1.0, h: std.f64.NAN }], std.f64.NAN).d != ""
+}
+
+test "gather: a permutation that brings blocks back together" {
+    let edges: Vec<Edge> = []
+    // Three blocks, dealt out in turn.
+    for a in 0..18 { for b in 0..a { if a % 3 == b % 3 { edges.push(Edge { a, b }) } } }
+    let order = gather(20, edges, [])
+    let seen: Vec<bool> = Vec.filled(20, false)
+    for i in order { assert !seen[i]; seen[i] = true }
+    assert order.len() == 20
+    let turns: u64 = 0
+    for k in 1..18 { if order[k] % 3 != order[k - 1] % 3 { turns += 1 } }
+    assert turns == 2
+    assert order[18] == 18 && order[19] == 19
+    assert gather(0, [], []).len() == 0
+    let big = gather(1600, links([0, 900, 900, 5, 5, 3, 7, 1599, 1, 5000]), [std.f64.NAN])
+    let sorted = big.clone()
+    sorted.sort()
+    for i in 0..1600 { assert sorted[i] == i }
+}
+
+test "fit: same as looking at everything" (seed: u64) {
+    let s = seed + 71
+    let page = Rect { x: 0.0, y: 0.0, w: 400.0, h: 300.0 }
+    let solid: Vec<Rect> = []
+    for _ in 0..40 { solid.push(Rect { x: dice(mut s, -20.0, 400.0), y: dice(mut s, -20.0, 300.0), w: dice(mut s, 1.0, 40.0), h: dice(mut s, 1.0, 40.0) }) }
+    let wants: Vec<Want> = []
+    for _ in 0..120 {
+        let spots: Vec<Rect> = []
+        for _ in 0..4 { spots.push(Rect { x: dice(mut s, -20.0, 390.0), y: dice(mut s, -10.0, 295.0), w: 40.0, h: 12.0 }) }
+        wants.push(Want { spots: move spots, rank: draw(mut s, 5).to_f64() })
+    }
+    let got = fit(wants, solid, page)
+    let taken = solid.clone()
+    for rank in 0..5 { for i in 0..120 {
+        if wants[i].rank != (4 - rank).to_f64() { continue }
+        let slow: Option<u64> = .None
+        for k in 0..4 { let r = wants[i].spots[k]; if within(r, page, 0.0) && taken.find_index({ t => overlap(t, r, 0.0) }) is .None { slow = .Some(k); taken.push(r); break } }
+        assert got[i] == slow
+    } }
+}
+
+test "spread: apart, in order, inside, and still when nothing overlaps" (seed: u64) {
+    let s = seed + 81
+    let at: Vec<f64> = []
+    let size: Vec<f64> = []
+    for _ in 0..12 { at.push(dice(mut s, 0.0, 300.0)); size.push(dice(mut s, 8.0, 20.0)) }
+    let out = spread(at, size, 2.0, 0.0, 300.0)
+    for i in 0..12 {
+        assert out[i] - size[i] / 2.0 >= -0.001 && out[i] + size[i] / 2.0 <= 300.001
+        for j in 0..12 { if at[i] < at[j] { assert out[j] - out[i] >= (size[i] + size[j]) / 2.0 + 1.999 } }
+    }
+    assert spread([10.0, 50.0, 90.0], [10.0, 10.0, 10.0], 2.0, 0.0, 100.0) == [10.0, 50.0, 90.0]
+    // Two that clash move the same way apart.
+    assert spread([50.0, 50.0], [10.0, 10.0], 2.0, 0.0, 100.0) == [44.0, 56.0]
+    // No room: they share it.
+    let full = spread([5.0, 5.0, 5.0], [10.0, 10.0, 10.0], 2.0, 0.0, 15.0)
+    assert full == [2.5, 7.5, 12.5]
+    assert spread([], [], 2.0, 0.0, 1.0).len() == 0
+}
+
+test "text: widths" {
+    // Measured in Chrome at 1000 px: Segoe UI, Roboto and Inter, the widest of the three.
+    let w = text_w("Search indexer", 1000.0, false)
+    assert w >= 7088.0 && w < 7180.0
+    let bold = text_w("Horsepower", 1000.0, true)
+    assert bold >= 5922.0 && bold < 5990.0
+    assert text_w("", 12.0, false) == 0.0
+    assert text_w("e\u{301}", 12.0, false) == text_w("e", 12.0, false)
+    assert text_w("日本", 10.0, false) >= 20.0
+    assert text_w("👩‍👧", 10.0, false) <= 15.0
+    assert text_w("abc", std.f64.NAN, false) == 0.0
+}
+
+test "text: clip" {
+    assert clip("Networking", 500.0, 12.0, false) == "Networking"
+    for t in ["Networking and storage", "Ünïcödé näme", "日本語のテキスト", "a👩‍👧b👩‍👧c", "x - y - z, w"] {
+        for k in 0..80 {
+            let w = k.to_f64() * 2.0
+            let c = clip(t, w, 12.0, false)
+            assert text_w(c, 12.0, false) <= w
+            assert c == t || c == "" || (c.ends_with("…") && t.starts_with(c[0..c.len() - 3]))
+        }
+    }
+    // A family stays a family.
+    assert !clip("a👩‍👧b", 24.0, 12.0, false).contains("\u{200d}…")
+}
+
+test "text: wrap" {
+    let w = text_w("payment", 12.0, false) + 6.0
+    assert wrap("payment service", w, 12.0, false, 2) == ["payment", "service"]
+    assert wrap("payment service", 500.0, 12.0, false, 2) == ["payment service"]
+    assert wrap("payment-service", w, 12.0, false, 2) == ["payment-", "service"]
+    assert wrap("payment/service_core", w, 12.0, false, 3) == ["payment/", "service_", "core"]
+    assert wrap("", 50.0, 12.0, false, 2).len() == 0 && wrap("abc", 50.0, 12.0, false, 0).len() == 0
+    for t in ["The quick brown fox jumps over the lazy dog", "supercalifragilisticexpialidocious", "one\ntwo", "日本語のテキスト"] {
+        for lines in 1..5 {
+            for k in 1..30 {
+                let room = k.to_f64() * 7.0
+                let got = wrap(t, room, 12.0, true, lines)
+                assert got.len() <= lines
+                for l in got { assert text_w(l, 12.0, true) <= room && l != "" }
+            }
+        }
+    }
+}
+
+test "grid: equal cells near the wanted shape" {
+    let page = Rect { x: 5.0, y: 5.0, w: 600.0, h: 300.0 }
+    for n in 1..40u64 {
+        let g = grid(n, page, 1.5, 8.0)
+        assert g.len() == n && clear_of_each_other(g)
+        let off = std.f64.abs(std.f64.ln(g[0].w / g[0].h / 1.5))
+        for r in g { assert within(r, page, 0.001) && r.w == g[0].w && r.h == g[0].h }
+        // No other number of columns comes closer.
+        for c in 1..=n { let rows = (n + c - 1) / c; let w = (600.0 - 8.0 * (c - 1).to_f64()) / c.to_f64(); let h = (300.0 - 8.0 * (rows - 1).to_f64()) / rows.to_f64(); if w > 300.0 / c.to_f64() && h > 150.0 / rows.to_f64() { assert off <= std.f64.abs(std.f64.ln(w / h / 1.5)) + 1.0e-6 } }
+    }
+    assert grid(0, page, 1.0, 4.0).len() == 0
+}

@@ -1,0 +1,213 @@
+/// The same marks bent around a circle.
+namespace core
+
+pub fn is_polar(r: Ready) -> bool { r.polar || (r.place == .Ring && (r.mark == .Bar || r.mark == .Area || r.mark == .Line)) }
+
+/// A slice between two radii and two angles, angles clockwise from the top.
+priv fn slice_path(cx: f64, cy: f64, r0: f64, r1: f64, a0: f64, a1: f64) -> str {
+    let end = std.f64.min(a1, a0 + std.f64.TAU - 0.0005)
+    let s0 = std.f64.sin(a0)
+    let c0 = -std.f64.cos(a0)
+    let s1 = std.f64.sin(end)
+    let c1 = -std.f64.cos(end)
+    let big = if end - a0 > std.f64.PI { 1 } else { 0u64 }
+    let out = "M${px(cx + s0 * r1)} ${px(cy + c0 * r1)}A${px(r1)} ${px(r1)} 0 $big 1 ${px(cx + s1 * r1)} ${px(cy + c1 * r1)}"
+    if r0 <= 0.5 { out.push("L${px(cx)} ${px(cy)}Z") } else { out.push("L${px(cx + s1 * r0)} ${px(cy + c1 * r0)}A${px(r0)} ${px(r0)} 0 $big 0 ${px(cx + s0 * r0)} ${px(cy + c0 * r0)}Z") }
+    out
+}
+
+pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let whole = rs.any({ r => r.mark == .Bar && r.x.is_none() })
+    if whole {
+        let h: f64 = 0.0
+        for r in rs { if r.mark == .Bar { h += pie(d, r, place.Rect { x: at.x, y: at.y + h, w: at.w, h: at.h }, mini, mut o, mut s, mut pal) } }
+        return h
+    }
+    let (ws, f) = draws(d, move rs, 4000.0, mut o, mut s, mut pal)
+    let side = if at.h > 0.0 { std.f64.min(at.w, at.h) } else { std.f64.clamp(at.w * 0.62, 240.0, 420.0) }
+    let cx = at.x + at.w / 2.0
+    let cy = at.y + side / 2.0
+    let r1 = side / 2.0 - (if mini { 2.0 } else { 26.0 })
+    let bars = ws.any({ w => w.r.mark == .Bar })
+    let r0 = if bars { r1 * 0.16 } else { 0.0 }
+    let y = f.y.clone()
+    if y.kind == .Amount && y.lo > 0.0 && !y.log { y.lo = 0.0 }
+    y.set(r0, r1)
+    let slots = std.f64.max(f.x.levels.len().to_f64(), 1.0)
+    let x = f.x.clone()
+    x.set(0.0, std.f64.TAU)
+    let turn = if f.x.kind == .Band { if bars { 0.0 } else { -std.f64.PI / slots } } else { 0.0 }
+    if !mini {
+        let ts = y.ticks(38.0)
+        for k in 0..ts.len() { let r = y.pos(ts[k].at); if r > r0 + 2.0 { o.path(slice_path(cx, cy, 0.0, r, 0.0, 7.0).replace("L${px(cx)} ${px(cy)}Z", ""), Look { c: "grid", sw: 1.0 }) } }
+        if f.x.kind == .Band {
+            for i in 0..f.x.levels.len() {
+                let a = x.pos(i.to_f64()) + turn
+                let sx = std.f64.sin(a)
+                let sy = -std.f64.cos(a)
+                if !bars { o.path("M${px(cx)} ${px(cy)}L${px(cx + sx * r1)} ${px(cy + sy * r1)}", Look { c: "grid", sw: 1.0 }) }
+                o.text(cx + sx * (r1 + 10.0), cy + sy * (r1 + 12.0), cut(f.x.levels[i], std.f64.max(at.w / 2.0 - r1 - 14.0, 40.0), "label"), if sx > 0.2 { "start" } else { if sx < -0.2 { "end" } else { "middle" } }, "label", "", "")
+            }
+        }
+    }
+    for w in ws {
+        if w.r.mark == .Bar {
+            for i in 0..w.r.n {
+                let v = w.y[i]
+                let v0 = if w.y2.len() > i { w.y2[i] } else { 0.0 }
+                if std.f64.is_nan(v) || std.f64.is_nan(w.x[i]) { continue }
+                let lanes = if w.apart { w.runs.to_f64() } else { 1.0 }
+                let wide = std.f64.TAU / slots * 0.92 / lanes
+                let mid = x.pos(w.x[i]) + (if w.apart { (w.run[i].to_f64() - (lanes - 1.0) / 2.0) * wide } else { 0.0 })
+                let tip = o.tell(d, w.r, i)
+                o.area(slice_path(cx, cy, y.pos(v0), y.pos(v), mid - wide / 2.0, mid + wide / 2.0), Look { c: hue(w, i), id: w.r.ids[i].clone(), tip })
+            }
+            continue
+        }
+        if w.r.mark == .Line || w.r.mark == .Area {
+            let names = run_names(w)
+            for k in 0..w.runs {
+                let l: Vec<u64> = [i for i in 0..w.r.n if w.run[i].to_u64() == k && !std.f64.is_nan(w.y[i]) && !std.f64.is_nan(w.x[i])]
+                if l.len() == 0 { continue }
+                l.sort_by({ a, b => order(w.x[a], w.x[b]) })
+                let path = ""
+                for i in l { let a = x.pos(w.x[i]) + turn; let r = y.pos(w.y[i]); path.push(if path == "" { "M" } else { "L" }); path.push("${px(cx + std.f64.sin(a) * r)} ${px(cy - std.f64.cos(a) * r)}") }
+                if f.x.kind == .Band { path.push("Z") }
+                let c = hue(w, l[0])
+                let tip = o.tip(names[k], [(say_x(w.r, i), say_y(w.r, i)) for i in l])
+                let id = "line/${w.r.set}/${names[k]}/"
+                if w.runs <= 3 && f.x.kind == .Band { o.area(path, Look { c: c.clone(), o: 0.12 }) }
+                o.path(path, Look { c: c.clone(), sw: if w.runs > 8 { 1.2 } else { 2.0 }, id, tip })
+                if w.runs <= 4 && !mini { for i in l { let a = x.pos(w.x[i]) + turn; let r = y.pos(w.y[i]); let t = o.tell(d, w.r, i); o.dot(cx + std.f64.sin(a) * r, cy - std.f64.cos(a) * r, 4.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip: t }) } }
+            }
+            continue
+        }
+        for i in 0..w.r.n {
+            let a = x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 }) + turn
+            let r = y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })
+            if !std.f64.is_finite(a + r) { continue }
+            let tip = o.tell(d, w.r, i)
+            o.dot(cx + std.f64.sin(a) * r, cy - std.f64.cos(a) * r, 4.0, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip, o: 0.8 })
+        }
+    }
+    if !mini { for w in ws { if w.r.color is .Some(v) { let shown = if v.kind == .Num { as_levels(v).levels } else { present(v) }; o.key(w.paint, v, shown) } } }
+    side
+}
+
+priv fn say_x(r: Ready, i: u64) -> str { if r.x is .Some(x) { say(x, x.nums[i]) } else { "" } }
+priv fn say_y(r: Ready, i: u64) -> str { if r.y is .Some(y) { say(y, y.nums[i]) } else { "" } }
+
+/// Parts of a whole. Names sit beside their slice, so there is no legend to look up.
+priv fn pie(d: data.Data, r: Ready, at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let panels: Vec<str> = if r.each is .Some(e) { e.levels.clone() } else { [""] }
+    let v = r.y.clone() ?? numbers(Vec.filled<f64>(r.n, 1.0), "")
+    if v.nums.any({ x => x < 0.0 }) { add(mut s.wrong, "line ${r.at}: ${v.title} has negative values, which can't be parts of a whole; use bars") }
+    let paint = pal.paint(d, r, v.nums, mut s)
+    let w = Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r: r.clone() }
+    let many = panels.len() > 1
+    let cols = if many { std.num.clamp(std.f64.floor(at.w / 170.0).to_u64(), 1, panels.len()) } else { 1 }
+    let pw = at.w / cols.to_f64()
+    let side = if at.h > 0.0 { std.f64.min(at.h, pw) } else { if many { std.f64.min(pw, 190.0) } else { std.f64.min(at.w * 0.55, 300.0) } }
+    let head: f64 = if many { 22.0 } else { 0.0 }
+    for p in 0..panels.len() {
+        let idx: Vec<u64> = [i for i in 0..r.n if v.nums[i] > 0.0 && (if r.each is .Some(e) { e.nums[i] == p.to_f64() } else { true })]
+        let ordered = if r.color is .Some(c) { c.ordered } else { false }
+        if ordered { let c = r.color ?? v; idx.sort_by({ a, b => order(c.nums[a], c.nums[b]) }) } else { idx.sort_by({ a, b => order(v.nums[b], v.nums[a]) }) }
+        let total: f64 = 0.0
+        for i in idx { total += v.nums[i] }
+        let cx = at.x + pw * ((p % cols).to_f64() + 0.5)
+        let y0 = at.y + (p / cols).to_f64() * (side + head + 10.0) + head
+        let cy = y0 + side / 2.0
+        let r1 = side / 2.0 - (if many || mini { 4.0 } else { 14.0 })
+        let r0 = r1 * 0.6
+        if many { o.text(cx, y0 - 11.0, cut(panels[p], pw - 8.0, "strong"), "middle", "strong", "", "") }
+        let a: f64 = 0.0
+        let at_y: Vec<Vec<f64>> = [[], []]
+        let who: Vec<Vec<u64>> = [[], []]
+        let mids: Vec<f64> = Vec.filled(r.n, 0.0)
+        for i in idx {
+            let part = v.nums[i] / total * std.f64.TAU
+            let pad = std.f64.min(0.012, part * 0.2)
+            let tip = o.tell(d, r, i)
+            o.area(slice_path(cx, cy, r0, r1, a + pad, a + part - pad), Look { c: hue(w, i), id: r.ids[i].clone(), tip })
+            mids[i] = a + part / 2.0
+            let right: u64 = if std.f64.sin(mids[i]) >= 0.0 { 0 } else { 1 }
+            at_y[right].push(cy - std.f64.cos(mids[i]) * (r1 + 8.0))
+            who[right].push(i)
+            a += part
+        }
+        if !mini && r0 > 26.0 {
+            o.text(cx, cy - 4.0, brief(v, total), "middle", "head", "", "")
+            if !many { o.text(cx, cy + 12.0, cut(soft(v.title), r0 * 1.7, "tick"), "middle", "tick", "", "") }
+        }
+        if mini || many { continue }
+        for h in 0u64..2 {
+            let put = place.spread(at_y[h], Vec.filled<f64>(at_y[h].len(), 15.0), 0.0, at.y, at.y + side)
+            for k in 0..who[h].len() {
+                let i = who[h][k]
+                let sign = if h == 0 { 1.0 } else { -1.0 }
+                let m = mids[i]
+                let ex = cx + sign * (r1 + 14.0)
+                let share = v.nums[i] / total * 100.0
+                let t = "${name_of(d, r, i)} ${if share < 1.0 { "<1" } else { fixed(share, 0) }}%"
+                let edge = cx + std.f64.sin(m) * (r1 + 2.0)
+                if std.f64.abs(edge - ex) > 10.0 { o.path("M${px(edge)} ${px(cy - std.f64.cos(m) * (r1 + 2.0))}L${px(ex)} ${px(put[k])}", Look { c: "axis", sw: 1.0 }) }
+                o.text(ex + sign * 4.0, put[k], cut(t, at.w / 2.0 - r1 - 20.0, "label"), if h == 0 { "start" } else { "end" }, "label", r.ids[i], "")
+            }
+        }
+    }
+    if many { if r.color is .Some(c) { o.key(w.paint, c, present(c)) } }
+    if panels.len() == 1 && r.n > 7 { add(mut s.look, "${r.n} slices are hard to compare; `bar y=` ranks them") }
+    ((panels.len() + cols - 1) / cols).to_f64() * (side + head + 10.0)
+}
+
+/// Rings inside rings: each ring splits the one before it.
+pub fn sunburst(d: data.Data, w: Drawn, at: place.Rect, mut o: Out, mut s: Said) -> f64 {
+    let side = if at.h > 0.0 { at.h } else { std.f64.min(at.w, 460.0) }
+    let size = sizes_of(w.r, mut s)
+    let idx: Vec<u64> = [i for i in 0..w.r.n if size[i] > 0.0]
+    let total: f64 = 0.0
+    for i in idx { total += size[i] }
+    if total <= 0.0 { return 0.0 }
+    // A last ring that holds nothing would only waste the space.
+    let deep = w.r.ins.len() + (if w.r.ins.len() == 0 || idx.any({ i => !w.r.ins.any({ v => v.title == "" && std.f64.is_nan(v.nums[i]) }) }) { 1 } else { 0 })
+    let r1 = side / 2.0 - 4.0
+    let r0 = r1 * 0.24
+    let ring = (r1 - r0) / deep.to_f64()
+    let cx = at.x + at.w / 2.0
+    let cy = at.y + side / 2.0
+    burst(d, w, size, idx, 0, 0.0, std.f64.TAU, total, place.Rect { x: cx, y: cy, w: r0, h: ring }, "", mut o)
+    o.text(cx, cy, if w.r.size is .Some(z) { brief(z, total) } else { number(total) }, "middle", "head", "", "")
+    side
+}
+
+priv fn burst(d: data.Data, w: Drawn, size: [f64], idx: [u64], depth: u64, a0: f64, a1: f64, total: f64, c: place.Rect, trail: str, mut o: Out) {
+    let bottom = depth >= w.r.ins.len()
+    let groups: Vec<Pile2> = if bottom { [Pile2 { name: name_of(d, w.r, i), idx: [i], sum: size[i] } for i in idx] } else { split_by(w.r.ins[depth], idx, size) }
+    groups.sort_by({ a, b => order(b.sum, a.sum) })
+    let sum: f64 = 0.0
+    for g in groups { sum += g.sum }
+    let a = a0
+    let r0 = c.w + depth.to_f64() * c.h
+    let r1 = r0 + c.h - 1.5
+    for g in groups {
+        let part = (a1 - a0) * g.sum / std.f64.max(sum, 1e-12)
+        if part * r1 < 0.4 { a += part; continue }
+        let last = bottom || g.loose
+        let name = if last { name_of(d, w.r, g.idx[0]) } else { g.name.clone() }
+        let color = hue(w, g.idx[0])
+        let tip = if last { o.tell(d, w.r, g.idx[0]) } else { o.tip(g.name, [("Total", if w.r.size is .Some(z) { say(z, g.sum) } else { number(g.sum) }), ("Share", "${fixed(g.sum / total * 100.0, 1)}%")]) }
+        let pad = std.f64.min(0.004, part * 0.1)
+        let id = if last { w.r.ids[g.idx[0]].clone() } else { "ring$trail/${g.name}" }
+        o.area(slice_path(c.x, c.y, r0, r1, a + pad, a + part - pad), Look { c: color.clone(), id: id.clone(), tip, o: std.f64.max(1.0 - depth.to_f64() * 0.16, 0.5) })
+        let mid = a + part / 2.0
+        let rm = (r0 + r1) / 2.0
+        let arc = part * rm
+        let across = std.f64.min(c.h / std.f64.max(std.f64.abs(std.f64.sin(mid)), 0.01), arc / std.f64.max(std.f64.abs(std.f64.cos(mid)), 0.01))
+        let tall = std.f64.min(c.h / std.f64.max(std.f64.abs(std.f64.cos(mid)), 0.01), arc / std.f64.max(std.f64.abs(std.f64.sin(mid)), 0.01))
+        let t = cut(name, across - 6.0, "inside")
+        if tall > 14.0 && across > 20.0 && (t == name || t.len() > 7) { o.text(c.x + std.f64.sin(mid) * rm, c.y - std.f64.cos(mid) * rm, t, "middle", "inside", id, color) } else { o.hidden += 1 }
+        if !last { burst(d, w, size, g.idx, depth + 1, a, a + part, total, c, "$trail/${g.name}", mut o) }
+        a += part
+    }
+}

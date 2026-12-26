@@ -1,0 +1,390 @@
+namespace place
+
+/// One link as drawn: knots across/along the flow, or a loop at the side of a box.
+priv struct Line { priv knots: Vec<Pt>, priv loop_out: f64 }
+/// One connected part, laid out from 0,0 with `x` across the flow and `y` along it.
+priv struct Flow { priv mid: Vec<Pt>, priv lines: Vec<Line>, priv wide: f64, priv long: f64, priv crossings: u64 }
+
+/// Width kept free beside a box for its first link to itself, and for each further one.
+priv const LOOP: f64 = 26.0
+priv const LOOP_MORE: f64 = 10.0
+
+/// Layered (Sugiyama) flow. `sizes` are box widths and heights. Links run down, or to the right when `down` is false.
+/// Cycles are fine: some links then run against the flow, and their paths still go from a to b.
+/// `group` (may be empty) keeps boxes of one group next to each other, and leaves room for a frame round each group: 12 px, and 26 px above for a title. Frames never overlap, hold no other box, and count in `w` and `h`. u64 MAX means no group.
+/// A link to a box that doesn't exist gets an empty path.
+pub fn layers(sizes: [Pt], edges: [Edge], group: [u64], down: bool, gap_across: f64, gap_along: f64) -> Laid {
+    let n = sizes.len()
+    let across = [clean(if down { s.x } else { s.y }) for s in sizes]
+    let along = [clean(if down { s.y } else { s.x }) for s in sizes]
+    let gap_u = std.f64.clamp(sane(gap_across, 24.0), 4.0, 1.0e6)
+    let gap_v = std.f64.clamp(sane(gap_along, 48.0), 16.0, 1.0e6)
+    // Parts: what links or groups hold together.
+    let boss: Vec<u64> = [i for i in 0..n]
+    let lead: Map<u64, u64> = Map.new()
+    for e in edges { if e.a < n && e.b < n { join(mut boss, e.a, e.b) } }
+    for i in 0..n {
+        if i >= group.len() || group[i] == NONE { continue }
+        if lead.lookup(group[i]) is .Some(j) { join(mut boss, i, j) } else { lead.insert(group[i], i) }
+    }
+    let part_of: Vec<u64> = Vec.filled(n, NONE)
+    let local: Vec<u64> = Vec.filled(n, 0u64)
+    let parts: Vec<Vec<u64>> = []
+    for i in 0..n {
+        let b = top_of(boss, i)
+        if part_of[b] == NONE { part_of[b] = parts.len(); parts.push([]) }
+        part_of[i] = part_of[b]
+        local[i] = parts[part_of[i]].len()
+        parts[part_of[i]].push(i)
+    }
+    let links: Vec<Vec<u64>> = []
+    for _ in parts { links.push([]) }
+    for k in 0..edges.len() { let e = edges[k]; if e.a < n && e.b < n { links[part_of[e.a]].push(k) } }
+
+    let flows: Vec<Flow> = []
+    let room: Vec<Pt> = []
+    let crossings: u64 = 0
+    for p in 0..parts.len() {
+        let us = [across[i] for i in parts[p]]
+        let vs = [along[i] for i in parts[p]]
+        let es = [Edge { a: local[edges[k].a], b: local[edges[k].b] } for k in links[p]]
+        let (grp, groups) = group_up(parts[p], group)
+        let f = flow(us, vs, es, grp, groups, gap_u, gap_v, down)
+        room.push(if down { Pt { x: f.wide, y: f.long } } else { Pt { x: f.long, y: f.wide } })
+        crossings += f.crossings
+        flows.push(move f)
+    }
+    let (spots, w, h) = shelve(room, std.f64.max(gap_u, 24.0) * 1.5)
+
+    let boxes: Vec<Rect> = Vec.filled(n, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+    let paths: Vec<str> = Vec.filled(edges.len(), "")
+    for p in 0..parts.len() {
+        let at = spots[p]
+        for j in 0..parts[p].len() {
+            let i = parts[p][j]
+            let m = flows[p].mid[j]
+            let w = clean(sizes[i].x)
+            let h = clean(sizes[i].y)
+            let (cx, cy) = if down { (m.x, m.y) } else { (m.y, m.x) }
+            boxes[i] = Rect { x: at.x + cx - w / 2.0, y: at.y + cy - h / 2.0, w, h }
+        }
+        for j in 0..links[p].len() {
+            let pen = Pen { d: "", turn: !down, dx: at.x, dy: at.y }
+            let k = flows[p].lines[j].knots
+            if flows[p].lines[j].loop_out > 0.0 {
+                let out = k[0].x + flows[p].lines[j].loop_out * 1.3
+                pen_pt(mut pen, "M", k[0].x, k[0].y)
+                pen_pt(mut pen, "C", out, k[0].y - 4.0)
+                pen_pt(mut pen, " ", out, k[1].y + 4.0)
+                pen_pt(mut pen, " ", k[1].x + TIP, k[1].y)
+            } else {
+                pen_flow(mut pen, k)
+            }
+            paths[links[p][j]] = pen.d.clone()
+        }
+    }
+    Laid { boxes: move boxes, paths: move paths, w, h, crossings }
+}
+
+priv fn clean(x: f64) -> f64 { std.f64.clamp(sane(x, 0.0), 0.0, 1.0e6) }
+
+priv fn join(mut boss: Vec<u64>, a: u64, b: u64) {
+    let p = top_of(boss, a)
+    let q = top_of(boss, b)
+    let low = std.num.min(p, q)
+    boss[p] = low
+    boss[q] = low
+    boss[a] = low
+    boss[b] = low
+}
+
+/// Numbers the groups of `things`.
+priv fn group_up(things: [u64], group: [u64]) -> (Vec<u64>, u64) {
+    let out: Vec<u64> = Vec.filled(things.len(), NONE)
+    let name: Map<u64, u64> = Map.new()
+    for k in 0..things.len() {
+        let i = things[k]
+        if i >= group.len() || group[i] == NONE { continue }
+        if name.lookup(group[i]) is .Some(g) { out[k] = g } else { out[k] = name.len(); name.insert(group[i], name.len()) }
+    }
+    (move out, name.len())
+}
+
+/// Packs boxes on shelves, tallest first, into a page about 1.6 times as wide as high.
+priv fn shelve(sizes: [Pt], gap: f64) -> (Vec<Pt>, f64, f64) {
+    let n = sizes.len()
+    let out: Vec<Pt> = Vec.filled(n, Pt { x: 0.0, y: 0.0 })
+    if n == 0 { return (move out, 0.0, 0.0) }
+    let area = 0.0
+    let widest = 0.0
+    for s in sizes { area += (s.x + gap) * (s.y + gap); widest = std.f64.max(widest, s.x) }
+    let page = std.f64.max(widest, std.f64.sqrt(area * 1.6))
+    let order = [i for i in 0..n]
+    order.sort_by() { a, b => by_num(sizes[b].y, sizes[a].y).then(a.cmp(b)) }
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let tall = 0.0
+    let w = 0.0
+    for i in order {
+        let s = sizes[i]
+        if x > 0.0 && x + s.x > page + 0.5 { y += tall + gap; x = 0.0; tall = 0.0 }
+        out[i] = Pt { x, y }
+        w = std.f64.max(w, x + s.x)
+        tall = std.f64.max(tall, s.y)
+        x += s.x + gap
+    }
+    (move out, w, y + tall)
+}
+
+/// One end of a link at a side of a box: the link, where it comes from, and where it would like to meet the box.
+@derive(Copy) priv struct End { priv edge: u64, priv far_pos: u64, priv want: f64, priv heft: f64 }
+
+priv fn flow(us: [f64], vs: [f64], edges: [Edge], grp: [u64], groups: u64, gap_u: f64, gap_v: f64, down: bool) -> Flow {
+    // Room for a frame before its first box, across and along the flow.
+    let (edge_u, edge_v) = if down { (EDGE, TITLE) } else { (TITLE, EDGE) }
+    let n = us.len()
+    let loops: Vec<u64> = Vec.filled(n, 0u64)
+    for e in edges { if e.a == e.b { loops[e.a] += 1 } }
+    let turn = turned(n, edges)
+    let row = rank(n, edges, turn, grp, groups, us)
+    let rows: u64 = 0
+    for r in row { rows = std.num.max(rows, r + 1) }
+
+    // Boxes first, then a bend for each row a link passes, then stand-ins for groups.
+    let part: Vec<Part> = Vec.filled(n, Part.Box)
+    let net_row = row.clone()
+    let net_grp = grp.to_vec()
+    let links: Vec<Edge> = []
+    let bends: Vec<(u64, u64)> = Vec.filled(edges.len(), (0u64, 0u64))
+    let loose: Vec<bool> = Vec.filled(edges.len(), false)
+    // The rows each group reaches over. A link to or from a group runs inside it there, so it passes the frame once.
+    let lo: Vec<u64> = Vec.filled(groups, rows)
+    let hi: Vec<u64> = Vec.filled(groups, 0u64)
+    for i in 0..n { let g = grp[i]; if g != NONE { lo[g] = std.num.min(lo[g], row[i]); hi[g] = std.num.max(hi[g], row[i]) } }
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if e.a == e.b { continue }
+        let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+        let first = part.len()
+        // Far beyond what anyone can read: draw the rest without bends rather than run out of memory.
+        if first + (row[b] - row[a]) > 200_000 { loose[k] = true; continue }
+        let from = a
+        for r in (row[a] + 1)..row[b] {
+            let i = part.len()
+            part.push(.Bend)
+            net_row.push(r)
+            let (ga, gb) = (grp[a], grp[b])
+            net_grp.push(if gb != NONE && r >= lo[gb] { gb } else if ga != NONE && r <= hi[ga] { ga } else { NONE })
+            links.push(Edge { a: from, b: i })
+            from = i
+        }
+        links.push(Edge { a: from, b })
+        bends[k] = (first, part.len())
+    }
+    if groups > 0 {
+        let has: Vec<bool> = Vec.filled(groups * rows, false)
+        for i in 0..part.len() { if net_grp[i] != NONE { has[net_grp[i] * rows + net_row[i]] = true } }
+        for g in 0..groups { for r in lo[g]..=hi[g] { if !has[g * rows + r] { part.push(.Ghost); net_row.push(r); net_grp.push(g) } } }
+    }
+    let total = part.len()
+    let net = net_of(move net_row, move net_grp, groups, links)
+    let (orders, crossings) = arrange(net, rows, std.num.clamp(12_000 / total, 1, 12))
+    let pos: Vec<u64> = Vec.filled(total, 0u64)
+    let left: Vec<f64> = Vec.filled(total, 0.0)
+    let right: Vec<f64> = Vec.filled(total, 0.0)
+    for i in 0..n {
+        left[i] = us[i] / 2.0
+        right[i] = us[i] / 2.0 + (if loops[i] > 0 { LOOP + LOOP_MORE * (loops[i] - 1).to_f64() } else { 0.0 })
+    }
+    // Of the orders with equally few crossings, the one with the shortest links and the least width.
+    let u: Vec<f64> = []
+    let cost = std.f64.INFINITY
+    let pick: u64 = 0
+    for o in 0..=orders.len() {
+        // The last round lays out the winner's places again, unless it was the last one tried.
+        let which = if o < orders.len() { o } else { pick }
+        if o == orders.len() && pick + 1 == o { break }
+        for r in orders[which] { for k in 0..r.len() { pos[r[k]] = k } }
+        if o == orders.len() { break }
+        let x = columns(net, orders[o], pos, part, left, right, links, gap_u, edge_u)
+        let sum = 0.0
+        for l in links { sum += std.f64.abs(x[l.a] - x[l.b]) }
+        let (l, r) = span(x, part, left, right)
+        sum += r - l
+        if sum < cost - 0.5 { cost = sum; pick = o; u = move x }
+    }
+
+    // Where each link meets its boxes.
+    let start: Vec<f64> = Vec.filled(edges.len(), 0.0)
+    let stop: Vec<f64> = Vec.filled(edges.len(), 0.0)
+    let below: Vec<Vec<End>> = []
+    let above: Vec<Vec<End>> = []
+    for _ in 0..n { below.push([]); above.push([]) }
+    let fan_out: Vec<u64> = Vec.filled(n, 0u64)
+    let fan_in: Vec<u64> = Vec.filled(n, 0u64)
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if e.a == e.b || loose[k] { continue }
+        let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+        fan_out[a] += 1
+        fan_in[b] += 1
+    }
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if e.a == e.b || loose[k] { continue }
+        let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+        let (d0, d1) = bends[k]
+        if d1 > d0 {
+            below[a].push(end_at(k, pos[d0], u[a], us[a], u[d0]))
+            above[b].push(end_at(k, pos[d1 - 1], u[b], us[b], u[d1 - 1]))
+            continue
+        }
+        // Neighbours: a straight line if one of them can meet the other's centre, moving on the side with more links.
+        let a_can = std.f64.abs(u[b] - u[a]) <= reach(us[a])
+        let b_can = std.f64.abs(u[b] - u[a]) <= reach(us[b])
+        let a_moves = a_can && (!b_can || fan_out[a] > fan_in[b] || (fan_out[a] == fan_in[b] && us[a] >= us[b]))
+        let b_moves = !a_moves && b_can
+        below[a].push(if b_moves { End { edge: k, far_pos: pos[b], want: u[a], heft: 20.0 } } else { end_at(k, pos[b], u[a], us[a], u[b]) })
+        above[b].push(if a_moves { End { edge: k, far_pos: pos[a], want: u[b], heft: 20.0 } } else { end_at(k, pos[a], u[b], us[b], u[a]) })
+    }
+    for i in 0..n {
+        meet(mut below[i], u[i], us[i], mut start)
+        meet(mut above[i], u[i], us[i], mut stop)
+    }
+
+    // A link that is nearly straight becomes straight, if its neighbours leave it the room.
+    for i in 0..n {
+        for j in 0..above[i].len() {
+            let k = above[i][j].edge
+            let (d0, d1) = bends[k]
+            snap(above[i], j, u[i], us[i], if d1 > d0 { u[d1 - 1] } else { start[k] }, mut stop)
+        }
+    }
+    for i in 0..n {
+        for j in 0..below[i].len() {
+            let k = below[i][j].edge
+            let (d0, d1) = bends[k]
+            snap(below[i], j, u[i], us[i], if d1 > d0 { u[d0] } else { stop[k] }, mut start)
+        }
+    }
+
+    // Rows along the flow. A gap that links cross at a flat angle gets up to twice the room.
+    let thick: Vec<f64> = Vec.filled(rows, 0.0)
+    for i in 0..n { thick[row[i]] = std.f64.max(thick[row[i]], vs[i]) }
+    let slant: Vec<f64> = Vec.filled(rows, 0.0)
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if e.a == e.b || loose[k] { continue }
+        let (a, _) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+        let (d0, d1) = bends[k]
+        let r = row[a]
+        let at = start[k]
+        for d in d0..d1 { slant[r] = std.f64.max(slant[r], std.f64.abs(u[d] - at)); at = u[d]; r += 1 }
+        slant[r] = std.f64.max(slant[r], std.f64.abs(stop[k] - at))
+    }
+    // How far frames reach out of each row, before and after it.
+    let over: Vec<f64> = Vec.filled(rows + 1, 0.0)
+    let under: Vec<f64> = Vec.filled(rows, 0.0)
+    let (least, most) = span(u, part, left, right)
+    for i in 0..n {
+        let (g, r) = (grp[i], row[i])
+        if g == NONE { continue }
+        let inset = (thick[r] - vs[i]) / 2.0
+        if lo[g] == r { over[r] = std.f64.max(over[r], edge_v - inset) }
+        if hi[g] == r { under[r] = std.f64.max(under[r], EDGE - inset) }
+        least = std.f64.min(least, u[i] - left[i] - edge_u)
+        most = std.f64.max(most, u[i] + right[i] + EDGE)
+    }
+    let top: Vec<f64> = Vec.filled(rows, 0.0)
+    let bottom: Vec<f64> = Vec.filled(rows, 0.0)
+    let v = if rows > 0 { over[0] } else { 0.0 }
+    for r in 0..rows {
+        top[r] = v
+        bottom[r] = v + thick[r]
+        let frames = under[r] + over[r + 1]
+        v = bottom[r] + std.f64.max(std.f64.clamp(slant[r] * 0.22, gap_v, gap_v * 2.0), if frames > 0.0 { frames + 10.0 } else { 0.0 })
+    }
+
+    let mid = [Pt { x: u[i] - least, y: (top[row[i]] + bottom[row[i]]) / 2.0 } for i in 0..n]
+    let lines: Vec<Line> = []
+    let looped: Vec<u64> = Vec.filled(n, 0u64)
+    for k in 0..edges.len() {
+        let e = edges[k]
+        if e.a == e.b {
+            let i = e.a
+            let nth = looped[i].to_f64()
+            looped[i] += 1
+            let half = std.f64.min(vs[i] * 0.45, 7.0 + 5.0 * nth)
+            let x = mid[i].x + us[i] / 2.0
+            lines.push(Line { knots: [Pt { x, y: mid[i].y - half }, Pt { x, y: mid[i].y + half }], loop_out: LOOP - 4.0 + LOOP_MORE * nth })
+            continue
+        }
+        let (a, b) = if turn[k] { (e.b, e.a) } else { (e.a, e.b) }
+        let (d0, d1) = bends[k]
+        let s = if loose[k] { u[a] } else { start[k] } - least
+        let t = if loose[k] { u[b] } else { stop[k] } - least
+        let knots: Vec<Pt> = [Pt { x: s, y: mid[a].y + vs[a] / 2.0 }, Pt { x: s, y: bottom[row[a]] }]
+        for d in d0..d1 {
+            let r = net.row[d]
+            knots.push(Pt { x: u[d] - least, y: top[r] })
+            knots.push(Pt { x: u[d] - least, y: bottom[r] })
+        }
+        knots.push(Pt { x: t, y: top[row[b]] })
+        knots.push(Pt { x: t, y: mid[b].y - vs[b] / 2.0 })
+        if turn[k] { knots.reverse() }
+        lines.push(Line { knots: shorten(knots, TIP), loop_out: 0.0 })
+    }
+    Flow { mid: move mid, lines: move lines, wide: most - least, long: if rows > 0 { bottom[rows - 1] + under[rows - 1] } else { 0.0 }, crossings }
+}
+
+/// The first and last place anything reaches.
+priv fn span(u: [f64], part: [Part], left: [f64], right: [f64]) -> (f64, f64) {
+    let a = std.f64.INFINITY
+    let b = std.f64.NEG_INFINITY
+    for i in 0..u.len() { if part[i] is .Ghost { continue }; a = std.f64.min(a, u[i] - left[i]); b = std.f64.max(b, u[i] + right[i]) }
+    (a, b)
+}
+
+/// Moves end j of a box side to `goal` when that is near, still on the side, and clear of the ends beside it.
+priv fn snap(ends: [End], j: u64, own: f64, w: f64, goal: f64, mut at: Vec<f64>) {
+    let now = at[ends[j].edge]
+    let far = std.f64.abs(goal - now)
+    if far < 0.01 || far > 18.0 || std.f64.abs(goal - own) > reach(w) { return () }
+    // On a crowded side the ends stand closer than 8 px already; keep most of what there is.
+    if j > 0 { let p = at[ends[j - 1].edge]; if goal - p < std.f64.min(8.0, (now - p) * 0.6) { return () } }
+    if j + 1 < ends.len() { let q = at[ends[j + 1].edge]; if q - goal < std.f64.min(8.0, (q - now) * 0.6) { return () } }
+    at[ends[j].edge] = goal
+}
+
+/// How far from its centre a link may meet a box of this width.
+priv fn reach(w: f64) -> f64 { std.f64.max(0.0, w / 2.0 - std.f64.min(12.0, w * 0.2)) }
+
+/// Straight on when the far end is over the box, else near the centre, leaning towards the far end.
+priv fn end_at(edge: u64, far_pos: u64, own: f64, w: f64, far: f64) -> End {
+    let r = reach(w)
+    if std.f64.abs(far - own) <= r { return End { edge, far_pos, want: far, heft: 20.0 } }
+    End { edge, far_pos, want: own + std.f64.clamp((far - own) * 0.1, -r * 0.5, r * 0.5), heft: 1.0 }
+}
+
+/// Spreads the ends along one side of a box in the order of their far ends.
+priv fn meet(mut ends: Vec<End>, own: f64, w: f64, mut out: Vec<f64>) {
+    if ends.len() == 0 { return () }
+    ends.sort_by() { a, b => a.far_pos.cmp(b.far_pos).then(a.edge.cmp(b.edge)) }
+    let r = reach(w)
+    let step = if ends.len() > 1 { std.f64.min(14.0, 2.0 * r / (ends.len() - 1).to_f64()) } else { 0.0 }
+    let need: Vec<f64> = Vec.filled(ends.len() - 1, step)
+    let set = line_up([e.want for e in ends], need, [e.heft for e in ends], own - r, own + r)
+    for k in 0..ends.len() { out[ends[k].edge] = set[k] }
+}
+
+/// Drops repeated knots and ends the line `tip` px early.
+priv fn shorten(knots: [Pt], tip: f64) -> Vec<Pt> {
+    let out: Vec<Pt> = []
+    for k in knots { if out.len() == 0 || std.f64.abs(out[out.len() - 1].y - k.y) > 0.01 { out.push(k) } }
+    let last = out[out.len() - 1]
+    let way = if last.y > out[0].y { 1.0 } else { -1.0 }
+    let y = last.y - way * tip
+    while out.len() > 1 && (out[out.len() - 1].y - y) * way > -0.5 { out.truncate(out.len() - 1) }
+    out.push(Pt { x: last.x, y })
+    out
+}

@@ -1,0 +1,274 @@
+/// Reads the ways people write dates.
+namespace data
+
+@derive(Copy) priv struct When { priv ms: f64, priv swappable: bool = false }
+
+priv const DAY_MS: f64 = 86_400_000.0
+
+priv fn day_ms(y: u64, m: u64, d: u64) -> Option<f64> {
+    if y == 0 || y > 9999 || m == 0 || m > 12 || d == 0 || d > 31 { return .None }
+    let date = std.time.date(y.to_i32(), std.time.Month(m.to_u8()), std.time.Day(d.to_u8())) ?? return .None
+    .Some(std.time.days_from_civil(date).to_f64() * DAY_MS)
+}
+
+/// Digits from `at`: their value and count. Stops after 9.
+@overflow(wrap)
+priv fn digits_at(b: [u8], at: u64) -> (u64, u64) {
+    let v: u64 = 0
+    let i = at
+    while i < b.len && i - at < 9 && digit(b[i]) {
+        v = v * 10 + (b[i] - 48).to_u64()
+        i += 1
+    }
+    (v, i - at)
+}
+
+/// One cell as ms since 1970 UTC. A time without a zone is taken as UTC.
+priv fn look_time(all: [u8], day_first: bool) -> Option<When> {
+    let b = std.bytes.trim_ascii(all)
+    if b.len < 5 || b.len > 80 { return .None }
+    if digit(b[0]) {
+        let (_v, n) = digits_at(b, 0)
+        if n == 4 { return year_first(b) }
+        if n > 2 || n >= b.len { return .None }
+        let c = b[n]
+        if (c == '/' || c == '-' || c == '.') && n + 1 < b.len && digit(b[n + 1]) { return year_last(b, day_first) }
+    }
+    worded(b)
+}
+
+/// 2020-03, 2020-03-14, 2020/3/14, 2020-03-14T09:26:53.589Z.
+priv fn year_first(b: [u8]) -> Option<When> {
+    let (y, _n) = digits_at(b, 0)
+    let sep = b[4]
+    if sep != '-' && sep != '/' && sep != '.' { return .None }
+    let (m, mn) = digits_at(b, 5)
+    if mn == 0 || mn > 2 { return .None }
+    let i = 5 + mn
+    if i == b.len {
+        if sep == '.' || y < 1000 || y > 2999 { return .None }
+        return .Some(When { ms: day_ms(y, m, 1)? })
+    }
+    if b[i] != sep { return .None }
+    let (d, dn) = digits_at(b, i + 1)
+    if dn == 0 || dn > 2 { return .None }
+    .Some(When { ms: day_ms(y, m, d)? + clock(b, i + 1 + dn)? })
+}
+
+/// 1/31/2020, 1/31/20, 31.1.2020, 3/2020.
+priv fn year_last(b: [u8], day_first: bool) -> Option<When> {
+    let (p, pn) = digits_at(b, 0)
+    let sep = b[pn]
+    let (q, qn) = digits_at(b, pn + 1)
+    let i = pn + 1 + qn
+    if qn == 4 && sep == '/' && i == b.len && q >= 1000 && q <= 2999 { return .Some(When { ms: day_ms(q, p, 1)? }) }
+    if qn == 0 || qn > 2 || i >= b.len || b[i] != sep { return .None }
+    let (y, yn) = digits_at(b, i + 1)
+    if yn != 4 && !(yn == 2 && sep == '/') { return .None }
+    let year = if yn == 2 { full_year(y) } else { y }
+    let days = day_first || sep == '.'
+    let ms = if days { day_ms(year, q, p)? } else { day_ms(year, p, q)? }
+    .Some(When { ms: ms + clock(b, i + 1 + yn)?, swappable: sep != '.' && p != q })
+}
+
+priv fn full_year(y: u64) -> u64 { if y <= 68 { 2000 + y } else { 1900 + y } }
+
+priv const MONTHS: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+priv const DAYS: [str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+/// The word at `at`, lower case, and where it ends.
+priv fn word_at(b: [u8], at: u64) -> (str, u64) {
+    let w: str = ""
+    let i = at
+    while i < b.len && i - at < 10 && std.text.is_ascii_alpha(b[i]) {
+        w.push_byte(std.text.ascii_lower(b[i]))
+        i += 1
+    }
+    (w, i)
+}
+
+/// 1 to 12, or 0 when the word is no month.
+priv fn month_of(w: str) -> u64 {
+    if w.len() < 3 { return 0 }
+    for i in 0u64..12 { if MONTHS[i].starts_with(w) { return i + 1 } }
+    if w == "sept" { 9 } else { 0 }
+}
+
+priv fn skip_gap(b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len && (b[i] == ' ' || b[i] == ',' || b[i] == '.' || b[i] == '-' || b[i] == '/') { i += 1 }
+    i
+}
+
+/// Jan 5 2020, January 5, 2020, 5 Jan 2020, 5-Jan-20, Jan 2020, each with an optional weekday and time.
+priv fn worded(b: [u8]) -> Option<When> {
+    let i: u64 = 0
+    let (w, e) = word_at(b, 0)
+    if w.len() >= 3 && month_of(w) == 0 {
+        let known = false
+        for d in DAYS { if d.starts_with(w) { known = true } }
+        if !known { return .None }
+        i = skip_gap(b, e)
+    }
+    let month: u64 = 0
+    let day: u64 = 0
+    if i < b.len && digit(b[i]) {
+        let (d, dn) = digits_at(b, i)
+        if dn > 2 { return .None }
+        day = d
+        i += dn
+        let (suffix, se) = word_at(b, i)
+        if suffix == "st" || suffix == "nd" || suffix == "rd" || suffix == "th" { i = se }
+        let (m, me) = word_at(b, skip_gap(b, i))
+        month = month_of(m)
+        i = me
+    } else {
+        let (m, me) = word_at(b, i)
+        month = month_of(m)
+        i = me
+    }
+    if month == 0 { return .None }
+    let dashed = i < b.len && b[i] == '-'
+    let at = skip_gap(b, i)
+    let (y, yn) = digits_at(b, at)
+    if at == i || yn == 0 { return .None }
+    i = at + yn
+    if day == 0 && yn <= 2 && !(dashed && i == b.len && yn == 2) {
+        // Month first, so this number is the day and the year follows.
+        day = y
+        let (suffix, se) = word_at(b, i)
+        if suffix == "st" || suffix == "nd" || suffix == "rd" || suffix == "th" { i = se }
+        let ya = skip_gap(b, i)
+        let (yy, yyn) = digits_at(b, ya)
+        if ya == i || yyn != 4 && yyn != 2 { return .None }
+        if ya + yyn < b.len && b[ya + yyn] == ':' { return .None }
+        i = ya + yyn
+        return .Some(When { ms: day_ms(if yyn == 2 { full_year(yy) } else { yy }, month, day)? + clock(b, i)? })
+    }
+    if yn != 4 && yn != 2 { return .None }
+    let year = if yn == 2 { full_year(y) } else { y }
+    if day == 0 {
+        if i != b.len { return .None }
+        return .Some(When { ms: day_ms(year, month, 1)? })
+    }
+    .Some(When { ms: day_ms(year, month, day)? + clock(b, i)? })
+}
+
+/// The time of day after a date, in ms with any zone taken off. Nothing left is midnight.
+priv fn clock(b: [u8], at: u64) -> Option<f64> {
+    let i = at
+    if i == b.len { return .Some(0.0) }
+    if b[i] == ',' { i += 1 }
+    if i < b.len && (b[i] == 'T' || b[i] == 't') { i += 1 } else if i < b.len && b[i] == ' ' { while i < b.len && b[i] == ' ' { i += 1 } } else { return .None }
+    let (h, hn) = digits_at(b, i)
+    i += hn
+    if hn == 0 || hn > 2 || h > 23 || i >= b.len || b[i] != ':' { return .None }
+    let (m, mn) = digits_at(b, i + 1)
+    i += 1 + mn
+    if mn != 2 || m > 59 { return .None }
+    let ms = (h * 60 + m).to_f64() * 60_000.0
+    if i < b.len && b[i] == ':' {
+        let (s, sn) = digits_at(b, i + 1)
+        i += 1 + sn
+        if sn != 2 || s > 60 { return .None }
+        ms += s.to_f64() * 1000.0
+        if i < b.len && (b[i] == '.' || b[i] == ',') {
+            i += 1
+            let scale: f64 = 100.0
+            let from = i
+            while i < b.len && digit(b[i]) {
+                if i - from < 9 { ms += (b[i] - 48).to_f64() * scale; scale = scale / 10.0 }
+                i += 1
+            }
+            if i == from { return .None }
+            ms = (ms * 1000.0).round() / 1000.0
+        }
+    }
+    while i < b.len && b[i] == ' ' { i += 1 }
+    let (w, e) = word_at(b, i)
+    if w == "am" || w == "pm" {
+        if h == 0 || h > 12 { return .None }
+        if w == "am" && h == 12 { ms -= 43_200_000.0 }
+        if w == "pm" && h < 12 { ms += 43_200_000.0 }
+        i = e
+        while i < b.len && b[i] == ' ' { i += 1 }
+        let (z, ze) = word_at(b, i)
+        w = z
+        e = ze
+    }
+    if w == "z" || w == "utc" || w == "gmt" { i = e } else if w != "" { return .None }
+    if i < b.len && (b[i] == '+' || b[i] == '-') {
+        let back = b[i] == '+'
+        let (z, zn) = digits_at(b, i + 1)
+        i += 1 + zn
+        let mins: u64 = 0
+        if zn == 4 { mins = z / 100 * 60 + z % 100 } else if zn == 2 {
+            mins = z * 60
+            if i < b.len && b[i] == ':' {
+                let (zm, zmn) = digits_at(b, i + 1)
+                if zmn != 2 { return .None }
+                mins += zm
+                i += 3
+            }
+        } else { return .None }
+        if mins > 1080 { return .None }
+        ms += mins.to_f64() * (if back { -60_000.0 } else { 60_000.0 })
+    }
+    // A browser's Date.toString() ends with the zone's name in brackets.
+    if i + 1 < b.len && b[i] == ' ' && b[i + 1] == '(' && b[b.len - 1] == ')' { return .Some(ms) }
+    if i == b.len { .Some(ms) } else { .None }
+}
+
+/// Splits a column name into lower-case words: `createdAt`, `created_at` and `Created At` give the same two.
+priv fn words_of(name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let w: str = ""
+    let b: [u8] = name
+    for i in 0..b.len {
+        let c = b[i]
+        let upper = std.text.is_ascii_upper(c)
+        let breaks = upper && i > 0 && !std.text.is_ascii_upper(b[i - 1])
+        if (breaks || !(std.text.is_ascii_alnum(c))) && !w.is_empty() { out.push(w.clone()); w.clear() }
+        if std.text.is_ascii_alnum(c) { w.push_byte(std.text.ascii_lower(c)) }
+    }
+    if !w.is_empty() { out.push(w.clone()) }
+    out
+}
+
+priv fn time_named(name: str) -> bool {
+    let words = words_of(name)
+    let n = words.len()
+    for i in 0..n {
+        let w = words[i]
+        if w == "time" || w == "date" || w == "timestamp" || w == "ts" || w == "epoch" || w == "datetime" || w == "when" || w == "day" || w == "created" || w == "updated" || w == "modified" { return true }
+        if w == "at" && i + 1 == n && n > 1 { return true }
+    }
+    false
+}
+
+/// When every number falls between 1980 and 2100 in one unit, what to divide by to get ms.
+priv fn epoch(nums: Vec<f64>) -> Option<(f64, str)> {
+    let lo: f64 = 1e300
+    let hi: f64 = -1e300
+    for x in nums {
+        if x < lo { lo = x }
+        if x > hi { hi = x }
+    }
+    if lo >= 3.15e8 && hi <= 4.11e9 { return .Some((0.001, "seconds since 1970")) }
+    if lo >= 3.15e11 && hi <= 4.11e12 { return .Some((1.0, "milliseconds since 1970")) }
+    if lo >= 3.15e14 && hi <= 4.11e15 { return .Some((1e3, "microseconds since 1970")) }
+    if lo >= 3.15e17 && hi <= 4.11e18 { return .Some((1e6, "nanoseconds since 1970")) }
+    .None
+}
+
+/// 20200131 style days as ms, when every value is one.
+priv fn packed_days(nums: Vec<f64>) -> Option<Vec<f64>> {
+    let out = Vec.with_capacity<f64>(nums.len())
+    for x in nums {
+        if x.is_nan() { out.push(x); continue }
+        if x < 1.0e7 || x > 2.9991231e7 || x != x.floor() { return .None }
+        let v = x.to_u64()
+        out.push(day_ms(v / 10000, v / 100 % 100, v % 100)?)
+    }
+    .Some(move out)
+}

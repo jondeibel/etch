@@ -1,0 +1,34 @@
+namespace place
+
+/// Grid of n equal cells in `into` with the aspect ratio (width over height) closest to `ratio`, last row left aligned.
+pub fn grid(n: u64, into: Rect, ratio: f64, gap: f64) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    if n == 0 { return out }
+    let page = tidy(into)
+    let want = std.f64.clamp(sane(ratio, 1.0), 0.001, 1000.0)
+    let space = std.f64.max(0.0, sane(gap, 0.0))
+    let cols: u64 = 1
+    let best = std.f64.INFINITY
+    for c in 1..=n {
+        let (w, h) = cell(n, c, page, space)
+        if w <= 0.0 || h <= 0.0 { continue }
+        let off = std.f64.abs(std.f64.ln(w / h / want))
+        if off < best - 1.0e-9 { best = off; cols = c }
+    }
+    let (w, h) = cell(n, cols, page, space)
+    let gx = if cols > 1 { (page.w - w * cols.to_f64()) / (cols - 1).to_f64() } else { 0.0 }
+    let rows = (n + cols - 1) / cols
+    let gy = if rows > 1 { (page.h - h * rows.to_f64()) / (rows - 1).to_f64() } else { 0.0 }
+    for i in 0..n { out.push(Rect { x: page.x + (i % cols).to_f64() * (w + gx), y: page.y + (i / cols).to_f64() * (h + gy), w, h }) }
+    out
+}
+
+/// Cell size for `cols` columns. Gaps take at most half the page.
+priv fn cell(n: u64, cols: u64, page: Rect, gap: f64) -> (f64, f64) {
+    let c = cols.to_f64()
+    let r = ((n + cols - 1) / cols).to_f64()
+    (std.f64.max(page.w - gap * (c - 1.0), page.w / 2.0) / c, std.f64.max(page.h - gap * (r - 1.0), page.h / 2.0) / r)
+}
+
+/// A page with usable numbers.
+priv fn tidy(r: Rect) -> Rect { Rect { x: sane(r.x, 0.0), y: sane(r.y, 0.0), w: std.f64.max(0.0, sane(r.w, 0.0)), h: std.f64.max(0.0, sane(r.h, 0.0)) } }

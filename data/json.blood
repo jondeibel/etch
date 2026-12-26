@@ -1,0 +1,444 @@
+/// Fills sets from a JSON document whose shapes are known.
+namespace data
+
+priv const MAX_SETS: u64 = 200
+
+/// A column while it fills. Only the cells that exist are kept, as pairs of row and text.
+priv struct Filling { priv name: str, priv rows: Vec<u32>, priv cells: Vec<Span>, priv nums: Vec<f64> }
+
+/// A set while it fills.
+priv struct Draft {
+    priv name: str
+    priv rows: u64 = 0
+    priv cols: Vec<Filling> = []
+    priv index: Map<str, u64>
+    /// Rows counted by the reader itself (`at`, `row`, `col`) always come first and are full.
+    priv counted: u64 = 0
+    priv up_set: u64
+    priv up: Vec<u32> = []
+    /// The shape it came from.
+    priv shape: u64
+    /// For things inside things: each row's parent row, or `NO`, and how deep it is.
+    priv nested: bool = false
+    priv parent: Vec<u32> = []
+    priv depth: Vec<u32> = []
+    /// A list of plain values, which may turn out to name rows of a set.
+    priv names_only: bool = false
+}
+
+priv struct World {
+    priv shapes: Vec<Shape>
+    priv drafts: Vec<Draft>
+    priv side: std.bytes.Bytes
+    priv notes: Vec<str>
+    priv title: str
+    priv dropped: u64
+}
+
+/// `orders.items` is `items`.
+priv fn last_part(name: str) -> str {
+    let i = name.rfind(".") ?? return name.clone()
+    name[i + 1..name.len()].clone()
+}
+
+priv fn add_draft(mut w: World, name: str, shape: u64, up_set: u64) -> u64 {
+    if w.drafts.len() >= MAX_SETS { w.dropped += 1; return NO }
+    let taken: std.Set<str> = std.Set.new()
+    for d in w.drafts { taken.insert(d.name.clone()) }
+    let base = if name.is_empty() { w.title.clone() } else { set_name(name) }
+    let own = if taken.contains(base) && up_set != NO { unique("${last_part(w.drafts[up_set].name)}.$base", taken) } else { unique(base, taken) }
+    w.drafts.push(Draft { name: move own, index: Map.new(), up_set, shape })
+    w.drafts.len() - 1
+}
+
+/// The set for the things at `shape` inside rows of `up_set`, made the first time.
+priv fn set_for(mut w: World, shape: u64, up_set: u64, name: str) -> u64 {
+    let s = w.shapes[shape].set
+    if s != NO && w.drafts[s].up_set == up_set { return s }
+    for i in 0..w.drafts.len() { if w.drafts[i].shape == shape && w.drafts[i].up_set == up_set { return i } }
+    let made = add_draft(mut w, name, shape, up_set)
+    if made != NO { w.shapes[shape].set = made }
+    made
+}
+
+priv fn new_row(mut w: World, set: u64, up: u64) -> u64 {
+    let row = w.drafts[set].rows
+    if w.drafts[set].up_set != NO { w.drafts[set].up.push(up.to_u32()) }
+    if w.drafts[set].nested { w.drafts[set].parent.push(NONE); w.drafts[set].depth.push(0) }
+    w.drafts[set].rows = row + 1
+    row
+}
+
+priv const NONE: u32 = 0xFFFF_FFFF
+
+/// Adds the next value of a counted column such as `at`, making the column on the first row.
+priv fn put_count(mut w: World, set: u64, slot: u64, name: str, x: u64) {
+    if slot >= w.drafts[set].cols.len() {
+        w.drafts[set].cols.push(Filling { name: name.clone(), rows: [], cells: [], nums: [] })
+    }
+    // Rows that came in another way, such as children of an item, have no count.
+    while w.drafts[set].cols[slot].nums.len() + 1 < w.drafts[set].rows { w.drafts[set].cols[slot].nums.push(nan()) }
+    w.drafts[set].cols[slot].nums.push(x.to_f64())
+}
+
+priv fn col_named(mut w: World, set: u64, name: str) -> u64 {
+    if w.drafts[set].index.lookup_str(name) is .Some(i) { return i }
+    let i = w.drafts[set].cols.len()
+    if i >= MAX_COLS { w.dropped += 1; return NO }
+    w.drafts[set].cols.push(Filling { name: name.clone(), rows: [], cells: [], nums: [] })
+    w.drafts[set].index.insert(name.clone(), i)
+    i
+}
+
+/// The column for the field at `shape`, remembered so a million rows look it up once.
+priv fn col_of(mut w: World, set: u64, shape: u64) -> u64 {
+    if w.shapes[shape].set == set && w.shapes[shape].col != NO { return w.shapes[shape].col }
+    let path = w.shapes[shape].path.clone()
+    let c = col_named(mut w, set, path)
+    // Shapes that own a set keep pointing at it.
+    if w.shapes[shape].objs + w.shapes[shape].arrs == 0 { w.shapes[shape].set = set; w.shapes[shape].col = c }
+    c
+}
+
+priv fn keep_text(mut w: World, b: [u8]) -> Span {
+    let at = w.side.len()
+    w.side.push_bytes(b)
+    Span { at: at.to_u32(), len: SIDE + b.len.to_u32() }
+}
+
+priv fn put(mut w: World, set: u64, col: u64, row: u64, v: std.json.DocNode) {
+    if col == NO { return }
+    let s = match v.kind() {
+        .Str => if v.as_str_bytes() is .Some(b) { keep_text(mut w, b) } else { return },
+        .Number => keep_text(mut w, v.raw_bytes()),
+        .Bool => keep_text(mut w, if v.as_bool() ?? false { "true" } else { "false" }),
+        _ => return,
+    }
+    put_span(mut w, set, col, row, s)
+}
+
+priv fn put_span(mut w: World, set: u64, col: u64, row: u64, s: Span) {
+    if col == NO { return }
+    w.drafts[set].cols[col].rows.push(row.to_u32())
+    w.drafts[set].cols[col].cells.push(s)
+}
+
+/// Whether object `o`, which happens once, has plain values of its own and so needs a one-row set.
+priv fn has_values(sh: Vec<Shape>, o: u64) -> bool {
+    let how = sh[o].reads
+    if how is .Keyed | .Frame { return false }
+    for i in 0..sh[o].names.len() {
+        let k = sh[o].kids[i]
+        if scalars(sh[k]) > 0 || (sh[k].nulls > 0 && sh[k].objs + sh[k].arrs == 0) { return true }
+        if sh[k].objs > 0 && sh[k].reads is .Fields && has_values(sh, k) { return true }
+    }
+    false
+}
+
+/// Object `n` at shape `o`, whose fields belong to row `row` of `set`. `set` is `NO` while nothing around it has a row.
+priv fn fill_object(mut w: World, n: std.json.DocNode, o: u64, set: u64, row: u64) {
+    match w.shapes[o].reads {
+        .Keyed => return fill_keyed(mut w, n, o, set, row),
+        .Frame => return fill_frame(mut w, n, o, set, row),
+        .Columns => fill_columns(mut w, n, o, set, row),
+        .Split => fill_split(mut w, n, o, set, row),
+        .Fields | .Undecided => {},
+    }
+    let how = w.shapes[o].reads
+    let skip: Vec<u64> = match how {
+        .Columns => side_by_side(w.shapes, o),
+        .Split => if split_table(w.shapes, o) is .Some(p) { [p.0, p.1] } else { [] },
+        _ => [],
+    }
+    let hint: u64 = 0
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let i = field_no(w.shapes, o, f.key(), hint) ?? continue
+        hint = i + 1
+        if i >= MAX_NAMES { w.dropped += 1; continue }
+        if !skip.is_empty() && skip.contains(i) { continue }
+        let kid = w.shapes[o].kids[i]
+        let v = f.value
+        match v.kind() {
+            .Object => fill_object(mut w, v, kid, set, row),
+            .Array => fill_list(mut w, v, kid, o, set, row),
+            .Null => {
+                // Keeps the column, in its place, even when every value is missing.
+                if set != NO && w.shapes[kid].objs + w.shapes[kid].arrs == 0 { let _c = col_of(mut w, set, kid) }
+            },
+            _ => {
+                if w.shapes[kid].lists is .Values && w.shapes[kid].objs == 0 { one_value(mut w, v, kid, set, row) }
+                else if set != NO { let c = col_of(mut w, set, kid); put(mut w, set, c, row, v) }
+            },
+        }
+    }
+}
+
+/// `"tags": "a"` where other rows have `"tags": ["a", "b"]`: a list of one.
+priv fn one_value(mut w: World, v: std.json.DocNode, a: u64, up: u64, row: u64) {
+    let key = w.shapes[a].key.clone()
+    let s = set_for(mut w, a, up, key)
+    if s == NO { return }
+    w.drafts[s].names_only = true
+    let r = new_row(mut w, s, row)
+    put_count(mut w, s, 0, "at", 0)
+    let c = col_named(mut w, s, "value")
+    put(mut w, s, c, r, v)
+}
+
+priv fn fill_keyed(mut w: World, n: std.json.DocNode, o: u64, up: u64, up_row: u64) {
+    let name = w.shapes[o].key.clone()
+    let s = set_for(mut w, o, up, name)
+    if s == NO { return }
+    if w.drafts[s].rows == 0 && w.drafts[s].cols.is_empty() {
+        w.drafts[s].cols.push(Filling { name: "key", rows: [], cells: [], nums: [] })
+        w.notes.push("${w.drafts[s].name} is read as a lookup: one row per name, with the name in the column key.")
+    }
+    let v = w.shapes[o].value
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let r = new_row(mut w, s, up_row)
+        let k = keep_text(mut w, f.key())
+        put_span(mut w, s, 0, r, k)
+        let x = f.value
+        match x.kind() {
+            .Object => fill_object(mut w, x, v, s, r),
+            .Array => fill_list(mut w, x, v, v, s, r),
+            .Null => {},
+            _ => { let c = col_named(mut w, s, "value"); put(mut w, s, c, r, x) },
+        }
+    }
+}
+
+/// `{"a": {"0": 1, "1": 2}, "b": {"0": 3, "1": 4}}`: a and b are columns.
+priv fn fill_frame(mut w: World, n: std.json.DocNode, o: u64, up: u64, up_row: u64) {
+    let name = w.shapes[o].key.clone()
+    let s = set_for(mut w, o, up, name)
+    if s == NO { return }
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let c = col_named(mut w, s, f.key_str())
+        let r: u64 = 0
+        let v = f.value
+        let inner = v.fields()
+        while inner.next(v) is .Some(x) {
+            while w.drafts[s].rows <= r { let _r = new_row(mut w, s, up_row) }
+            put(mut w, s, c, r, x.value)
+            r += 1
+        }
+    }
+}
+
+/// The plain lists in `o` that are read side by side.
+priv fn side_by_side(sh: Vec<Shape>, o: u64) -> Vec<u64> {
+    [i for i in 0..sh[o].names.len() if plain_list(sh, sh[o].kids[i])]
+}
+
+priv fn fill_columns(mut w: World, n: std.json.DocNode, o: u64, up: u64, up_row: u64) {
+    let name = if w.shapes[o].objs > 1 || (up != NO && w.drafts[up].shape == o) { "points" } else { w.shapes[o].key.clone() }
+    let fresh = w.drafts.len()
+    let s = set_for(mut w, o, up, name)
+    if s == NO { return }
+    let lists = side_by_side(w.shapes, o)
+    if s == fresh && (lists.len() < w.shapes[o].names.len() || w.shapes[o].objs > 1) {
+        let names = [w.shapes[o].names[i].clone() for i in lists]
+        w.notes.push("The lists ${list(names, 6)} are equally long, so they are read as columns of one set, ${w.drafts[s].name}.")
+    }
+    let from = w.drafts[s].rows
+    let hint: u64 = 0
+    let it = n.fields()
+    while it.next(n) is .Some(f) {
+        let i = field_no(w.shapes, o, f.key(), hint) ?? continue
+        hint = i + 1
+        if !lists.contains(i) || !f.value.is_array() { continue }
+        let c = col_named(mut w, s, f.key_str())
+        let r = from
+        let v = f.value
+        let items = v.elems()
+        while items.next(v) is .Some(x) {
+            while w.drafts[s].rows <= r { let _r = new_row(mut w, s, up_row) }
+            put(mut w, s, c, r, x)
+            r += 1
+        }
+    }
+}
+
+priv fn fill_split(mut w: World, n: std.json.DocNode, o: u64, up: u64, up_row: u64) {
+    let (h, b) = split_table(w.shapes, o) ?? return
+    let hn = w.shapes[o].names[h].clone()
+    let bn = w.shapes[o].names[b].clone()
+    let head = n.get(hn) ?? return
+    let body = n.get(bn) ?? return
+    let key = w.shapes[o].key.clone()
+    let bk = w.shapes[o].kids[b]
+    let s = set_for(mut w, bk, up, key)
+    if s == NO { return }
+    let cols: Vec<u64> = []
+    let it = head.elems()
+    while it.next(head) is .Some(x) {
+        let label = if x.is_str() { x.as_str() ?? "" } else if x.get("name") is .Some(v) { v.as_str() ?? "" } else { "" }
+        cols.push(header_col(mut w, s, label, cols.len()))
+    }
+    let rows = body.elems()
+    while rows.next(body) is .Some(line) { fill_line(mut w, line, s, up_row, mut cols) }
+}
+
+/// The column a header cell names. A blank or repeated name still gets its own column.
+priv fn header_col(mut w: World, s: u64, label: str, at: u64) -> u64 {
+    let name = tidy(label)
+    if name.is_empty() { name = "column_${at + 1}" }
+    let base = name.clone()
+    let k: u64 = 2
+    while w.drafts[s].index.contains(name) { name = "${base}_$k"; k += 1 }
+    col_named(mut w, s, name)
+}
+
+/// One list as one row, its items under `cols` in order.
+priv fn fill_line(mut w: World, line: std.json.DocNode, s: u64, up_row: u64, mut cols: Vec<u64>) {
+    let r = new_row(mut w, s, up_row)
+    let i: u64 = 0
+    let it = line.elems()
+    while it.next(line) is .Some(x) {
+        if i >= cols.len() {
+            if i >= MAX_COLS { w.dropped += 1; break }
+            cols.push(header_col(mut w, s, "", i))
+        }
+        put(mut w, s, cols[i], r, x)
+        i += 1
+    }
+}
+
+/// List `n` at shape `a`, a field of object `o`, belonging to row `row` of `set`.
+priv fn fill_list(mut w: World, n: std.json.DocNode, a: u64, o: u64, set: u64, row: u64) {
+    let e = w.shapes[a].elem
+    if e == NO || n.len() == 0 { return }
+    // Things inside things of the same kind all go in one set.
+    if set != NO && w.shapes[e].objs > 0 && (a == w.shapes[o].same || (a == w.shapes[o].within && w.drafts[set].shape == a) || (a == w.shapes[o].within && w.drafts[set].nested)) {
+        nest(mut w, set)
+        let depth = w.drafts[set].depth[row]
+        let up: u64 = if w.drafts[set].up_set != NO { w.drafts[set].up[row].to_u64() } else { 0 }
+        let it = n.elems()
+        while it.next(n) is .Some(x) {
+            let r = new_row(mut w, set, up)
+            w.drafts[set].parent[r] = row.to_u32()
+            w.drafts[set].depth[r] = depth + 1
+            fill_item(mut w, x, e, set, r)
+        }
+        return
+    }
+    let how = w.shapes[a].lists
+    if how is .Nothing | .Undecided { return }
+    let key = w.shapes[a].key.clone()
+    let s = set_for(mut w, a, set, key)
+    if s == NO { return }
+    let fresh = w.drafts[s].rows == 0
+    let i: u64 = 0
+    let it = n.elems()
+    match how {
+        .Rows => {
+            // A null item keeps its row, so row numbers still line up.
+            while it.next(n) is .Some(x) { let r = new_row(mut w, s, row); fill_item(mut w, x, e, s, r) }
+        },
+        .Values => {
+            let wide = if w.shapes[a].arrs == 1 && w.shapes[e].texts + w.shapes[e].flags == 0 { grid_width(w, o, a, n.len(), set) } else { 0 }
+            if wide == 0 { w.drafts[s].names_only = true } else {
+                w.notes.push("${w.drafts[s].name} is read as a grid of ${n.len() / wide} rows and $wide columns, from the sizes beside it.")
+            }
+            while it.next(n) is .Some(x) {
+                let r = new_row(mut w, s, row)
+                if wide == 0 { put_count(mut w, s, 0, "at", i) } else {
+                    put_count(mut w, s, 0, "row", i / wide)
+                    put_count(mut w, s, 1, "col", i % wide)
+                }
+                let c = col_named(mut w, s, "value")
+                put(mut w, s, c, r, x)
+                i += 1
+            }
+        },
+        .Grid | .Groups => {
+            while it.next(n) is .Some(line) {
+                let j: u64 = 0
+                let inner = line.elems()
+                while inner.next(line) is .Some(x) {
+                    let r = new_row(mut w, s, row)
+                    put_count(mut w, s, 0, "row", i)
+                    if how is .Grid {
+                        put_count(mut w, s, 1, "col", j)
+                        let c = col_named(mut w, s, "value")
+                        put(mut w, s, c, r, x)
+                    } else { let ie = w.shapes[e].elem; fill_item(mut w, x, ie, s, r) }
+                    j += 1
+                }
+                i += 1
+            }
+        },
+        .Pairs => {
+            let cols: Vec<u64> = [col_named(mut w, s, "from"), col_named(mut w, s, "to")]
+            if w.shapes[e].max_len == 3 { cols.push(col_named(mut w, s, "value")) }
+            while it.next(n) is .Some(line) { fill_line(mut w, line, s, row, mut cols) }
+        },
+        .Table => {
+            let cols: Vec<u64> = []
+            let headed = w.shapes[e].headed && w.shapes[a].min_len > 1
+            while it.next(n) is .Some(line) {
+                if i == 0 && headed {
+                    let cells = line.elems()
+                    while cells.next(line) is .Some(x) {
+                        let label = x.as_str() ?? ""
+                        let known = w.drafts[s].index.lookup(label) ?? NO
+                        if !fresh && known != NO { cols.push(known) } else { cols.push(header_col(mut w, s, label, cols.len())) }
+                    }
+                } else {
+                    if i == 0 && !fresh { for c in 0..w.drafts[s].cols.len() { cols.push(c) } }
+                    fill_line(mut w, line, s, row, mut cols)
+                }
+                i += 1
+            }
+            if fresh && !headed { w.notes.push("${w.drafts[s].name} is a list of lists with no header, so its columns are named column_1 to column_${cols.len()}.") }
+        },
+        .Mixed => {
+            while it.next(n) is .Some(x) {
+                let r = new_row(mut w, s, row)
+                put_count(mut w, s, 0, "at", i)
+                fill_item(mut w, x, e, s, r)
+                i += 1
+            }
+        },
+        .Nothing | .Undecided => {},
+    }
+}
+
+/// One item of a list, filling row `r` of `s`.
+priv fn fill_item(mut w: World, x: std.json.DocNode, e: u64, s: u64, r: u64) {
+    match x.kind() {
+        .Object => fill_object(mut w, x, e, s, r),
+        .Array => fill_list(mut w, x, e, e, s, r),
+        .Null => {},
+        _ => { let c = col_named(mut w, s, "value"); put(mut w, s, c, r, x) },
+    }
+}
+
+/// Starts keeping parents and depths for a set, from its first row.
+priv fn nest(mut w: World, set: u64) {
+    if w.drafts[set].nested { return }
+    let rows = w.drafts[set].rows
+    w.drafts[set].nested = true
+    w.drafts[set].parent = Vec.filled(rows, NONE)
+    w.drafts[set].depth = Vec.filled(rows, 0u32)
+}
+
+/// The row length when the numbers beside a flat list (`width` and `height`) multiply to its length, else 0.
+priv fn grid_width(w: World, o: u64, a: u64, len: u64, set: u64) -> u64 {
+    if set == NO || o == a { return 0 }
+    let wide: u64 = 0
+    let high: u64 = 0
+    for i in 0..w.shapes[o].names.len() {
+        let k = w.shapes[o].kids[i]
+        if w.shapes[k].nums != 1 { continue }
+        let n = plain_name(w.shapes[o].names[i])
+        let x = w.shapes[k].whole
+        if n == "width" || n == "cols" || n == "columns" || n == "ncols" || n == "w" { wide = x }
+        if n == "height" || n == "rows" || n == "nrows" || n == "h" { high = x }
+    }
+    if wide < 2 || high < 2 || wide > len || len % wide != 0 || len / wide != high { 0 } else { wide }
+}

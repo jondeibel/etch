@@ -1,0 +1,104 @@
+/// Finds the data a call names, reads it once and keeps it.
+namespace app
+
+/// Data that has been read, and what it was read from. `size` and `modified` are 0 for text passed in.
+pub struct Source { pub tag: str, pub size: u64, pub modified: i64, pub data: data.Data }
+/// Why there is nothing to draw, in words for whoever asked.
+@derive(Eq, Show) pub struct NoData { pub why: str }
+
+priv const KEEP: u64 = 3
+/// Longer text is kept here and named by a tag instead of being sent to the page and back.
+pub const LONG_TEXT: u64 = 100_000
+
+pub struct Desk { pub sources: Vec<Source>, pub texts: Vec<(str, str)>, pub drawn: Vec<Drawn>, pub shown: str }
+pub fn Desk.new() -> Desk { Desk { sources: [], texts: [], drawn: [], shown: "" } }
+
+/// Data is written out when it has lines or starts like JSON; anything else names a file.
+pub fn is_text(arg: str) -> bool {
+    if arg.contains("\n") { return true }
+    let t = arg.trim()
+    t.starts_with("{") || t.starts_with("[")
+}
+
+@overflow(wrap)
+priv fn hash_of(s: str) -> u64 {
+    let h: u64 = 14695981039346656037
+    let b: [u8] = s
+    for i in 0..b.len { h = (h ^ b[i].to_u64()) * 1099511628211 }
+    h
+}
+
+/// What the page holds to ask for this data again: the argument itself, or `#hash-length` for long text.
+pub fn Desk.name_for(mut d: Desk, arg: str) -> str {
+    if arg.len() <= LONG_TEXT || !is_text(arg) { return arg.clone() }
+    let tag = "#${hash_of(arg)}-${arg.len()}"
+    for t in d.texts { if t.0 == tag { return tag } }
+    if d.texts.len() >= KEEP { let _ = try d.texts.remove(0) }
+    d.texts.push((tag.clone(), arg.clone()))
+    tag
+}
+
+/// The place in `sources` of the data `arg` names, reading it if it is new or has changed.
+pub fn Desk.find(mut d: Desk, arg: str) -> u64 needs { std.sys.Fs } fails { NoData } {
+    if arg.trim() == "" { fail NoData { why: "No data. Pass the absolute path of a CSV or JSON file, or the data itself as text." } }
+    if arg.starts_with("#") && !is_text(arg) {
+        for t in d.texts { if t.0 == arg { let text = t.1.clone(); return d.keep(arg, 0, 0, text, "data")? } }
+        for i in 0..d.sources.len() { if d.sources[i].tag == arg { return i } }
+    }
+    if is_text(arg) { return d.keep(arg, 0, 0, arg, "data")? }
+    let at = std.sys.Fs.stat(arg) catch { std.sys.IoError { kind, .. } => fail NoData { why: no_file(arg, kind) } }
+    if at.kind == .Dir { fail NoData { why: "$arg is a folder. Pass one file." } }
+    for i in 0..d.sources.len() {
+        let s = d.sources[i]
+        if s.tag == arg && s.size == at.len && s.modified == at.modified.ns { return i }
+    }
+    let bytes = std.sys.Fs.read(arg) catch { std.sys.IoError { kind, .. } => fail NoData { why: no_file(arg, kind) } }
+    d.keep(arg, at.len, at.modified.ns, decoded(bytes), leaf(arg))?
+}
+
+priv fn Desk.keep(mut d: Desk, tag: str, size: u64, modified: i64, text: str, name: str) -> u64 fails { NoData } {
+    for i in 0..d.sources.len() { if d.sources[i].tag == tag && d.sources[i].size == size && d.sources[i].modified == modified { return i } }
+    let got = try { data.read(text, name)? } catch {
+        data.Bad.Empty => fail NoData { why: "$name is empty." }
+        data.Bad.Unreadable { at, why } => fail NoData { why: "Couldn't read $name at character $at: $why" }
+    }
+    d.sources.retain({ s => s.tag != tag })
+    if d.sources.len() >= KEEP { let _ = try d.sources.remove(0) }
+    d.sources.push(Source { tag: tag.clone(), size, modified, data: move got })
+    d.sources.len() - 1
+}
+
+priv fn no_file(path: str, kind: std.sys.IoKind) -> str {
+    if kind == .NotFound || kind == .NotDir || kind == .Invalid { "No file at $path. Pass an absolute path, or the data itself as text." } else { "Couldn't open $path: ${kind.message()}." }
+}
+
+pub fn leaf(path: str) -> str {
+    let b: [u8] = path
+    let from: u64 = 0
+    for i in 0..b.len { if b[i] == '/' || b[i] == '\\' { from = i + 1 } }
+    if from < b.len { path[from..b.len].clone() } else { path.clone() }
+}
+
+/// UTF-8, or UTF-16 with its mark, or else the old Windows code page that Excel still writes.
+pub fn decoded(bytes: Vec<u8>) -> str {
+    let n = bytes.len()
+    if n >= 2 && ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)) {
+        let big = bytes[0] == 0xFE
+        let units: Vec<u16> = Vec.with_capacity(n / 2)
+        let i: u64 = 2
+        while i + 1 < n {
+            let (lo, hi) = if big { (bytes[i + 1], bytes[i]) } else { (bytes[i], bytes[i + 1]) }
+            units.push(lo.to_u16() | (hi.to_u16() << 8))
+            i += 2
+        }
+        let wide = std.sys.utf16_to_utf8(units) ?? ""
+        if wide != "" { return wide }
+    }
+    let plain = try std.text.from_utf8_slice(bytes)
+    if move plain is .Ok(s) { return s }
+    let out = ""
+    for b in bytes {
+        out.push(std.text.from_scalar(match b { 0x80 => 0x20AC, 0x85 => 0x2026, 0x91 => 0x2018, 0x92 => 0x2019, 0x93 => 0x201C, 0x94 => 0x201D, 0x95 => 0x2022, 0x96 => 0x2013, 0x97 => 0x2014, _ => b.to_u32() }))
+    }
+    out
+}

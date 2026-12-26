@@ -1,0 +1,242 @@
+// Real hover, click, key, tab, resize and theme events against the fixtures: `bun page/check/check.mjs`.
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { halves, pageWith } from '../build.mjs'
+import { browser } from './chrome.mjs'
+import { crowd } from '../fixtures/make.mjs'
+
+const at = p => fileURLToPath(new URL('../../' + p, import.meta.url)).replace(/\\/g, '/')
+mkdirSync(at('out/check'), { recursive: true })
+const fixture = n => JSON.parse(readFileSync(at(`page/fixtures/${n}.json`), 'utf8'))
+const tests = [], b = await browser()
+const test = (name, picture, run, how) => tests.push({ name, picture, run, how })
+const is = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(`${what}: got ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`) }
+const ok = (v, what) => { if (!v) throw new Error(what) }
+
+const TIP = `((document.querySelector('.tip.on')||{}).innerText||'')`
+const FADE = `+(document.querySelector('.main').style.opacity||1)`
+const LIT = `[...document.querySelectorAll('.over g:not(.out) > *')].length`
+const LITTEXT = `[...document.querySelectorAll('.over g:not(.out) > text')].map(t=>t.textContent).sort()`
+const SELECTED = `document.querySelector('[role=tab][aria-selected=true]')?.dataset.t`
+/** Puts the page's clock in the test's hands: `window.T` is the time, so a move can be looked at halfway. */
+const CLOCK = { html: h => h.replace('<body>', `<body><script>window.T=0;performance.now=()=>T;const raf=requestAnimationFrame.bind(window);window.requestAnimationFrame=f=>raf(()=>f(T))</script>`) }
+const tick = (t, ms) => t.eval(`new Promise(d=>{T+=${ms};setTimeout(()=>raf(()=>raf(d)),30)})`)
+const quiet = t => t.until(`!document.querySelector('.stage[aria-busy]')`, 'the move ends')
+async function spot(t, x, y) {
+  return t.eval(`(()=>{const r=document.querySelector('.stage').getBoundingClientRect(),v=document.querySelector('.main').viewBox.baseVal,k=r.width/v.width;return [r.left+${x}*k,r.top+${y}*k]})()`)
+}
+const middle = i => (i.k === 'rect' ? [i.x + i.w / 2, i.y + i.h / 2] : [i.x, i.y])
+const find = (scene, id) => scene.items.find(i => i.id === id && i.k !== 'text')
+
+test('dots: hovering reads the nearest one and fades the rest', 'scatter', async (t, p) => {
+  const scene = p.wide[0].scene, dot = find(scene, 'cars:' + scene.items.filter(i => i.k === 'text' && i.id)[1].id.split(':')[1])
+  await t.move(...await spot(t, dot.x + 8, dot.y + 6))
+  await t.until(TIP + `.includes('Horsepower')`)
+  const tip = await t.eval(TIP)
+  ok(tip.startsWith(scene.tips[dot.tip][0]), 'wrong dot: ' + tip)
+  ok(await t.eval(FADE) < 0.6, 'the rest did not fade')
+  is(await t.eval(LIT), 3, 'dot, its label and its outline')
+  await t.move(...await spot(t, dot.x, dot.y - 60))
+  await t.until(`!(${TIP})`, 'the tooltip goes')
+  is(await t.eval(FADE), 1, 'fade ends')
+})
+test('dots: a click keeps the choice, Escape clears it', 'scatter', async (t, p) => {
+  const dot = p.wide[0].scene.items.find(i => i.k === 'dot')
+  const q = await spot(t, dot.x, dot.y)
+  await t.click(...q)
+  await t.move(2, 2)
+  await t.wait(60)
+  ok((await t.eval(TIP)).length > 10, 'the tooltip stays')
+  ok(await t.eval(FADE) < 0.2, 'stays faded')
+  await t.press('Escape')
+  is([await t.eval(TIP), await t.eval(FADE)], ['', 1], 'cleared')
+  await t.click(...q)
+  ok(await t.eval(FADE) < 0.2, 'pinned again')
+  await t.click(...await spot(t, 700, 20))
+  is(await t.eval(FADE), 1, 'click on empty clears')
+})
+test('legend: hover and click pick out one colour', 'scatter', async (t, p) => {
+  const [x, y] = await t.eval(`(()=>{const r=document.querySelectorAll('.legend button')[2].getBoundingClientRect();return [r.left+20,r.top+8]})()`)
+  await t.move(x, y)
+  await t.until(FADE + '<0.2')
+  const japan = p.wide[0].scene.items.filter(i => i.c === 's3').length
+  ok(await t.eval(LIT) >= japan, 'all of them are lit')
+  await t.click(x, y)
+  await t.move(300, 5)
+  is(await t.eval(`document.querySelectorAll('.legend button')[2].getAttribute('aria-pressed')`), 'true', 'pressed')
+  ok(await t.eval(FADE) < 0.2, 'stays')
+  await t.click(x, y)
+  await t.move(300, 5)
+  await t.wait(30)
+  is(await t.eval(FADE), 1, 'second click clears')
+})
+test('lines: the crosshair reads every line at the nearest month, top line first', 'lines', async (t, p) => {
+  const c = p.wide[0].scene.cross, s = c.stops[100]
+  await t.move(...await spot(t, s[0] + 1, 100))
+  await t.until(TIP + `.startsWith(${JSON.stringify(s[1])})`)
+  const tip = await t.eval(TIP)
+  for (const [, n, v] of s[2]) ok(tip.includes(n) && tip.includes(v), n + ' missing in ' + tip)
+  const order = await t.eval(`[...document.querySelectorAll('.tip dd')].map(d=>+d.textContent)`)
+  is(order, [...order].sort((a, b) => b - a), 'order of rows')
+  is(await t.eval(`document.querySelectorAll('.front circle').length`), 4, 'a dot on each line')
+  is(await t.eval(FADE), 1, 'no fading while reading')
+})
+test('lines: a click near a line keeps that line', 'lines', async (t, p) => {
+  const pts = p.wide[0].scene.items.find(i => i.id === 'symbol:AAPL').d.slice(1).split('L').map(q => q.split(' ').map(Number))
+  await t.click(...await spot(t, ...pts[60]))
+  await t.wait(40)
+  ok(await t.eval(FADE) < 0.2, 'faded')
+  is(await t.eval(LITTEXT), ['AAPL'], 'only its name')
+})
+test('layers: hovering lights what is linked, a click follows the whole flow', 'layers', async (t, p) => {
+  const scene = p.wide[0].scene, q = await spot(t, ...middle(find(scene, 'parts:cart')))
+  await t.move(...q)
+  await t.until(FADE + '<0.5')
+  is(await t.eval(LITTEXT), ['Cart', 'Gateway', 'Orders', 'Payments', 'Stock'], 'next to it')
+  await t.click(...q)
+  await t.wait(40)
+  is(await t.eval(LITTEXT), ['Back office', 'Cart', 'Gateway', 'Orders', 'Payments', 'Phone app', 'Queue', 'Shipping', 'Stock', 'Web app'], 'everything up and down')
+  ok((await t.eval(TIP)).includes('4 lead here, leads to 5'), 'counts: ' + await t.eval(TIP))
+  await t.click(...await spot(t, ...middle(find(scene, 'parts:pay'))))
+  await t.wait(40)
+  is(await t.eval(LITTEXT), ['Back office', 'Cart', 'Gateway', 'Orders', 'Payments', 'Phone app', 'Queue', 'Shipping', 'Web app'], 'another one')
+})
+test('sequence: an arrow lights both ends', 'sequence', async (t, p) => {
+  const a = p.wide[0].scene.items.find(i => i.id === 'steps:1' && i.k === 'text')
+  await t.move(...await spot(t, a.x, a.y + 10))
+  await t.until(TIP + `.includes('reserve')`)
+  is(await t.eval(LITTEXT), ['Cart', 'Gateway', 'reserve(items)'], 'lit')
+})
+test('map: hovering a group shows its members', 'files', async (t, p) => {
+  const g = p.wide[0].scene.items.find(i => i.id === 'groups:util')
+  await t.move(...await spot(t, g.x + 100, g.y + 9))
+  await t.until(TIP + `.startsWith('util')`)
+  const n = p.wide[0].scene.items.filter(i => i.k === 'rect' && i.c === 's2').length
+  ok(await t.eval(LIT) > n, 'members lit')
+})
+test('tabs: the same rows move, resize and recolour, and can be turned round halfway', 'files', async (t, p) => {
+  const D = `(()=>{const o={};document.querySelectorAll('.main .shape').forEach((e,i)=>{o[i]=e.getAttribute('d')});return o})()`
+  const tab = i => t.eval(`document.querySelectorAll('[role=tab]')[${i}].click()`)
+  is(await t.eval(`[...document.querySelectorAll('[role=tab]')].map(b=>b.dataset.t+(b.classList.contains('made')?'*':''))`), ['Map', 'Largest', 'Dots by part*'], 'tabs')
+  await t.shot(at('out/check/move-0.png'))
+  await tab(1)
+  const width = `(()=>{const m=/^M([\\d.]+) .*?H([\\d.]+)/.exec(document.querySelector('.main > .shape').getAttribute('d'));return m[2]-m[1]})()`
+  const seen = []
+  for (const [i, ms] of [110, 90, 90].entries()) { await tick(t, ms); seen.push(await t.eval(width)); await t.shot(at(`out/check/move-${i + 1}.png`)) }
+  await tick(t, 300); await quiet(t)
+  seen.push(await t.eval(width))
+  ok(seen.every((v, i) => !i || v > seen[i - 1]), 'the largest one grows all the way: ' + seen)
+  await t.shot(at('out/check/move-4.png'))
+  is(await t.eval(`document.querySelectorAll('.main .shape').length`), 20, 'bars at rest')
+  is(await t.eval(SELECTED), 'Largest', 'selected')
+  await tab(0); await tick(t, 150)
+  const half = await t.eval(`document.querySelector('.stage').getAttribute('aria-busy')`)
+  is(half, 'true', 'moving')
+  await tab(1); await tick(t, 30); await tab(2); await tick(t, 200); await tick(t, 500); await quiet(t)
+  is(await t.eval(`document.querySelectorAll('.main .shape').length`), 118, 'dots at rest')
+  is(await t.eval(`document.querySelectorAll('.main g').length`), 1, 'only the empty leaving group')
+  is(await t.eval(`document.querySelector('.main g').children.length`), 0, 'nothing left behind')
+  await t.shot(at('out/check/move-5.png'))
+  is(await t.eval(`document.querySelectorAll('.main [opacity]').length - 1`), 0, 'all solid')
+}, CLOCK)
+test('tabs: a kept choice survives the move', 'files', async (t, p) => {
+  const r = find(p.wide[0].scene, 'files:3')
+  await t.click(...await spot(t, ...middle(r)))
+  await t.eval(`document.querySelectorAll('[role=tab]')[1].click()`)
+  await t.wait(30); await quiet(t); await t.wait(30)
+  is(await t.eval(LITTEXT), [p.wide[0].scene.tips[3][1][1], p.wide[0].scene.tips[3][0]].sort(), 'still that file')
+})
+test('one view: no tabs', 'scatter', async t => is(await t.eval(`document.querySelector('.tabs').hidden`), true, 'hidden'))
+test('keys: arrows walk, Enter keeps, tabs answer to arrows', 'layers', async t => {
+  await t.press('Tab')
+  is(await t.eval(`document.activeElement.className`), 'stage', 'focus')
+  await t.press('ArrowDown'); await t.press('ArrowDown')
+  const said = await t.eval(`document.querySelector('.unseen').textContent`)
+  ok(said.length > 3, 'says what it is on: ' + said)
+  await t.until(`(${TIP}).length > 3`, 'tooltip on focus')
+  await t.press('Enter')
+  ok(await t.eval(FADE) < 0.2, 'kept')
+})
+test('keys: tabs', 'files', async t => {
+  await t.press('Tab'); await t.press('ArrowRight'); await t.wait(20); await quiet(t)
+  is([await t.eval(SELECTED), await t.eval(`document.activeElement.dataset.t`)], ['Largest', 'Largest'], 'moved')
+})
+test('data: the table holds every row, the spec is there to read but not to run', 'scatter', async (t, p) => {
+  await t.eval(`document.querySelector('.more button').click()`)
+  is(await t.eval(`document.querySelectorAll('.rows tbody tr').length`), p.wide[0].scene.tips.length, 'rows')
+  is(await t.eval(`document.querySelectorAll('.panel textarea,.panel .go').length`), 0, 'no editing without a host')
+  ok((await t.eval(`document.querySelector('.panel pre').textContent`)).includes('dot x=Horsepower'), 'spec')
+  await t.wait(50); await t.shot(at('out/check/table.png'))
+})
+test('resize: narrow scene under 520, no sideways scrolling at any width', 'files', async (t, p) => {
+  for (const w of [1100, 728, 600, 521, 519, 390, 320, 700]) {
+    await t.size(w)
+    await t.until(`innerWidth===${w} && document.querySelector('.main').viewBox.baseVal.width===${w < 520 ? 360 : 720} && document.querySelector('.stage').getBoundingClientRect().right<=${w}`, 'the scene for ' + w)
+    await quiet(t)
+    const [box, wide] = await t.eval(`[+document.querySelector('.main').viewBox.baseVal.width, document.documentElement.scrollWidth]`)
+    is(box, w < 520 ? 360 : 720, 'scene at ' + w)
+    ok(wide <= w, `scrolls sideways at ${w}: ${wide}`)
+  }
+})
+test('theme: follows the system, live', 'files', async t => {
+  const c = `document.querySelector('.main .shape:nth-of-type(3)').getAttribute('fill')+getComputedStyle(document.documentElement).colorScheme`
+  const light = await t.eval(c); await t.theme(true); await t.until(`getComputedStyle(document.documentElement).colorScheme==='dark'`); const dark = await t.eval(c)
+  ok(light !== dark && dark.endsWith('dark'), light + ' / ' + dark)
+})
+test('theme: T3 page variables decide when present', { ...fixture('layers') }, async t => {
+  is(await t.eval(`getComputedStyle(document.documentElement).getPropertyValue('--surface')+getComputedStyle(document.documentElement).colorScheme`), 'rgb(20,22,30)dark', 'surface')
+}, { html: h => h.replace('<style>', '<style>:root{--background:#14161e;--foreground:oklch(0.9 0.01 260);--muted-foreground:#8a90a0}</style><style>') })
+test('reduced motion: views change at once', 'files', async t => {
+  await t.eval(`document.querySelectorAll('[role=tab]')[1].click()`)
+  is(await t.eval(`[document.querySelector('.stage').hasAttribute('aria-busy'),document.querySelectorAll('.main .shape').length]`), [false, 20], 'at once')
+}, { calm: true })
+test('touch: a tap keeps, a tap on empty clears', 'layers', async (t, p) => {
+  const [x, y] = await spot(t, ...middle(find(p.narrow[0].scene, 'parts:gate')))
+  const tap = async (x, y) => { await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
+  await tap(x, y); await t.until(FADE + '<0.2')
+  ok((await t.eval(TIP)).includes('Gateway'), 'tooltip')
+  await tap(...await spot(t, 5, 95)); await t.until(FADE + '===1')
+}, { width: 390, touch: true })
+test('untrusted text stays text', (() => { const p = fixture('layers'); const bad = '<img src=x onerror=window.hacked=1></script><script>window.hacked=1</script>'; for (const v of [...p.wide, ...p.narrow]) { v.scene.title = bad; v.scene.items.find(i => i.k === 'text').t = bad; v.scene.tips[0][0] = bad } return p })(), async (t, p) => {
+  await t.move(...await spot(t, ...middle(find(p.wide[0].scene, 'parts:web'))))
+  await t.until(TIP + `.includes('onerror')`)
+  is(await t.eval(`window.hacked===undefined`), true, 'ran it')
+})
+test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
+
+let failed = 0
+// The program carries its own copy of the page.
+if (!halves().every(h => readFileSync(at('app/page_text.blood'), 'utf8').includes(h))) { failed++; console.log('FAIL  app/page_text.blood is out of date: run page/build.mjs') }
+const only = process.argv[2], names = tests.filter(t => !only || t.name.includes(only))
+const began = Date.now()
+const queue = [...names.entries()]
+// A few at a time: with every tab open at once the page starves and the clock-bound checks mean nothing.
+const worker = async () => { while (queue.length) await one(...queue.shift()) }
+const one = async (i, { name, picture, run, how = {} }) => {
+  const p = typeof picture === 'string' ? fixture(picture) : picture, file = at(`out/check/${i}.html`)
+  writeFileSync(file, (how.html || (h => h))(pageWith(p)))
+  const t = await b.tab(file, how)
+  try { await run(t, p); if (t.errors.length) throw new Error(t.errors.join('\n')); console.log('ok    ' + name) } catch (e) { failed++; console.log('FAIL  ' + name + '\n      ' + e.message) }
+  await t.close()
+}
+await Promise.all(Array.from({ length: 5 }, worker))
+
+// Timing runs alone, so that nothing else takes the processor.
+if (!only || 'speed'.includes(only)) {
+  const file = at('out/check/crowd.html')
+  writeFileSync(file, pageWith(crowd(3000)))
+  const t = await b.tab(file)
+  const move = i => t.eval(`new Promise(done=>{const f=[];let l=performance.now();document.querySelectorAll('[role=tab]')[${i}].click();const first=performance.now()-l;l=performance.now();const s=n=>{f.push(n-l);l=n;document.querySelector('.stage[aria-busy]')?requestAnimationFrame(s):done([first,f.slice(1)])};requestAnimationFrame(s)})`)
+  await t.wait(200)
+  for (const [i, what] of [[1, 'dots to cells'], [0, 'cells to dots']]) {
+    const [first, f] = await move(i), s = [...f].sort((a, b) => a - b)
+    console.log(`speed 3,000 marks, ${what}: click ${first.toFixed(0)} ms, ${f.length} frames, middle ${s[s.length >> 1].toFixed(1)} ms, slowest ${s.at(-1).toFixed(1)} ms`)
+    await t.wait(150)
+  }
+  const cost = await t.eval(`(()=>{const e=document.querySelector('.stage'),r=e.getBoundingClientRect(),t=[];const go=i=>new Promise(d=>{e.dispatchEvent(new PointerEvent('pointermove',{clientX:r.left+20+i*7,clientY:r.top+100+i*3,bubbles:true}));const a=performance.now();requestAnimationFrame(()=>{t.push(performance.now()-a);d()})});return (async()=>{let l=performance.now();const f=[];for(let i=0;i<60;i++){await go(i);const n=performance.now();f.push(n-l);l=n}f.sort((a,b)=>a-b);return [f[30],f[59]]})()})()`)
+  console.log(`speed 3,000 marks, hovering: middle frame ${cost[0].toFixed(1)} ms, slowest ${cost[1].toFixed(1)} ms`)
+  if (t.errors.length) { failed++; console.log(t.errors.join('\n')) }
+}
+await b.close()
+console.log(`${failed ? failed + ' failed' : 'all ' + names.length + ' passed'} in ${((Date.now() - began) / 1000).toFixed(1)} s`)
+process.exit(failed ? 1 : 0)

@@ -1,0 +1,155 @@
+namespace place
+
+/// A rule or a wish about two positions: x[b] - x[a] >= len. Each unit it falls short costs `cap`; a RULE is never broken.
+@derive(Copy) priv struct Pull { priv a: u64, priv b: u64, priv len: i64, priv cap: i64 }
+priv const RULE: i64 = 1_099_511_627_776
+priv const NONE: u64 = 0xffff_ffff_ffff_ffff
+
+/// The tree of tight pulls the solver walks along. Node `n` is the root.
+priv struct Span {
+    priv up: Vec<u64>
+    priv arc: Vec<u64>
+    /// The arc of a node points from the node to its parent.
+    priv out: Vec<bool>
+    priv deep: Vec<u64>
+    priv kid: Vec<u64>
+    priv next: Vec<u64>
+    priv prev: Vec<u64>
+}
+
+priv fn Span.drop_kid(mut s: Span, v: u64) {
+    let p = s.up[v]
+    let l = s.prev[v]
+    let r = s.next[v]
+    if l == NONE { s.kid[p] = r } else { s.next[l] = r }
+    if r != NONE { s.prev[r] = l }
+}
+
+priv fn Span.add_kid(mut s: Span, p: u64, v: u64) {
+    let first = s.kid[p]
+    s.up[v] = p
+    s.prev[v] = NONE
+    s.next[v] = first
+    if first != NONE { s.prev[first] = v }
+    s.kid[p] = v
+}
+
+/// Positions for `n` things that keep every rule and break wishes as cheaply as possible, exactly.
+/// Works on the dual, a flow problem, with the network simplex method: positions are the node potentials.
+/// The rules must not contradict each other.
+priv fn settle(n: u64, pulls: [Pull]) -> Vec<i64> {
+    let x: Vec<i64> = Vec.filled(n + 1, 0i64)
+    let m = pulls.len()
+    if n == 0 || m == 0 { return x }
+    let all: Vec<Pull> = Vec.with_capacity(m + n)
+    for p in pulls { all.push(p) }
+    for i in 0..n { all.push(Pull { a: i, b: n, len: 0, cap: RULE }) }
+    let flow: Vec<i64> = Vec.filled(m + n, 0i64)
+    // 1: no flow, 0: in the tree, -1: full.
+    let state: Vec<i64> = Vec.filled(m + n, 0i64)
+    for i in 0..m { state[i] = 1 }
+    let t = Span {
+        up: Vec.filled(n + 1, n), arc: Vec.filled(n + 1, NONE), out: Vec.filled(n + 1, true),
+        deep: Vec.filled(n + 1, 1u64), kid: Vec.filled(n + 1, NONE), next: Vec.filled(n + 1, NONE), prev: Vec.filled(n + 1, NONE),
+    }
+    t.deep[n] = 0
+    t.up[n] = NONE
+    for i in 0..n { t.arc[i] = m + i; t.add_kid(n, i) }
+
+    let block = std.num.max(16u64, std.f64.sqrt(m.to_f64()).to_u64())
+    let at: u64 = 0
+    let turns = 200 + 60 * (n + m / 4)
+    let stack: Vec<u64> = []
+    for _ in 0..turns {
+        // The worst broken pull in the next block that has one.
+        let worst: i64 = 0
+        let pick = NONE
+        let left = block
+        for _ in 0..m {
+            let st = state[at]
+            if st != 0 {
+                let p = all[at]
+                let v = st * (p.len - (x[p.b] - x[p.a]))
+                if v > worst { worst = v; pick = at }
+            }
+            at += 1
+            if at == m { at = 0 }
+            left -= 1
+            if left == 0 {
+                if pick != NONE { break }
+                left = block
+            }
+        }
+        if pick == NONE { break }
+        let new = all[pick]
+        let (first, second) = if state[pick] == 1 { (new.a, new.b) } else { (new.b, new.a) }
+        let join = first
+        let other = second
+        while join != other {
+            if t.deep[join] >= t.deep[other] { join = t.up[join] } else { other = t.up[other] }
+        }
+        // How much flow fits round the loop, and which arc stops it.
+        let room = new.cap
+        let out_v = NONE
+        let on_first = false
+        let u = first
+        while u != join {
+            let e = t.arc[u]
+            let d = if t.out[u] { flow[e] } else if all[e].cap >= RULE { RULE } else { all[e].cap - flow[e] }
+            if d < room { room = d; out_v = u; on_first = true }
+            u = t.up[u]
+        }
+        u = second
+        while u != join {
+            let e = t.arc[u]
+            let d = if !t.out[u] { flow[e] } else if all[e].cap >= RULE { RULE } else { all[e].cap - flow[e] }
+            if d <= room { room = d; out_v = u; on_first = false }
+            u = t.up[u]
+        }
+        if room >= RULE { break }
+        if room > 0 {
+            flow[pick] += state[pick] * room
+            u = first
+            while u != join { let e = t.arc[u]; flow[e] += if t.out[u] { -room } else { room }; u = t.up[u] }
+            u = second
+            while u != join { let e = t.arc[u]; flow[e] += if t.out[u] { room } else { -room }; u = t.up[u] }
+        }
+        if out_v == NONE { state[pick] = -state[pick]; continue }
+        let gone = t.arc[out_v]
+        state[gone] = if flow[gone] == 0 { 1 } else { -1 }
+        state[pick] = 0
+        // Hang the cut-off part on the new arc and slide it until that arc is tight.
+        let hang = if on_first { first } else { second }
+        let onto = if on_first { second } else { first }
+        let v = hang
+        let p = onto
+        let arc = pick
+        let out = new.a == hang
+        while true {
+            let old_p = t.up[v]
+            let old_arc = t.arc[v]
+            let old_out = t.out[v]
+            t.drop_kid(v)
+            t.add_kid(p, v)
+            t.arc[v] = arc
+            t.out[v] = out
+            if v == out_v { break }
+            p = v
+            v = old_p
+            arc = old_arc
+            out = !old_out
+        }
+        let slide = if new.b == hang { x[new.a] + new.len - x[new.b] } else { x[new.b] - new.len - x[new.a] }
+        stack.clear()
+        stack.push(hang)
+        while stack.len() > 0 {
+            let w = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            x[w] += slide
+            t.deep[w] = t.deep[t.up[w]] + 1
+            let k = t.kid[w]
+            while k != NONE { stack.push(k); k = t.next[k] }
+        }
+    }
+    x
+}

@@ -1,0 +1,100 @@
+/// Colour by the job it does: which one, how much, or which side of zero.
+namespace core
+
+@derive(Copy, Eq, Show) pub enum Job { One, Which, Step, Amount, Side }
+pub struct Paint { pub job: Job, pub title: str, pub names: Vec<str>, pub tokens: Vec<str>, pub lo: f64 = 0.0, pub hi: f64 = 1.0, pub folded: u64 = 0 }
+
+pub fn one_paint(c: str) -> Paint { Paint { job: .One, title: "", names: [], tokens: [c.clone()] } }
+
+priv fn log_like(xs: [f64]) -> bool {
+    let s: Vec<f64> = [x for x in xs if x > 0.0]
+    if s.len() < 12 { return false }
+    s.sort_by({ a, b => order(a, b) })
+    quantile(s, 0.98) > quantile(s, 0.5) * 30.0
+}
+
+/// `weight` decides who keeps a colour of its own when there are more than eight names.
+pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
+    if v.kind == .Num || v.kind == .Time {
+        let (lo, hi) = range_of(v.nums)
+        if lo < 0.0 && hi > 0.0 && (std.f64.min(-lo, hi) > 0.08 * std.f64.max(-lo, hi)) {
+            let m = std.f64.max(-lo, hi)
+            return Paint { job: .Side, title: v.title.clone(), names: [], tokens: [], lo: -m, hi: m }
+        }
+        return Paint { job: .Amount, title: v.title.clone(), names: [], tokens: [], lo: if lo > 0.0 && lo < hi * 0.3 { 0.0 } else { lo }, hi }
+    }
+    let w = as_levels(v)
+    let n = w.levels.len()
+    if w.ordered && n > 3 && n <= 12 && v.kind == .Text && !big {
+        return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: ["q${std.f64.round(25.0 + 70.0 * i.to_f64() / (n - 1).to_f64()).to_u64()}" for i in 0..n] }
+    }
+    if n <= 8 {
+        let rank: Vec<u64> = Vec.from_fn(n, { i => view_index(every, w.levels[i]) })
+        let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+        if !w.ordered { idx.sort_by({ a, b => rank[a].cmp(rank[b]) }) }
+        let fits = !w.ordered && every.len() <= 8 && rank.all({ k => k < every.len() })
+        let tokens: Vec<str> = Vec.filled(n, "other")
+        for k in 0..n { tokens[idx[k]] = "s${(if fits && rank[idx[k]] < 8 { rank[idx[k]] } else { k }) + 1}" }
+        return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens }
+    }
+    let total: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..w.nums.len() { if !std.f64.is_nan(w.nums[i]) { total[w.nums[i].to_u64()] += if i < weight.len() && std.f64.is_finite(weight[i]) { std.f64.abs(weight[i]) } else { 1.0 } } }
+    let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+    idx.sort_by({ a, b => order(total[b], total[a]) })
+    let tokens: Vec<str> = Vec.filled(n, "other")
+    for k in 0u64..7 { tokens[idx[k]] = "s${k + 1}" }
+    Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens, folded: n - 7 }
+}
+
+/// Place of `s` in the list, or past its end.
+priv fn view_index(all: [str], s: str) -> u64 {
+    for i in 0..all.len() { if all[i] == s { return i } }
+    all.len()
+}
+
+/// The colour of one value. `name` is its text when the colour says which.
+pub fn Paint.of(p: Paint, v: Vals, i: u64) -> str {
+    let x = v.nums[i]
+    match p.job {
+        .One => p.tokens[0].clone()
+        .Which | .Step => {
+            if std.f64.is_nan(x) { return "other" }
+            let s = say(v, x)
+            let at = view_index(p.names, s)
+            if at < p.tokens.len() { p.tokens[at].clone() } else { "other" }
+        }
+        .Amount => {
+            if std.f64.is_nan(x) { return "frame" }
+            let t = if p.hi > p.lo { (x - p.lo) / (p.hi - p.lo) } else { 0.6 }
+            "q${std.f64.round(5.0 + 95.0 * std.f64.clamp(t, 0.0, 1.0)).to_u64()}"
+        }
+        .Side => {
+            if std.f64.is_nan(x) { return "frame" }
+            "d${std.f64.round(100.0 * std.f64.clamp(x / p.hi, -1.0, 1.0)).to_i64()}"
+        }
+    }
+}
+
+/// Legend entries for the names that are on the page, or the ramp.
+pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
+    match p.job {
+        .One => {}
+        .Which | .Step => {
+            let have: Set<str> = Set.new()
+            for l in o.legend { have.insert(l.1.clone()) }
+            let other = false
+            let first = o.legend.len()
+            for i in 0..p.names.len() {
+                if p.tokens[i] == "other" { other = true; continue }
+                if have.contains(p.names[i]) || !(used.len() == 0 || view_index(used, p.names[i]) < used.len()) { continue }
+                o.legend.push((p.tokens[i].clone(), if p.names[i] == "" { "Not given" } else { p.names[i].clone() }))
+            }
+            if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => std.text.cmp(a.0, b.0) }) }
+            // Bare numbers say nothing without what they count.
+            if o.legend.len() > first && p.names.all({ s => s == "" || is_number(s) }) && p.title != "" && !lower(p.title).ends_with("year") { let l = o.legend[first].clone(); o.legend[first] = (l.0.clone(), "${p.title} ${l.1}") }
+            if other && !have.contains("Other") { o.legend.push(("other", if p.folded > 0 { "${p.folded} others" } else { "Other" })) }
+        }
+        .Amount => { o.ramp = "{\"c\":\"seq\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
+        .Side => { o.ramp = "{\"c\":\"div\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
+    }
+}
