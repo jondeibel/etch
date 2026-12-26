@@ -273,6 +273,8 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     tell_one(mut out, title, r.by, .None, i)
     if r.each is .Some(e) { tell_one(mut out, title, .Some(e.clone()), .None, i) }
     for v in r.ins { tell_one(mut out, title, .Some(v.clone()), .None, i) }
+    for v in r.tips { tell_one(mut out, title, .Some(v.clone()), .None, i) }
+    if r.single && r.tips.len() > 0 { return (title, out) }
     if r.single {
         let more: u64 = 0
         for c in set.cols {
@@ -493,11 +495,23 @@ priv fn tidy_cells(mut r: Ready, mut s: Said) {
         let .Some(k) = v else { continue }
         if dates_as_names(k) is .Some(l) { if side == 0 { r.x = .Some(l) } else { r.y = .Some(l) }; continue }
         if k.kind != .Num || k.step > 0.0 { continue }
+        // Many numbers at even steps are places on a scale, as in a field worked out from a formula.
+        if distinct(k) > 24 && evenly(k.nums) { continue }
         if distinct(k) <= 100 {
             let l = as_levels(k)
             if side == 0 { r.x = .Some(move l) } else { r.y = .Some(move l) }
         }
     }
+}
+
+/// Whether numbers lie on a ruler with one even step, most of its marks taken.
+priv fn evenly(nums: [f64]) -> bool {
+    let gap = min_gap(nums)
+    let (lo, hi) = range_of(nums)
+    let seen: Set<i64> = Set.new()
+    if !std.f64.is_finite(lo) || hi <= lo { return false }
+    for x in nums { if std.f64.is_finite(x) { let k = (x - lo) / gap; if std.f64.abs(k - std.f64.round(k)) > 0.01 { return false }; seen.insert(std.f64.round(k).to_i64()) } }
+    seen.len().to_f64() > (hi - lo) / gap * 0.8
 }
 
 /// Links as a matrix: the same things in the same order both ways, close ones side by side.
@@ -580,7 +594,8 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
     // How many of something is read from none at all, unless it barely changes.
     if !zero && ax.kind == .Amount && ws.all({ w => if w.r.on(side_x) is .Some(v) { v.counted || w.r.mark == .Rule } else { w.r.mark == .Rule } }) && ws.any({ w => w.r.mark == .Line }) { let (lo, hi) = range_of(all); if lo > 0.0 && lo < hi * 0.75 { all.push(0.0) } }
-    ax.fit(all, zero, maps || (binned && !zero), !maps && (!binned || zero))
+    let field = ws.any({ w => w.r.mark == .Cell && (if w.r.on(side_x) is .Some(v) { v.kind == .Num && v.step == 0.0 } else { false }) }) && !zero
+    ax.fit(all, zero, maps || field || (binned && !zero), !maps && !field && (!binned || zero))
     if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad } else {
         // A task that starts and ends on the last day is a dot, which needs its other half too.
         if side_x && ax.kind == .Time && ws.any({ w => w.r.mark == .Bar && w.x2.len() > 0 && w.x.len() == w.x2.len() && points_at(w.x, w.x2, ax.hi) }) { ax.hi += (ax.hi - ax.lo) * 0.012 }

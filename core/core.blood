@@ -572,6 +572,18 @@ priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
 pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
     // Only a look and nothing to draw: the first picture in that look.
     let bare = spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") })
+    // Tables and nothing drawn from them: a first picture of the last one.
+    if !bare && spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") || lower(l.trim()).starts_with("def ") || is_set_line(l) }) {
+        let lines: Vec<str> = [l.clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines()]
+        let (wrong, told): (Vec<str>, Vec<str>) = ([], [])
+        let (more, _) = with_sets(d, mut lines, mut wrong, mut told)
+        if more.sets.len() > d.sets.len() && wrong.len() == 0 {
+            let last = more.sets[more.sets.len() - 1].clone()
+            last.up = .None
+            let ideas = first_specs(data.Data { sets: [last.clone()], notes: [] })
+            if ideas.len() > 0 { return draw_spec(d, "${spec.trim()}\n${std.text.join(ideas, "\n---\n")}", w, only) }
+        }
+    }
     if bare {
         let ideas = first_specs(d)
         let a = draw_spec(d, "${spec.trim()}\n${std.text.join(ideas, "\n---\n")}", w, only)
@@ -661,13 +673,75 @@ priv fn plain_word(t: str) -> bool {
     true
 }
 
-priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
+/// What stands by itself on a line, such as `where year=2005`, goes to every layer of the view that has the columns for it.
+priv fn with_shared(d: data.Data, layers: Vec<Layer>, shared: [Layer]) -> Vec<Layer> {
+    let out = layers.clone()
+    for q in shared {
+        if q.filter is .Some(f) { out = narrowed(d, out, f) }
+        let near: Option<u64> = .None
+        for i in 0..out.len() {
+            let set = set_for(d, out[i], near)
+            if near.is_none() && out[i].mark != .Arrow { near = .Some(set) }
+            if out[i].mark == .Rule || (out[i].mark == .Text && !out[i].has(.Label)) { continue }
+            for c in q.chans { if !out[i].has(c.key) && c.vals.all({ e => all_there(d, set, e) }) { out[i].chans.push(c.clone()) } }
+            if out[i].tops.len() == 0 && q.tops.all({ t => (if t.by is .Some(b) { all_there(d, set, b) } else { true }) && (if t.of is .Some(b) { all_there(d, set, b) } else { true }) }) { out[i].tops = q.tops.clone() }
+        }
+    }
+    out
+}
+
+/// A line with `floor=1..floors` in it is drawn from a table of its own that has the rows for it.
+priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut wrong: Vec<str>) -> Vec<Layer> {
+    let out = layers.clone()
+    let by = near
+    for i in 0..out.len() {
+        if out[i].runs.len() > 0 {
+            let l = out[i].clone()
+            let fields = l.runs.clone()
+            // The set the line would have used, or none when all of it is made up.
+            let probe = l.clone()
+            for f in fields { probe.chans.push(Chan { key: .Tip, vals: f.vals.clone(), to: f.to.clone(), down: false }) }
+            let names: Vec<str> = []
+            for c in probe.chans { for v in c.vals { names_in(v, mut names) }; if c.to is .Some(t) { names_in(t, mut names) } }
+            if l.filter is .Some(f) { names_in(f, mut names) }
+            let set = set_for(d, probe, by)
+            let from_data = l.set.is_some() || names.any({ n => !fields.any({ f => lower(f.name) == lower(n) }) && reach(d, set, n).is_some() })
+            let own: Vec<str> = [lower(f.name) for f in fields]
+            // A filter on the new names waits until they are there.
+            let late = if l.filter is .Some(f) { let q: Vec<str> = []; tested(f, mut q); q.any({ n => own.contains(lower(n)) }) } else { false }
+            let m = Making { at: l.at, name: if from_data { d.sets[set].name.clone() } else { "drawing" }, source: if from_data { .Some(set) } else { .None }, fields: move fields, filter: if late { .None } else { l.filter.clone() }, tops: l.tops.clone(), sort: if l.chan(.Sort) is .Some(c) { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; if q.any({ n => own.contains(lower(n)) }) { .None } else { .Some(c.to_owned()) } } else { .None }, by: [] }
+            let was: Vec<str> = [s.name.clone() for s in d.sets]
+            try {
+                let _ = make_table(mut d, m)?
+                for k in 0..was.len() { d.sets[k].name = was[k].clone() }
+                out[i].set = .Some(d.sets.len() - 1)
+                out[i].tops = []
+                if !late { out[i].filter = .None }
+            } catch { Fault.Say { text: why } => { wrong.push("line ${l.at}: $why") } }
+            out[i].runs = []
+        }
+        if out[i].mark != .Arrow && by.is_none() { by = .Some(set_for(d, out[i], by)) }
+        if out[i].kids.len() > 0 { out[i].kids = spread_out(mut d, out[i].kids, by, mut wrong) }
+    }
+    out
+}
+
+priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
     let wrong: Vec<str> = []
+    let made: Vec<str> = []
+    let lines: Vec<str> = [l.clone() for l in own_named(given, spec, [s.name.clone() for s in given.sets]).replace(";; ", "\n").replace(";;", "\n").lines()]
+    let (d, kept) = with_sets(given, mut lines, mut wrong, mut made)
     let sets: Vec<str> = [s.name.clone() for s in d.sets]
-    let names: Vec<str> = []
-    for s in d.sets { for c in s.cols { names.push(c.name.clone()) } }
-    let sheets = parse(own_named(d, spec, sets), sets, names, mut wrong, odd_values(d, spec))
+    let sheets = parse(std.text.join(lines, "\n"), sets, all_names(d), mut wrong, odd_values(d, spec), kept)
     for i in 0..sheets.len() {
+        if sheets[i].shared.len() > 0 {
+            sheets[i].layers = with_shared(d, sheets[i].layers, sheets[i].shared)
+            for k in 0..sheets[i].shots.len() { if sheets[i].shots[k].fresh { sheets[i].shots[k].layers = with_shared(d, sheets[i].shots[k].layers, sheets[i].shared) } }
+        }
+        // One line that is a drawing makes a drawing of the picture.
+        if sheets[i].layers.any({ l => l.bare }) { for l in mut sheets[i].layers { if l.mark == .Path && l.place == .Free { l.bare = true } } }
+        sheets[i].layers = spread_out(mut d, sheets[i].layers, .None, mut wrong)
+        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = spread_out(mut d, sheets[i].shots[k].layers, .None, mut wrong) }
         sheets[i].layers = with_links(d, inside_boxes(d, sheets[i].layers))
         for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = with_links(d, inside_boxes(d, sheets[i].shots[k].layers)) }
     }
@@ -679,7 +753,7 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
     }
     let pal = Palette { known: Map.new() }
     let views: Vec<View> = []
-    let check = ""
+    let check = if made.len() > 0 { "Made ${std.text.join(made, ". Made ")}.\n" } else { "" }
     let k: u64 = 0
     for sh in sheets {
         k += 1

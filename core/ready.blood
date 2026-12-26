@@ -60,6 +60,8 @@ pub struct Ready {
     /// x and y are places in a drawing: the same scale both ways, and no axes.
     pub canvas: bool = false
     pub wear: Wear = Wear {}
+    /// What `tip=` adds to the hover card.
+    pub tips: Vec<Vals> = []
 }
 
 priv fn names_in(e: Expr, mut out: Vec<str>) {
@@ -494,12 +496,13 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if l.chans[i].vals[0] is .Name(n) { for c in l.chans { if (c.key == .X || c.key == .Y || c.key == .Size) && c.vals.len() == 1 { if c.vals[0] is .Call { args, .. } { if agg_chan(c) && args.len() == 1 { if args[0] is .Name(m) { if m == n { own = .Some(c.vals[0].clone()) } } } } } } }
         if own is .Some(e) { l.chans[i].vals = [e] }
     }
-    let grouped = l.chans.any({ c => c.key != .Sort && agg_chan(c) }) || outline.any({ c => agg_chan(c) })
+    lone_totals(d, sc, mut l, mut outline)?
+    let grouped = l.chans.any({ c => c.key != .Sort && c.key != .Tip && agg_chan(c) }) || outline.any({ c => agg_chan(c) })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let by_name = false
     if grouped {
         for c in l.chans {
-            if c.key == .Sort || c.key == .Focus || agg_chan(c) || window_chan(c) { continue }
+            if c.key == .Sort || c.key == .Focus || c.key == .Tip || agg_chan(c) || window_chan(c) { continue }
             if sc.fields.len() > 1 && c.vals.len() == sc.fields.len() {
                 // `y=from,to` lists places; the same place in either column is one place.
                 let v = eval_chan(d, sc, c, .None, no_run)?
@@ -536,6 +539,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if pass == 1 && l.chans.any({ c => window_chan(c) }) { shares_and_order(d, sc, l, g, mut r, mut run)? }
         for c in l.chans {
             if window_chan(c) != (pass == 1) { continue }
+            if c.key == .Tip { for e in c.vals { let v = eval(d, sc, e, g, run)?; if v.title == "" { v.title = pretty(expr_name(e)) }; r.tips.push(move v) }; continue }
             let v = eval_chan(d, sc, c, g, run)?
             if (c.key == .X || c.key == .Y) && c.vals.all({ e => if e is .Call { f, args } { f == "log" && args.len() > 0 } else { false } }) {
                 // The axis takes care of the logarithm, so ticks and facts keep the real numbers.
@@ -587,7 +591,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { if r.label.is_none() && !l.has(.Label) && lower(name) != "parent" { r.label = file_names(d.sets[set], name, r.row) }; for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }
                 .From => { r.from = .Some(v) }
                 .To => { r.to = .Some(v) }
-                .Play | .Dx | .Dy | .T => {}
+                .Play | .Dx | .Dy | .T | .Tip => {}
                 .Focus => {
                     let written_out = c.vals.all({ e => e is .Quote(_) })
                     if v.kind == .Flag && !written_out { r.focus = v.nums.clone() } else {
@@ -662,6 +666,44 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         } } }
     }
     r
+}
+
+/// A total next to the row's own value, as in `pop/max(pop)`, is a total of everything drawn when each mark is a single row.
+priv fn lone_totals(d: data.Data, sc: Scope, mut l: Layer, mut outline: Vec<Chan>) fails { Fault } {
+    if !l.chans.any({ c => c.vals.any({ e => beside_totals(d, sc.set, e) }) || (if c.to is .Some(t) { beside_totals(d, sc.set, t) } else { false }) }) && !outline.any({ c => c.vals.any({ e => beside_totals(d, sc.set, e) }) || (if c.to is .Some(t) { beside_totals(d, sc.set, t) } else { false }) }) { return }
+    let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    let none = Run { part: [], ord: [] }
+    for c in l.chans {
+        if c.key == .Sort || c.key == .Focus || c.key == .Tip || c.key == .Play || agg_chan(c) || window_chan(c) { continue }
+        for e in c.vals { let v = try { eval(d, sc, e, .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v) }
+    }
+    // Columns beside a total split the rows too.
+    for c in l.chans { let bare: Vec<str> = []; for e in c.vals { if has_agg(e) { bare_names(e, mut bare) } }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
+    for c in outline { let bare: Vec<str> = []; for e in c.vals { bare_names(e, mut bare) }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
+    let seen: Set<u32> = Set.new()
+    if of.len() < 2 || !of.all({ k => seen.insert(k) }) { return }
+    for i in 0..l.chans.len() { let c = l.chans[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_all(d, sc, c.vals[k])? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_all(d, sc, t)?) } }; l.chans[i] = move c }
+    for i in 0..outline.len() { let c = outline[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_all(d, sc, c.vals[k])? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_all(d, sc, t)?) } }; outline[i] = move c }
+}
+
+/// A formula with its totals worked out over every row.
+priv fn of_all(d: data.Data, sc: Scope, e: Expr) -> Expr fails { Fault } {
+    match e {
+        .Call { f, args } => {
+            if is_agg(f) && !is_maths(f, args.len()) {
+                let gs = Groups { of: Vec.filled(sc.items.row.len(), 0), first: [0] }
+                let v = eval(d, sc, e, .Some(gs), Run { part: [], ord: [] })?
+                let x = v.nums[0]
+                return .Call { f: "named", args: [.Quote(v.title.clone()), if v.kind == .Time { Expr.When(x, x) } else { Expr.Num(x) }] }
+            }
+            let out: Vec<Expr> = []
+            for a in args { out.push(of_all(d, sc, a)?) }
+            .Call { f: f.clone(), args: out }
+        }
+        .Two { op, a, b } => .Two { op, a: Box.new(of_all(d, sc, a.view())?), b: Box.new(of_all(d, sc, b.view())?) }
+        .Not(a) => .Not(Box.new(of_all(d, sc, a.view())?))
+        _ => e.clone()
+    }
 }
 
 /// Rows without a name still hold amounts, so the bar or cell they add up to is called "Not given".

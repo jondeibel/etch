@@ -213,6 +213,7 @@ priv fn joined(d: data.Data, set: u64, name: str, hops: u64) -> Option<Reach> {
     for of in 0..d.sets.len() {
         if of == set { continue }
         let called = head != "" && (squash(d.sets[of].name) == head || single_word(d.sets[of].name) == head)
+        if d.sets[of].made && !called { continue }
         let .Some(c) = find_col(d.sets[of], if called { tail } else { name }) else { continue }
         let .Some(k) = shared_key(d, set, of) else { continue }
         let r = Reach { set: of, col: c, rows: .Some(match_rows(d, set, k.0, of, k.1)) }
@@ -224,6 +225,7 @@ priv fn joined(d: data.Data, set: u64, name: str, hops: u64) -> Option<Reach> {
     if found is .Some(r) { return .Some(r) }
     if hops == 0 { return .None }
     for of in 0..d.sets.len() {
+        if d.sets[of].made { continue }
         let .Some(k) = shared_key(d, set, of) else { continue }
         let .Some(r) = joined(d, of, name, hops - 1) else { continue }
         if r.set == set { continue }
@@ -512,7 +514,7 @@ priv fn tidy(x: f64, beside: f64) -> f64 {
 }
 
 priv fn is_agg(f: str) -> bool { one_of(f, ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90"]) }
-priv fn is_window(f: str) -> bool { one_of(f, ["share", "cum", "rank", "norm", "change", "smooth", "fit"]) }
+priv fn is_window(f: str) -> bool { one_of(f, ["share", "cum", "rank", "norm", "change", "smooth", "fit", "prev", "next"]) }
 
 pub fn has_agg(e: Expr) -> bool {
     match e {
@@ -534,7 +536,7 @@ pub fn has_window(e: Expr) -> bool {
 /// Windows that go along the picture's own axis, unlike `fit(rent, size)`, which names what it goes along.
 pub fn has_own_window(e: Expr) -> bool {
     match e {
-        .Call { f, args } => (is_window(f) && args.len() < 2) || args.any({ a => has_own_window(a) })
+        .Call { f, args } => (is_window(f) && (args.len() < 2 || f == "prev" || f == "next")) || args.any({ a => has_own_window(a) })
         .Two { a, b, .. } => has_own_window(a.view()) || has_own_window(b.view())
         .Not(a) => has_own_window(a.view())
         _ => false
@@ -586,9 +588,9 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let grain = if c.kind == .Time { let whole = c.nums.clone(); plain_dates(mut whole); grain_of(whole) } else { Grain.Day }
     // Written as `2024 Q1`, so shown that way too.
     if grain == .Month && c.texts.any({ t => t.contains("Q") || t.contains("q") }) { grain = .Quarter }
-    let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { if c.unit == "$" { Unit.Dollar } else { if c.unit == "%" { Unit.Percent } else { if c.unit != "" { Unit.Plain } else { if c.kind == .Num && are_years(c.name, nums) { Unit.Year } else { unit_of(c.name) } } } } } }
+    let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { if c.unit == "$" { Unit.Dollar } else { if c.unit == "%" { Unit.Percent } else { if c.unit != "" { Unit.Plain } else { if c.years || c.kind == .Num && are_years(c.name, nums) { Unit.Year } else { unit_of(c.name) } } } } } }
     let w = lower(c.name)
-    let adds = c.kind == .Num && unit != .Percent && unit != .Year && additive(w) && !(c.clock > 0 && of_day(w)) && !(c.kind == .Num && just_counts(nums))
+    let adds = c.kind == .Num && !c.flat && unit != .Percent && unit != .Year && additive(w) && !(c.clock > 0 && of_day(w)) && !(c.kind == .Num && just_counts(nums))
     let title = title_of(d.sets[r.set], r.col)
     if c.unit != "" && c.unit != "$" && c.unit != "%" && !title.contains("(") {
         // `latency_ms` in ms is Latency (ms).
@@ -703,6 +705,8 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
                 let base = std.f64.NAN
                 for i in ids { if std.f64.is_nan(base) && xs[i] != 0.0 { base = xs[i] }; out[i] = xs[i] / base - 1.0 }
             }
+            "prev" => { for k in 1..ids.len() { out[ids[k]] = xs[ids[k - 1]] } }
+            "next" => { for k in 1..ids.len() { out[ids[k - 1]] = xs[ids[k]] } }
             "norm" => {
                 let part: Vec<f64> = [xs[i] for i in ids]
                 let (lo, hi) = range_of(part)
@@ -745,6 +749,8 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
         r.adds = false
         r.scored = true
     }
+    if f == "prev" { r.title = "${v.title} before"; r.adds = false }
+    if f == "next" { r.title = "${v.title} after"; r.adds = false }
     if f == "smooth" { r.title = "${v.title}, smoothed" }
     if f == "fit" { r.title = "${v.title}, trend" }
     r
@@ -961,8 +967,8 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
             v.nums = [if x != 0.0 { 0.0 } else { 1.0 } for x in v.nums]
             v
         }
-        .Two { op, a, b } => two(d, sc, op, a.view(), b.view(), g, run)?
-        .Call { f, args } => call(d, sc, f, args, g, run)?
+        .Two { op, a, b } => { let v = two(d, sc, op, a.view(), b.view(), g, run)?; if v.kind == .Num && curved(e) { v.title = formula(e, 0) }; v }
+        .Call { f, args } => { let v = call(d, sc, f, args, g, run)?; if v.kind == .Num && curved(e) && !is_agg(f) && args.any({ a => a is .Two { .. } }) { v.title = formula(e, 0) }; v }
     }
 }
 
@@ -1176,7 +1182,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         return maths(f, parts, if g is .Some(gs) { gs.first.len() } else { sc.items.row.len() })?
     }
     // Taking the first of several and dropping the rest would be a wrong answer that looks right.
-    let most: u64 = match f { "across" => 99, "if" => 99, "with" => 99, "bin" => 2, "folder" => 2, "round" => 2, _ => if is_window(f) { 2 } else { 1 } }
+    let most: u64 = match f { "across" => 99, "if" => 99, "pick" => 99, "with" => 99, "bin" => 2, "folder" => 2, "round" => 2, _ => if is_window(f) { 2 } else { 1 } }
     if args.len() > most {
         let names = std.text.join([expr_name(a) for a in args], "+")
         fail .Say { text: if f == "avg" { "`avg()` takes one column here; for the average of these on each row write `($names)/${args.len()}`" } else { if f == "sum" { "`sum()` takes one column here; write `sum($names)`" } else { "`$f()` takes ${if most == 1 { "one value" } else { "$most values at most" }}, not ${args.len()}" } } }
@@ -1252,6 +1258,17 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         return pick(bins(v, if args.len() > 1 { bin_wide(v, args[1])? } else { 0.0 }), g)
     }
     let v = eval(d, sc, args[0], g, run)?
+    if f == "pick" { return picked(d, sc, args, v, g, run)? }
+    if f == "prev" || f == "next" {
+        let w = window(f, v, run)
+        if args.len() > 1 {
+            // What stands before the first, or behind the last.
+            let ends = eval(d, sc, args[1], g, run)?
+            let near = window(f, numbers(Vec.filled(v.nums.len(), 1.0), ""), run)
+            w.nums = Vec.from_fn(w.nums.len(), { i => if std.f64.is_nan(near.nums[i]) { ends.nums[i] } else { w.nums[i] } })
+        }
+        return w
+    }
     if is_window(f) {
         if v.kind == .Text { fail .Say { text: "`$f()` needs numbers, and ${v.title} is text" } }
         if args.len() > 1 {
@@ -1466,4 +1483,25 @@ pub fn folder_of(t: str, most: u64) -> str {
 priv fn unsaid(t: str) -> str {
     for w in [" degrees", " deg", " (degrees)", " (deg)", " (°)"] { if lower(t).ends_with(w) { return t[0..t.len() - w.len()].clone() } }
     t.clone()
+}
+
+/// `pick(cluster,"Asia","Europe")`: the first for 0 and the next for 1, or from 1 when the column starts there.
+priv fn picked(d: data.Data, sc: Scope, args: [Expr], v: Vals, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
+    if args.len() < 3 { fail .Say { text: "`pick()` takes a number and what to call each: `pick(code,\"Asia\",\"Europe\",\"Africa\")` for codes 0, 1 and 2" } }
+    if v.kind == .Text { fail .Say { text: "`pick()` goes by numbers, and ${v.title} is text; use `if(${soft(v.title)}=\"…\",…)`" } }
+    let many = args.len() - 1
+    // The whole column tells whether it counts from 0 or from 1, however few of its rows are here.
+    let whole = v.nums.clone()
+    if args[0] is .Name(s) { if reach(d, sc.set, s) is .Some(r) { whole = d.sets[r.set].cols[r.col].nums.clone() } }
+    let (lo, hi) = range_of(whole)
+    let from = if lo >= 1.0 && hi >= many.to_f64() { 1.0f64 } else { 0.0 }
+    if hi - from >= many.to_f64() || lo < from { fail .Say { text: "`pick()` has $many names, and ${if v.title == "" { "the number" } else { soft(v.title) }} goes from ${number(lo)} to ${number(hi)}" } }
+    let parts: Vec<Vals> = []
+    for a in args[1..args.len()] { parts.push(answer_of(d, sc, a, g, run)?) }
+    let at: Vec<f64> = [std.f64.floor(x - from) for x in v.nums]
+    if parts.any({ p => p.kind == .Text }) {
+        let r = from_texts(Vec.from_fn(v.nums.len(), { i => if std.f64.is_nan(at[i]) { "" } else { say_at(parts[at[i].to_u64()], i) } }), v.title)
+        return r
+    }
+    Vals { nums: Vec.from_fn(v.nums.len(), { i => if std.f64.is_nan(at[i]) { at[i] } else { parts[at[i].to_u64()].nums[i] } }), adds: false, ..parts[0].clone() }
 }

@@ -71,3 +71,36 @@ priv fn scattered(x: f64) -> f64 {
     let s = std.f64.sin(x * 127.1 + 311.7) * 43758.5453
     s - std.f64.floor(s)
 }
+
+/// Whether a formula is one of a maths book, which words like "times" and "per" only make harder to read.
+priv fn curved(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => one_of(f, ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "sign", "rand"]) && args.len() <= 2 || !is_agg(f) && args.any({ a => curved(a) })
+        .Two { op, a, b } => (op == .Add || op == .Sub || op == .Mul || op == .Div) && (curved(a.view()) || curved(b.view()))
+        _ => false
+    }
+}
+
+/// A formula as it is written on paper: `100*pow(1+r/100,t)` is 100 · (1 + r/100)^t. `above` is how tightly what stands around it binds.
+priv fn formula(e: Expr, above: u64) -> str {
+    match e {
+        .Name(s) => if lower(s) == "pi" { "π" } else { if lower(s) == "tau" { "2π" } else { s.clone() } }
+        .Num(x) => if x < 0.0 && above > 1 { "(${number(x)})" } else { number(x) }
+        .When(x, _) => "${civil(x).y}"
+        .Quote(s) => "\"$s\""
+        .Not(a) => "not ${formula(a.view(), 3)}"
+        .Call { f, args } => {
+            if f == "pow" && args.len() == 2 { return "${formula(args[0], 4)}^${formula(args[1], 4)}" }
+            if f == "named" && args.len() == 2 { return formula(args[1], above) }
+            "$f(${std.text.join([formula(a, 0) for a in args], ", ")})"
+        }
+        .Two { op, a, b } => {
+            let minus = op == .Sub && a.view() is .Num(k) && k == 0.0 || op == .Mul && a.view() is .Num(m) && m == -1.0
+            if minus { let t = "-${formula(b.view(), 2)}"; return if above > 1 { "($t)" } else { t } }
+            let level: u64 = match op { .Mul | .Div => 2, .Add | .Sub => 1, _ => 0 }
+            let sign = match op { .Add => " + ", .Sub => " - ", .Mul => " · ", .Div => "/", _ => " ${op} " }
+            let t = "${formula(a.view(), level)}$sign${formula(b.view(), if op == .Sub || op == .Div { level + 1 } else { level })}"
+            if level < above { "($t)" } else { t }
+        }
+    }
+}

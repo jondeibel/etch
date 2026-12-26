@@ -43,6 +43,20 @@ priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
         for c in l.chans { if c.key == .Dx || c.key == .Dy || c.key == .T { fail .Say { text: "`${match c.key { .Dx => "dx", .Dy => "dy", _ => "t" }}=` belongs to `path`, which draws shapes of your own: `path x=A y=B dx=cos(t) dy=sin(t) t=0..tau`" } } }
         return []
     }
+    // In a drawing a shape is in the same units as its spot, so the two are added up.
+    if l.bare && l.has(.Dx) && l.has(.Dy) && (l.has(.X) || l.has(.Y)) && l.place == .Free {
+        for p in [(Key.X, Key.Dx), (Key.Y, Key.Dy)] {
+            let .Some(at) = l.chan(p.0) else { continue }
+            if at.vals.len() != 1 || at.to.is_some() { fail .Say { text: "a shape stands at one spot: `x=` and `y=` take one value each here" } }
+            let spot = at.vals[0].clone()
+            l.chans.retain({ c => c.key != p.0 })
+            for i in 0..l.chans.len() { if l.chans[i].key == p.1 {
+                let was = l.chans[i].clone()
+                l.chans[i].vals = [Expr.Two { op: .Add, a: Box.new(spot.clone()), b: Box.new(v.clone()) } for v in was.vals]
+                if was.to is .Some(t) { l.chans[i].to = .Some(.Two { op: .Add, a: Box.new(spot.clone()), b: Box.new(t.clone()) }) }
+            } }
+        }
+    }
     if l.polar || l.rail || !(l.place == .Free || l.place == .Grid || l.place == .Map) { fail .Say { text: "a `path` goes by `x` and `y`, on a `grid` or on a `map`; for a round one use `cos(t)` and `sin(t)`" } }
     if l.has(.Dx) != l.has(.Dy) { fail .Say { text: "`dx=` and `dy=` go together: they are the shape around its spot" } }
     let spot = l.has(.Dx)
@@ -182,6 +196,8 @@ priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view
             let steps = std.f64.clamp(std.f64.max(turns, 1.0) * 72.0, 72.0, 1440.0)
             // Thousands of shapes are small ones.
             steps = std.f64.clamp(steps, 10.0, std.f64.max(160000.0 / std.num.max(n, 1).to_f64(), 10.0)).to_u64().to_f64()
+            // Whole quarters, so that the corners of a wedge are among the points.
+            steps = std.f64.ceil(steps / 8.0) * 8.0
             for k in 0..steps.to_u64() + 1 { let q = k.to_f64() / steps; ts.push(Vec.from_fn(n, { i => a.nums[i] + (z.nums[i] - a.nums[i]) * q })) }
         }
     }

@@ -2,7 +2,7 @@
 namespace core
 
 @derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm, Map }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -52,11 +52,13 @@ pub struct Layer {
     pub live: bool = false
     /// How the marks look: hatched, rounded, a colour of their own.
     pub wear: Wear = Wear {}
+    /// `floor=1..floors`: the line is drawn once for each, and the name can be used in its other keys.
+    pub runs: Vec<Field> = []
 }
 
 /// One step of a story, written `> "caption" changes`. A fresh one starts from its own layers, any other from the picture before the steps.
 pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer> }
-pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [], pub style: Style = Style.new() }
+pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [], pub style: Style = Style.new(), pub shared: Vec<Layer> = [] }
 
 pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
     for c in l.chans { if c.key == k { return .Some(c) } }
@@ -306,7 +308,7 @@ priv fn call_name(s: str) -> str {
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick"]
 }
 
 /// `"{name} ({type})"` is the text with each column's value put in. Braces that don't close stay as they are.
@@ -560,6 +562,9 @@ priv fn key_of(w: str) -> Option<Key> {
         "dx" => .Some(.Dx)
         "dy" => .Some(.Dy)
         "t" => .Some(.T)
+        "tip" => .Some(.Tip)
+        "tooltip" => .Some(.Tip)
+        "hover" => .Some(.Tip)
         _ => .None
     }
 }
@@ -622,6 +627,7 @@ priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
 
 priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose: bool) -> Layer fails { Fault } {
     let l = Layer { at, depth, chans: [], kids: [] }
+    let turn: Option<Field> = .None
     let marked = false
     // `lines bar x=…` where the data has a set called `lines`.
     if f.i == 0 && f.toks.len() > 1 && (f.toks[0].t == .Word || f.toks[0].t == .Quote) && f.toks[1].t == .Word && mark_of(lower(f.toks[1].s)).is_some() { if set_of(f.toks[0].s, sets) is .Some(k) { l.set = .Some(k); f.i = 1 } }
@@ -642,6 +648,11 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         if next_eq {
             if key_of(w) is .Some(k) {
                 f.i += 2
+                if k == .T {
+                    if turn.is_some() { fail .Say { text: "`t=` is given twice" } }
+                    turn = .Some(read_field(mut f, "t")?)
+                    continue
+                }
                 let c = chan(mut f, k)?
                 if k == .Color && c.vals.len() == 1 && c.to.is_none() { if own_tint(c.vals[0], names) is .Some(hex) { l.wear.tint = hex; continue } }
                 if k != .In && l.has(k) { fail .Say { text: "`$w=` is given twice; list several values as `$w=a,b`" } }
@@ -649,8 +660,16 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 continue
             }
             if wear_key(f.toks, mut f.i, mut l.wear)? { continue }
+            // `floor=1..floors` for a name the line uses itself draws it once for each.
+            if w != "top" && f.toks.count({ q => q.t != .Sym && (lower(q.s) == w || q.t == .Quote && lower(q.s).contains("{$w}")) }) > 1 {
+                let from = f.i
+                f.i += 2
+                let run = read_field(mut f, raw)?
+                if run.to.is_some() || run.vals.len() > 1 { l.runs.push(move run); continue }
+                f.i = from
+            }
             if w == "top" { f.i += 2 } else {
-                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t"]
+                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
@@ -725,7 +744,34 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         for s in sets { all.push(s.clone()) }
         fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule path" }
     }
+    if turn is .Some(q) {
+        if l.mark == .Path && marked { l.chans.push(Chan { key: .T, vals: q.vals.clone(), to: q.to.clone(), down: false }) } else {
+            if q.to.is_none() && q.vals.len() < 2 { fail .Say { text: "`t=` runs from one number to another, as in `line x=t y=sin(t) t=0..10`" } }
+            l.runs.push(move q)
+        }
+    }
+    // `line x=-6..6 y=sin(x)` and `cell x=-3..3 y=-3..3 color=sin(x)*cos(y)` are drawn from the formula alone.
+    if marked && l.mark != .Rule && l.mark != .Text { for k in [Key.X, Key.Y] {
+        let name = if k == .X { "x" } else { "y" }
+        if one_name(name, names) || l.runs.any({ r => lower(r.name) == name }) { continue }
+        let at = l.chans.len()
+        for i in 0..l.chans.len() { if l.chans[i].key == k && l.chans[i].to.is_some() { at = i } }
+        if at == l.chans.len() { continue }
+        let used: Vec<str> = []
+        for c in l.chans { if c.key != k { for v in c.vals { names_in(v, mut used) }; if c.to is .Some(t) { names_in(t, mut used) } } }
+        if !used.any({ s => lower(s) == name }) { continue }
+        let own = l.chans[at].clone()
+        l.runs.push(Field { name: name.clone(), vals: own.vals.clone(), to: own.to.clone(), step: .None })
+        l.chans[at] = Chan { key: k, vals: [Expr.Name(name)], to: .None, down: false }
+    } }
+    // What tells lines apart or plays keeps its whole steps.
+    for i in 0..l.runs.len() {
+        let name = lower(l.runs[i].name)
+        if !l.chans.any({ c => (c.key == .Color || c.key == .By || c.key == .Each || c.key == .Play || c.key == .Label || c.key == .Focus) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } }) || l.mark == .Cell { l.runs[i] = smooth_run(l.mark, l.runs[i]) }
+    }
     if loose { l.marked = marked; return l }
+    // `where year=2005` by itself holds for the whole view.
+    if !marked && depth == 0 && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && (l.filter.is_some() || l.tops.len() > 0 || l.has(.Each)) && l.chans.all({ c => c.key == .Each || c.key == .Sort || c.key == .Color || c.key == .Focus || c.key == .Tip }) { l.marked = false; return l }
     if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
     if !marked {
         if l.has(.From) || l.has(.To) { l.mark = .Arrow } else {
@@ -736,6 +782,31 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
 }
 
 priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w }) }
+
+/// Along a line a short run goes in small steps, so that a curve comes out round; a field of cells has 48 each way.
+priv fn smooth_run(m: Mark, f: Field) -> Field {
+    let q = f.clone()
+    if q.step.is_some() || !(m == .Line || m == .Area || m == .Cell && (lower(f.name) == "x" || lower(f.name) == "y")) { return q }
+    let Some(to) = q.to.clone() else { return q }
+    let (Some(a), Some(b)) = (plain_num(q.vals[0]), plain_num(to)) else { return q }
+    let wide = std.f64.abs(b - a)
+    if m == .Cell { q.step = .Some(.Num(wide / 48.0)) } else { if wide <= 60.0 { q.step = .Some(.Num(wide / 240.0)) } }
+    q
+}
+
+/// A number that can be worked out without any data, such as `-6` or `2*pi`.
+priv fn plain_num(e: Expr) -> Option<f64> {
+    match e {
+        .Num(x) => .Some(x)
+        .Name(s) => match lower(s) { "pi" => .Some(std.f64.PI), "tau" => .Some(std.f64.TAU), _ => .None }
+        .Two { op, a, b } => {
+            let x = plain_num(a.view())?
+            let y = plain_num(b.view())?
+            match op { .Add => .Some(x + y), .Sub => .Some(x - y), .Mul => .Some(x * y), .Div => if y == 0.0 { .None } else { .Some(x / y) }, _ => .None }
+        }
+        _ => .None
+    }
+}
 
 /// `color=crimson` or `color=#f06`, when no column goes by that name.
 priv fn own_tint(e: Expr, names: [str]) -> Option<str> {
@@ -778,17 +849,8 @@ priv fn settle(mut stack: Vec<Layer>, mut out: Vec<Layer>) {
 }
 
 /// Reads a whole spec. Lines that can't be read go to `wrong` and the rest still count.
-pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: Vec<str> = []) -> Vec<Sheet> {
-    let odd: Vec<str> = []
-    for n in names {
-        let plain = n.len() > 0
-        for i in 0..n.len() { if !(wordy(n.byte(i)) || digit(n.byte(i))) { plain = false; break } }
-        if !plain && n.len() > 1 && wordy(n.byte(0)) { odd.push(lower(n)) }
-        // A column called 1980 is a column, not a number.
-        if n.len() > 1 && is_number(n) && digit(n.byte(0)) { odd.push(lower(n)) }
-    }
-    // Sets are often named after files, such as `us-employment`.
-    for n in sets { if n.len() > 1 && !is_number(n) && (wordy(n.byte(0)) || digit(n.byte(0))) { for i in 0..n.len() { if !(wordy(n.byte(i)) || digit(n.byte(i))) { odd.push(lower(n)); break } } } }
+pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: Vec<str> = [], made: str = "") -> Vec<Sheet> {
+    let odd = odd_names(sets, names)
     let out: Vec<Sheet> = []
     let flat: Vec<Layer> = []
     let now = Sheet { name: "", title: "", sub: "", text: "", layers: [] }
@@ -857,6 +919,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
                 if is_style(q.toks, sets) { read_style(q.toks[1..q.toks.len()], mut style)?; now.style = style.clone(); styled.push("$line\n"); continue }
                 let feed = Feed { toks: q.toks.clone(), i: 0 }
                 let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
+                if !l.marked { now.shared.push(move l); continue }
                 // Words at the end of a line are what the person should read first.
                 if l.quote != "" && ((l.mark != .Text && l.mark != .Rule) || l.has(.Label)) && l.depth == 0 {
                     if now.title == "" { now.title = l.quote.clone() } else { if now.sub == "" { now.sub = l.quote.clone(); l.head = l.quote.clone() } }
@@ -868,7 +931,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
     }
     close(mut now, mut shot, nest(move flat))
     if now.layers.len() > 0 || now.shots.len() > 0 || out.len() == 0 { out.push(move now) }
-    if defs != "" { for i in 0..out.len() { out[i].text = "$defs${out[i].text}" } }
+    if defs != "" || made != "" { for i in 0..out.len() { out[i].text = "$defs$made${out[i].text}" } }
     out
 }
 

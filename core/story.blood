@@ -71,7 +71,9 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
         }
         let v = eval(d, sc, c.vals[0], .None, no_run)?
         shown = v.title.clone()
-        let when: Vec<str> = [if std.f64.is_nan(x) { "" } else { say(v, x) } for x in v.nums]
+        // A number the spec made up is named, as in `k = 3`.
+        let name = if c.vals[0] is .Name(s) && d.sets[set].made && v.kind == .Num && v.unit == .Plain && lower(s) != "step" { "$s = " } else { "" }
+        let when: Vec<str> = [if std.f64.is_nan(x) { "" } else { "$name${say(v, x)}" } for x in v.nums]
         for i in 0..when.len() { if when[i] != "" { words.insert(when[i].clone(), v.nums[i]) } }
         own.push(.Some((sc.items.row.clone(), when)))
     }
@@ -85,7 +87,7 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
     for j in 0..layers.len() {
         let .Some(o) = own[j] else { for m in mut out { m.rows.push(.None) }; continue }
         // A line grows through time, and so does a tree or a network that gains each part once; everything else shows one moment.
-        let grows = layers[j].mark == .Line || layers[j].mark == .Area || (o.0.len() == clock.len() && (layers[j].mark == .Arrow || layers[j].place == .Tree || layers[j].place == .Layers || layers[j].place == .Web)) || joins_once(d, layers[j], set_for(d, layers[j], .None), o.0)
+        let grows = (layers[j].mark == .Line || layers[j].mark == .Area) && !whole_each(d, layers[j], set_for(d, layers[j], .None), o) || (o.0.len() == clock.len() && (layers[j].mark == .Arrow || layers[j].place == .Tree || layers[j].place == .Layers || layers[j].place == .Web)) || joins_once(d, layers[j], set_for(d, layers[j], .None), o.0)
         let lists: Vec<Vec<u32>> = Vec.from_fn(clock.len(), { _ => Vec.new<u32>() })
         for i in 0..o.0.len() {
             let .Some(k) = place_of.lookup(o.1[i]) else { continue }
@@ -100,6 +102,21 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
         for k in 0..clock.len() { out[k].rows.push(.Some(std.mem.replace(mut lists[k], []))) }
     }
     out
+}
+
+/// Whether each moment has a whole line of its own, as in `line x=age y=people play=year`, so that the lines take each other's place.
+priv fn whole_each(d: data.Data, l: Layer, set: u64, o: (Vec<u32>, Vec<str>)) -> bool {
+    let (Some(c), Some(p)) = (l.chan(.X), l.chan(.Play)) else { return false }
+    let clock = expr_text(p.vals[0])
+    if l.chans.any({ q => q.key != .Play && q.key != .Tip && q.vals.any({ e => expr_text(e) == clock }) }) { return false }
+    let sc = Scope { set, items: Items { fld: Vec.filled(o.0.len(), 0), row: o.0.clone() }, fields: [] }
+    let v = try { eval(d, sc, c.vals[0], .None, Run { part: [], ord: [] })? } catch { Fault.Say { .. } => return false }
+    let seen: Map<str, u64> = Map.new()
+    let spots: Set<str> = Set.new()
+    let times: Set<str> = Set.new()
+    for i in 0..v.nums.len() { if std.f64.is_nan(v.nums[i]) || o.1[i] == "" { continue }; let at = "${v.nums[i]}"; times.insert(o.1[i].clone()); if spots.insert("${o.1[i]}|$at") { seen.insert(at.clone(), (seen.lookup(at) ?? 0) + 1) } }
+    // Most places along x come back at most moments.
+    spots.len() > times.len() * 2 && spots.len() * 2 > seen.len() * times.len()
 }
 
 /// A text column nobody drew that says one thing at each moment, such as `swap 2 with 5`, is what happens then.

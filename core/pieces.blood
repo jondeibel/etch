@@ -2,7 +2,8 @@
 namespace core
 
 /// `bare` is false for a piece that stands for a value; then its one line is the value.
-priv struct Piece { priv name: str, priv args: Vec<Param>, priv lines: Vec<PieceLine>, priv drawn: bool, priv at: u64 }
+/// `called` ones are only meant with a bracket behind them, since their name says something else without it.
+priv struct Piece { priv name: str, priv args: Vec<Param>, priv lines: Vec<PieceLine>, priv drawn: bool, priv at: u64, priv called: bool = false }
 priv struct Param { priv name: str, priv toks: Vec<Tok>, priv optional: bool }
 priv struct PieceLine { priv depth: u64, priv toks: Vec<Tok> }
 
@@ -103,6 +104,7 @@ priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str],
     let out: Vec<Piece> = []
     for r in raw { try { let p = read_piece(r.0, r.1, r.3, odd, values)?; out.push(move p) } catch { Fault.Say { text: why } => { wrong.push("line ${r.0}: $why") } } }
     // Whether a piece draws can hang on the pieces it's made of.
+    for p in ready_shapes("${std.text.join(lines, "\n")}\n$kept", out) { out.push(p.clone()) }
     for _ in 0u64..4 { for k in 0..out.len() { if !out[k].drawn && (out[k].lines[0].toks.any({ t => t.t == .Word && out.any({ q => q.drawn && q.name == lower(t.s) && q.name != out[k].name }) })) { let p = out[k].clone(); p.drawn = true; out[k] = move p } } }
     (out, kept)
 }
@@ -115,7 +117,9 @@ priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: 
     let whole = lower(whole_name(head))
     if head.trim().starts_with("`") && whole != "" { name = whole; let h = head.trim(); rest = h[(std.text.find_byte_from(h, 1, { c => c == 96 }) ?? h.len() - 1) + 1..h.len()].trim().clone() } else { if whole.contains(" ") && odd.any({ o => o == whole }) { name = whole; rest = "" } }
     if name == "" || !(wordy(name.byte(0))) { fail .Say { text: "a piece needs a name: `def name(a,b=2) = …`" } }
-    if mark_of(name).is_some() || key_of(name).is_some() || words().contains(name) || call_names().contains(call_name(name)) { fail .Say { text: "`$name` already means something here, so give your piece another name" } }
+    // `def ring(c) = …` can be told from the word `ring` by its bracket.
+    let called = mark_of(name).is_some() || words().contains(name)
+    if (called && !rest.starts_with("(")) || key_of(name).is_some() || one_of(name, ["where", "top", "style"]) || call_names().contains(call_name(name)) { fail .Say { text: "`$name` already means something here, so give your piece another name" } }
     if rest.starts_with("(") { rest = if rest.ends_with(")") { rest[1..rest.len() - 1].clone() } else { rest[1..rest.len()].clone() } }
     let args: Vec<Param> = []
     let toks = lex(rest, odd, values)?
@@ -131,7 +135,38 @@ priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: 
     let lines: Vec<PieceLine> = []
     for q in parts { lines.push(PieceLine { depth: q.0, toks: lex(q.1, odd, values)? }) }
     let drawn = lines.len() > 1 || !all_value(lines[0].toks)
-    Piece { name, args, lines, drawn, at }
+    Piece { name, args, lines, drawn, at, called }
+}
+
+/// Shapes that are there from the start. Angles are parts of a whole turn, clockwise from the top; each stands around its spot, or `dx`, `dy` from it.
+priv const SHAPES: str = r##"circle(r=1,dx=0,dy=0) = path dx=dx+r*sin(t) dy=dy+r*cos(t) t=0..tau
+oval(wide=2,high=1,turn=0,dx=0,dy=0) = path dx=dx+high/2*cos(t)*sin(turn*tau)+wide/2*sin(t)*cos(turn*tau) dy=dy+high/2*cos(t)*cos(turn*tau)-wide/2*sin(t)*sin(turn*tau) t=0..tau
+rect(wide=2,high=1,turn=0,dx=0,dy=0) = path sharp dx=dx+high/2*pick(t,-1,1,1,-1,-1)*sin(turn*tau)+wide/2*pick(t,-1,-1,1,1,-1)*cos(turn*tau) dy=dy+high/2*pick(t,-1,1,1,-1,-1)*cos(turn*tau)-wide/2*pick(t,-1,-1,1,1,-1)*sin(turn*tau) t=0..4
+petal(long=1,wide=long*.4,turn=0,dx=0,dy=0) = path dx=dx+long*(1-cos(t))/2*sin(turn*tau)+wide*.65*sin(t)*sin(t/2)*cos(turn*tau) dy=dy+long*(1-cos(t))/2*cos(turn*tau)-wide*.65*sin(t)*sin(t/2)*sin(turn*tau) t=0..tau
+wedge(r0,r1,a,b,dx=0,dy=0) = path dx=dx+mix(r1,r0,min(max(t/tau-1,0),1)-min(max(t/tau-3,0),1))*sin(tau*mix(a,b,min(t/tau,1)-min(max(t/tau-2,0),1))) dy=dy+mix(r1,r0,min(max(t/tau-1,0),1)-min(max(t/tau-3,0),1))*cos(tau*mix(a,b,min(t/tau,1)-min(max(t/tau-2,0),1))) t=0..4*tau
+arc(r,a=0,b=1,dx=0,dy=0) = path dx=dx+r*sin(a*tau+(b-a)*t) dy=dy+r*cos(a*tau+(b-a)*t) t=0..tau thick=2
+ray(r0,r1,turn=0,dx=0,dy=0) = path dx=dx+r0*sin(turn*tau),dx+r1*sin(turn*tau) dy=dy+r0*cos(turn*tau),dy+r1*cos(turn*tau)
+star(r=1,points=5,inner=.45,turn=0,dx=0,dy=0) = path sharp dx=dx+r*if(mod(t,2)=0,1,inner)*sin((t/points/2+turn)*tau) dy=dy+r*if(mod(t,2)=0,1,inner)*cos((t/points/2+turn)*tau) t=0..2*points
+poly(r=1,sides=6,turn=0,dx=0,dy=0) = path sharp dx=dx+r*sin((t/sides+turn)*tau) dy=dy+r*cos((t/sides+turn)*tau) t=0..sides
+curve(x1,y1,x2,y2,bend=.3) = path dx=x1+(x2-x1)*t/tau+(y2-y1)*bend*4*t/tau*(1-t/tau) dy=y1+(y2-y1)*t/tau-(x2-x1)*bend*4*t/tau*(1-t/tau) t=0..tau thick=2
+heart(r=1,dx=0,dy=0) = path dx=dx+r*sin(t)^3 dy=dy+r*(13*cos(t)-5*cos(2*t)-2*cos(3*t)-cos(4*t))/16 t=0..tau
+person(high=1,dx=0,dy=0) = { path dx=dx+high*.17*sign(cos(t))*abs(cos(t))^.55 dy=dy+high*(.35+.35*sign(sin(t))*abs(sin(t))^.55) t=0..tau ;; path dx=dx+high*.14*sin(t) dy=dy+high*(.86+.14*cos(t)) t=0..tau }"##
+
+/// The ready shapes that these lines call.
+priv fn ready_shapes(text: str, mine: [Piece]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let low = lower(text)
+    for l in SHAPES.lines() {
+        let cut = l.find("(") ?? 0
+        if !low.contains(l[0..cut + 1]) || mine.any({ p => p.name == l[0..cut] }) { continue }
+        let e = outside(l, 61)
+        let body = l[e + 1..l.len()].trim().clone()
+        let parts: Vec<(u64, str)> = []
+        let inside = if body.starts_with("{") { body[1..body.len() - 1].clone() } else { body.clone() }
+        for q in inside.replace(";;", "\n").lines() { parts.push((0, q.trim().clone())) }
+        try { let p = read_piece(0, "`${l[0..cut]}`${l[cut..e].trim()}", parts, [], [])?; p.called = true; p.drawn = true; out.push(move p) } catch { Fault.Say { .. } => {} }
+    }
+    out
 }
 
 /// Whether the words are one value, a list or a range and nothing more.
@@ -232,6 +267,13 @@ priv fn given(p: Piece, call: [Tok], mut rest: Vec<Tok>) -> Vec<Vec<Tok>> fails 
     let out: Vec<Vec<Tok>> = []
     for j in 0..p.args.len() {
         if got[j] is .Some(v) { out.push(v.clone()); continue }
+        if p.args[j].optional {
+            // What a name stands for by itself can go by the names before it.
+            let own: Vec<Tok> = []
+            for t in p.args[j].toks { let k = p.args.len(); for q in 0..j { if t.t == .Word && p.args[q].name == lower(t.s) { k = q } }; if k < j { for u in in_brackets(out[k]) { own.push(u.clone()) } } else { own.push(t.clone()) } }
+            out.push(move own)
+            continue
+        }
         if !p.args[j].optional { fail .Say { text: "`${p.name}` needs `${p.args[j].name}`: ${p.name}(${std.text.join([if a.optional { "${a.name}=…" } else { a.name.clone() } for a in p.args], ", ")})" } }
         out.push(p.args[j].toks.clone())
     }
@@ -282,6 +324,7 @@ priv fn written_out(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Piec
             if !p.drawn || p.name != lower(toks[i].s) || busy.contains(p.name) { continue }
             let call: Vec<Tok> = []
             let after = i + 1
+            if p.called && !(after < toks.len() && toks[after].t == .Sym && toks[after].s == "(") { continue }
             if after < toks.len() && toks[after].t == .Sym && toks[after].s == "(" { let z = past_close(toks, after); call = toks[after + 1..std.num.max(z, after + 2) - 1].to_vec(); after = z }
             let rest = toks[after..toks.len()].to_vec()
             let got = given(p, call, mut rest)?

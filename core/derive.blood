@@ -1,0 +1,572 @@
+/// Tables made inside a spec: `set weeks = week=bin(date,week) rain=sum(precipitation)`. They are used like any set in the data.
+namespace core
+
+/// One column of a made table: a value, a run `1..floors`, or a list that gives one row for each of its values.
+pub struct Field { pub name: str, pub vals: Vec<Expr>, pub to: Option<Expr>, pub step: Option<Expr> }
+
+priv struct Making { priv at: u64, priv name: str, priv source: Option<u64>, priv fields: Vec<Field>, priv filter: Option<Expr>, priv tops: Vec<Top>, priv sort: Option<Chan>, priv by: Vec<Expr> }
+
+/// More rows than this are a mistake in a range, and would take minutes.
+priv const MOST_ROWS: f64 = 1000000.0
+
+/// `set top = …`, and not a layer of a set that happens to be called set.
+priv fn is_set_line(line: str) -> bool {
+    let t = line.trim()
+    if !lower(t).starts_with("set ") { return false }
+    let e = outside(t, 61)
+    if e >= t.len() { return false }
+    let name = t[4..std.num.max(e, 4)].trim()
+    name != "" && (!name.contains(" ") || name.starts_with("`") || name.starts_with("\""))
+}
+
+/// The data with every table that the spec makes, and the text of those lines, which are left empty.
+priv fn with_sets(d: data.Data, mut lines: Vec<str>, mut wrong: Vec<str>, mut told: Vec<str>) -> (data.Data, str) {
+    let out = d.clone()
+    let kept = ""
+    if !lines.any({ l => is_set_line(l) }) { return (out, kept) }
+    for i in 0..lines.len() {
+        if !is_set_line(lines[i]) { continue }
+        let line = lines[i].trim().clone()
+        lines[i] = ""
+        kept.push("$line\n")
+        try { told.push(make_one(mut out, line, i + 1, lines)?) } catch { Fault.Say { text: why } => { wrong.push("line ${i + 1}: $why") } }
+    }
+    (out, kept)
+}
+
+/// The names that need care when a line is taken apart, as in `parse`.
+priv fn odd_names(sets: [str], names: [str]) -> Vec<str> {
+    let odd: Vec<str> = []
+    for n in names {
+        let plain = n.len() > 0
+        for i in 0..n.len() { if !(wordy(n.byte(i)) || digit(n.byte(i))) { plain = false; break } }
+        if !plain && n.len() > 1 && wordy(n.byte(0)) { odd.push(lower(n)) }
+        // A column called 1980 is a column, not a number.
+        if n.len() > 1 && is_number(n) && digit(n.byte(0)) { odd.push(lower(n)) }
+    }
+    // Sets are often named after files, such as `us-employment`.
+    for n in sets { if n.len() > 1 && !is_number(n) && (wordy(n.byte(0)) || digit(n.byte(0))) { for i in 0..n.len() { if !(wordy(n.byte(i)) || digit(n.byte(i))) { odd.push(lower(n)); break } } } }
+    odd
+}
+
+priv fn all_names(d: data.Data) -> Vec<str> { let out: Vec<str> = []; for s in d.sets { for c in s.cols { out.push(c.name.clone()) } }; out }
+
+priv fn make_one(mut d: data.Data, line: str, at: u64, lines: [str]) -> str fails { Fault } {
+    let e = outside(line, 61)
+    let name = line[4..e].trim().replace("`", "").replace("\"", "").trim().clone()
+    let sets: Vec<str> = [s.name.clone() for s in d.sets]
+    let odd = odd_names(sets, all_names(d))
+    let values = odd_values(d, line)
+    let rest: Vec<str> = lines.to_vec()
+    for n in spaced_names(rest, odd, values) { odd.push(n.clone()) }
+    let quiet: Vec<str> = []
+    let (pieces, _) = take_pieces(mut rest, odd, values, sets, mut quiet)
+    let toks = with_values(lex(line[e + 1..line.len()], odd, values)?, pieces, [])?
+    let m = read_making(name, toks, at, d, sets)?
+    make_table(mut d, m)?
+}
+
+/// Whether the word at `i` names a column of the table, as `rain` does in `rain=sum(v)`.
+priv fn at_field(f: Feed) -> bool {
+    f.i + 1 < f.toks.len() && f.toks[f.i].t != .Sym && f.toks[f.i + 1].t == .Sym && f.toks[f.i + 1].s == "="
+}
+
+/// What stands behind `name=`: one value, a run with its step, or a list.
+priv fn read_field(mut f: Feed, name: str) -> Field fails { Fault } {
+    let q = Field { name: name.clone(), vals: [plus(mut f)?], to: .None, step: .None }
+    if f.eat("..") { q.to = .Some(plus(mut f)?) }
+    if q.to.is_some() && f.is_word("step") {
+        // `step=0..200` is a column of its own; `step 5` and `step=5` say how far apart the values lie.
+        let from = f.i
+        f.i += 1
+        let signed = f.eat("=")
+        q.step = .Some(plus(mut f)?)
+        if signed && (f.is_sym("..") || f.toks.count({ t => t.t == .Word && lower(t.s) == "step" }) > 1) { q.step = .None; f.i = from }
+    }
+    if q.to.is_none() { while f.is_sym(",") && f.i + 1 < f.toks.len() { f.i += 1; if at_field(f) { break }; q.vals.push(plus(mut f)?) } }
+    q
+}
+
+priv fn read_making(name: str, toks: Vec<Tok>, at: u64, d: data.Data, sets: [str]) -> Making fails { Fault } {
+    let m = Making { at, name: name.clone(), source: .None, fields: [], filter: .None, tops: [], sort: .None, by: [] }
+    let f = Feed { toks: toks.clone(), i: 0 }
+    if f.done() { fail .Say { text: "`set $name =` has nothing after it; write what it holds, as in `set big = sales where total>100` or `set days = day=1..30`" } }
+    if f.toks[0].t != .Sym && f.toks[0].t != .Num && !at_field(f) { if set_of(f.toks[0].s, sets) is .Some(k) { let call = toks.len() > 1 && toks[1].t == .Sym && toks[1].s == "("; if !call { m.source = .Some(k); f.i = 1 } } }
+    while !f.done() {
+        if f.eat(",") { continue }
+        let t = f.toks[f.i].t
+        let raw = f.toks[f.i].s.clone()
+        let w = lower(raw)
+        if t == .Word && !at_field(f) {
+            if w == "where" { f.i += 1; let more = any_of(mut f)?; m.filter = .Some(both(m.filter, more)); continue }
+            if w == "top" {
+                f.i += 1
+                if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
+                let cut = Top { n: std.num.max(f.toks[f.i].n, 1.0).to_u64(), of: .None, by: .None }
+                f.i += 1
+                if !f.done() && f.toks[f.i].t != .Sym && !f.is_word("by") && !at_field(f) && !f.is_word("where") { if f.i + 1 >= f.toks.len() || lower(f.toks[f.i + 1].s) == "by" { cut.of = .Some(plus(mut f)?) } }
+                if f.is_word("by") && !at_field(f) { f.i += 1; cut.by = .Some(plus(mut f)?) }
+                m.tops.push(move cut)
+                continue
+            }
+        }
+        if at_field(f) {
+            f.i += 2
+            if w == "sort" { m.sort = .Some(chan(mut f, .Sort)?); continue }
+            if w == "by" { for e in chan(mut f, .By)?.vals { m.by.push(e.clone()) }; continue }
+            if t == .Num || t == .When { fail .Say { text: "a column can't be called `$raw`" } }
+            m.fields.push(read_field(mut f, raw)?)
+            continue
+        }
+        if t == .Sym && raw != "(" && raw != "-" { fail .Say { text: "didn't expect `$raw`; a set is made of `name=value` pairs, `where`, `top` and `sort=`" } }
+        // A value by itself is a column under its own name, and what the totals beside it are grouped by.
+        let e = plus(mut f)?
+        let own = if e is .Call { f: g, args: _ } { if one_of(g, ["year", "quarter", "month", "week", "weekday", "day", "hour", "date"]) { g.clone() } else { expr_name(e) } } else { expr_name(e) }
+        m.fields.push(Field { name: own, vals: [move e], to: .None, step: .None })
+    }
+    m
+}
+
+/// A worked-out column as one the data could have had.
+priv fn col_of(v: Vals, name: str) -> data.Col {
+    if v.kind == .Text { return data.Col { name: name.clone(), kind: .Text, nums: [], texts: [if std.f64.is_nan(x) { "" } else { v.levels[x.to_u64()].clone() } for x in v.nums], flat: true } }
+    let unit = match v.unit { .Dollar => "$", .Percent => "%", _ => "" }
+    if unit == "" && v.kind == .Num && v.title.ends_with(")") { if (try std.text.rfind(v.title, " (")) is .Ok(k) { let u = v.title[k + 2..v.title.len() - 1].clone(); if u.len() <= 6 { unit = u } } }
+    data.Col { name: name.clone(), kind: v.kind, nums: v.nums.clone(), texts: [], clock: parts_of(v.unit), unit, flat: !v.adds, years: v.unit == .Year }
+}
+
+/// Puts a column into a set, in place of one with that name.
+priv fn put_col(mut s: data.Set, move c: data.Col) {
+    for i in 0..s.cols.len() { if lower(s.cols[i].name) == lower(c.name) { s.cols[i] = move c; return } }
+    s.cols.push(move c)
+}
+
+/// The rows of a set that `idx` names, in that order; a row may come more than once.
+priv fn rows_of(s: data.Set, idx: [u32]) -> data.Set {
+    let seen: Set<u32> = Set.new()
+    let twice = !idx.all({ k => seen.insert(k) })
+    let cols: Vec<data.Col> = []
+    for c in s.cols {
+        let one = data.Col { nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years }
+        cols.push(move one)
+    }
+    let up: Option<data.Up> = if s.up is .Some(u) { .Some(data.Up { set: u.set, row: [if k.to_u64() < u.row.len() { u.row[k.to_u64()] } else { NONE } for k in idx] }) } else { .None }
+    data.Set { name: s.name.clone(), rows: idx.len(), cols, up, link: s.link, made: s.made }
+}
+
+/// Whether all names in `e` that this table makes itself are there already.
+priv fn known_by(e: Expr, fields: [Field], have: [str], own: [str]) -> bool {
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    names.all({ n => let w = lower(n); have.any({ h => h == w }) || own.any({ o => lower(o) == w }) || !fields.any({ q => lower(q.name) == w }) })
+}
+
+priv struct Table { priv set: u64, priv part: Vec<u32>, priv have: Vec<str>, priv filter: Option<Expr>, priv tops: Vec<Top>, priv sort: Option<Chan>, priv own: Vec<str> }
+
+priv fn scope_all(d: data.Data, set: u64) -> Scope { scope_in(d, set, []) }
+
+/// All rows of a set, with `i` and `n` counting them within each part.
+priv fn scope_in(d: data.Data, set: u64, part: [u32]) -> Scope {
+    let n = d.sets[set].rows
+    Scope { set, items: Items { row: Vec.from_fn(n, { i => i.to_u32() }), fld: Vec.filled(n, 0) }, fields: [], vars: counted(part, n) }
+}
+
+priv fn counted(part: [u32], n: u64) -> Vec<(str, Vec<f64>)> {
+    let many: Map<u32, u64> = Map.new()
+    let nth: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n { let p = if part.len() == n { part[i] } else { 0 }; let k = many.lookup(p) ?? 0; nth[i] = k.to_f64(); many.insert(p, k + 1) }
+    let all: Vec<f64> = Vec.from_fn(n, { i => (many.lookup(if part.len() == n { part[i] } else { 0 }) ?? 0).to_f64() })
+    [("i", nth), ("n", all)]
+}
+
+/// Filters, cuts and sorts as soon as the columns this needs are there.
+priv fn settle_rows(mut d: data.Data, mut t: Table, m: Making, last: bool) fails { Fault } {
+    if t.filter.clone() is .Some(f) { if known_by(f, m.fields, t.have, t.own) || last {
+        let g = meant(d, t.set, f)?
+        let run = if has_agg(g) || has_own_window(g) { Run { part: parted(d, t.set, m)?, ord: [], wide: true } } else { Run { part: [], ord: [] } }
+        let v = eval(d, scope_all(d, t.set), g, .None, run)?
+        let keep: Vec<u32> = [i.to_u32() for i in 0..v.nums.len() if v.nums[i] == 1.0 || (v.kind == .Num && v.nums[i] > 0.0)]
+        if keep.len() == 0 && v.nums.len() > 0 { fail .Say { text: "the filter keeps none of the ${v.nums.len()} rows${unmet(d, t.set, g)}" } }
+        let next = rows_of(d.sets[t.set], keep)
+        d.sets[t.set] = move next
+        t.filter = .None
+    } else { return } }
+    if t.tops.len() > 0 { if t.tops.all({ q => (if q.by is .Some(b) { known_by(b, m.fields, t.have, t.own) } else { true }) && (if q.of is .Some(b) { known_by(b, m.fields, t.have, t.own) } else { true }) }) || last {
+        let sc = scope_all(d, t.set)
+        let hush = Said.new()
+        let l = Layer { at: m.at, depth: 0, chans: [], kids: [], tops: t.tops.clone() }
+        for i in 0..l.tops.len() { if l.tops[i].by is .Some(b) { let q = meant(d, t.set, b)?; l.tops[i].by = .Some(move q) } }
+        keep_top(d, mut sc, l, mut hush)?
+        let next = rows_of(d.sets[t.set], sc.items.row)
+        d.sets[t.set] = move next
+        t.tops = []
+    } else { return } }
+    if t.sort.clone() is .Some(c) { if known_by(c.vals[0], m.fields, t.have, t.own) || last {
+        let v = eval(d, scope_all(d, t.set), meant(d, t.set, c.vals[0])?, .None, Run { part: [], ord: [] })?
+        let idx: Vec<u32> = Vec.from_fn(v.nums.len(), { i => i.to_u32() })
+        idx.sort_by({ a, b => let (p, q) = (a.to_u64(), b.to_u64()); if v.kind == .Text { if std.f64.is_nan(v.nums[p]) || std.f64.is_nan(v.nums[q]) { order(v.nums[p], v.nums[q]) } else { if v.ordered { if c.down { falling(v.nums[p], v.nums[q]) } else { order(v.nums[p], v.nums[q]) } } else { if c.down { std.text.cmp(v.levels[v.nums[q].to_u64()], v.levels[v.nums[p].to_u64()]) } else { std.text.cmp(v.levels[v.nums[p].to_u64()], v.levels[v.nums[q].to_u64()]) } } } } else { if c.down { falling(v.nums[p], v.nums[q]) } else { order(v.nums[p], v.nums[q]) } } })
+        let next = rows_of(d.sets[t.set], idx)
+        d.sets[t.set] = move next
+        t.sort = .None
+    } }
+}
+
+/// Which run each row belongs to, by `by=`.
+priv fn parted(d: data.Data, set: u64, m: Making) -> Vec<u32> fails { Fault } {
+    let part: Vec<u32> = Vec.filled(d.sets[set].rows, 0)
+    for e in m.by { if by_later(d, set, e, m) { continue }; split(mut part, eval(d, scope_all(d, set), meant(d, set, e)?, .None, Run { part: [], ord: [] })?) }
+    part
+}
+
+/// Whether `e` goes by a column of this table that comes later on the line.
+priv fn by_later(d: data.Data, set: u64, e: Expr, m: Making) -> bool {
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    names.any({ s => m.fields.any({ f => lower(f.name) == lower(s) }) && find_col(d.sets[set], s).is_none() })
+}
+
+/// Rows from a run: `floor=1..floors` gives each row one copy for each floor, `day=2026-01-01..2026-03-01` one for each day.
+priv fn run_out(mut d: data.Data, set: u64, f: Field, to: Expr) fails { Fault } {
+    let none = Run { part: [], ord: [] }
+    let sc = scope_all(d, set)
+    let a = eval(d, sc, f.vals[0], .None, none)?
+    let z = eval(d, sc, to, .None, none)?
+    if a.kind == .Text || z.kind == .Text { fail .Say { text: "`${f.name}=` runs from one number or date to another, as in `${f.name}=1..12`" } }
+    let time = a.kind == .Time
+    if time != (z.kind == .Time) { fail .Say { text: "`${f.name}=` starts with ${if time { "a date" } else { "a number" }} and ends with ${if time { "a number" } else { "a date" }}" } }
+    let grain: Option<Grain> = .None
+    let by: f64 = if time { DAY } else { 1.0 }
+    let steps: Option<Vals> = .None
+    if f.step is .Some(s) {
+        let word = if s is .Name(w) { lower(w) } else { "" }
+        grain = match word { "month" => .Some(.Month), "year" => .Some(.Year), "quarter" => .Some(.Quarter), "week" => .Some(.Week), "day" => .Some(.Day), "hour" => .Some(.Hour), "minute" => .Some(.Minute), _ => .None }
+        if grain.is_none() { steps = .Some(eval(d, sc, s, .None, none)?) }
+    }
+    let idx: Vec<u32> = []
+    let nums: Vec<f64> = []
+    for i in 0..a.nums.len() {
+        let (lo, hi) = (a.nums[i], z.nums[i])
+        if !std.f64.is_finite(lo) || !std.f64.is_finite(hi) { continue }
+        if grain is .Some(g) {
+            let k: i64 = 0
+            while nums.len().to_f64() < MOST_ROWS { let v = step_from(lo, g, k); if v > hi { break }; idx.push(i.to_u32()); nums.push(v); k += 1 }
+            continue
+        }
+        let one = if steps is .Some(q) { q.nums[i] * (if time { DAY } else { 1.0 }) } else { by }
+        if !(std.f64.abs(one) > 0.0) { fail .Say { text: "`step` needs a number above zero" } }
+        let many = std.f64.floor((hi - lo) / one + 1e-9) + 1.0
+        if many < 1.0 { continue }
+        if nums.len().to_f64() + many > MOST_ROWS { fail .Say { text: "`${f.name}=` would make more than a million rows; take larger steps, as in `${f.name}=0..1 step 0.01`" } }
+        for k in 0..many.to_u64() { idx.push(i.to_u32()); nums.push(if k == 0 { lo } else { tidy(lo + k.to_f64() * one, hi) }) }
+    }
+    if nums.len() == 0 { fail .Say { text: "`${f.name}=` makes no rows, since it ends before it starts" } }
+    let next = rows_of(d.sets[set], idx)
+    next.rows = nums.len()
+    put_col(mut next, data.Col { name: f.name.clone(), kind: a.kind, nums, texts: [], flat: true, years: a.unit == .Year })
+    d.sets[set] = move next
+}
+
+/// Rows from a list: `amount=0,50,100` gives each row three. A second list of the same length goes along with the first.
+priv fn list_out(mut d: data.Data, set: u64, f: Field, mut nth: Vec<u64>, mut long: u64) fails { Fault } {
+    if long != f.vals.len() {
+        long = f.vals.len()
+        let idx: Vec<u32> = []
+        let next: Vec<u64> = []
+        for i in 0..d.sets[set].rows { for k in 0..long { idx.push(i.to_u32()); next.push(k) } }
+        nth = move next
+        let more = rows_of(d.sets[set], idx)
+        more.rows = idx.len()
+        d.sets[set] = move more
+    }
+    let sc = scope_all(d, set)
+    let parts: Vec<Vals> = []
+    for e in f.vals { parts.push(answer_of(d, sc, e, .None, Run { part: [], ord: [] })?) }
+    let v = if parts.any({ p => p.kind == .Text }) { from_texts(Vec.from_fn(nth.len(), { i => say_at(parts[nth[i]], i) }), "") } else { Vals { nums: Vec.from_fn(nth.len(), { i => parts[nth[i]].nums[i] }), adds: false, ..parts[0].clone() } }
+    put_col(mut d.sets[set], col_of(v, f.name))
+}
+
+/// Totals next to a value of each row, as in `v/max(v)`, are totals of all rows.
+priv fn mixes(d: data.Data, set: u64, e: Expr, fields: [Field], keys: [str]) -> bool {
+    let whole = opened_fields(e, fields)
+    if !has_agg(whole) { return false }
+    let bare: Vec<str> = []
+    bare_names(whole, mut bare)
+    bare.any({ n => !one_of(lower(n), keys) && (reach(d, set, n).is_some() || fields.any({ q => lower(q.name) == lower(n) })) })
+}
+
+/// A formula with the columns that are totals written out in it.
+priv fn opened_fields(e: Expr, fields: [Field]) -> Expr {
+    match e {
+        .Name(s) => { for q in fields { if lower(q.name) == lower(s) && q.vals.len() == 1 && q.to.is_none() { let names: Vec<str> = []; names_in(q.vals[0], mut names); if !names.any({ n => lower(n) == lower(s) }) { let w = opened_fields(q.vals[0], fields); if has_agg(w) { return w } } } }; e.clone() }
+        .Call { f, args } => .Call { f: f.clone(), args: [opened_fields(a, fields) for a in args] }
+        .Two { op, a, b } => .Two { op, a: Box.new(opened_fields(a.view(), fields)), b: Box.new(opened_fields(b.view(), fields)) }
+        .Not(a) => .Not(Box.new(opened_fields(a.view(), fields)))
+        _ => e.clone()
+    }
+}
+
+/// Whether `e` looks back at a column that isn't there yet, itself among them: `money=prev(money,100)*1.05`.
+priv fn looks_back(e: Expr, late: [str]) -> bool {
+    match e {
+        .Call { f, args } => { if f == "prev" { let names: Vec<str> = []; for a in args { names_in(a, mut names) }; if names.any({ n => one_of(lower(n), late) }) { return true } }; args.any({ a => looks_back(a, late) }) }
+        .Two { op: _, a, b } => looks_back(a.view(), late) || looks_back(b.view(), late)
+        .Not(a) => looks_back(a.view(), late)
+        _ => false
+    }
+}
+
+/// Makes the table and gives back what it holds, in words.
+priv fn make_table(mut d: data.Data, given: Making) -> str fails { Fault } {
+    let m = given.clone()
+    // Where the rows come from: a set that is named, the one that has the columns, or nowhere, when all of them are made up.
+    let probe = Layer { at: m.at, depth: 0, set: m.source, chans: [], filter: m.filter.clone(), kids: [] }
+    for f in m.fields { probe.chans.push(Chan { key: .Label, vals: f.vals.clone(), to: f.to.clone(), down: false }) }
+    for e in m.by { probe.chans.push(Chan { key: .By, vals: [e.clone()], to: .None, down: false }) }
+    if m.sort is .Some(c) { probe.chans.push(c.clone()) }
+    for t in m.tops { for e in [t.of.clone(), t.by.clone()] { if e is .Some(q) { probe.chans.push(Chan { key: .Size, vals: [q.clone()], to: .None, down: false }) } } }
+    let used: Vec<str> = []
+    let counts = false
+    for c in probe.chans { for v in c.vals { names_in(v, mut used); if has_agg(v) { counts = true } }; if c.to is .Some(t) { names_in(t, mut used) } }
+    if m.filter is .Some(f) { names_in(f, mut used) }
+    let new: Vec<str> = [lower(f.name) for f in m.fields]
+    let from_data = m.source.is_some() || (counts && !m.fields.any({ f => f.to.is_some() || f.vals.len() > 1 })) || used.any({ n => !(new.contains(lower(n)) && !m.fields.any({ f => lower(f.name) == lower(n) && f.vals.any({ v => v is .Name(q) && lower(q) == lower(n) }) })) && Vec.from_fn(d.sets.len(), { i => i }).any({ s => reach(d, s, n).is_some() }) })
+    if !from_data && (m.filter.is_none() || m.fields.len() > 0) && m.fields.len() == 0 { fail .Say { text: "`set ${m.name} =` names no set, no column and no values" } }
+    let home = d.sets.len()
+    let base: u64 = if from_data { set_for(d, probe, .None) } else { 0 }
+    if from_data {
+        let s = d.sets[base].clone()
+        s.name = m.name.clone()
+        s.made = true
+        // What lies inside the rows of the old set can still be told apart by them.
+        s.up = .Some(data.Up { set: base, row: Vec.from_fn(s.rows, { i => i.to_u32() }) })
+        d.sets.push(move s)
+    } else { d.sets.push(data.Set { name: m.name.clone(), rows: 1, cols: [], up: .None, link: .None, made: true }) }
+    let ok = try { fill_table(mut d, home, m)?; "" } catch { Fault.Say { text: why } => why }
+    if ok != "" { let _ = d.sets.try_pop(); fail .Say { text: ok } }
+    // `set sales = sales where year=2005` takes the place of the old one, which other sets may still refer to.
+    for i in 0..home { if lower(d.sets[i].name) == lower(m.name) { d.sets[i].name = "${d.sets[i].name} (all)" } }
+    let s = d.sets[home]
+    let said: Vec<str> = []
+    for f in m.fields { if said.len() < 6 { if find_col(s, f.name) is .Some(k) { let c = s.cols[k]; if column(d, scope_all(d, home), c.name) is .Some(v) { if v.kind == .Text { said.push("${c.name} ${if v.levels.len() <= 4 { std.text.join(v.levels, "/") } else { "${v.levels.len()} names" }}") } else { let (lo, hi) = range_of(v.nums); said.push("${c.name} ${say(v, lo)}..${say(v, hi)}") } } } } }
+    "${m.name}: ${commas("${s.rows}")} rows${if said.len() > 0 { "; ${std.text.join(said, ", ")}" } else { "" }}"
+}
+
+priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
+    let t = Table { set: home, part: [], have: [], filter: m.filter.clone(), tops: m.tops.clone(), sort: m.sort.clone(), own: [c.name.clone() for c in d.sets[home].cols] }
+    let none = Run { part: [], ord: [] }
+    // Names that stand alone beside totals are what the totals are grouped by.
+    let keys: Vec<str> = []
+    let totals = false
+    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() { if has_agg(opened_fields(f.vals[0], m.fields)) { totals = true } else { keys.push(lower(f.name)); if f.vals[0] is .Name(n) { keys.push(lower(n)) } } } else { keys.push(lower(f.name)) } }
+    let plain = m.fields.any({ f => f.vals.len() > 1 || f.to.is_some() || !has_agg(opened_fields(f.vals[0], m.fields)) && !has_own_window(f.vals[0]) })
+    let wide = totals && !plain && m.fields.any({ f => mixes(d, home, f.vals[0], m.fields, []) }) || totals && m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && mixes(d, home, f.vals[0], m.fields, keys) && !one_each(d, home, f.vals[0], m, keys) })
+    let grouped = totals && !wide
+    let nth: Vec<u64> = []
+    let long: u64 = 0
+    let late: Vec<str> = []
+    let i: u64 = 0
+    settle_rows(mut d, mut t, m, false)?
+    while i < m.fields.len() {
+        let f = m.fields[i]
+        settle_rows(mut d, mut t, m, false)?
+        if f.to is .Some(to) { run_out(mut d, home, f, to)?; nth = []; long = 0; t.have.push(lower(f.name)); i += 1; continue }
+        if f.vals.len() > 1 { list_out(mut d, home, f, mut nth, mut long)?; t.have.push(lower(f.name)); i += 1; continue }
+        if grouped && has_agg(opened_fields(f.vals[0], m.fields)) { late.push(lower(f.name)); i += 1; continue }
+        // Row by row, when a column goes by what stands in it, or in one that comes later, one row above.
+        let missing: Vec<str> = [lower(q.name) for q in m.fields[i..m.fields.len()] if find_col(d.sets[home], q.name).is_none() || lower(q.name) == lower(f.name)]
+        if looks_back(f.vals[0], missing) {
+            let e = i + 1
+            for k in i..m.fields.len() { for q in i + 1..m.fields.len() { if k < e && looks_back(m.fields[k].vals[0], [lower(m.fields[q].name)]) { e = std.num.max(e, q + 1) } } }
+            step_by_step(mut d, home, m, i, e)?
+            for q in m.fields[i..e] { t.have.push(lower(q.name)) }
+            i = e
+            continue
+        }
+        let part = parted(d, home, m)?
+        let n = d.sets[home].rows
+        let sc = scope_in(d, home, part)
+        let run = Run { part, ord: Vec.from_fn(n, { k => k.to_f64() }), wide }
+        let same: Option<u64> = if f.vals[0] is .Name(s) { find_col(d.sets[home], s) } else { .None }
+        if same is .Some(k) {
+            // The column itself, with its unit and dates as they were written.
+            let c = d.sets[home].cols[k].clone()
+            c.name = f.name.clone()
+            put_col(mut d.sets[home], move c)
+        } else {
+            let e = meant(d, home, if wide { opened_fields(f.vals[0], m.fields) } else { f.vals[0].clone() })?
+            put_col(mut d.sets[home], col_of(answer_of(d, sc, e, .None, run)?, f.name))
+        }
+        t.have.push(lower(f.name))
+        i += 1
+    }
+    if !grouped { settle_rows(mut d, mut t, m, true)?; return }
+    // Totals: one row for each set of plain values.
+    let sort = std.mem.replace(mut t.sort, .None)
+    let later = t.filter.is_some() || t.tops.len() > 0
+    let sc = scope_all(d, home)
+    let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    let cols: Vec<data.Col> = []
+    let first_key: Option<Vals> = .None
+    for f in m.fields { if late.contains(lower(f.name)) { continue }; let v = eval(d, sc, .Name(f.name.clone()), .None, none)?; split(mut of, v); if first_key.is_none() { first_key = .Some(move v) } }
+    for e in m.by { split(mut of, eval(d, sc, meant(d, home, e)?, .None, none)?) }
+    let gs = groups_of(of)
+    let n = gs.first.len()
+    let small = rows_of(d.sets[home], gs.first)
+    // Groups come in the order of the first name, when it has one.
+    let turn: Vec<f64> = Vec.from_fn(n, { k => k.to_f64() })
+    if first_key is .Some(v) { if v.kind != .Text || v.ordered { turn = [v.nums[k.to_u64()] for k in gs.first] } }
+    let part: Vec<u32> = Vec.filled(n, 0)
+    for e in m.by { let v = eval(d, sc, meant(d, home, e)?, .None, none)?; split(mut part, Vals { nums: [v.nums[k.to_u64()] for k in gs.first], ..v.clone() }) }
+    let down = false
+    if sort is .Some(c) {
+        let v = eval(d, sc, meant(d, home, opened_fields(c.vals[0], m.fields))?, .Some(gs), none)?
+        turn = v.nums.clone()
+        if v.kind == .Text && !v.ordered { let up = Vec.from_fn(v.levels.len(), { k => k }); up.sort_by({ a, b => std.text.cmp(v.levels[a], v.levels[b]) }); let to: Vec<f64> = Vec.filled(up.len(), 0.0); for k in 0..up.len() { to[up[k]] = k.to_f64() }; turn = [if std.f64.is_nan(x) { x } else { to[x.to_u64()] } for x in turn] }
+        down = c.down
+    }
+    let idx: Vec<u32> = Vec.from_fn(n, { k => k.to_u32() })
+    idx.sort_by({ a, b => if down { falling(turn[a.to_u64()], turn[b.to_u64()]) } else { order(turn[a.to_u64()], turn[b.to_u64()]) } })
+    let ord: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..n { ord[idx[k].to_u64()] = k.to_f64() }
+    let keep: Vec<data.Col> = []
+    // `i` is the place of a group among the others.
+    let near: Vec<u32> = [part[k.to_u64()] for k in idx]
+    let ranks = counted(near, n)
+    sc.vars = [(v.0.clone(), Vec.from_fn(n, { k => v.1[ord[k].to_u64()] })) for v in ranks]
+    for f in m.fields {
+        if !late.contains(lower(f.name)) { if find_col(small, f.name) is .Some(k) { keep.push(small.cols[k].clone()) }; continue }
+        let e = meant(d, home, opened_fields(f.vals[0], m.fields))?
+        keep.push(col_of(eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name))
+    }
+    small.cols = move keep
+    small.up = .None
+    small.link = .None
+    d.sets[home] = rows_of(small, idx)
+    if later {
+        // What is asked of the totals is asked at the end.
+        let rest = Table { set: home, part: [], have: [], filter: t.filter.clone(), tops: t.tops.clone(), sort: .None, own: [] }
+        settle_rows(mut d, mut rest, m, true)?
+    }
+}
+
+/// Whether the columns in `e` that nothing is grouped by have a single value in each group, so that value can stand for it.
+priv fn one_each(d: data.Data, set: u64, e: Expr, m: Making, keys: [str]) -> bool {
+    let names: Vec<str> = []
+    bare_names(opened_fields(e, m.fields), mut names)
+    let sc = scope_all(d, set)
+    let none = Run { part: [], ord: [] }
+    let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    let any = false
+    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], m.fields)) { let v = try { eval(d, sc, f.vals[0], .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v); any = true } }
+    if !any { return false }
+    let gs = groups_of(of)
+    for s in names {
+        if one_of(lower(s), keys) || reach(d, set, s).is_none() { continue }
+        let v = try { eval(d, sc, .Name(s.clone()), .None, none)? } catch { Fault.Say { .. } => return false }
+        for i in 0..v.nums.len() { let k = gs.first[gs.of[i].to_u64()].to_u64(); if v.nums[i] != v.nums[k] && !(std.f64.is_nan(v.nums[i]) && std.f64.is_nan(v.nums[k])) { return false } }
+    }
+    true
+}
+
+/// A formula for one row, with its columns found beforehand.
+priv enum Small {
+    K(f64)
+    Col(u64)
+    Prev(Box<Small>, Option<Box<Small>>)
+    Two { op: Op, a: Box<Small>, b: Box<Small> }
+    Not(Box<Small>)
+    Call { f: str, args: Vec<Small> }
+}
+
+priv fn small_of(e: Expr, names: [str]) -> Small fails { Fault } {
+    match e {
+        .Num(x) => .K(x)
+        .When(x, _) => .K(x)
+        .Name(s) => {
+            let w = lower(s)
+            for i in 0..names.len() { if names[i] == w || squash(names[i]) == squash(w) { return .Col(i) } }
+            if w == "pi" { return .K(std.f64.PI) }
+            if w == "tau" { return .K(std.f64.TAU) }
+            if w == "null" { return .K(std.f64.NAN) }
+            fail .Say { text: "there is no `$s` to go on with. ${nearest(s, names)}" }
+        }
+        .Not(a) => .Not(Box.new(small_of(a.view(), names)?))
+        .Two { op, a, b } => .Two { op, a: Box.new(small_of(a.view(), names)?), b: Box.new(small_of(b.view(), names)?) }
+        .Quote(s) => fail .Say { text: "a column that goes from row to row holds numbers, and \"$s\" is text" }
+        .Call { f, args } => {
+            if f == "named" && args.len() == 2 { return small_of(args[1], names)? }
+            if f == "prev" { let first: Option<Box<Small>> = if args.len() > 1 { .Some(Box.new(small_of(args[1], names)?)) } else { .None }; return .Prev(Box.new(small_of(args[0], names)?), move first) }
+            if !(is_maths(f, args.len()) || one_of(f, ["if", "abs", "sqrt", "round", "log", "pct"])) { fail .Say { text: "`$f()` can't be used in a column that goes from row to row; give it a column of its own before this one" } }
+            let out: Vec<Small> = []
+            for a in args { out.push(small_of(a, names)?) }
+            .Call { f: f.clone(), args: out }
+        }
+    }
+}
+
+/// What a formula comes to at row `i`; `prior` is the row before each, or NONE.
+priv fn small_at(e: Small, cols: [Vec<f64>], prior: [u32], i: u64) -> f64 {
+    match e {
+        .K(x) => x
+        .Col(c) => cols[c][i]
+        .Prev(a, first) => if prior[i] == NONE { if first is .Some(q) { small_at(q.view(), cols, prior, i) } else { std.f64.NAN } } else { small_at(a.view(), cols, prior, prior[i].to_u64()) }
+        .Not(a) => if small_at(a.view(), cols, prior, i) != 0.0 { 0.0 } else { 1.0 }
+        .Two { op, a, b } => {
+            let (x, y) = (small_at(a.view(), cols, prior, i), small_at(b.view(), cols, prior, i))
+            let yes = match op {
+                .Add => return x + y, .Sub => return x - y, .Mul => return x * y, .Div => return if y == 0.0 { std.f64.NAN } else { x / y }
+                .Eq => x == y, .Ne => x != y, .Lt => x < y, .Gt => x > y, .Le => x <= y, .Ge => x >= y, .Has => x == y, .And => x != 0.0 && y != 0.0, .Or => x != 0.0 || y != 0.0
+            }
+            if yes { 1.0 } else { 0.0 }
+        }
+        .Call { f, args } => {
+            let a = if args.len() > 0 { small_at(args[0], cols, prior, i) } else { i.to_f64() }
+            if f == "if" { return if a == 1.0 { small_at(args[1], cols, prior, i) } else { if args.len() > 2 { small_at(args[2], cols, prior, i) } else { std.f64.NAN } } }
+            let b = if args.len() > 1 { small_at(args[1], cols, prior, i) } else { 0.0 }
+            match f {
+                "sin" => std.f64.sin(a), "cos" => std.f64.cos(a), "tan" => std.f64.tan(a), "asin" => std.f64.asin(a), "acos" => std.f64.acos(a), "exp" => std.f64.exp(a)
+                "ln" => if a > 0.0 { std.f64.ln(a) } else { std.f64.NAN }
+                "log" => if a > 0.0 { std.f64.log10(a) } else { std.f64.NAN }
+                "floor" => std.f64.floor(a), "ceil" => std.f64.ceil(a), "abs" => std.f64.abs(a), "sqrt" => std.f64.sqrt(a), "pct" => a
+                "round" => { let ten = std.f64.pow(10.0, b); std.f64.round(a * ten) / ten }
+                "sign" => if a > 0.0 { 1.0 } else { if a < 0.0 { -1.0 } else { a } }
+                "atan" => if args.len() > 1 { std.f64.atan2(a, b) } else { std.f64.atan(a) }
+                "pow" => std.f64.pow(a, b)
+                "mod" => if b == 0.0 { std.f64.NAN } else { a - std.f64.floor(a / b) * b }
+                "mix" => a + (b - a) * small_at(args[2], cols, prior, i)
+                "rand" => scattered(a)
+                _ => { let best = a; for k in 1..args.len() { let x = small_at(args[k], cols, prior, i); if std.f64.is_nan(best) || (if f == "min" { x < best } else { x > best }) { best = x } }; best }
+            }
+        }
+    }
+}
+
+/// Fills columns `from` to `to` together, one row after the other: a savings plan, an epidemic, a random walk.
+priv fn step_by_step(mut d: data.Data, set: u64, m: Making, from: u64, to: u64) fails { Fault } {
+    let n = d.sets[set].rows
+    let names: Vec<str> = []
+    let cols: Vec<Vec<f64>> = []
+    let made: Vec<Small> = []
+    for f in m.fields[from..to] { names.push(lower(f.name)); cols.push(Vec.filled(n, std.f64.NAN)) }
+    let sc = scope_all(d, set)
+    let used: Vec<str> = []
+    for f in m.fields[from..to] {
+        if f.vals.len() != 1 || f.to.is_some() { fail .Say { text: "`${f.name}` makes rows, so it has to come before the columns that go from row to row" } }
+        names_in(f.vals[0], mut used)
+    }
+    for s in used { if names.contains(lower(s)) || find_col(d.sets[set], s).is_none() && reach(d, set, s).is_none() { continue }; let v = eval(d, sc, .Name(s.clone()), .None, Run { part: [], ord: [] })?; if v.kind == .Text { continue }; names.push(lower(s)); cols.push(v.nums.clone()) }
+    let part = parted(d, set, m)?
+    for v in counted(part, n) { if !names.contains(v.0) { names.push(v.0.clone()); cols.push(v.1.clone()) } }
+    for f in m.fields[from..to] { made.push(small_of(f.vals[0], names)?) }
+    let last: Map<u32, u32> = Map.new()
+    let prior: Vec<u32> = Vec.filled(n, NONE)
+    for i in 0..n { prior[i] = last.lookup(part[i]) ?? NONE; last.insert(part[i], i.to_u32()) }
+    for i in 0..n { for k in 0..made.len() { let v = small_at(made[k], cols, prior, i); cols[k][i] = if std.f64.is_finite(v) { v } else { std.f64.NAN } } }
+    for k in 0..made.len() { put_col(mut d.sets[set], data.Col { name: m.fields[from + k].name.clone(), kind: .Num, nums: cols[k].clone(), texts: [], flat: true }) }
+}
+
+/// Whether every column that `e` names can be had from this set.
+priv fn all_there(d: data.Data, set: u64, e: Expr) -> bool { let names: Vec<str> = []; names_in(e, mut names); names.all({ n => reach(d, set, n).is_some() }) }
+
+/// Whether `e` has both a total and a plain column in it, as `pop/max(pop)` does.
+priv fn beside_totals(d: data.Data, set: u64, e: Expr) -> bool { let names: Vec<str> = []; bare_names(e, mut names); has_agg(e) && names.any({ s => reach(d, set, s).is_some() }) }
