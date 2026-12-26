@@ -1022,7 +1022,7 @@ function letGo() {
   band.replaceChildren()
   top.tip.classList.remove('held')
   hideTip()
-  lit = null
+  lit = 'held'
   light()
 }
 

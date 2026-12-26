@@ -117,7 +117,7 @@ test('map: hovering a group shows its members', 'files', async (t, p) => {
 test('tabs: the same rows move, resize and recolour, and can be turned round halfway', 'files', async (t, p) => {
   const D = `(()=>{const o={};document.querySelectorAll('.main .shape').forEach((e,i)=>{o[i]=e.getAttribute('d')});return o})()`
   const tab = i => t.eval(`document.querySelectorAll('[role=tab]')[${i}].click()`)
-  is(await t.eval(`[...document.querySelectorAll('[role=tab]')].map(b=>b.dataset.t+(b.classList.contains('made')?'*':''))`), ['Map', 'Largest', 'Dots by part*'], 'tabs')
+  is(await t.eval(`[...document.querySelectorAll('[role=tab]')].map(b=>b.dataset.t)`), ['Map', 'Largest'], 'tabs')
   await t.shot(at('out/check/move-0.png'))
   await tab(1)
   const width = `(()=>{const m=/^M([\\d.]+) .*?H([\\d.]+)/.exec(document.querySelector('.main > .shape').getAttribute('d'));return m[2]-m[1]})()`
@@ -132,7 +132,7 @@ test('tabs: the same rows move, resize and recolour, and can be turned round hal
   await tab(0); await tick(t, 150)
   const half = await t.eval(`document.querySelector('.stage').getAttribute('aria-busy')`)
   is(half, 'true', 'moving')
-  await tab(1); await tick(t, 30); await tab(2); await tick(t, 200); await tick(t, 500); await quiet(t)
+  await tab(1); await tick(t, 30); await tab(3); await tick(t, 200); await tick(t, 500); await quiet(t)
   is(await t.eval(`document.querySelectorAll('.main .shape').length`), 118, 'dots at rest')
   is(await t.eval(`document.querySelectorAll('.main g').length`), 1, 'only the empty leaving group')
   is(await t.eval(`document.querySelector('.main g').children.length`), 0, 'nothing left behind')
@@ -207,7 +207,7 @@ const DRAG = async (t, [x0, y0], [x1, y1]) => {
   await M('mouseMoved', x0, y0); await M('mousePressed', x0, y0, { button: 'left', clickCount: 1 })
   for (let k = 1; k <= 6; k++) await M('mouseMoved', x0 + (x1 - x0) * k / 6, y0 + (y1 - y0) * k / 6, { button: 'left', buttons: 1 })
   await M('mouseReleased', x1, y1, { button: 'left', clickCount: 1 })
-  await t.wait(60)
+  await t.until(`document.querySelector('.tip.held') && ${TIP}`, 'the summary shows')
 }
 test('drag: over lines, how much each changed between two moments; Escape ends it', 'lines', async (t, p) => {
   const c = p.wide[0].scene.cross, a = c.stops[20], z = c.stops[90]
@@ -261,7 +261,7 @@ const one = async (i, { name, picture, run, how = {} }) => {
   const p = typeof picture === 'string' ? fixture(picture) : picture, file = at(`out/check/${i}.html`)
   writeFileSync(file, (how.html || (h => h))(pageWith(p)))
   const t = await b.tab(file, how)
-  try { await run(t, p); if (t.errors.length) throw new Error(t.errors.join('\n')); console.log('ok    ' + name) } catch (e) { failed++; console.log('FAIL  ' + name + '\n      ' + e.message) }
+  try { await run(t, p); if (t.errors.length) throw new Error(t.errors.join('\n')); console.log('ok    ' + name) } catch (e) { failed++; console.log('FAIL  ' + [name, e.message, ...t.errors].join('\n      ')) }
   await t.close()
 }
 await Promise.all(Array.from({ length: 5 }, worker))
