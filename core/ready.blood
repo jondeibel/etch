@@ -87,6 +87,7 @@ pub fn set_for(d: data.Data, l: Layer, near: Option<u64>) -> u64 {
     let best: u64 = 0
     let top: f64 = -1.0
     for s in 0..d.sets.len() {
+        if d.sets[s].name == KEY_SET { continue }
         let score: f64 = 0.0
         for n in names { if reach(d, s, n) is .Some(r) { score += if r.set == s { 10.0 } else { 9.0 } } }
         if near == .Some(s) { score += 5.0 }
@@ -678,9 +679,10 @@ priv fn lone_totals(d: data.Data, sc: Scope, mut l: Layer, mut outline: Vec<Chan
         if c.key == .Sort || c.key == .Focus || c.key == .Tip || c.key == .Play || agg_chan(c) || window_chan(c) { continue }
         for e in c.vals { let v = try { eval(d, sc, e, .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v) }
     }
-    // Columns beside a total split the rows too.
-    for c in l.chans { let bare: Vec<str> = []; for e in c.vals { if has_agg(e) { bare_names(e, mut bare) } }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
-    for c in outline { let bare: Vec<str> = []; for e in c.vals { bare_names(e, mut bare) }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
+    // Columns beside a total split the rows too, unless they only stand in what splits them already.
+    let same = told_by(l)
+    for c in l.chans { let bare: Vec<str> = []; for e in c.vals { if has_agg(e) { bare_but(e, same, mut bare) } }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
+    for c in outline { let bare: Vec<str> = []; for e in c.vals { bare_but(e, same, mut bare) }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
     let seen: Set<u32> = Set.new()
     if of.len() < 2 || !of.all({ k => seen.insert(k) }) { return }
     for i in 0..l.chans.len() { let c = l.chans[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_all(d, sc, c.vals[k])? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_all(d, sc, t)?) } }; l.chans[i] = move c }

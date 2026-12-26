@@ -1,0 +1,260 @@
+/// How to read shapes the agent makes up: each measure at its lowest and at its highest, drawn by the same formulas.
+namespace core
+
+/// One measure of a glyph: its name and its ends as the key writes them.
+pub struct Reading { pub title: str, pub lo: str, pub hi: str }
+/// The lines that draw the key, over a little set of their own with two rows for each measure.
+pub struct Teach { pub layers: Vec<Layer>, pub of: Vec<Reading> }
+
+priv struct Atom { priv text: str, priv set: u64, priv name: str, priv lo: f64, priv mid: f64, priv hi: f64, priv varies: bool, priv said: Reading }
+
+/// Shapes around a spot, whose size and turn no axis explains.
+priv fn is_glyph(l: Layer) -> bool { l.mark == .Path && !l.bare && !l.no_key && l.has(.Dx) && l.has(.Dy) && (l.place == .Grid || l.place == .Map || l.has(.X) || l.has(.Y)) }
+
+/// The largest parts of a formula that the data alone decides: a column, a total, the month of a date.
+priv fn atoms_in(d: data.Data, set: u64, e: Expr, own: [str], mut out: Vec<Expr>, mut words: Vec<str>) -> bool {
+    match e {
+        .Name(s) => {
+            if one_of(lower(s), own) { return true }
+            if reach(d, set, s) is .Some(r) {
+                match d.sets[r.set].cols[r.col].kind { .Num => out.push(e.clone()), .Text => { if !words.contains(s) { words.push(s.clone()) } }, _ => { return false } }
+            }
+            true
+        }
+        .Call { f, args } => {
+            let whole = has_agg(e) && !args.any({ a => has_agg(a) }) && !is_maths(f, args.len()) || is_window(f)
+            let names: Vec<str> = []
+            names_in(e, mut names)
+            let dated = args.any({ a => if a is .Name(s) { if reach(d, set, s) is .Some(r) { d.sets[r.set].cols[r.col].kind == .Time } else { false } } else { false } })
+            if whole || dated {
+                if names.any({ s => one_of(lower(s), own) }) { return false }
+                out.push(e.clone())
+                return true
+            }
+            for a in args { if !atoms_in(d, set, a, own, mut out, mut words) { return false } }
+            true
+        }
+        .Two { op: _, a, b } => atoms_in(d, set, a.view(), own, mut out, mut words) && atoms_in(d, set, b.view(), own, mut out, mut words)
+        .Not(a) => atoms_in(d, set, a.view(), own, mut out, mut words)
+        _ => true
+    }
+}
+
+/// The formula with each such part put in the words of the key.
+priv fn in_key(e: Expr, set: u64, atoms: [Atom]) -> Expr {
+    let t = expr_text(e)
+    for a in atoms { if a.set == set && a.text == t { return if a.varies { .Name(a.name.clone()) } else { .Num(a.mid) } } }
+    match e {
+        .Call { f, args } => .Call { f: f.clone(), args: [in_key(a, set, atoms) for a in args] }
+        .Two { op, a, b } => .Two { op, a: Box.new(in_key(a.view(), set, atoms)), b: Box.new(in_key(b.view(), set, atoms)) }
+        .Not(a) => .Not(Box.new(in_key(a.view(), set, atoms)))
+        _ => e.clone()
+    }
+}
+
+priv fn also_in_key(e: Option<Expr>, set: u64, atoms: [Atom]) -> Option<Expr> { if e is .Some(q) { .Some(in_key(q, set, atoms)) } else { .None } }
+
+/// Everything in a line that shapes its glyph: the outline, the thickness, the runs, and colours that name something.
+priv fn shaping(l: Layer) -> Vec<Expr> {
+    let out: Vec<Expr> = []
+    for c in l.chans { if c.key == .Dx || c.key == .Dy || c.key == .T || c.key == .Size { for v in c.vals { out.push(v.clone()) }; if c.to is .Some(t) { out.push(t.clone()) } } }
+    for f in l.runs { for v in f.vals { out.push(v.clone()) }; if f.to is .Some(t) { out.push(t.clone()) }; if f.step is .Some(t) { out.push(t.clone()) } }
+    out
+}
+
+/// A line that asks for one measure of the same marks.
+priv fn asking(l: Layer, set: u64, e: Expr) -> Layer {
+    let chans: Vec<Chan> = [c.clone() for c in l.chans if c.key == .Label || c.key == .By || c.key == .Each || c.key == .Sort]
+    chans.push(Chan { key: .X, vals: [e.clone()], to: .None, down: false })
+    Layer { at: l.at, depth: 0, set: .Some(set), chans, filter: l.filter.clone(), tops: l.tops.clone(), kids: [] }
+}
+
+/// Whether every shape stands for one row, so that a total in its formula is a total of them all.
+priv fn single_rows(d: data.Data, l: Layer, set: u64) -> bool {
+    let same = told_by(l)
+    let bare: Vec<str> = []
+    for e in shaping(l) { bare_but(e, same, mut bare) }
+    let ask = asking(l, set, .Call { f: "count", args: [] })
+    let more: Vec<Expr> = [.Name(s.clone()) for s in bare if reach(d, set, s).is_some()]
+    for c in ask.chans { if c.key == .By { for v in c.vals { more.push(v.clone()) } } }
+    ask.chans.retain({ c => c.key != .By && c.key != .Sort })
+    if more.len() > 0 { ask.chans.push(Chan { key: .By, vals: move more, to: .None, down: false }) }
+    let hush = Said.new()
+    let r = try { ready(d, ask, .None, .None, mut hush)? } catch { Fault.Say { .. } => { return false } }
+    if r.x is .Some(v) { v.nums.all({ x => x <= 1.0 }) } else { false }
+}
+
+/// `pop/max(pop)` with its total worked out over everything shown.
+priv fn totals_now(d: data.Data, l: Layer, set: u64, e: Expr) -> Expr {
+    match e {
+        .Call { f, args } => {
+            if !is_agg(f) || is_maths(f, args.len()) { return .Call { f: f.clone(), args: [totals_now(d, l, set, a) for a in args] } }
+            let hush = Said.new()
+            let ask = asking(l, set, e)
+            ask.chans.retain({ c => c.key == .X })
+            let r = try { ready(d, ask, .None, .None, mut hush)? } catch { Fault.Say { .. } => { return e.clone() } }
+            if r.x is .Some(v) { if v.nums.len() == 1 { return .Num(v.nums[0]) } }
+            e.clone()
+        }
+        .Two { op, a, b } => .Two { op, a: Box.new(totals_now(d, l, set, a.view())), b: Box.new(totals_now(d, l, set, b.view())) }
+        .Not(a) => .Not(Box.new(totals_now(d, l, set, a.view())))
+        _ => e.clone()
+    }
+}
+
+/// "Jan" for the first month and 105M for a number.
+priv fn end_name(given: Vals, v: Vals, x: f64) -> str {
+    if given.kind == .Text { for i in 0..v.nums.len() { if v.nums[i] == x { return say_at(given, i) } } }
+    brief(v, x)
+}
+
+priv const KEY_SET: str = "key of shapes"
+
+/// The key of the shapes in a view, or none when they show no measure or can't be told apart from their neighbours.
+priv fn teach(mut d: data.Data, layers: [Layer]) -> Option<Teach> {
+    let atoms: Vec<Atom> = []
+    let words: Vec<(str, str)> = []
+    let kept: Vec<Layer> = []
+    let many: f64 = 0.0
+    let near: Option<u64> = .None
+    for l in layers {
+        if !is_glyph(l) { continue }
+        let own: Vec<str> = [lower(f.name) for f in l.runs]
+        own.push("t")
+        let probe = l.clone()
+        for f in l.runs { probe.chans.push(Chan { key: .Tip, vals: f.vals.clone(), to: f.to.clone(), down: false }) }
+        let set = home_of(d, probe, own, near)
+        if near.is_none() { near = .Some(set) }
+        let found: Vec<Expr> = []
+        let texts: Vec<str> = []
+        let counts = false
+        let lone = single_rows(d, l, set)
+        for part in shaping(l) {
+            let e = if lone && beside_totals(d, set, part) { totals_now(d, l, set, part) } else { part.clone() }
+            let names: Vec<str> = []
+            names_in(e, mut names)
+            for q in ["i", "n"] { if names.contains(q) && !own.contains(q) && reach(d, set, q).is_none() { counts = true } }
+            if !atoms_in(d, set, e, own, mut found, mut texts) { return .None }
+        }
+        let made = l.clone()
+        if lone { for i in 0..made.chans.len() { let c = made.chans[i].clone(); c.vals = [if beside_totals(d, set, v) { totals_now(d, l, set, v) } else { v.clone() } for v in c.vals]; if c.to.clone() is .Some(t) { if beside_totals(d, set, t) { c.to = .Some(totals_now(d, l, set, t)) } }; made.chans[i] = move c } }
+        // A colour that names a part of the shape belongs to it; one that sorts the shapes has its own legend.
+        if l.chan(.Color) is .Some(c) {
+            let more: Vec<Expr> = []
+            let said: Vec<str> = []
+            let names: Vec<str> = []
+            for v in c.vals { names_in(v, mut names) }
+            let mine = names.len() == 0 || (names.any({ s => own.contains(lower(s)) }) && c.vals.all({ v => names_of_things(v) && atoms_in(d, set, v, own, mut more, mut said) }) && said.len() == 0)
+            if mine { for e in more { found.push(e.clone()) } } else { made.chans.retain({ q => q.key != .Color }); made.wear.tint = "other" }
+        }
+        let say_to = Said.new()
+        for e in found {
+            let text = expr_text(e)
+            if atoms.any({ a => a.set == set && a.text == text }) { continue }
+            let r = try { ready(d, asking(l, set, e), .None, .None, mut say_to)? } catch { Fault.Say { .. } => { return .None } }
+            let .Some(given) = r.x else { return .None }
+            let v = part_number(e, given)
+            let nums: Vec<f64> = [x for x in v.nums if std.f64.is_finite(x)]
+            if nums.len() == 0 || v.kind == .Text { return .None }
+            nums.sort_by({ a, b => order(a, b) })
+            let (lo, hi) = (nums[0], nums[nums.len() - 1])
+            atoms.push(Atom { text, set, name: "key ${atoms.len()}", lo, mid: nums[nums.len() / 2], hi, varies: hi > lo, said: Reading { title: v.title.clone(), lo: end_name(given, v, lo), hi: end_name(given, v, hi) } })
+        }
+        for s in texts { if !words.any({ w => lower(w.0) == lower(s) }) { if reach(d, set, s) is .Some(r) { for t in d.sets[r.set].cols[r.col].texts { if t != "" { words.push((s.clone(), t.clone())); break } } } } }
+        if counts {
+            // As many side by side as a shape usually has.
+            let .Some(name) = l.chan(.Label) else { return .None }
+            let r = try { ready(d, asking(l, set, name.vals[0]), .None, .None, mut say_to)? } catch { Fault.Say { .. } => { return .None } }
+            let each = if r.x is .Some(v) { std.f64.round(r.n.to_f64() / std.num.max(distinct(v), 1).to_f64()) } else { 1.0 }
+            if each < 2.0 { return .None }
+            made.runs.push(Field { name: "i", vals: [.Num(0.0)], to: .Some(.Num(each - 1.0)), step: .None })
+            many = each
+        }
+        let chans: Vec<Chan> = []
+        for c in made.chans { if c.key == .Dx || c.key == .Dy || c.key == .T || c.key == .Size || c.key == .Color { chans.push(Chan { key: c.key, vals: [in_key(v, set, atoms) for v in c.vals], to: also_in_key(c.to, set, atoms), down: c.down }) } }
+        let runs: Vec<Field> = [Field { name: f.name.clone(), vals: [in_key(v, set, atoms) for v in f.vals], to: also_in_key(f.to, set, atoms), step: also_in_key(f.step, set, atoms) } for f in made.runs]
+        made.chans = move chans
+        made.runs = move runs
+        made.chans.push(Chan { key: .Label, vals: [.Name("key row")], to: .None, down: false })
+        made.place = .Grid
+        made.filter = .None
+        made.tops = []
+        made.quote = ""
+        kept.push(move made)
+    }
+    let shown: Vec<Atom> = [a.clone() for a in atoms if a.varies]
+    if shown.len() == 0 || shown.len() > 8 { return .None }
+    let rows = shown.len() * 2
+    let cols: Vec<data.Col> = [data.Col { name: "key row", kind: .Text, nums: [], texts: Vec.from_fn(rows, { i => "$i" }) }]
+    for k in 0..shown.len() {
+        let a = shown[k].clone()
+        cols.push(data.Col { name: a.name.clone(), kind: .Num, nums: Vec.from_fn(rows, { i => if i / 2 != k { a.mid } else { if i % 2 == 0 { a.lo } else { a.hi } } }), texts: [] })
+    }
+    for w in words { cols.push(data.Col { name: w.0.clone(), kind: .Text, nums: [], texts: Vec.filled(rows, w.1.clone()) }) }
+    if many > 1.0 { cols.push(data.Col { name: "n", kind: .Num, nums: Vec.filled(rows, many), texts: [] }) }
+    d.sets.push(data.Set { name: KEY_SET, rows, cols, up: .None, link: .None, made: true })
+    for l in mut kept { l.set = .Some(d.sets.len() - 1) }
+    let hush: Vec<str> = []
+    let out = spread_out(mut d, kept, .None, mut hush)
+    if hush.len() > 0 { return .None }
+    .Some(Teach { layers: out, of: [a.said.clone() for a in shown] })
+}
+
+/// Whether a colour comes out as names, so that it needs no scale.
+priv fn names_of_things(e: Expr) -> bool {
+    match e {
+        .Quote(_) => true
+        .Call { f, args } => (f == "if" || f == "pick") && args.any({ a => names_of_things(a) })
+        _ => false
+    }
+}
+
+priv const KEY_CELL: f64 = 58.0
+priv const KEY_PAIR: f64 = 146.0
+
+/// How much room the key takes above the picture.
+priv fn key_room(t: Teach, w: f64) -> f64 {
+    let across = std.num.clamp(std.f64.floor(w / KEY_PAIR).to_u64(), 1, t.of.len())
+    20.0 + ((t.of.len() + across - 1) / across).to_f64() * (KEY_CELL + 36.0) + 10.0
+}
+
+/// The middle of one of its cells.
+priv fn key_spot(c: u64, across: u64) -> (f64, f64) {
+    let p = c / 2
+    ((p % across).to_f64() * KEY_PAIR + KEY_CELL / 2.0 + (c % 2).to_f64() * (KEY_CELL + 14.0), 38.0 + (p / across).to_f64() * (KEY_CELL + 36.0) + KEY_CELL / 2.0)
+}
+
+/// Draws the key, once the picture has settled which colour belongs to what.
+priv fn draw_teach(d: data.Data, t: Teach, w: f64, mut o: Out, mut pal: Palette) {
+    let hush = Said.new()
+    let names: Vec<str> = Vec.from_fn(t.of.len() * 2, { i => "$i" })
+    let rs: Vec<Ready> = []
+    for l in t.layers { try { rs.push(ready(d, l, .None, .None, mut hush)?) } catch { Fault.Say { .. } => { return } } }
+    let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
+    for r in rs { if r.shape is .Some(s) { for k in 0..s.xs.len() { if std.f64.is_finite(s.xs[k]) && std.f64.is_finite(s.ys[k]) { xs.push(s.xs[k]); ys.push(s.ys[k]) } } } }
+    if xs.len() == 0 { return }
+    let ((x0, x1), (y0, y1)) = (range_of(xs), range_of(ys))
+    let scale = std.f64.min(KEY_CELL / std.f64.max(x1 - x0, 1e-9), KEY_CELL / std.f64.max(y1 - y0, 1e-9)) * 0.94
+    let across = std.num.clamp(std.f64.floor(w / KEY_PAIR).to_u64(), 1, t.of.len())
+
+    o.text(0.0, 7.0, "How to read a shape", "start", "strong", "", "")
+    for r in rs {
+        let .Some(s) = r.shape.clone() else { continue }
+        let paint = pal.paint(d, r, [], mut hush)
+        o.put_on(r.wear)
+        for i in 0..r.n {
+            let c = view_index(names, s.cells[s.cell[i]])
+            let (cx, cy) = key_spot(c, across)
+            let pts: Vec<(f64, f64)> = Vec.from_fn(s.per, { k => (cx + (s.xs[i * s.per + k] - (x0 + x1) / 2.0) * scale, cy - (s.ys[i * s.per + k] - (y0 + y1) / 2.0) * scale) })
+            let tone = if r.wear.tint == "other" { "other" } else { if r.color is .Some(v) { paint.of(v, i) } else { paint.tokens[0].clone() } }
+            let _ = shape_on(r, i, pts, Look { c: tone }, 2, mut o)
+        }
+        o.put_on(Wear {})
+    }
+    for p in 0..t.of.len() {
+        let (a, b) = (key_spot(p * 2, across), key_spot(p * 2 + 1, across))
+        o.text((a.0 + b.0) / 2.0, a.1 - KEY_CELL / 2.0 - 10.0, cut(t.of[p].title, KEY_PAIR - 10.0, "label"), "middle", "label", "", "")
+        o.text(a.0, a.1 + KEY_CELL / 2.0 + 9.0, t.of[p].lo, "middle", "tick", "", "")
+        o.text(b.0, b.1 + KEY_CELL / 2.0 + 9.0, t.of[p].hi, "middle", "tick", "", "")
+    }
+}

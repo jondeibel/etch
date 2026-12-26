@@ -1038,6 +1038,11 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     let of_field = if a is .Name(s) { lower(s) == "field" && sc.fields.len() > 1 } else { false }
     let y = if math { eval(d, sc, b, g, run)? } else { if of_field && (b is .Name(_) || b is .Quote(_)) { from_texts(Vec.filled(x.nums.len(), pretty(expr_name(b))), "") } else { side(d, sc, b, g, run)? } }
     let n = x.nums.len()
+    // `month(date)/12` and `month(date)<7` count months from 1.
+    if math || op == .Lt || op == .Gt || op == .Le || op == .Ge {
+        if y.kind == .Num { x = part_number(a, x) }
+        if x.kind == .Num { y = part_number(b, y) }
+    }
     // A date in quotes is still a date; anything else in quotes next to one can only be a mistake.
     let ranks = op == .Lt || op == .Gt || op == .Le || op == .Ge
     if op != .Mul && op != .Div {
@@ -1337,6 +1342,18 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         _ => { r = levels_from([if std.f64.is_nan(x) { x } else { civil(x).h.to_f64() } for x in v.nums], ["$k" for k in 0u64..24], "Hour") }
     }
     r
+}
+
+/// The month, day or hour of a date as its number, where a formula goes on with it.
+priv fn part_number(e: Expr, v: Vals) -> Vals {
+    let .Call { f, .. } = e else { return v.clone() }
+    if v.kind == .Time && f == "year" { return Vals { kind: .Num, nums: [if std.f64.is_nan(t) { t } else { civil(t).y.to_f64() } for t in v.nums], levels: [], title: "Year", unit: .Year, adds: false } }
+    if v.kind != .Text || !one_of(f, ["month", "quarter", "weekday", "day", "hour"]) { return v.clone() }
+    // The names may start anywhere in the year, so January is looked up.
+    let first: u64 = 0
+    if f == "month" || f == "quarter" { for k in 0..v.levels.len() { if v.levels[k] == month_name(1) || v.levels[k] == "Q1" { first = k } } }
+    let all = v.levels.len().to_f64()
+    Vals { kind: .Num, nums: [if std.f64.is_nan(t) { t } else { let q = t - first.to_f64(); (if q < 0.0 { q + all } else { q }) + (if f == "hour" { 0.0 } else { 1.0 }) } for t in v.nums], levels: [], title: v.title.clone(), adds: false }
 }
 
 /// `cost/1000` is not the cost: it's "Cost (thousands)", and `latency_ms/1000` is "Latency (s)".

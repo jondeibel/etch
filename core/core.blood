@@ -437,8 +437,13 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let shown: Vec<str> = []
     for r in rs { shown.push(shows(d, r)) }
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
-    let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
-    o.h = h + 4.0
+    for r in rs { say_size(r, pal.hold.is_some(), mut o) }
+    let first: Option<Teach> = .None
+    if w >= 320.0 { for l in c.layers { if l.teach is .Some(t) { if rs.len() > 0 { first = .Some(t.clone()) }; break } } }
+    let head = if first is .Some(t) { key_room(t, w) } else { 0.0 }
+    let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
+    if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
+    o.h = head + h + 4.0
     o.style = pal.style.json()
     alike_tints(pal.style, o.legend, mut s)
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
@@ -696,9 +701,20 @@ priv fn with_shared(d: data.Data, layers: Vec<Layer>, shared: [Layer]) -> Vec<La
 }
 
 /// A line with `floor=1..floors` in it is drawn from a table of its own that has the rows for it.
+/// The set a line takes its rows from, going by its columns and not by the names it makes up itself.
+priv fn home_of(d: data.Data, l: Layer, own: [str], near: Option<u64>) -> u64 {
+    let names: Vec<str> = []
+    for c in l.chans { for v in c.vals { names_in(v, mut names) }; if c.to is .Some(t) { names_in(t, mut names) } }
+    if l.filter is .Some(f) { names_in(f, mut names) }
+    let vals: Vec<Expr> = [.Name(n.clone()) for n in names if !own.any({ o => lower(o) == lower(n) })]
+    set_for(d, Layer { at: l.at, depth: 0, set: l.set, mark: l.mark, chans: [Chan { key: .X, vals, to: .None, down: false }], kids: [] }, near)
+}
+
 priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut wrong: Vec<str>) -> Vec<Layer> {
     let out = layers.clone()
     let by = near
+    // The set the first such line took its rows from: the parts of one shape all start there.
+    let from = near
     for i in 0..out.len() {
         if out[i].runs.len() > 0 {
             let l = out[i].clone()
@@ -709,7 +725,7 @@ priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut 
             let names: Vec<str> = []
             for c in probe.chans { for v in c.vals { names_in(v, mut names) }; if c.to is .Some(t) { names_in(t, mut names) } }
             if l.filter is .Some(f) { names_in(f, mut names) }
-            let set = set_for(d, probe, by)
+            let set = home_of(d, probe, [f.name.clone() for f in fields], if from.is_some() { from } else { by })
             let from_data = l.set.is_some() || names.any({ n => !fields.any({ f => lower(f.name) == lower(n) }) && reach(d, set, n).is_some() })
             let own: Vec<str> = [lower(f.name) for f in fields]
             // A filter on the new names waits until they are there.
@@ -720,6 +736,7 @@ priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut 
                 let _ = make_table(mut d, m)?
                 for k in 0..was.len() { d.sets[k].name = was[k].clone() }
                 out[i].set = .Some(d.sets.len() - 1)
+                if from_data && from.is_none() { from = .Some(set) }
                 out[i].tops = []
                 if !late { out[i].filter = .None }
             } catch { Fault.Say { text: why } => { wrong.push("line ${l.at}: $why") } }
@@ -728,6 +745,27 @@ priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut 
         if out[i].mark != .Arrow && by.is_none() { by = .Some(set_for(d, out[i], by)) }
         if out[i].kids.len() > 0 { out[i].kids = spread_out(mut d, out[i].kids, by, mut wrong) }
     }
+    out
+}
+
+/// What the size of the dots or the width of the lines means, since no axis says it.
+priv fn say_size(r: Ready, held: bool, mut o: Out) {
+    let .Some(z) = r.size else { return }
+    let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm)
+    if !(round || r.mark == .Arrow || r.mark == .Path) || z.kind != .Num || z.title == "" { return }
+    let (lo, hi) = range_of(z.nums)
+    if !(hi > lo) { return }
+    // From step to step the ends change and the legend would flicker.
+    let ends = if held { "" } else { ",\"lo\":${quoted(brief(z, lo))},\"hi\":${quoted(brief(z, hi))}" }
+    let said = "{\"k\":\"${if round { "dot" } else { "line" }}\",\"t\":${quoted(z.title)}$ends}"
+    if !o.sizes.contains(said) { o.sizes.push(said) }
+}
+
+/// Hangs the key on the first line whose shapes need one.
+priv fn taught(mut d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
+    if !layers.any({ l => is_glyph(l) }) || layers.any({ l => l.no_key }) { return layers.clone() }
+    let out = layers.clone()
+    if teach(mut d, layers) is .Some(t) { for i in 0..out.len() { if is_glyph(out[i]) { out[i].teach = .Some(move t); break } } }
     out
 }
 
@@ -745,8 +783,8 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         }
         // One line that is a drawing makes a drawing of the picture.
         if sheets[i].layers.any({ l => l.bare }) { for l in mut sheets[i].layers { if l.mark == .Path && l.place == .Free { l.bare = true } } }
-        sheets[i].layers = spread_out(mut d, sheets[i].layers, .None, mut wrong)
-        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = spread_out(mut d, sheets[i].shots[k].layers, .None, mut wrong) }
+        sheets[i].layers = spread_out(mut d, taught(mut d, sheets[i].layers), .None, mut wrong)
+        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = spread_out(mut d, taught(mut d, sheets[i].shots[k].layers), .None, mut wrong) }
         sheets[i].layers = with_links(d, inside_boxes(d, sheets[i].layers))
         for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = with_links(d, inside_boxes(d, sheets[i].shots[k].layers)) }
     }

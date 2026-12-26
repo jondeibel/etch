@@ -15,9 +15,10 @@ pub struct Shape {
     /// Cells of `grid`: which one each shape is in, and their names.
     pub cell: Vec<u64> = []
     pub cells: Vec<str> = []
-    /// How the cells lie: how many in a row, half the width of one and the step from row to row.
+    /// How the cells lie: how many in a row, half the width and height of what is in one, and the step from row to row.
     pub across: u64 = 1
     pub far: f64 = 1.0
+    pub high: f64 = 1.0
     pub tall: f64 = 1.0
 }
 
@@ -78,7 +79,7 @@ priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
 /// Columns and totals inside formulas: what the shapes show.
 priv fn measures_in(d: data.Data, set: u64, e: Expr, mut out: Vec<Expr>) {
     match e {
-        .Name(s) => { if reach(d, set, s) is .Some(r) { if d.sets[r.set].cols[r.col].kind == .Num && !out.any({ q => q is .Name(o) && o == s }) { out.push(e.clone()) } } }
+        .Name(s) => { if reach(d, set, s) is .Some(r) { if d.sets[r.set].cols[r.col].kind == .Num && !d.sets[r.set].cols[r.col].run && !out.any({ q => q is .Name(o) && o == s }) { out.push(e.clone()) } } }
         .Call { f, args } => {
             if has_agg(e) && !args.any({ a => has_agg(a) }) && !is_maths(f, args.len()) && !is_window(f) { if walks(e) { return }; let t = expr_text(e); if !out.any({ q => expr_text(q) == t }) { out.push(e.clone()) }; return }
             for a in args { measures_in(d, set, a, mut out) }
@@ -102,11 +103,31 @@ priv fn bare_names(e: Expr, mut out: Vec<str>) {
     }
 }
 
+/// The formulas that say which rows go together.
+priv fn told_by(l: Layer) -> Vec<str> {
+    let same: Vec<str> = []
+    for c in l.chans { if c.key == .By || c.key == .Label || c.key == .Each || c.key == .X || c.key == .Y { for v in c.vals { same.push(expr_text(v)) } } }
+    same
+}
+
+/// The same, leaving out the formulas in `same`.
+priv fn bare_but(e: Expr, same: [str], mut out: Vec<str>) {
+    if one_of(expr_text(e), same) { return }
+    match e {
+        .Call { f, args } => { if is_agg(f) && !is_maths(f, args.len()) { return }; for a in args { bare_but(a, same, mut out) } }
+        .Two { op: _, a, b } => { bare_but(a.view(), same, mut out); bare_but(b.view(), same, mut out) }
+        .Not(a) => { bare_but(a.view(), same, mut out) }
+        _ => bare_names(e, mut out)
+    }
+}
+
 /// One shape for many rows can only be made from what those rows have in common.
-priv fn one_value(d: data.Data, sc: Scope, outline: [Chan], g: Option<view Groups>) fails { Fault } {
+priv fn one_value(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view Groups>) fails { Fault } {
     let .Some(gs) = g else { return }
     let names: Vec<str> = []
-    for c in outline { for v in c.vals { bare_names(v, mut names) }; if c.to is .Some(t) { bare_names(t, mut names) } }
+    // What the shapes are split by is the same all through each of them.
+    let same = told_by(l)
+    for c in outline { for v in c.vals { bare_but(v, same, mut names) }; if c.to is .Some(t) { bare_but(t, same, mut names) } }
     for s in names {
         if reach(d, sc.set, s).is_none() { continue }
         let v = eval(d, sc, .Name(s.clone()), .None, Run { part: [], ord: [] })?
@@ -168,7 +189,7 @@ priv fn counted_off(d: data.Data, sc: Scope, l: Layer, g: Option<view Groups>, n
 /// Follows every outline: works its formulas out again for each step of `t`.
 priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view Groups>, mut r: Ready) fails { Fault } {
     let n = r.n
-    one_value(d, sc, outline, g)?
+    one_value(d, sc, l, outline, g)?
     let part: Vec<u32> = Vec.filled(n, 0)
     if r.each is .Some(e) { split(mut part, e) }
     let turn: Vec<f64> = if r.sort is .Some(v) { if r.sort_down { [-x for x in v.nums] } else { v.nums.clone() } } else { [] }
@@ -233,6 +254,8 @@ priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view
     } }
     let made: Vec<Expr> = []
     for c in outline { for v in c.vals { measures_in(d, sc.set, v, mut made) }; if c.to is .Some(t) { measures_in(d, sc.set, t, mut made) } }
+    // `color=if(k<fertility,"yes","no")` shows a number too, by how many are coloured.
+    if l.chan(.Color) is .Some(c) { for v in c.vals { if names_of_things(v) { measures_in(d, sc.set, v, mut made) } } }
     for e in made { if shape.told.len() < 6 { shape.told.push(eval(d, sc, e, g, run)?) } }
     let free = shape.spot && r.x.is_none() && r.y.is_none() && l.place != .Map
     if !shape.spot || free {
@@ -261,11 +284,11 @@ priv fn middles(xs: [f64], per: u64) -> Vec<f64> { Vec.from_fn(xs.len() / per, {
 
 /// Puts the cells of a `grid` in rows, as many side by side as the width has room for. All layers use the same cells.
 priv fn lay_cells(mut rs: Vec<Ready>, w: f64, mut pal: Palette) {
-    let far: f64 = 1e-9
+    let (px_, py_) = (no_span(), no_span())
     let names: Map<str, u64> = Map.new()
     let most: u64 = 0
     for r in rs { if r.shape is .Some(s) { if s.cells.len() > 0 {
-        for k in 0..s.xs.len() { if std.f64.is_finite(s.xs[k]) && std.f64.is_finite(s.ys[k]) { far = std.f64.max(far, std.f64.max(std.f64.abs(s.xs[k]), std.f64.abs(s.ys[k]))) } }
+        for k in 0..s.xs.len() { if std.f64.is_finite(s.xs[k]) && std.f64.is_finite(s.ys[k]) { px_ = px_.wider(s.xs[k], s.xs[k]); py_ = py_.wider(s.ys[k], s.ys[k]) } }
         if s.named() { for c in s.cells { names.ensure(c.clone(), 0) } }
         most = std.num.max(most, s.cells.len())
     } } }
@@ -273,33 +296,52 @@ priv fn lay_cells(mut rs: Vec<Ready>, w: f64, mut pal: Palette) {
     if pal.hold is .Some(h) {
         // From step to step every name keeps its place and every shape its scale.
         let q = h.clone()
-        if q.looking { q.cell = std.f64.max(q.cell, far); for c in names.keys() { if !q.cells.contains(c) { q.cells.push(c.clone()) } } } else {
-            far = std.f64.max(far, q.cell)
+        if q.cell_x is .Some(a) { px_ = px_.wider(a.lo, a.hi) }
+        if q.cell_y is .Some(a) { py_ = py_.wider(a.lo, a.hi) }
+        if q.looking { q.cell_x = .Some(px_); q.cell_y = .Some(py_); for c in names.keys() { if !q.cells.contains(c) { q.cells.push(c.clone()) } } } else {
             if names.keys().all({ c => q.cells.contains(c) }) { let same: Map<str, u64> = Map.new(); for c in q.cells { same.ensure(c.clone(), 0) }; names = same }
         }
         pal.hold = .Some(move q)
     }
     let all: Vec<str> = if names.len() > 0 { names.keys() } else { Vec.filled(most, "") }
-    for r in mut rs { into_cells(mut r, w, far, all) }
+    if px_.lo > px_.hi { return }
+    for r in mut rs { into_cells(mut r, w, px_, py_, all) }
 }
 
-priv fn into_cells(mut r: Ready, w: f64, far: f64, all: [str]) {
+/// About `want` in a row, but rather so many that the last row is full too.
+priv fn full_rows(n: u64, want: u64, most: u64) -> u64 {
+    let (best, top) = (want, 0.0f64)
+    for k in std.num.max(want, 2) - 1..std.num.min(want + 2, std.num.min(most, n)) + 1 {
+        let gap = std.f64.abs(k.to_f64() - want.to_f64())
+        let score = n.to_f64() / (k * ((n + k - 1) / k)).to_f64() - gap * 0.06
+        if score > top - 1e-9 { top = score; best = k }
+    }
+    best
+}
+
+priv fn into_cells(mut r: Ready, w: f64, bx: Span, by: Span, all: [str]) {
     let .Some(s) = r.shape.clone() else { return }
     if s.cells.len() == 0 { return }
     if s.named() { s.cell = [view_index(all, s.cells[k]) for k in s.cell] }
     s.cells = all.to_vec()
     let n = s.cells.len()
     let most = std.num.clamp(std.f64.floor(w / 92.0).to_u64(), 1, n)
-    let across = std.num.min(std.num.max(std.f64.ceil(std.f64.sqrt(n.to_f64() * 2.2)).to_u64(), std.num.min(n, 3)), most)
+    // What is drawn stands in the middle of its cell, wherever its formulas put it, and at the same place in all of them.
+    let (mx, my) = ((bx.lo + bx.hi) / 2.0, (by.lo + by.hi) / 2.0)
+    let far = std.f64.max(std.f64.max((bx.hi - bx.lo) / 2.0, (by.hi - by.lo) * 0.2), 1e-9)
+    let high = std.f64.max((by.hi - by.lo) / 2.0, far * 0.2)
+    let across = full_rows(n, std.num.min(std.num.max(std.f64.ceil(std.f64.sqrt(n.to_f64() * 2.2 * high / far)).to_u64(), std.num.min(n, 3)), most), most)
     s.across = across
     s.far = far
-    let wide = far * 2.24
-    let tall = if s.named() { far * 2.24 + wide * across.to_f64() / w * 22.0 } else { wide }
+    s.high = high
+    let wide = far * 2.4
+    let gap = high * 2.0 + far * 0.3
+    let tall = if s.named() { gap + wide * across.to_f64() / w * 22.0 } else { gap }
     s.tall = tall
     let per = s.per
     for i in 0..r.n {
         let (cx, cy) = ((s.cell[i] % across).to_f64() * wide, (s.cell[i] / across).to_f64() * -tall)
-        for k in i * per..(i + 1) * per { s.xs[k] += cx; s.ys[k] += cy }
+        for k in i * per..(i + 1) * per { s.xs[k] += cx - mx; s.ys[k] += cy - my }
     }
     for side_x in [true, false] {
         let v = if side_x { r.x.clone() } else { r.y.clone() }
@@ -401,9 +443,9 @@ priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         for i in idx {
             if !shown.insert(s.cell[i]) { continue }
             let c = s.cell[i]
-            let x = p.x.pos((c % s.across).to_f64() * s.far * 2.24)
-            let y = p.y.pos((c / s.across).to_f64() * -s.tall - s.far)
-            o.text(x, y + 11.0, cut(s.cells[c], s.far * 2.24 * k - 4.0, "label"), "middle", "label", "", "")
+            let x = p.x.pos((c % s.across).to_f64() * s.far * 2.4)
+            let y = p.y.pos((c / s.across).to_f64() * -s.tall - s.high)
+            o.text(x, y + 11.0, cut(s.cells[c], s.far * 2.4 * k - 4.0, "label"), "middle", "label", "", "")
         }
     }
 }
@@ -413,6 +455,25 @@ priv fn shape_far(s: Shape) -> f64 {
     let far: f64 = 1e-12
     for k in 0..s.xs.len() { let q = std.f64.sqrt(s.xs[k] * s.xs[k] + s.ys[k] * s.ys[k]); if std.f64.is_finite(q) { far = std.f64.max(far, q) } }
     far
+}
+
+/// The outline itself, filled or as a line. False when there is nothing to see.
+priv fn shape_on(r: Ready, i: u64, pts: [(f64, f64)], move look: Look, many: u64, mut o: Out) -> bool {
+    let .Some(s) = r.shape else { return false }
+    let there: Vec<(f64, f64)> = [q for q in pts if std.f64.is_finite(q.0) && std.f64.is_finite(q.1)]
+    if there.len() < 2 { return false }
+    let (x0, x1) = range_of([q.0 for q in there])
+    let (y0, y1) = range_of([q.1 for q in there])
+    if x1 - x0 < 0.3 && y1 - y0 < 0.3 { return false }
+    let (a, z) = (there[0], there[there.len() - 1])
+    let meets = there.len() > 3 && std.f64.abs(a.0 - z.0) < 0.6 && std.f64.abs(a.1 - z.1) < 0.6 && (x1 - x0 > 1.2 || y1 - y0 > 1.2)
+    let filled = r.pile == .Fill || s.ribbon || (meets && r.size.is_none() && r.wear.thick == 0.0)
+    let text = path_text(if filled { there } else { pts.to_vec() }, filled || meets)
+    if filled { o.area(text, Look { sw: 1.0, o: if many > 1 { 0.9 } else { 1.0 }, ..look }); return true }
+    let t = thick(r, i)
+    if t <= 0.0 { return false }
+    o.path(text, Look { sw: t, ..look })
+    true
 }
 
 /// Draws the shape of item `i` through `pts`, which are places on the page; `many` is how many it is drawn with.
@@ -426,10 +487,7 @@ priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, 
         let meets = there.len() > 3 && std.f64.abs(a.0 - z.0) < 0.6 && std.f64.abs(a.1 - z.1) < 0.6 && (x1 - x0 > 1.2 || y1 - y0 > 1.2)
         let filled = w.r.pile == .Fill || s.ribbon || (meets && w.r.size.is_none() && w.r.wear.thick == 0.0)
         let tip = o.tell(d, w.r, i)
-        let look = Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }
-        let text = path_text(if filled { there } else { pts.to_vec() }, filled || meets)
-        if x1 - x0 < 0.3 && y1 - y0 < 0.3 { return }
-        if filled { o.area(text, Look { sw: 1.0, o: if many > 1 { 0.9 } else { 1.0 }, ..look }) } else { let t = thick(w.r, i); if t <= 0.0 { return }; o.path(text, Look { sw: t, ..look }) }
+        if !shape_on(w.r, i, pts, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }, many, mut o) { return }
         let hold = place.Rect { x: x0, y: y0, w: std.f64.max(x1 - x0, 1.0), h: std.f64.max(y1 - y0, 1.0) }
         o.middles.push((hold.x + hold.w / 2.0, hold.y + hold.h / 2.0))
         o.spots.insert(w.r.ids[i].clone(), hold.clone())

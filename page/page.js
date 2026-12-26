@@ -1496,7 +1496,7 @@ for (const row of [top.tabs, top.ways]) row.addEventListener('keydown', e => {
 function drawLegend(scene) {
   legendTones = new Map()
   const list = scene.legend || []
-  top.legend.hidden = !list.length
+  top.legend.hidden = !list.length && !scene.sizes
   top.legend.replaceChildren(...list.map(({ c, t }) => {
     // Dots and boxes stand for themselves; a link only borrows their colour.
     const b = el('button', '', t), same = (scene.items || []).filter(it => it.c === c && it.k !== 'text'), first = same.find(it => it.k !== 'path' || !it.ends) || same[0] || (scene.items || []).find(it => it.k !== 'text' && !it.ends && it.id !== undefined)
@@ -1510,6 +1510,10 @@ function drawLegend(scene) {
     b.addEventListener('click', () => { if (!motion) { hideTip(); pin(pinned && pinned.tone === c ? null : { tone: c }) } })
     legendTones.set(c, b)
     return b
+  }), ...(scene.sizes || []).map(({ k, t, lo, hi }) => {
+    const s = el('span', 'size ' + k)
+    s.append(el('b', '', t), ...(lo ? [el('span', '', lo)] : []), el('i'), el('i'), ...(hi ? [el('span', '', hi)] : []))
+    return s
   }))
   const r = scene.ramp
   top.ramp.hidden = !r
@@ -1728,7 +1732,7 @@ function draw(how, pacing) {
   setText(top.title, scene.title); drawSub(view, scene)
   document.title = scene.title || view.name || 'Picture'
   top.stage.setAttribute('aria-label', `${scene.title || view.name}. Arrow keys move through it, Enter keeps a choice.`)
-  const legend = JSON.stringify([scene.legend, scene.ramp, mode, look])
+  const legend = JSON.stringify([scene.legend, scene.ramp, scene.sizes, mode, look])
   if (!pacing || legend !== legendOf) { legendOf = legend; drawLegend(scene) }
   if (!pacing) drawOnly()
   drawPlayer(steps)
