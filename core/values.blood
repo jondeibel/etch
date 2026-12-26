@@ -26,6 +26,8 @@ pub struct Vals {
     pub pairs: bool = false
     /// Runs from 0% for the lowest to 100% for the highest.
     pub scored: bool = false
+    /// A share of a whole that was turned into percent without being asked for.
+    pub part: bool = false
     /// The title before an average, a quartile or a trend was named in it.
     pub base: str = ""
     /// The column these values are, when a filter on it would mean the same as cutting the axis.
@@ -487,6 +489,13 @@ priv fn end_names(d: data.Data, sc: Scope, col: u64) -> Option<Vals> {
     .Some(from_texts(texts, if col == k.from { "From" } else { "To" }))
 }
 
+priv fn end_ids(d: data.Data, sc: Scope, name: str) -> Vec<str> {
+    let .Some(k) = d.sets[sc.set].link else { return [] }
+    let .Some(r) = reach(d, sc.set, name) else { return [] }
+    if k.of.is_none() || k.of == .Some(sc.set) || r.set != sc.set || r.rows.is_some() || (r.col != k.from && r.col != k.to) { return [] }
+    [lower(cell(d.sets[sc.set].cols[r.col], i.to_u64())) for i in sc.items.row]
+}
+
 priv fn missing(d: data.Data, sc: Scope, name: str) -> Fault {
     for q in d.sets { if lower(q.name) == lower(name) && q.name != d.sets[sc.set].name { return .Say { text: "`$name` is a set of its own${if q.link.is_some() { ", of links: write `$name arrow` on its own line" } else { "; start the line with it: `$name MARK …`" }}" } } }
     let names = reachable(d, sc.set)
@@ -927,9 +936,12 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     let nums: Vec<f64> = if x.kind == .Text || y.kind == .Text {
         let xs: Vec<str> = if x.kind == .Text { [lower(s) for s in x.levels] } else { [] }
         let ys: Vec<str> = if y.kind == .Text { [lower(s) for s in y.levels] } else { [] }
+        // The end of a link is found by its id as well as by its name.
+        let ids: Vec<str> = if a is .Name(s) { end_ids(d, sc, s) } else { [] }
         Vec.from_fn(n, { i =>
             let p = if std.f64.is_nan(x.nums[i]) { "" } else { if x.kind == .Text { xs[x.nums[i].to_u64()].clone() } else { lower(say_at(x, i)) } }
             let q = if std.f64.is_nan(y.nums[i]) { "" } else { if y.kind == .Text { ys[y.nums[i].to_u64()].clone() } else { plain(y.nums[i]) } }
+            if ids.len() == n && (op == .Eq || op == .Ne || op == .Has) && (if op == .Has { q != "" && ids[i].contains(q) } else { ids[i] == q }) { return if op == .Ne { 0.0 } else { 1.0 } }
             let c = std.text.cmp(p, q)
             let t = match op { .Eq => c == .Equal, .Ne => c != .Equal, .Lt => c == .Less, .Gt => c == .Greater, .Le => c != .Greater, .Ge => c != .Less, .Has => p.contains(q), .And => p != "" && q != "", _ => p != "" || q != "" }
             if t { 1.0 } else { 0.0 }

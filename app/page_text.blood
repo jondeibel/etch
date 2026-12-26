@@ -1605,12 +1605,21 @@ function drawPlayer(list) {
   track.value = beat
   track.style.setProperty('--at', (last ? beat / last * 100 : 0) + '%')
   // A year or a date belongs behind the picture; a plain step number says it once, beside the track.
-  ghost.textContent = counted ? '' : s.at
+  ghost.textContent = counted || list.railed ? '' : s.at
   clock.textContent = clockAt(s, beat)
   track.setAttribute('aria-label', 'Step')
   track.setAttribute('aria-valuetext', [s.at, s.say].filter(Boolean).join(': '))
-  const what = playing ? 'Pause' : beat === last ? 'Play again' : 'Play'
-  if (button.dataset.what !== what) { button.dataset.what = what; button.setAttribute('aria-label', what); button.title = what; button.replaceChildren(icon(playing ? PAUSE : beat === last ? AGAIN : PLAY)) }
+  const over = beat === last && played, what = playing ? 'Pause' : over ? 'Play again' : 'Play'
+  if (button.dataset.what !== what) { button.dataset.what = what; button.setAttribute('aria-label', what); button.title = what; button.replaceChildren(icon(playing ? PAUSE : over ? AGAIN : PLAY)) }
+}
+/** What is built up step by step opens finished, so it can be read without playing it. */
+let played = false
+function opening(view) {
+  const list = stepsOf(view)
+  if (!list || !list[0].at) return 0
+  const count = (s, test) => new Set((s.scene.items || []).filter(it => it.id !== undefined && test(it)).map(it => it.id)).size
+  const a = list[0], b = list[list.length - 1]
+  return [it => it.arrow, it => it.k === 'rect'].some(t => count(b, t) > 2 && count(b, t) >= 2 * count(a, t)) ? list.length - 1 : 0
 }
 function to(i, how) {
   const list = stepsOf(views()[at])
@@ -1631,7 +1640,7 @@ function forward() {
 function play() {
   const list = stepsOf(views()[at])
   if (!list) return
-  playing = true
+  playing = played = true
   spot = pinned
   layers.over.replaceChildren(); layers.main.style.opacity = ''; hideTip()
   if (beat === list.length - 1) to(0, { time: 350 })
@@ -1689,7 +1698,8 @@ function go(i) {
   if (i === at) return
   stop()
   at = i
-  beat = 0
+  beat = opening(views()[at])
+  played = false
   draw('move')
 }
 /** In a told story each step keeps what was there quiet and what it adds in full colour. A line that got longer is cut where it was. The last step shows everything in full. */
@@ -1726,6 +1736,7 @@ function railed(steps) {
   for (let k = 0; k < steps.length - 1; k++) {
     if (![...known[k]].every(id => id === undefined || known[known.length - 1].has(id))) return
   }
+  steps.railed = true
   for (let k = 0; k < steps.length - 1; k++) {
     const items = all.filter(it => !said.has(it.id) || known[k].has(it.id))
       .map(it => k && said.has(it.id) && known[k - 1].has(it.id) ? { ...it, o: (it.o ?? 1) * (it.k === 'text' ? 0.6 : 0.4) } : it)
@@ -1745,7 +1756,7 @@ function load(p, how) {
   picture = whole(p)
   const same = views().findIndex(v => v.name === name && v.way === way)
   at = same >= 0 ? same : Math.max(0, views().findIndex(v => v.name === name))
-  beat = 0
+  beat = opening(views()[at]); played = false
   draw(how)
 }
 
@@ -1848,6 +1859,7 @@ top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = whole(p) } catch { /* No picture yet: the host's tool-input brings one. */ }
 room0 = page.clientWidth
+beat = opening(views()[at])
 draw('cut')
 new ResizeObserver(resized).observe(page)
 new ResizeObserver(report).observe(document.body)

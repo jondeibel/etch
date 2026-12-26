@@ -96,7 +96,7 @@ pub fn unlike(a: Vals, b: Vals) -> bool {
 /// Layers sorted into groups that have an axis in common. Costs across and scores up have none with tasks across and models up.
 priv fn by_axes(flat: [Ready]) -> Vec<Vec<Ready>> {
     let out: Vec<Vec<Ready>> = []
-    if flat.any({ r => r.mark == .Rule || r.mark == .Arrow || r.each.is_some() || r.x.is_none() || r.y.is_none() || r.fields > 1 }) { return out }
+    if flat.any({ r => r.mark == .Rule || r.mark == .Arrow || r.each.is_some() || r.x.is_none() || r.y.is_none() || (r.fields > 1 && r.mark != .Cell) }) { return out }
     for r in flat {
         let at = out.len()
         for k in 0..out.len() { let q = out[k][0]; if (!strange(q.x, r.x) || !strange(q.y, r.y)) && !clash(q.x, r.x) && !clash(q.y, r.y) && !mixed(q.x, r.x) && !mixed(q.y, r.y) { at = k; break } }
@@ -116,7 +116,7 @@ priv fn clash(a: Option<Vals>, b: Option<Vals>) -> bool {
 priv fn mixed(a: Option<Vals>, b: Option<Vals>) -> bool {
     let (Option.Some(p), Option.Some(q)) = (a.clone(), b.clone()) else { return false }
     let (t, n) = if p.kind == .Text { (p, q) } else { (q, p) }
-    t.kind == .Text && n.kind == .Num && !t.ordered && t.title != n.title && !t.levels.any({ l => is_figure_text(l) })
+    t.kind == .Text && n.kind == .Num && (!t.ordered || n.counted || range_of(n.nums).1 > t.levels.len().to_f64()) && t.title != n.title && !t.levels.any({ l => is_figure_text(l) })
 }
 priv fn is_figure_text(l: str) -> bool { l.len() > 0 && l.byte(0) >= 48 && l.byte(0) <= 57 }
 
@@ -285,6 +285,62 @@ priv fn sheet(whole: data.Data, c: Cast, w: f64, mut pal: Palette) -> Drew {
     sheet_of(whole, c, w, mut pal, [])
 }
 
+/// The top of a tree is a set of one row; what lies inside it is counted in a set of its own.
+priv fn lone_root(d: data.Data, r: Ready, mut s: Said) {
+    if d.sets[r.set].rows != 1 || r.mark == .Rule || r.mark == .Text { return }
+    for q in d.sets { if q.up is .Some(u) { if u.set == r.set && q.link is .Some(k) { if k.of is .Some(o) { if d.sets[o].name == q.name { add(mut s.look, "`${d.sets[r.set].name}` is one row; the ${q.rows} inside it are in `${q.name}`"); return } } } } }
+}
+
+/// `rule x=2024` on an axis of dates is the start of that year, and `2024..2025` runs to the end of the second.
+priv fn years_on_dates(mut rs: Vec<Ready>) {
+    for side_x in [true, false] {
+        if !rs.any({ r => r.mark != .Rule && r.mark != .Text && (if r.on(side_x) is .Some(v) { v.kind == .Time } else { false }) }) { continue }
+        for r in mut rs {
+            if r.mark != .Rule && r.mark != .Text { continue }
+            let .Some(v) = r.on(side_x) else { continue }
+            let far = if side_x { r.x2.clone() } else { r.y2.clone() }
+            if !all_years(v) { continue }
+            if far is .Some(q) { if !all_years(q) { continue } }
+            let two: Option<Vals> = if far is .Some(q) { .Some(start_of(q, 1)) } else { .None }
+            if side_x { r.x = .Some(start_of(v, 0)); r.x2 = two } else { r.y = .Some(start_of(v, 0)); r.y2 = two }
+        }
+    }
+}
+priv fn all_years(v: Vals) -> bool { v.kind == .Num && v.nums.len() > 0 && v.nums.all({ x => x >= 1000.0 && x < 3000.0 && x == std.f64.floor(x) }) }
+priv fn start_of(v: Vals, later: i64) -> Vals { Vals { kind: .Time, unit: .Plain, nums: [ms_of(x.to_i64() + later, 1, 1) for x in v.nums], adds: false, ..v.clone() } }
+
+/// Lines through the very same points lie on each other, and only the last can be seen.
+priv fn same_lines(r: Ready, mut s: Said) {
+    let (Option.Some(x), Option.Some(y), Option.Some(c)) = (r.x.clone(), r.y.clone(), r.color.clone()) else { return }
+    if r.mark != .Line || c.kind != .Text || r.each.is_some() || r.n > 5000 { return }
+    let path: Map<str, str> = Map.new()
+    for i in 0..r.n { if !std.f64.is_nan(y.nums[i]) { let k = say_at(c, i); let was = path.lookup(k) ?? ""; path.insert(k, "$was${x.nums[i]}:${y.nums[i]} ") } }
+    let who: Map<str, str> = Map.new()
+    let names = path.keys()
+    for k in names { let p = path.lookup(k) ?? ""; if [1u64 for _ in p.split(" ")].len() > 3 { let was = who.lookup(p) ?? ""; who.insert(p, if was == "" { k.clone() } else { "$was, $k" }) } }
+    for p in who.keys() { let t = who.lookup(p) ?? ""; if t.contains(", ") { add(mut s.look, "$t have the same values, so their lines cover each other") } }
+}
+
+/// A share is shown in percent, so the ranges, limits and targets written as fractions on the same axis are too.
+priv fn in_percent(mut rs: Vec<Ready>) {
+    for side_x in [true, false] {
+        let name: Option<str> = .None
+        for r in rs { if r.on(side_x) is .Some(v) { if v.part { name = .Some(v.title.clone()) } } }
+        let .Some(t) = name else { continue }
+        for r in mut rs {
+            let far = if side_x { r.x2.clone() } else { r.y2.clone() }
+            let .Some(v) = r.on(side_x) else { continue }
+            if !is_fraction(v) { continue }
+            if far is .Some(q) { if !is_fraction(q) { continue } }
+            let one = times_100(v, t)
+            let two: Option<Vals> = if far is .Some(q) { .Some(times_100(q, t)) } else { .None }
+            if side_x { r.x = .Some(one); r.x2 = two } else { r.y = .Some(one); r.y2 = two }
+        }
+    }
+}
+priv fn is_fraction(v: Vals) -> bool { v.kind == .Num && v.unit == .Plain && !v.counted && v.nums.all({ x => std.f64.is_nan(x) || std.f64.abs(x) <= 1.5 }) }
+priv fn times_100(v: Vals, title: str) -> Vals { Vals { nums: [x * 100.0 for x in v.nums], unit: .Percent, title: if v.title == "" { "" } else { title.clone() }, adds: false, ..v.clone() } }
+
 priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<str>) -> Drew {
     let s = Said.new()
     if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
@@ -310,6 +366,9 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
         } }
     }
     drop_unlinked(d, c.layers, mut rs, mut s)
+    in_percent(mut rs)
+    years_on_dates(mut rs)
+    for r in rs { same_lines(r, mut s); lone_root(d, r, mut s) }
     let rail = rs.any({ r => r.rail })
     let held = false
     for r in rs { if r.mark == .Box || r.mark == .Dot { for q in rs { if held_ties(d, r, q, mut s) { held = true } } } }

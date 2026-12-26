@@ -116,3 +116,36 @@ test "columns in braces are put into a text" {
     assert reply(t, "dot x=n y=m label=\"{n}{m}\"").views[0].scene.contains("\"34\"")
     assert !reply(t, "dot x=n y=m label=\"{nme}\"").ok
 }
+
+test "a share, its range and a limit on it are on one scale" {
+    let t = "d,n,total\nx,5,100\ny,6,100\n"
+    let a = reply(t, "bar y=d x=sum(n)/sum(total)-0.01..sum(n)/sum(total)+0.01 ;; dot y=d x=sum(n)/sum(total)")
+    assert a.ok && a.check.contains("x, 4% to 6%") && a.check.contains("6%; x is lowest at 5%")
+}
+
+test "several columns in one function are several columns" {
+    let t = "opened,closed\n2026-01-03,2026-02-04\n2026-01-09,2026-02-07\n2026-02-09,2026-03-07\n"
+    let a = reply(t, "bar x=month(opened,closed) y=count()")
+    assert a.ok && a.check.contains("Closed")
+    let c = reply("m,A,B-1\nx,1,2\ny,3,4\n", "cell y=m color=A,`B-1`")
+    assert c.ok && c.check.contains("drew 4 cells")
+}
+
+test "layers with nothing in common stand one under the other" {
+    let t = "at,why\n2026-01-03 10:00,quit\n2026-01-04 11:00,crash\n2026-01-05 11:30,quit\n2026-01-05 12:30,quit\n2026-01-05 13:30,quit\n2026-01-05 14:30,quit\n2026-01-05 14:40,quit\n2026-01-05 14:50,quit\n2026-01-05 14:51,quit\n2026-01-05 14:52,quit\n2026-01-05 14:53,quit\n"
+    let a = reply(t, "cell x=hour(at) y=weekday(at) color=count() ;; bar x=hour(at) y=count() color=why")
+    assert a.ok && a.check.contains("one picture under the other")
+}
+
+test "the end of a link is found by its id or its name" {
+    let t = "{\"parts\":[{\"id\":\"gw\",\"name\":\"Gateway\"},{\"id\":\"pay\",\"name\":\"Payments\"},{\"id\":\"db\",\"name\":\"Ledger\"}],\"calls\":[{\"from\":\"gw\",\"to\":\"pay\",\"what\":\"charge\"},{\"from\":\"pay\",\"to\":\"db\",\"what\":\"write\"},{\"from\":\"gw\",\"to\":\"db\",\"what\":\"read\"}]}"
+    for q in ["from=pay", "from=Payments"] { assert reply(t, "calls arrow rail label=what where $q").check.contains("drew 1 arrow") }
+    assert reply(t, "calls arrow rail label=what where from=pay or to=pay").check.contains("drew 2 arrows")
+    assert reply(t, "calls arrow rail label=what where from=pya").check.contains("Did you mean `pay`")
+}
+
+test "a year marks its start on dates, and lines on each other are said" {
+    let t = "day,v,who\n2023-01-01,1,A\n2024-02-01,2,A\n2025-01-01,3,A\n2023-01-01,1,B\n2024-02-01,2,B\n2025-01-01,3,B\n"
+    let a = reply(t, "line x=day y=v color=who ;; rule x=2024")
+    assert a.ok && a.check.contains("A, B have the same values")
+}

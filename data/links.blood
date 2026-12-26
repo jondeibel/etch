@@ -8,7 +8,7 @@ priv struct More { priv key: str, priv nested: bool, priv parent: Vec<u32>, priv
 priv fn finish_data(move sets: Vec<Set>, move notes: Vec<str>) -> Data {
     for i in 0..sets.len() { if sets[i].link is .None { link_pair(mut sets, i, mut notes) } }
     for i in 0..sets.len() { if sets[i].link is .None { link_parent(mut sets, i, mut notes) } }
-    for s in sets { note_missing(s, sets.len() > 1, mut notes) }
+    for s in sets { note_missing(s, sets.len() > 1, mut notes); note_case(s, mut notes) }
     if notes.len() > 30 {
         let extra = notes.len() - 29
         notes.truncate(29)
@@ -21,6 +21,22 @@ priv fn missing(c: Col) -> u64 {
     let n: u64 = 0
     if c.kind is .Text { for t in c.texts { if t.is_empty() { n += 1 } } } else { for x in c.nums { if x.is_nan() { n += 1 } } }
     n
+}
+
+/// `P2` and `p2` are counted apart, which is seldom meant.
+priv fn note_case(s: Set, mut notes: Vec<str>) {
+    for c in s.cols {
+        if c.kind != .Text { continue }
+        let seen: Map<str, str> = Map.new()
+        let kinds: Map<str, u64> = Map.new()
+        for t in c.texts { if t == "" { continue }; kinds.insert(t.clone(), 1); if kinds.len() > 60 { break } }
+        if kinds.len() > 60 { continue }
+        for t in kinds.keys() {
+            let low = std.text.from_utf8_lossy([std.text.ascii_lower(b) for b in std.bytes.of_str(t)])
+            if seen.lookup(low) is .Some(was) { notes.push("${c.name} has both $was and $t, which count as two."); break }
+            seen.insert(low, t.clone())
+        }
+    }
 }
 
 priv fn note_missing(s: Set, many: bool, mut notes: Vec<str>) {

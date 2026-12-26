@@ -91,9 +91,10 @@ priv fn axis_of(rs: [Ready], side_x: bool) -> Axis {
         if !w.ordered { all_ordered = false }
         let used: Vec<bool> = Vec.filled(w.levels.len(), false)
         for n in w.nums { if !std.f64.is_nan(n) { used[n.to_u64()] = true } }
-        let keep_gaps = w.ordered && w.levels.len() <= 12 && k.kind == .Text
-        // Hours and days of the month with nothing in them keep their place between the first and the last.
-        let ends: Vec<u64> = if w.ordered && k.kind == .Text && one_of(k.title, ["Hour", "Day of the month"]) { [i for i in 0..used.len() if used[i]] } else { [] }
+        // Hours, days and months with nothing in them keep their place between the first and the last. Weekdays all do, unless few were asked for.
+        let between = w.ordered && k.kind == .Text && (one_of(k.title, ["Hour", "Day of the month", "Month"]) || (k.title == "Day of the week" && used.count({ u => u }) <= 3))
+        let keep_gaps = w.ordered && w.levels.len() <= 12 && k.kind == .Text && !between
+        let ends: Vec<u64> = if between { [i for i in 0..used.len() if used[i]] } else { [] }
         for i in 0..w.levels.len() { if used[i] || keep_gaps || (ends.len() > 0 && i > ends[0] && i < ends[ends.len() - 1]) { at.ensure(w.levels[i].clone(), 0) } }
         named = named || is_name(k)
     }
@@ -551,6 +552,8 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     maps = t.contains("longitude") || t.contains("latitude") || t == "lon" || t == "lat" || t == "lng"
     if fill && zero { ax.lo = 0.0; ax.hi = 100.0; ax.zero = true; return }
     let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
+    // How many of something is read from none at all, unless it barely changes.
+    if !zero && ax.kind == .Amount && ws.all({ w => if w.r.on(side_x) is .Some(v) { v.counted || w.r.mark == .Rule } else { w.r.mark == .Rule } }) && ws.any({ w => w.r.mark == .Line }) { let (lo, hi) = range_of(all); if lo > 0.0 && lo < hi * 0.75 { all.push(0.0) } }
     ax.fit(all, zero, maps || (binned && !zero), !maps && (!binned || zero))
     if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad } else {
         // A task that starts and ends on the last day is a dot, which needs its other half too.
