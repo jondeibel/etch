@@ -156,8 +156,26 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     // `focus=GOOG` names a value; a column of that name would win.
     for i in 0..l.chans.len() {
         if l.chans[i].key != .Focus { continue }
-        let vals: Vec<Expr> = [if e is .Name(n) { if reach(d, set, n).is_none() && lower(n) != "field" { Expr.Quote(n.clone()) } else { e.clone() } } else { e.clone() } for e in l.chans[i].vals]
+        let shown: Vec<str> = []
+        for c in l.chans { if (c.key == .X || c.key == .Y) && c.vals.len() > 1 { for e in c.vals { shown.push(lower(expr_name(e))) } } }
+        let vals: Vec<Expr> = [if e is .Name(n) { if shown.contains(lower(n)) || reach(d, set, n).is_none() && lower(n) != "field" { Expr.Quote(n.clone()) } else { e.clone() } } else { e.clone() } for e in l.chans[i].vals]
         l.chans[i].vals = move vals
+    }
+    // `x=field y=Jan..Dec` takes every column from one to the other.
+    if l.mark == .Line || l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) }) {
+        for i in 0..l.chans.len() {
+            let c = l.chans[i].clone()
+            if c.vals.len() != 1 { continue }
+            let .Some(z) = c.to.clone() else { continue }
+            let (a, b) = (expr_name(c.vals[0]), expr_name(z))
+            if !(c.vals[0] is .Name(_) || c.vals[0] is .Quote(_)) || !(z is .Name(_) || z is .Quote(_)) { continue }
+            let q = d.sets[set]
+            let (Option.Some(from), Option.Some(till)) = (find_col(q, a), find_col(q, b)) else { continue }
+            if till <= from || q.cols[from].kind == .Time { continue }
+            let many: Vec<Expr> = [Expr.Name(q.cols[k].name.clone()) for k in from..till + 1 if q.cols[k].kind == q.cols[from].kind]
+            l.chans[i].vals = move many
+            l.chans[i].to = .None
+        }
     }
     // `log(a,b,c)` and `sum(a,b,c)` do the same to each of several columns.
     for i in 0..l.chans.len() {
@@ -185,7 +203,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if plain_order { l.chans.retain({ c => c.key != .Sort }) }
     let uses_field = l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) })
     for c in l.chans {
-        if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || c.key == .Color { continue }
+        if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || c.key == .Color || c.key == .Focus { continue }
         if sc.fields.len() == 0 { sc.fields = field_names(c) } else { if sc.fields.len() != c.vals.len() { fail .Say { text: "two lists of different length on one line; list the same number of columns in each" } } }
     }
     if sc.fields.len() > 1 {
@@ -272,6 +290,10 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 v = numbers([if std.f64.is_nan(q) { q } else { at[q.to_u64()] } for q in v.nums], if at.all({ q => q >= 1000.0 && q < 3000.0 }) { "Year" } else { "" })
                 v.adds = false
             }
+            if c.key == .X && v.kind == .Text && v.title == "" && v.levels.len() > 2 && v.levels.all({ t => data.moment(t).is_some() }) {
+                let at: Vec<f64> = [data.moment(t) ?? std.f64.NAN for t in v.levels]
+                v = Vals { kind: .Time, nums: [if std.f64.is_nan(q) { q } else { at[q.to_u64()] } for q in v.nums], levels: [], title: "Month", adds: false }
+            }
             let far: Option<Vals> = if c.to is .Some(t) { .Some(eval(d, sc, t, g, run)?) } else { .None }
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
@@ -310,6 +332,10 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     if plain_order { r.sorted = true; r.sort = .Some(numbers([k.to_f64() for k in r.row], "")) }
     if l.chan(.Y) is .Some(c) { if c.vals[0] is .Call { f, .. } { r.smooth = f == "fit" || f == "smooth" } }
+    if r.mark == .Bar && r.x2.is_none() && r.y2.is_none() {
+        let logged = (if r.x is .Some(v) { v.log } else { false }) || (if r.y is .Some(v) { v.log } else { false })
+        if logged { r.mark = .Dot; add(mut say_to.guess, "dots in place of bars, since a log scale has no zero for a bar to start from") }
+    }
     r.live = l.live
     r.fields = std.num.max(sc.fields.len(), 1)
     r.ids = ids_of(d, r)

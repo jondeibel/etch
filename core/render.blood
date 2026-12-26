@@ -397,7 +397,11 @@ pub fn Out.tell(mut o: Out, d: data.Data, r: Ready, i: u64) -> u64 {
     o.tip(title, pairs)
 }
 
+priv fn lies_in(a: place.Rect, b: place.Rect) -> bool { a.x >= b.x - 0.5 && a.y >= b.y - 0.5 && a.x + a.w <= b.x + b.w + 0.5 && a.y + a.h <= b.y + b.h + 0.5 }
+
 priv fn keep_spot(mut o: Out, r: Ready, i: u64, at: place.Rect) {
+    // Progress drawn inside a task is still the same task.
+    if o.spots.get_cloned_str(r.ids[i]) is .Some(old) { if lies_in(at, old) { return } }
     o.spots.insert(r.ids[i].clone(), at)
     if r.label is .Some(l) { o.spots.insert("name/${say(l, l.nums[i])}", at) }
 }
@@ -424,6 +428,13 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
     let step = if along.kind == .Band { 0.0 } else { step_of(if w.up { w.r.x.clone() } else { w.r.y.clone() }, if w.up { w.x } else { w.y }) }
     let from_left = if own is .Some(v) { v.step > 0.0 || v.kind == .Time } else { false }
     let ranged = w.r.x2.is_some() || w.r.y2.is_some()
+    let turns = false
+    if ranged && along.kind == .Band && grow.kind == .Amount {
+        let up: u64 = 0
+        let down: u64 = 0
+        for i in 0..w.r.n { let (a, z) = if w.up { (w.y[i], w.y2[i]) } else { (w.x[i], w.x2[i]) }; if z > a { up += 1 }; if z < a { down += 1 } }
+        turns = up > 0 && down > 0
+    }
     for i in idx {
         let at = if w.up { w.x.get_cloned(i) ?? 0.0 } else { w.y.get_cloned(i) ?? 0.0 }
         let v = if w.up { w.y[i] } else { w.x[i] }
@@ -451,9 +462,28 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
         let g1 = grow.pos(v)
         let lo = std.f64.min(g0, g1)
         let len = std.f64.abs(g1 - g0)
+        // Values that go down for some and up for others need to show which end is the new one.
+        if turns {
+            let thin = place.Rect { x: if w.up { mid - 2.0 } else { lo }, y: if w.up { lo } else { mid - 2.0 }, w: if w.up { 4.0 } else { len }, h: if w.up { len } else { 4.0 } }
+            let c = hue(w, i)
+            let id = w.r.ids[i].clone()
+            let tip = o.tell(d, w.r, i)
+            if len > 0.5 { o.rect(thin, Look { c: c.clone(), id: id.clone(), tip, r: 2.0, o: 0.45 }) }
+            let r = std.f64.clamp(thick * 0.38, 3.0, 5.5)
+            let (cx, cy) = if w.up { (mid, g0) } else { (g0, mid) }
+            o.dot(cx, cy, r, Look { c, id, tip })
+            let spot = place.Rect { x: std.f64.min(lo, cx - r), y: std.f64.min(thin.y, cy - r), w: if w.up { r * 2.0 } else { len + r * 2.0 }, h: if w.up { len + r * 2.0 } else { r * 2.0 } }
+            o.solid.push(spot)
+            keep_spot(mut o, w.r, i, spot)
+            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say(l, l.nums[i]), "label", w.r.ids[i], 1000.0 + len) }
+            continue
+        }
         if len > 0.0 && len < 1.0 && !w.piled { len = 1.0 }
         if w.piled && len > 3.0 { len -= 1.0; if (w.up && g1 < g0) { lo += 1.0 } }
         let rect = if w.up { place.Rect { x: mid - thick / 2.0, y: lo, w: thick, h: len } } else { place.Rect { x: lo, y: mid - thick / 2.0, w: len, h: thick } }
+        // A second bar inside the first one, such as the part that is done, is slimmer so both can be seen.
+        let outer: Option<place.Rect> = if ranged { o.spots.get_cloned_str(w.r.ids[i]) } else { .None }
+        if outer is .Some(q) { if lies_in(rect, q) { rect = if w.up { place.Rect { x: rect.x + rect.w * 0.3, y: rect.y, w: rect.w * 0.4, h: rect.h } } else { place.Rect { x: rect.x, y: rect.y + rect.h * 0.3, w: rect.w, h: rect.h * 0.4 } } } else { outer = .None } }
         let round = if ranged { "all" } else { if w.piled && w.runs > 1 { "" } else { if w.up { if g1 <= g0 { "top" } else { "bottom" } } else { if g1 >= g0 { "right" } else { "left" } } } }
         let c = hue(w, i)
         let tip = o.tell(d, w.r, i)
@@ -464,7 +494,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
         if quiet || (lab != "" && !w.piled) {
             let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
             let t = if lab != "" { lab.clone() } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
-            o.offer(rect, if ranged { "crl" } else { if w.up { "u" } else { if g1 >= g0 { "rc" } else { "lc" } } }, t, "label", w.r.ids[i], 1000.0 + len)
+            o.offer(outer ?? rect, if outer.is_some() { "rl" } else { if ranged { "crl" } else { if w.up { "u" } else { if g1 >= g0 { "rc" } else { "lc" } } } }, t, "label", w.r.ids[i], 1000.0 + len)
         } else {
             if w.piled {
                 let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
@@ -751,6 +781,16 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         let x2 = if w.x2.len() > 0 { p.x.pos(w.x2[i]) } else { x }
         let y2 = if w.y2.len() > 0 { p.y.pos(w.y2[i]) } else { y }
         let ranged = w.x2.len() > 0 || w.y2.len() > 0
+        // A stretch of one axis is shaded over the whole height or width.
+        if (w.x2.len() > 0 && w.y.len() == 0) || (w.y2.len() > 0 && w.x.len() == 0) {
+            let flat = w.x2.len() > 0
+            let (lo, hi) = if flat { (std.f64.max(std.f64.min(x, x2), b.x), std.f64.min(std.f64.max(x, x2), b.x + b.w)) } else { (std.f64.max(std.f64.min(y, y2), b.y), std.f64.min(std.f64.max(y, y2), b.y + b.h)) }
+            if !(hi > lo) || !seen.insert(Pair { a: lo.to_bits(), b: hi.to_bits() }) { continue }
+            o.rect(if flat { place.Rect { x: lo, y: b.y, w: hi - lo, h: b.h } } else { place.Rect { x: b.x, y: lo, w: b.w, h: hi - lo } }, Look { c: if w.r.color.is_some() { hue(w, i) } else { "ink" }, o: 0.09 })
+            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { "" } }
+            if t != "" && p.level <= 0.0 { if flat { o.offer(place.Rect { x: lo, y: b.y, w: hi - lo, h: 14.0 }, "crl", t, "strong", "", 1e8) } else { o.offer(place.Rect { x: b.x + b.w - width_of(t, "strong") - 6.0, y: lo + 2.0, w: width_of(t, "strong"), h: 14.0 }, "c", t, "strong", "", 1e8) } }
+            continue
+        }
         if !seen.insert(Pair { a: std.f64.round(x * 10.0).to_bits() ^ x2.to_bits(), b: y.to_bits() ^ y2.to_bits() }) && !ranged { continue }
         let c = if w.r.color.is_some() { hue(w, i) } else { "ink" }
         let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { "" } }
@@ -956,9 +996,13 @@ priv fn panel_axis(ws: [Drawn], ax: Axis, p: u64, side_x: bool) -> Axis {
 
 /// What waits for what in a schedule: down beside the bars, then into the start of the next one.
 priv fn step_joins(d: data.Data, w: Drawn, idx: [u64], ends: [Option<(place.Rect, place.Rect, str, str)>], mut o: Out) {
+    // Links such as `depends_on` point back in time; the arrow still runs from what ends to what starts.
+    let back: u64 = 0
+    let ahead: u64 = 0
+    for e in ends { if e is .Some(q) { if q.1.x + q.1.w <= q.0.x + 1.0 { back += 1 } else { ahead += 1 } } }
     for i in idx {
         let .Some(pair) = ends[i] else { continue }
-        let (a, b, ida, idb) = pair
+        let (a, b, ida, idb) = if back > ahead { (pair.1, pair.0, pair.3.clone(), pair.2.clone()) } else { pair }
         let ay = a.y + a.h / 2.0
         let by = b.y + b.h / 2.0
         let end = a.x + a.w

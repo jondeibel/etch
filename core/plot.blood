@@ -183,13 +183,24 @@ priv fn pile(mut w: Drawn, mode: Pile, each: [f64]) {
             let (up, down) = at.lookup(k) ?? (0.0, 0.0)
             if v >= 0.0 { base[i] = up; top[i] = up + v; at.insert(k, (up + v, down)) } else { base[i] = down; top[i] = down + v; at.insert(k, (up, down + v)) }
         }
+        // A scale from against to for is centred on its middle answer.
+        let scale = mode == .Center && w.r.mark == .Bar && w.paint.names.len() == w.runs && leaning(w.paint.names).is_some()
+        if scale {
+            let below: Map<Pair, f64> = Map.new()
+            for i in 0..n {
+                let k = Pair { a: along[i].to_bits(), b: if each.len() == n { each[i].to_bits() } else { 0 } }
+                let part = std.f64.clamp(w.runs.to_f64() / 2.0 - w.run[i].to_f64(), 0.0, 1.0)
+                below.insert(k, (below.lookup(k) ?? 0.0) + (top[i] - base[i]) * part)
+            }
+            for i in 0..n { let k = Pair { a: along[i].to_bits(), b: if each.len() == n { each[i].to_bits() } else { 0 } }; let by = below.lookup(k) ?? 0.0; base[i] -= by; top[i] -= by }
+        } else {
         if mode == .Fill || mode == .Center {
             for i in 0..n {
                 let k = Pair { a: along[i].to_bits(), b: if each.len() == n { each[i].to_bits() } else { 0 } }
                 let (up, _) = at.lookup(k) ?? (0.0, 0.0)
                 if mode == .Fill { if up > 0.0 { base[i] = base[i] / up * 100.0; top[i] = top[i] / up * 100.0 } } else { base[i] -= up / 2.0; top[i] -= up / 2.0 }
             }
-        }
+        } }
     }
     if mode == .Mirror { for i in 0..n { if w.run[i] == 0 { top[i] = -top[i]; base[i] = -base[i] } } }
     if w.up { w.y = top; w.y2 = base } else { w.x = top; w.x2 = base }

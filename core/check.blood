@@ -20,6 +20,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.x2 is .Some(far) { span_fact(d, r, x, far, mut s); return }
     if is_place(x.title) { add(mut s.facts, "${number(r.n.to_f64())} places."); return }
     if r.sorted && r.mark == .Line { path_fact(d, r, x, y, mut s); return }
+    if r.mark == .Bar && r.each.is_none() && lean_fact(r, mut s) { return }
     if x.title == "" || y.title == "" { return }
     let sweeps = r.mark == .Line || r.mark == .Area
     if r.mark == .Area && r.color.is_some() && r.each.is_none() && r.pile != .Fill && y.kind == .Num && (y.adds || y.counted) && x.kind == .Time { whole_bars(r, y, x, mut s) }
@@ -29,6 +30,39 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     let sideways = r.mark == .Bar && !grows_up(r)
     if (r.mark == .Bar || r.mark == .Area) && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
     if y.kind == .Num && !sideways { rank_fact(d, r, y, mut s) } else { if x.kind == .Num { rank_fact(d, r, x, mut s) } }
+}
+
+/// Which name leans most to each end of a scale such as disagree to agree.
+priv fn lean_fact(r: Ready, mut s: Said) -> bool {
+    let .Some(c) = r.color else { return false }
+    let w = as_levels(c)
+    let .Some(rising) = leaning(w.levels) else { return false }
+    let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else { return false }
+    let (names, v) = if x.kind == .Num { (as_levels(y), x) } else { (as_levels(x), y) }
+    if v.kind != .Num || names.levels.len() < 2 { return false }
+    let m = w.levels.len()
+    let good: Vec<f64> = Vec.filled(names.levels.len(), 0.0)
+    let bad: Vec<f64> = good.clone()
+    let all: Vec<f64> = good.clone()
+    for i in 0..r.n {
+        if std.f64.is_nan(names.nums[i]) || std.f64.is_nan(w.nums[i]) || std.f64.is_nan(v.nums[i]) { continue }
+        let k = names.nums[i].to_u64()
+        let q = w.nums[i].to_u64()
+        all[k] += v.nums[i]
+        if q * 2 + 1 == m { continue }
+        if (q * 2 + 1 > m) == rising { good[k] += v.nums[i] } else { bad[k] += v.nums[i] }
+    }
+    let score: Vec<f64> = Vec.from_fn(all.len(), { k => if all[k] > 0.0 { (good[k] - bad[k]) / all[k] } else { 0.0 } })
+    let hi: u64 = 0
+    let lo: u64 = 0
+    for k in 1..score.len() { if score[k] > score[hi] { hi = k }; if score[k] < score[lo] { lo = k } }
+    let up = soft(w.levels[if rising { m - 2 } else { 1 }])
+    let down = soft(w.levels[if rising { 1 } else { m - 2 }])
+    if m == 3 { let last: u64 = m - 1; up = soft(w.levels[if rising { last } else { 0u64 }]); down = soft(w.levels[if rising { 0u64 } else { last }]) }
+    let t = "${names.levels[hi]}: ${fixed(good[hi] / all[hi] * 100.0, 0)}% $up or more; ${names.levels[lo]}: ${fixed(bad[lo] / all[lo] * 100.0, 0)}% $down or more"
+    add(mut s.facts, "$t.")
+    s.lead(t.replace(" or more", ""))
+    true
 }
 
 /// Whether two axes are the two ends of a link; true when the first is where it starts.
@@ -134,7 +168,7 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
     if r.single && d.sets[r.set].link.is_none() {
         if own_name(d, r.set) is .Some(k) {
             let c = d.sets[r.set].cols[k]
-            return if c.kind == .Time { say_time(c.nums[r.row[i].to_u64()], .Day) } else { cell(c, r.row[i].to_u64()) }
+            return if c.kind == .Time { let ms = c.nums[r.row[i].to_u64()]; say_time(ms, if floor_to(ms, .Day) == ms { .Day } else { .Minute }) } else { cell(c, r.row[i].to_u64()) }
         }
     }
     for v in r.ins { if !std.f64.is_nan(v.nums[i]) { parts.push(v.levels[v.nums[i].to_u64()].clone()) } }
@@ -156,6 +190,33 @@ priv fn who_one(mut parts: Vec<str>, v: Option<Vals>, i: u64, skip: str) {
     if !parts.contains(t) { parts.push(t) }
 }
 
+/// `who`, with what it lies in when that alone tells two of the same name apart.
+priv fn who_in(d: data.Data, r: Ready, i: u64, skip: str, other: str) -> str {
+    let t = who(d, r, i, skip)
+    if t != other { return t }
+    if r.ins.len() > 0 && !std.f64.is_nan(r.ins[0].nums[i]) { return "$t (${r.ins[0].levels[r.ins[0].nums[i].to_u64()]})" }
+    if r.on(true) is .Some(x) { if x.kind == .Time && !std.f64.is_nan(x.nums[i]) { let q = say_time(x.nums[i], .Minute); if q != t { return q } } }
+    t
+}
+
+/// True when a parent's number already holds its children's, as in the total times of a profile, so adding them all up would count twice.
+pub fn holds_children(d: data.Data, r: Ready, v: Vals) -> bool {
+    let .Some(k) = d.sets[r.set].link else { return false }
+    if k.of != .Some(r.set) || !r.single || v.nums.len() != r.n { return false }
+    let .Some(e) = ends_of(d, r.set) else { return false }
+    let at: Map<u32, u64> = Map.new()
+    for i in 0..r.n { at.ensure(r.row[i], i) }
+    let kids: Vec<f64> = Vec.filled(r.n, 0.0)
+    for i in 0..r.n {
+        let up = e.0[r.row[i].to_u64()]
+        if up == NONE || up == r.row[i] || !std.f64.is_finite(v.nums[i]) { continue }
+        if at.get_cloned(up) is .Some(j) { kids[j] += v.nums[i] }
+    }
+    let parents = kids.count({ x => x > 0.0 })
+    for i in 0..r.n { if kids[i] > v.nums[i] * 1.001 { return false } }
+    parents > 0
+}
+
 priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
     if idx.len() == 0 { return }
@@ -164,7 +225,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     for i in idx { sum += v.nums[i] }
     let top = idx[0]
     let low = idx[idx.len() - 1]
-    let adds = (v.adds || v.counted) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent
+    let adds = (v.adds || v.counted) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
     let name = if v.title == "" { "Value" } else { v.title.clone() }
     // Under `top` a share is of everything, not of the few that are shown.
     let all = if adds { std.f64.max(r.whole ?? sum, sum) } else { sum }
@@ -172,9 +233,10 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let part = if adds && idx.len() > 1 { " (${fixed(v.nums[top] / all * 100.0, 0)}%)" } else { "" }
     let first = who(d, r, top, v.title)
     if idx.len() == 1 { add(mut s.facts, "$head$first ${say(v, v.nums[top])}."); return }
-    let second = who(d, r, idx[1], v.title)
+    let second = who_in(d, r, idx[1], v.title, first)
+    first = who_in(d, r, top, v.title, who(d, r, idx[1], v.title))
     let mid = if idx.len() > 2 { ", then $second ${say(v, v.nums[idx[1]])}" } else { "" }
-    let last = who(d, r, low, v.title)
+    let last = who_in(d, r, low, v.title, who(d, r, top, v.title))
     let tied = v.nums[idx[1]] == v.nums[top]
     // Things drawn by their size are large or small; values on an axis are high or low.
     let sized = r.size.is_some() && r.on(true).is_none() && r.on(false).is_none()

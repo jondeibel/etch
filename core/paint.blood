@@ -25,6 +25,10 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
     }
     let w = as_levels(v)
     let n = w.levels.len()
+    if leaning(w.levels) is .Some(rising) {
+        // Red against, blue for, grey between.
+        return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: Vec.from_fn(n, { i => let q = std.f64.round(85.0 - 170.0 * i.to_f64() / (n - 1).to_f64()).to_i64(); "d${if rising { q } else { -q }}" }) }
+    }
     if w.ordered && n > 3 && n <= 12 && v.kind == .Text && !big {
         return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: ["q${std.f64.round(25.0 + 70.0 * i.to_f64() / (n - 1).to_f64()).to_u64()}" for i in 0..n] }
     }
@@ -36,6 +40,7 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
         let fits = !w.ordered && every.len() <= 8 && rank.all({ k => k < every.len() })
         let tokens: Vec<str> = Vec.filled(n, "other")
         for k in 0..n { tokens[idx[k]] = "s${(if fits && rank[idx[k]] < 8 { rank[idx[k]] } else { k }) + 1}" }
+        if !w.ordered { warned(mut tokens, w.levels) }
         return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens }
     }
     let total: Vec<f64> = Vec.filled(n, 0.0)
@@ -119,4 +124,37 @@ priv fn flag_name(title: str, yes: bool) -> str {
     if yes { return bare }
     if low.starts_with("has ") && title.len() > 4 { return "No ${soft(pretty(title[4..title.len()].clone()))}" }
     "Not ${soft(bare)}"
+}
+
+/// A scale from against to for, such as disagree to agree. True when it starts at the negative end; none for anything else.
+pub fn leaning(names: [str]) -> Option<bool> {
+    if names.len() < 3 || names.len() > 9 { return .None }
+    let a = mood(names[0])
+    let z = mood(names[names.len() - 1])
+    if a == 0 || a + z != 0 { return .None }
+    for k in 0..names.len() { if k * 2 + 1 < names.len() && mood(names[k]) == z || k * 2 + 1 > names.len() && mood(names[k]) == a { return .None } }
+    .Some(a < 0)
+}
+priv fn mood(t: str) -> i64 {
+    let s = lower(t)
+    for w in ["disagree", "dissatisf", "unsatisf", "unlikely", "oppose", "unhappy", "never", "worse", "worst", "poor", "bad", "negative", "terribl"] { if s.contains(w) { return -1 } }
+    for w in ["agree", "satisf", "likely", "support", "favo", "happy", "always", "better", "best", "excellent", "good", "positive", "great"] { if s.contains(w) { return 1 } }
+    0
+}
+
+/// Red goes to what went wrong, wherever it stands in the list.
+priv fn warned(mut tokens: Vec<str>, names: [str]) {
+    let bad: Vec<u64> = [i for i in 0..names.len() if sounds_bad(names[i])]
+    if bad.len() == 0 || bad.len() == names.len() || tokens.contains("other") { return }
+    let k = bad[0]
+    for i in 0..tokens.len() { if tokens[i] == "s8" && i != k { tokens[i] = tokens[k].clone() } }
+    tokens[k] = "s8"
+    // The rest move up, so the first of them keeps the main colour.
+    let q: u64 = 1
+    for i in 0..tokens.len() { if i != k && q < 8 { tokens[i] = "s$q"; q += 1 } }
+}
+priv fn sounds_bad(t: str) -> bool {
+    let words: Vec<str> = [w.clone() for w in lower(t).replace("-", " ").replace("_", " ").split(" ")]
+    if words.len() > 3 || std.bytes.of_str(t).any({ b => b >= 48 && b <= 57 }) { return false }
+    words.any({ w => one_of(w, ["error", "errors", "fail", "fails", "failed", "failure", "worse", "worst", "over", "overspent", "overdue", "late", "critical", "declined", "declining", "shrinking", "falling", "broken", "blocked", "crashed", "rejected", "danger", "loss", "outage"]) })
 }

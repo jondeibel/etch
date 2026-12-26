@@ -192,6 +192,28 @@ priv fn natural_rank(s: str) -> Option<f64> {
         "neutral" => 82.0
         "agree" => 83.0
         "strongly agree" => 84.0
+        "very dissatisfied" => 80.0
+        "dissatisfied" => 81.0
+        "satisfied" => 83.0
+        "very satisfied" => 84.0
+        "very unlikely" => 80.0
+        "unlikely" => 81.0
+        "likely" => 83.0
+        "very likely" => 84.0
+        "very poor" => 80.0
+        "poor" => 81.0
+        "fair" => 82.0
+        "good" => 83.0
+        "very good" => 84.0
+        "excellent" => 85.0
+        "never" => 80.0
+        "rarely" => 81.0
+        "sometimes" => 82.0
+        "often" => 83.0
+        "always" => 84.0
+        "neither agree nor disagree" => 82.0
+        "somewhat disagree" => 81.5
+        "somewhat agree" => 82.5
         _ => -1.0
     }
     if r > 0.0 { return .Some(r) }
@@ -358,6 +380,7 @@ priv fn end_names(d: data.Data, sc: Scope, col: u64) -> Option<Vals> {
 }
 
 priv fn missing(d: data.Data, sc: Scope, name: str) -> Fault {
+    for q in d.sets { if lower(q.name) == lower(name) && q.name != d.sets[sc.set].name { return .Say { text: "`$name` is a set of its own${if q.link.is_some() { ", of links: write `$name arrow` on its own line" } else { "; start the line with it: `$name MARK …`" }}" } } }
     let names = reachable(d, sc.set)
     let shown = if names.len() > 24 { "${std.text.join(names.slice(0, 24), ", ")} and ${names.len() - 24} more" } else { std.text.join(names, ", ") }
     .Say { text: "`${d.sets[sc.set].name}` has no `$name`. ${nearest(name, names)}It has: $shown" }
@@ -571,12 +594,21 @@ priv fn side(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run)
     eval(d, sc, e, g, run)?
 }
 
+/// What `if` gives back: words in quotes are always those words, even when a column has the same name.
+priv fn answer_of(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
+    if e is .Quote(s) { let n = eval(d, sc, .Num(0.0), g, run)?.nums.len(); return from_texts(Vec.filled(n, s.clone()), "") }
+    side(d, sc, e, g, run)?
+}
+
 priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let math = op == .Add || op == .Sub || op == .Mul || op == .Div
     let x = if math { eval(d, sc, a, g, run)? } else {
         if a is .Name(s) { if op != .And && op != .Or && reach(d, sc.set, s).is_none() && lower(s) != "field" { fail missing(d, sc, s) } }
         eval(d, sc, a, g, run)?
     }
+    if !math && (op == .Eq || op == .Ne) { if b is .Name(s) { if one_of(lower(s), ["null", "none", "missing", "empty", "nan"]) && reach(d, sc.set, s).is_none() && !x.levels.any({ t => lower(t) == lower(s) }) {
+        return Vals { kind: .Flag, nums: [if std.f64.is_nan(v) == (op == .Eq) { 1.0 } else { 0.0 } for v in x.nums], levels: [], title: x.title.clone(), adds: false }
+    } } }
     let y = if math { eval(d, sc, b, g, run)? } else { side(d, sc, b, g, run)? }
     let n = x.nums.len()
     if math {
@@ -593,8 +625,11 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             }
         }
         if x.kind == .Text || y.kind == .Text { fail .Say { text: "can't do arithmetic on text (${if x.kind == .Text { x.title } else { y.title }})" } }
+        // A number next to a date counts days, as the gap between two dates does.
+        let ax: f64 = if (op == .Add || op == .Sub) && y.kind == .Time && x.kind == .Num { DAY } else { 1.0 }
+        let ay: f64 = if (op == .Add || op == .Sub) && x.kind == .Time && y.kind == .Num { DAY } else { 1.0 }
         let nums: Vec<f64> = Vec.from_fn(n, { i =>
-            match op { .Add => x.nums[i] + y.nums[i], .Sub => x.nums[i] - y.nums[i], .Mul => x.nums[i] * y.nums[i], _ => if y.nums[i] == 0.0 { std.f64.NAN } else { x.nums[i] / y.nums[i] } }
+            match op { .Add => x.nums[i] * ax + y.nums[i] * ay, .Sub => x.nums[i] * ax - y.nums[i] * ay, .Mul => x.nums[i] * y.nums[i], _ => if y.nums[i] == 0.0 { std.f64.NAN } else { x.nums[i] / y.nums[i] } }
         })
         let base = if x.title == "" { y.clone() } else { x.clone() }
         base.nums = nums
@@ -686,8 +721,8 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
     }
     if f == "if" {
         if args.len() != 3 { fail .Say { text: "`if` takes three parts: `if(test, then, else)`${if args.len() > 3 { "; several values go in brackets, as in `if(a=(x,y), then, else)`" } else { "" }}" } }
-        let a = side(d, sc, args[1], g, run)?
-        let b = side(d, sc, args[2], g, run)?
+        let a = answer_of(d, sc, args[1], g, run)?
+        let b = answer_of(d, sc, args[2], g, run)?
         if a.kind == .Text || b.kind == .Text {
             let out: Vec<str> = Vec.from_fn(v.nums.len(), { i => let w = if v.nums[i] == 1.0 { a } else { b }; if std.f64.is_nan(w.nums[i]) { "" } else { say(w, w.nums[i]) } })
             return from_texts(out, "")

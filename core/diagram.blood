@@ -695,6 +695,49 @@ priv fn Out.link_tip(mut o: Out, d: data.Data, a: Ready, j: Join, nodes: Ready) 
     o.tip("$from → $to", keep)
 }
 
+/// A tree whose boxes have a size: every box is as wide as its share and hangs under its parent, as in a flame graph.
+priv fn flame(d: data.Data, w: Drawn, parent: [u64], z: Vals, at: place.Rect, mut o: Out) -> f64 {
+    let n = w.r.n
+    let depth: Vec<u64> = Vec.from_fn(n, { i => let k = i; let q: u64 = 0; while parent[k] != k { k = parent[k]; q += 1 }; q })
+    let seq: Vec<u64> = Vec.from_fn(n, { i => i })
+    seq.sort_by({ a, b => order(depth[a].to_f64(), depth[b].to_f64()) })
+    let own: Vec<f64> = [if std.f64.is_finite(x) { std.f64.max(x, 0.0) } else { 0.0 } for x in z.nums]
+    // A parent's number either holds its children already or comes on top of them.
+    let kids: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n { if parent[i] != i { kids[parent[i]] += own[i] } }
+    let held = kids.any({ x => x > 0.0 })
+    for i in 0..n { if kids[i] > own[i] * 1.001 { held = false } }
+    let total = own.clone()
+    if !held { for q in 0..n { let i = seq[n - 1 - q]; if parent[i] != i { total[parent[i]] += total[i] } } }
+    let all: f64 = 0.0
+    for i in 0..n { if parent[i] == i { all += total[i] } }
+    if all <= 0.0 { return 0.0 }
+    let one = at.w / all
+    let tall = 26.0
+    let next: Vec<f64> = Vec.filled(n, at.x)
+    let left = at.x
+    let deep: u64 = 0
+    for i in seq {
+        let wide = total[i] * one
+        let p = parent[i]
+        let x = if p == i { left } else { next[p] }
+        if p == i { left += wide } else { next[p] += wide }
+        next[i] = x
+        deep = std.num.max(deep, depth[i])
+        let b = place.Rect { x, y: at.y + depth[i].to_f64() * (tall + 2.0), w: std.f64.max(wide - 1.5, 0.6), h: tall }
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "s1" }
+        let id = w.r.ids[i].clone()
+        o.rect(b, Look { c: c.clone(), id: id.clone(), tip: o.tell(d, w.r, i), r: std.f64.min(3.0, b.w / 2.0) })
+        keep_spot(mut o, w.r, i, b)
+        let name = name_of(d, w.r, i).replace("\n", " ")
+        let worth = "$name  ${brief(z, total[i])}"
+        let room = b.w - 12.0
+        let t = if width_of(worth, "inside") <= room { worth } else { name }
+        if room > 24.0 { o.text(b.x + 6.0, b.y + b.h / 2.0, cut(t, room, "inside"), "start", "inside", id, c) }
+    }
+    (deep + 1).to_f64() * (tall + 2.0) + 2.0
+}
+
 priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
     let n = w.r.n
     let parent: Vec<u64> = Vec.from_fn(n, { i => i })
@@ -707,6 +750,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
         for i in 0..n { let p = ps[w.r.row[i].to_u64()].to_u32(); if at_row.get_cloned(p) is .Some(k) { parent[i] = k } }
     }
     for i in 0..n { let k = i; let steps: u64 = 0; while parent[k] != k { k = parent[k]; steps += 1; if steps > n { parent[i] = i; break } } }
+    if w.r.mark == .Box { if w.r.size is .Some(z) { if z.kind == .Num { return flame(d, w, parent, z, at, mut o) } } }
     let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
     let has_kid: Vec<bool> = Vec.filled(n, false)
     for i in 0..n { if parent[i] != i { has_kid[parent[i]] = true } }
