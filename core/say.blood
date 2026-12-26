@@ -66,6 +66,7 @@ priv fn dress(t: str, u: Unit) -> str {
         .Plain => t.clone()
         .Dollar => if t.starts_with("-") { "-$$${t[1..t.len()]}" } else { "$$$t" }
         .Percent => "$t%"
+        _ => t.clone()
     }
 }
 
@@ -78,6 +79,8 @@ pub fn say(v: Vals, x: f64) -> str {
         .Time => say_time(x, v.grain)
         .Num => {
             if v.step > 0.0 && lower(v.title).ends_with("year") { return if v.step == 1.0 { fixed(x, 0) } else { "${fixed(x, 0)} to ${fixed(x + v.step - 1.0, 0)}" } }
+            let p = parts_of(v.unit)
+            if p > 0 { return if v.step > 0.0 { "${data.clock_text(x, p)} to ${data.clock_text(x + v.step, p)}" } else { data.clock_text(x, p) } }
             if v.step > 0.0 { return "${dress(number(x), v.unit)} to ${dress(number(x + v.step), v.unit)}" }
             if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
             dress(if v.unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) }, v.unit)
@@ -87,7 +90,7 @@ pub fn say(v: Vals, x: f64) -> str {
 
 /// A value in few characters, for the picture itself.
 pub fn brief(v: Vals, x: f64) -> str {
-    if v.kind != .Num || std.f64.is_nan(x) || v.step > 0.0 { return say(v, x) }
+    if v.kind != .Num || std.f64.is_nan(x) || v.step > 0.0 || parts_of(v.unit) > 0 { return say(v, x) }
     if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
     let a = std.f64.abs(x)
     let t = if a >= 10000.0 { compact(x) } else { if a >= 100.0 { commas(fixed(x, 0)) } else { if a >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) } } }

@@ -38,13 +38,73 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
     if flat.len() > 0 {
         if placed.len() == 0 { for a in arrows { flat.push(a.clone()) } }
         if used > 0.0 { used += 18.0 }
-        used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal)
+        let parts: Vec<Vec<Ready>> = if mini || pal.hold.is_some() { [flat.clone()] } else { by_scale(flat) }
+        if parts.len() > 1 {
+            // One above the other on the same left edge, never two scales on one picture.
+            add(mut s.guess, "one picture per scale, since ${std.text.join([soft(if q[0].y is .Some(v) { v.title } else { "" }) for q in parts], " and ")} are measured differently")
+            o.inset = 40.0
+            for q in parts { used += plot(d, q.clone(), place.Rect { x: at.x, y: at.y + used, w: at.w, h: std.f64.clamp(at.w * 0.3, 170.0, 230.0) }, mini, .None, mut o, mut s, mut pal) + 14.0 }
+            used -= 14.0
+            o.inset = 0.0
+        } else { used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal) }
     }
     if round.len() > 0 {
         if used > 0.0 { used += 18.0 }
         used += polar_plot(d, move round, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, mut o, mut s, mut pal)
     }
     used
+}
+
+/// The unit in a name such as "Usage (kWh)" or "Latency ms".
+pub fn unit_word(title: str) -> str {
+    let t = lower(title)
+    if t.ends_with(")") { if (try std.text.rfind(t, "(")) is .Ok(k) { return t[k + 1..t.len() - 1].clone() } }
+    let k = if (try std.text.rfind(t, " ")) is .Ok(i) { i + 1 } else { 0 }
+    let w = t[k..t.len()].clone()
+    if k > 0 && one_of(w, ["kwh", "mwh", "ms", "kg", "lb", "km", "mi", "mm", "cm", "usd", "eur", "gbp", "pct", "percent", "hours", "hrs", "minutes", "seconds", "days", "mb", "gb", "kb", "rps", "nits", "celsius", "fahrenheit"]) { w } else { "" }
+}
+
+/// Whether two measures can't share a scale: their units differ, or one is so small beside the other that it would lie flat.
+pub fn unlike(a: Vals, b: Vals) -> bool {
+    if a.kind != .Num || b.kind != .Num || a.title == b.title || a.log || b.log || a.title == "" || b.title == "" { return false }
+    if a.base != "" && (a.base == b.base || a.base == b.title) || b.base == a.title { return false }
+    let (p, q) = (unit_word(a.title), unit_word(b.title))
+    if p != "" && q != "" && p != q { return true }
+    if (a.unit == .Percent && b.unit == .Dollar) || (a.unit == .Dollar && b.unit == .Percent) { return true }
+    let hi = std.f64.max(std.f64.abs(range_of(a.nums).0), std.f64.abs(range_of(a.nums).1))
+    let lo = std.f64.max(std.f64.abs(range_of(b.nums).0), std.f64.abs(range_of(b.nums).1))
+    if hi < lo { let t = hi; hi = lo; lo = t }
+    lo > 0.0 && hi > lo * 40.0
+}
+
+/// Lines, dots and bars sorted into groups that can share an up-and-down scale. Upright rules go into every group.
+priv fn by_scale(flat: [Ready]) -> Vec<Vec<Ready>> {
+    let out: Vec<Vec<Ready>> = []
+    let whole: Vec<Vec<Ready>> = [flat.to_vec()]
+    if flat.any({ r => r.each.is_some() || r.y2.is_some() || r.x2.is_some() || r.x.is_none() && r.mark != .Rule && r.mark != .Text || r.mark == .Cell || r.mark == .Box || r.mark == .Arrow }) { return whole }
+    let first: Option<Vals> = .None
+    for r in flat {
+        if r.mark == .Rule || r.mark == .Text { continue }
+        let .Some(y) = r.y.clone() else { return whole }
+        let .Some(x) = r.x.clone() else { return whole }
+        if y.kind != .Num { return whole }
+        if first is .Some(f) { if f.kind != x.kind || f.title != x.title { return whole } } else { first = .Some(x) }
+        let at = out.len()
+        for k in 0..out.len() { if out[k][0].y is .Some(v) { if !unlike(v, y) { at = k; break } } }
+        if at == out.len() { out.push([]) }
+        out[at].push(r.clone())
+    }
+    if out.len() < 2 || out.len() > 4 { return whole }
+    for r in flat {
+        if r.mark != .Rule && r.mark != .Text { continue }
+        if r.y.is_none() { for k in 0..out.len() { if k == 0 || r.mark == .Rule { out[k].push(r.clone()) } }; continue }
+        // A target belongs with the measure whose range it falls in.
+        let v = if r.y is .Some(y) { range_of(y.nums).1 } else { 0.0 }
+        let at: u64 = 0
+        for k in 0..out.len() { if out[k][0].y is .Some(y) { let (a, b) = range_of(y.nums); if v >= std.f64.min(a, 0.0) && v <= b * 1.5 { at = k } } }
+        out[at].push(r.clone())
+    }
+    out
 }
 
 /// Boxes for everything a set of links names, when no line draws them.
@@ -109,8 +169,51 @@ priv struct Drew { priv scene: str, priv said: Said, priv title: str }
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
 priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>> }
 
-priv fn sheet(d: data.Data, c: Cast, w: f64, mut pal: Palette) -> Drew {
+/// Links often start or end at something the list of boxes leaves out, such as "Internet". A few such names get a box of their own.
+priv fn with_strays(d: data.Data, layers: [Layer]) -> Option<(data.Data, Vec<str>)> {
+    for l in layers {
+        if l.mark != .Arrow || l.filter.is_some() || l.tops.len() > 0 || l.has(.From) || l.has(.To) { continue }
+        let q = set_for(d, l, .None)
+        let .Some(k) = d.sets[q].link else { continue }
+        let of = q
+        for b in layers { if (b.mark == .Box || b.mark == .Dot) && !b.has(.X) && !b.has(.Y) && b.filter.is_none() && b.tops.len() == 0 { of = set_for(d, b, .None); break } }
+        if of == q { continue }
+        let far = d.sets[of]
+        let named = name_col(far)
+        let key = if k.of == .Some(of) { k.key } else { named }
+        if key >= far.cols.len() || far.cols[key].kind != .Text || far.up is .Some(u) && d.sets[u.set].rows > 1 { continue }
+        let known: Set<str> = Set.new()
+        for i in 0..far.rows { known.insert(cell(far.cols[key], i)); known.insert(cell(far.cols[named], i)) }
+        let names: Map<str, u64> = Map.new()
+        let met: u64 = 0
+        for i in 0..d.sets[q].rows { for c in [k.from, k.to] { let t = cell(d.sets[q].cols[c], i); if t == "" { continue }; if known.contains(t) { met += 1 } else { names.ensure(t, 0) } } }
+        let list = names.keys()
+        // Names that hardly ever match belong to something else.
+        if list.len() == 0 || list.len() > std.num.max(3, far.rows / 3) || met < d.sets[q].rows { continue }
+        let more = d.clone()
+        for t in list {
+            for c in 0..far.cols.len() {
+                let own = c == key || (c == named && far.cols[c].kind == .Text)
+                if far.cols[c].nums.len() > 0 { more.sets[of].cols[c].nums.push(std.f64.NAN) }
+                if far.cols[c].texts.len() > 0 { more.sets[of].cols[c].texts.push(if own { t.clone() } else { "" }) }
+            }
+            if far.up is .Some(_) { if more.sets[of].up is .Some(u) { let v = u.clone(); v.row.push(0); more.sets[of].up = .Some(move v) } }
+            more.sets[of].rows += 1
+        }
+        return .Some((more, list))
+    }
+    .None
+}
+
+priv fn sheet(whole: data.Data, c: Cast, w: f64, mut pal: Palette) -> Drew {
+    let extra = with_strays(whole, c.layers)
+    if extra is .Some(e) { return sheet_of(e.0, c, w, mut pal, e.1) }
+    sheet_of(whole, c, w, mut pal, [])
+}
+
+priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<str>) -> Drew {
     let s = Said.new()
+    if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
     let o = Out.new(w)
     let rs: Vec<Ready> = []
     let near: Option<u64> = .None

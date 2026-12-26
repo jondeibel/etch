@@ -23,12 +23,40 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.mark == .Bar && r.each.is_none() && lean_fact(r, mut s) { return }
     let sweeps = r.mark == .Line || r.mark == .Area
     if r.mark == .Area && r.color.is_some() && r.each.is_none() && r.pile != .Fill && y.kind == .Num && (y.adds || y.counted) && x.kind == .Time { whole_bars(r, y, x, mut s) }
-    if x.kind == .Time && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
+    if y.kind == .Num && !y.log && (r.mark == .Line || r.mark == .Dot) && r.each.is_none() { towers(x, y, mut s) }
+    if x.kind == .Time && y.kind == .Num && sweeps { if r.mark == .Line { gaps(r, x, mut s) }; trend(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && r.mark == .Dot { together(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
     let sideways = r.mark == .Bar && !grows_up(r)
     if (r.mark == .Bar || r.mark == .Area) && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
     if y.kind == .Num && !sideways { rank_fact(d, r, y, mut s) } else { if x.kind == .Num { rank_fact(d, r, x, mut s) } }
+}
+
+/// Stretches without a single value on a line that is otherwise measured evenly.
+priv fn gaps(r: Ready, x: Vals, mut s: Said) {
+    let at: Vec<f64> = [t for t in x.nums if !std.f64.is_nan(t)]
+    at.sort_by({ a, b => order(a, b) })
+    at.dedup()
+    let most = longest_step(at)
+    if most <= 0.0 || at.len() < 8 { return }
+    let holes: Vec<str> = ["${say(x, at[k - 1])} to ${say(x, at[k])}" for k in 1..at.len() if at[k] - at[k - 1] > most]
+    if holes.len() == 0 { return }
+    add(mut s.look, "nothing was measured from ${std.text.join(holes.slice(0, std.num.min(3, holes.len())), ", ")}${if holes.len() > 3 { " and ${holes.len() - 3} more stretches" } else { "" }}, so the line breaks there")
+}
+
+/// One or two values so high that they flatten everything else.
+priv fn towers(x: Vals, y: Vals, mut s: Said) {
+    let all: Vec<f64> = [v for v in y.nums if !std.f64.is_nan(v)]
+    if all.len() < 30 { return }
+    all.sort_by({ a, b => order(a, b) })
+    let n = all.len()
+    let usual = quantile(all, 0.97)
+    if all[0] < 0.0 || usual <= 0.0 || all[n - 1] < usual * 5.0 { return }
+    let over = all.count({ v => v > usual * 4.0 })
+    if over > 3 { return }
+    let i: u64 = 0
+    for k in 0..y.nums.len() { if y.nums[k] == all[n - 1] { i = k } }
+    add(mut s.look, "${if over == 1 { "one value" } else { "$over values" }} up to ${say(y, all[n - 1])} (at ${say(x, x.nums[i])}) flattens the rest, which stays under ${say(y, usual)}; leave it out with `where` and say so")
 }
 
 /// Which name leans most to each end of a scale such as disagree to agree.
@@ -142,7 +170,17 @@ pub fn steps(d: data.Data, r: Ready, mut s: Said) {
 
 priv fn is_place(title: str) -> bool { let t = lower(title); t.starts_with("longitude") || t == "lon" || t == "lng" }
 
-priv fn Said.lead(mut s: Said, t: str) { if s.first == "" { s.first = short_numbers(t) } }
+priv fn Said.lead(mut s: Said, t: str) { if s.first == "" { s.first = opened(short_numbers(t)) } }
+
+/// A sentence starts with a capital, except where its first word is a name from code such as handleRequest or fs.write.
+priv fn opened(t: str) -> str {
+    let out: Vec<u8> = std.bytes.of_str(t)
+    if out.len() == 0 || out[0] < 97 || out[0] > 122 { return t.clone() }
+    let i: u64 = 0
+    while i < out.len() && out[i] != 32 { if (out[i] < 97 || out[i] > 122) && out[i] != 44 && out[i] != 58 && out[i] != 59 { return t.clone() }; i += 1 }
+    out[0] = out[0] - 32
+    std.text.from_utf8_lossy(out)
+}
 
 /// The column whose text tells every row apart, if there is one.
 priv fn own_name(d: data.Data, set: u64) -> Option<u64> {
@@ -295,6 +333,13 @@ priv fn stretch(d: data.Data, r: Ready, x: Vals, mut s: Said) {
     s.lead("$t$most")
 }
 
+/// "In" a month or a year, "on" a day, "at" an hour or a number.
+priv fn when_word(x: Vals, dated: bool) -> str {
+    if !dated { return "at" }
+    if x.kind != .Time { return "in" }
+    match x.grain { .Year => "in", .Quarter => "in", .Month => "in", .Hour => "at", .Minute => "at", .Second => "at", _ => "on" }
+}
+
 priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let runs = series_of(r, true)
     let m: u64 = 0
@@ -310,7 +355,7 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     if list.len() == 0 { return }
     list.sort_by({ a, b => order(y.nums[b.1], y.nums[a.1]) })
     let dated = x.kind == .Time || lower(x.title).ends_with("year")
-    let at = if dated { "in" } else { "at" }
+    let at = when_word(x, dated)
     let named: Vec<str> = [if m > 1 { run_name(d, r, e.0, x.title) } else { if y.title == "" { "Value" } else { y.title.clone() } } for e in list]
     let told: u64 = if list.len() <= 7 { list.len() } else { 4 }
     for k in 0..told {
@@ -344,10 +389,10 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let tall: u64 = 0
     let floor: f64 = 0.0
     for k in 0..list.len() { let q = list[k]; if y.nums[q.2] > y.nums[high.2] { high = q; tall = k }; floor = std.f64.max(floor, std.f64.max(y.nums[q.0], y.nums[q.1])) }
-    if floor >= 0.0 && y.nums[high.2] > floor * 2.5 { s.lead("${if m > 1 { "${named[tall]} peaks" } else { "Peaks" }} at ${say(y, y.nums[high.2])} in ${say(x, x.nums[high.2])}"); return }
+    if floor >= 0.0 && y.nums[high.2] > floor * 2.5 { s.lead("${if m > 1 { "${named[tall]} peaks" } else { "Peaks" }} at ${say(y, y.nums[high.2])} $at ${say(x, x.nums[high.2])}"); return }
     if list.len() == 1 {
         let c = grew(y, y.nums[e.0], y.nums[e.1])
-        s.lead("${say(y, y.nums[e.0])} in ${say(x, x.nums[e.0])} to ${say(y, y.nums[e.1])} in ${say(x, x.nums[e.1])}${if c == "" { "" } else { ", $c" }}")
+        s.lead("${say(y, y.nums[e.0])} $at ${say(x, x.nums[e.0])} to ${say(y, y.nums[e.1])} $at ${say(x, x.nums[e.1])}${if c == "" { "" } else { ", $c" }}")
         return
     }
     if list.len() > 12 {
@@ -376,6 +421,8 @@ priv fn run_name(d: data.Data, r: Ready, i: u64, skip: str) -> str {
 /// "up 12%", "down 4%" or "40 times as much"; empty when a ratio would mean nothing.
 priv fn grew(y: Vals, a: f64, z: f64) -> str {
     if !(a > 0.0 && z > 0.0) || y.unit == .Percent { return "" }
+    // Degrees have no true zero, so a share of them means nothing.
+    if lower(y.title).contains("temp") || lower(y.title).contains("celsius") || lower(y.title).contains("fahrenheit") { return "${if z >= a { "up" } else { "down" }} ${number(std.f64.round(std.f64.abs(z - a) * 10.0) / 10.0)}" }
     let c = (z / a - 1.0) * 100.0
     if c >= 1000.0 { return "${number(std.f64.round(z / a))} times as much" }
     let t = fixed(std.f64.abs(c), if std.f64.abs(c) < 1.0 { 1 } else { 0 })

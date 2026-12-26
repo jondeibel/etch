@@ -126,7 +126,7 @@ priv fn eval_chan(d: data.Data, sc: Scope, c: Chan, g: Option<view Groups>, run:
     }
     let v = parts[0].clone()
     v.nums = Vec.from_fn(n, { i => parts[which[i]].nums[i] })
-    if parts.any({ p => p.unit != v.unit }) { v.unit = .Plain }
+    if parts.any({ p => p.unit != v.unit }) { v.unit = if parts.all({ p => parts_of(p.unit) > 0 }) { .Long } else { .Plain } }
     v.title = if parts.all({ p => p.title.starts_with("Total ") }) { "" } else { if parts.all({ p => p.title.starts_with("Average ") }) { "Average" } else { "" } }
     v
 }
@@ -149,11 +149,55 @@ priv fn wrap_agg(c: Chan, f: str) -> Chan {
     Chan { key: c.key, vals: [Expr.Call { f: f.clone(), args: [e.clone()] } for e in c.vals], to: .None, down: c.down }
 }
 
+/// Reads what was meant: `count` alone counts rows, and `sum(Jan..Dec)` takes every column between the two.
+priv fn meant(d: data.Data, set: u64, e: Expr) -> Expr fails { Fault } {
+    match e {
+        .Name(s) => if lower(s) == "count" && reach(d, set, s).is_none() { Expr.Call { f: "count", args: [] } } else { e.clone() }
+        .Two { op, a, b } => .Two { op, a: Box.new(meant(d, set, a.view())?), b: Box.new(meant(d, set, b.view())?) }
+        .Not(a) => .Not(Box.new(meant(d, set, a.view())?))
+        .Call { f, args } => {
+            let out: Vec<Expr> = []
+            for a in args {
+                if a is .Call { f: inner, args: ends } { if inner == ".." {
+                    let q = d.sets[set]
+                    let (p, z) = (expr_name(ends[0]), expr_name(ends[1]))
+                    let (Option.Some(from), Option.Some(till)) = (find_col(q, p), find_col(q, z)) else { fail .Say { text: "`$f($p..$z)` needs two columns of `${q.name}`, the first and the last" } }
+                    if !one_of(f, ["sum", "avg", "max", "min", "first", "last"]) { fail .Say { text: "`$f()` can't take a run of columns; `sum`, `avg`, `max`, `min`, `first` and `last` can" } }
+                    let run: Vec<Expr> = [Expr.Quote(f.clone())]
+                    for k in std.num.min(from, till)..std.num.max(from, till) + 1 { if q.cols[k].kind == q.cols[from].kind { run.push(.Name(q.cols[k].name.clone())) } }
+                    out.push(.Call { f: "across", args: run })
+                    continue
+                } }
+                out.push(meant(d, set, a)?)
+            }
+            .Call { f: f.clone(), args: out }
+        }
+        _ => e.clone()
+    }
+}
+
 /// Works out one layer. `within` limits it to some rows, for a picture inside a box.
 pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u32]>, mut say_to: Said) -> Ready fails { Fault } {
     let l = src.clone()
     let set = set_for(d, l, near)
     let all: Vec<u32> = if within is .Some(w) { w.to_vec() } else { Vec.from_fn(d.sets[set].rows, { i => i.to_u32() }) }
+    for i in 0..l.chans.len() {
+        let c = l.chans[i].clone()
+        // `sort=x` goes by whatever x shows.
+        if c.key == .Sort && c.vals.len() == 1 { if c.vals[0] is .Name(n) { if reach(d, set, n).is_none() {
+            let k: Option<Key> = match lower(n) { "x" => .Some(.X), "y" => .Some(.Y), "size" => .Some(.Size), "color" => .Some(.Color), "label" => .Some(.Label), _ => .None }
+            if k is .Some(key) { if l.chan(key) is .Some(o) { c.vals = o.vals.clone() } else { if key == .X || key == .Y { c.vals = [Expr.Call { f: "count", args: [] }] } } }
+        } } }
+        let vals: Vec<Expr> = []
+        for e in c.vals { vals.push(if c.key == .Focus { e.clone() } else { meant(d, set, e)? }) }
+        l.chans[i].vals = move vals
+        if c.to is .Some(t) {
+            if c.key == .Size || c.key == .Color || c.key == .Label { fail .Say { text: "`${match c.key { .Size => "size", .Color => "color", _ => "label" }}=` takes one value, not a run of columns; `sum(${expr_name(c.vals[0])}..${expr_name(t)})` adds them up" } }
+            l.chans[i].to = .Some(meant(d, set, t)?)
+        }
+    }
+    if l.filter is .Some(f) { l.filter = .Some(meant(d, set, f)?) }
+    for i in 0..l.tops.len() { if l.tops[i].by is .Some(b) { let e = meant(d, set, b)?; l.tops[i].by = .Some(e) } }
     // `focus=GOOG` names a value; a column of that name would win.
     for i in 0..l.chans.len() {
         if l.chans[i].key != .Focus { continue }
@@ -269,7 +313,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     for pass in 0u64..2 {
         // A colour worked out from the numbers, such as `if(v>0,…)`, says nothing about which run a row belongs to.
-        let named_color = if l.chan(.Color) is .Some(c) { c.vals.len() > 1 || c.vals[0] is .Name(_) } else { true }
+        let named_color = if l.chan(.Color) is .Some(c) { c.vals.len() > 1 || c.vals[0] is .Name(_) || !shares_name(l, c) } else { true }
         let runs_by = if named_color || pass == 0 { r.clone() } else { Ready { color: .None, ..r.clone() } }
         let run = if pass == 0 { Run { part: [], ord: [] } } else { Run { part: series_of(runs_by, true), ord: if r.x is .Some(x) { x.nums.clone() } else { if r.y is .Some(y) { y.nums.clone() } else { [] } }, fld: if sc.fields.len() > 1 { [sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })] for i in 0..n] } else { [] } } }
         if pass == 1 && sc.fields.len() > 1 && r.color.is_none() { let p = run.part.clone(); if p.len() == n { split(mut p, numbers([sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })].to_f64() for i in 0..n], "")); run.part = p } }
@@ -301,7 +345,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
                 .Y => { r.y = .Some(v); r.y2 = far }
-                .Color => { r.color = .Some(if (r.single || !agg_chan(c)) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v }) }
+                .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c)) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
                 .Size => { r.size = .Some(v) }
                 .Label => { r.label = .Some(v) }
                 .By => { r.by = .Some(as_levels(v)) }
@@ -454,6 +498,15 @@ priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<boo
 }
 
 /// Which run each item belongs to: the lines of a line chart, the layers of a stack.
+/// Whether a colour is worked out from the same column as the value along the line.
+priv fn shares_name(l: Layer, color: Chan) -> bool {
+    let own: Vec<str> = []
+    for e in color.vals { names_in(e, mut own) }
+    let used: Vec<str> = []
+    for c in l.chans { if window_chan(c) { for e in c.vals { names_in(e, mut used) }; if c.to is .Some(t) { names_in(t, mut used) } } }
+    own.any({ a => used.any({ b => lower(a) == lower(b) }) })
+}
+
 pub fn series_of(r: Ready, panels: bool) -> Vec<u32> {
     let of: Vec<u32> = Vec.filled(r.n, 0)
     if r.color is .Some(c) { if c.kind == .Text || c.kind == .Flag || (r.mark == .Line && distinct(c) <= 40) { split(mut of, c) } }

@@ -63,6 +63,8 @@ priv fn wordy(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || 
 priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
 priv fn blank(b: u8) -> bool { b == 32 || b == 9 || b == 13 }
 
+pub fn upper(s: str) -> str { std.text.from_utf8_lossy([if b >= 97 && b <= 122 { b - 32 } else { b } for b in std.bytes.of_str(s)]) }
+
 pub fn lower(s: str) -> str {
     let out: Vec<u8> = Vec.with_capacity(s.len())
     for i in 0..s.len() {
@@ -120,6 +122,12 @@ priv fn lex(s: str, odd: [str]) -> Vec<Tok> fails { Fault } {
         if digit(b) || (b == 46 && i + 1 < n && digit(s.byte(i + 1))) {
             i = number_end(s, i)
             let text = s[start..i].clone()
+            // A clock time, `17:05` or `2:40:00`, reads as if it were in quotes.
+            if i + 2 < n && s.byte(i) == 58 && digit(s.byte(i + 1)) && digit(s.byte(i + 2)) {
+                while i < n && (digit(s.byte(i)) || s.byte(i) == 58) { i += 1 }
+                out.push(Tok { t: .Quote, s: s[start..i].clone(), n: 0.0, at: start })
+                continue
+            }
             if date_like(text) is .Some(ms) {
                 out.push(Tok { t: .When, s: text, n: ms, at: start })
                 continue
@@ -264,10 +272,14 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
             f.alone = name == "if"
             while !f.eat(")") {
                 if f.done() { fail .Say { text: "`$s(` is never closed" } }
-                args.push(any_of(mut f)?)
+                let a = any_of(mut f)?
+                // `sum(Jan..Dec)` adds up a run of columns.
+                if f.eat("..") { a = .Call { f: "..", args: [move a, any_of(mut f)?] } }
+                args.push(move a)
                 f.eat(",")
             }
             f.alone = was
+            if name == "if" { return choice(args) }
             .Call { f: name, args }
         }
         .Sym => {
@@ -280,6 +292,16 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
             fail .Say { text: "didn't expect `$s` here" }
         }
     }
+}
+
+/// `if(a, x, b, y, z)` reads as if, else if, else; without an else the rest is left blank.
+priv fn choice(args: Vec<Expr>) -> Expr {
+    let n = args.len()
+    if n == 2 { return .Call { f: "if", args: [args[0].clone(), args[1].clone(), Expr.Quote("")] } }
+    let tests = n > 3 && Vec.from_fn(n / 2, { k => k * 2 }).all({ k => args[k] is .Two { .. } || args[k] is .Not(_) })
+    if !tests { return .Call { f: "if", args: args.clone() } }
+    let rest: Vec<Expr> = args.slice(2, n)
+    .Call { f: "if", args: [args[0].clone(), args[1].clone(), if rest.len() == 1 { rest[0].clone() } else { choice(rest) }] }
 }
 
 priv fn times(mut f: Feed) -> Expr fails { Fault } {

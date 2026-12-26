@@ -116,7 +116,11 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     if ax.kind != .Band { return }
     let n = ax.levels.len()
     let asked = rs.any({ r => r.sorted && r.mark != .Line })
-    if ax.like.ordered && !asked { return }
+    // Names that head columns are in no order of their own, unlike months, sizes or ages.
+    let heads = ax.like.ordered && rs.len() == 1 && rs[0].mark == .Bar && rs[0].fields > 1 && rs[0].each.is_none() && (if rs[0].on(side_x) is .Some(v) { v.title == "" && v.kind == .Text } else { false }) && ax.levels.all({ l => natural_rank(l).is_none() && !l.contains("0") && !l.contains("5") && data.moment(l).is_none() })
+    if ax.like.ordered && !asked && !heads { return }
+    // A total over measures in different units would order nothing.
+    if !asked && rs.any({ r => r.free && r.fields > 1 }) { return }
     // A range with its own middle value is ordered by that value, largest first.
     let middle = !asked && rs.any({ r => r.mark == .Dot && r.single && (if r.on(!side_x) is .Some(m) { m.kind == .Num } else { false }) }) && rs.any({ r => r.mark == .Bar && r.far(!side_x).is_some() })
     // Bars from a start to an end read best in the order they begin.
@@ -173,7 +177,7 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     }
     let names: Vec<str> = [ax.levels[i].clone() for i in idx]
     ax.levels = names
-    if !asked && n > 2 { add(mut s.guess, "${soft(ax.title)} sorted largest first (`sort=` changes it)") }
+    if !asked && n > 2 { add(mut s.guess, "${if ax.title == "" { "names" } else { soft(ax.title) }} sorted largest first (`sort=` changes it)") }
 }
 
 /// Stacks, centres, mirrors or fills one layer, writing both ends of every bar or band.
@@ -328,7 +332,7 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         let adds = if measure is .Some(m) { m.adds || m.counted } else { false }
         let shared = same_place(r, up, run)
         let stack = solid && shared && (r.pile == .Stack || r.pile == .Fill || r.pile == .Center || (r.pile == .Auto && adds))
-        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)" } else { "bars side by side, since ${if measure is .Some(m) { if m.title == "" { "these numbers" } else { soft(m.title) } } else { "these numbers" }} can't be added up" }) }
+        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)".replace("since  adds", "since the parts add") } else { "bars side by side, since ${if measure is .Some(m) { if m.title == "" { "these numbers" } else { soft(m.title) } } else { "these numbers" }} can't be added up" }) }
         let w = Drawn { x: onto(ax, r.x), x2: onto(ax, r.x2), y: onto(ay, r.y), y2: onto(ay, r.y2), r, paint, up, run, runs, apart: solid && shared && !stack && r.mark == .Bar && runs > 1, piled: stack }
         if solid { let mode = w.r.pile; let each: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }; pile(mut w, mode, each) }
         out.push(move w)

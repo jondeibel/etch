@@ -77,6 +77,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let measure_x = quiet && ws.any({ w => w.r.mark == .Bar && !w.up })
     // Around a centre line only thickness means anything, so there is no scale to read.
     let measure_y = (quiet && ws.any({ w => w.r.mark == .Bar && w.up })) || ws.any({ w => w.r.pile == .Center && w.up && w.piled })
+    left = std.f64.max(left, o.inset)
     if measure_y { left = 0.0 }
     if free_y { left = 0.0; for p in 0..count { left = std.f64.max(left, scale_room(panel_axis(ws, frame.y, p, false)) + 8.0) } }
     // Bars that carry their own numbers need no round scale, only room for the numbers past their ends.
@@ -100,6 +101,12 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         }
     }
     let map0 = is_map(frame)
+    // Dots at the very end of a scale stay whole.
+    if !mini && !map0 && count == 1 && ends == 0.0 && ws.any({ w => w.r.mark == .Dot }) {
+        let r: f64 = if ws.any({ w => w.r.mark == .Dot && w.r.size.is_some() }) { 14.0 } else { 6.0 }
+        if pads.1 == 0.0 && frame.x.kind != .Band { pads.1 = r }
+        if pads.3 == 0.0 && frame.y.kind == .Amount { pads.3 = r }
+    }
     let foot: f64 = if mini || map0 || frame.x.kind == .Nothing || measure_x { 0.0 } else { 20.0 }
     let x_title = !mini && !map0 && !measure_x && (frame.x.kind == .Amount || numbered(frame.x)) && frame.x.title != ""
     let y_title = !mini && !map0 && !measure_y && (frame.y.kind == .Amount || numbered(frame.y)) && frame.y.title != ""
@@ -601,7 +608,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
 priv fn dot_size(v: Option<Vals>, i: u64, most: f64, r_max: f64, base: f64) -> f64 {
     let .Some(z) = v else { return base }
     if std.f64.is_nan(z.nums[i]) { return 0.0 }
-    if z.nums[i] > 0.0 && most > 0.0 { std.f64.max(std.f64.sqrt(z.nums[i] / most) * r_max, 2.0) } else { 2.0 }
+    if z.nums[i] > 0.0 && most > 0.0 { std.f64.max(std.f64.sqrt(z.nums[i] / most) * r_max, 3.0) } else { 2.0 }
 }
 
 /// Dots far from the crowd are the ones people ask about.
@@ -627,6 +634,25 @@ priv fn outliers(xs: [f64], ys: [f64], idx: [u64]) -> Vec<u64> {
     [score[k].0 for k in 0..std.num.min(4, score.len()) if score[k].1 > 1.6]
 }
 
+/// The step beyond which a line through evenly spaced times breaks off, since nothing was measured there; 0 when times come at random.
+priv fn holes(w: Drawn, l: [u64]) -> f64 {
+    let timed = if w.r.x is .Some(x) { x.kind == .Time } else { false }
+    if !timed || w.r.sort.is_some() || w.r.smooth || l.len() < 8 { return 0.0 }
+    longest_step([w.x[i] for i in l])
+}
+
+/// The longest step between times in order that still counts as the next one; 0 when they are too few or come at random.
+pub fn longest_step(at: Vec<f64>) -> f64 {
+    let steps: Vec<f64> = [at[k] - at[k - 1] for k in 1..at.len() if at[k] > at[k - 1]]
+    if steps.len() < 6 { return 0.0 }
+    let sorted = steps.clone()
+    sorted.sort_by({ a, b => order(a, b) })
+    let usual = quantile(sorted, 0.5)
+    if steps.count({ q => q <= usual * 1.6 }) * 10 < steps.len() * 8 { return 0.0 }
+    // A weekend or a public holiday is no hole.
+    std.f64.max(usual * 2.6, if usual >= DAY * 0.9 && usual <= DAY * 1.1 { DAY * 5.5 } else { 0.0 })
+}
+
 priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut o: Out) {
     let lists: Vec<Vec<u64>> = Vec.from_fn(w.runs, { _ => Vec.new<u64>() })
     for i in idx { lists[w.run[i].to_u64()].push(i) }
@@ -640,10 +666,14 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         if w.r.sort is .Some(v) { l.sort_by({ a, b => order(v.nums[a], v.nums[b]) }) } else { if w.x.len() > 0 { l.sort_by({ a, b => order(w.x[a], w.x[b]) }) } }
         let path = ""
         let pen = false
+        let hole = holes(w, l)
+        let was = std.f64.NAN
         for i in l {
             let x = p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 })
             let y = p.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })
             if !std.f64.is_finite(x) || !std.f64.is_finite(y) { pen = false; continue }
+            if hole > 0.0 && pen && w.x[i] - was > hole { pen = false }
+            if w.x.len() > 0 { was = w.x[i] }
             path.push(if pen { "L" } else { "M" })
             path.push("${px(x)} ${px(y)}")
             pen = true
@@ -925,8 +955,7 @@ priv fn end_key(d: data.Data, r: Ready, i: u64, first: bool, rows: Option<(Vec<u
         if of is .Some(k) {
             let id = "${d.sets[k].name}:$row"
             if o.spots.contains_str(id) { return id }
-            if row == NONE || row.to_u64() >= d.sets[k].rows { return "" }
-            return "name/${cell(d.sets[k].cols[name_col(d.sets[k])], row.to_u64())}"
+            if row != NONE && row.to_u64() < d.sets[k].rows { return "name/${cell(d.sets[k].cols[name_col(d.sets[k])], row.to_u64())}" }
         }
     }
     if d.sets[r.set].link is .Some(k) { return "name/${cell(d.sets[r.set].cols[if first { k.from } else { k.to }], r.row[i].to_u64())}" }
@@ -960,7 +989,8 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
         let .Some(rows) = stops.get_view(x.to_bits()) else { continue }
         parts.push("[${px(p.x.pos(x))},${quoted(say(v, x))},[${std.text.join(rows.to_owned(), ",")}]]")
     }
-    o.cross = "{\"x0\":${px(p.box.x)},\"x1\":${px(p.box.x + p.box.w)},\"y0\":${px(p.box.y)},\"y1\":${px(p.box.y + p.box.h)},\"stops\":[${std.text.join(parts, ",")}]}"
+    if o.cross != "" { o.cross.push(",") }
+    o.cross.push("{\"x0\":${px(p.box.x)},\"x1\":${px(p.box.x + p.box.w)},\"y0\":${px(p.box.y)},\"y1\":${px(p.box.y + p.box.h)},\"stops\":[${std.text.join(parts, ",")}]}")
 }
 
 /// Tells the page which columns this panel's axes stand for, so that a dragged range can become a filter.

@@ -1,7 +1,11 @@
 /// What a channel holds once its expression has been worked out: one number per item, plus how to read it.
 namespace core
 
-@derive(Copy, Eq, Show) pub enum Unit { Plain, Dollar, Percent }
+/// `Short` is a stretch of time in two parts (17:05) and `Long` one in three (2:36:43).
+@derive(Copy, Eq, Show) pub enum Unit { Plain, Dollar, Percent, Short, Long }
+
+/// How many parts a unit of time has, 0 for anything else.
+pub fn parts_of(u: Unit) -> u64 { match u { .Short => 2, .Long => 3, _ => 0 } }
 
 /// For text, `nums` are positions in `levels`. `step` is the width of a bin, or 0.
 pub struct Vals {
@@ -51,6 +55,7 @@ priv fn cell(c: data.Col, i: u64) -> str {
     if c.texts.len() > i { return c.texts[i].clone() }
     if c.nums.len() <= i || std.f64.is_nan(c.nums[i]) { return "" }
     if c.kind == .Flag { return if c.nums[i] != 0.0 { "yes" } else { "no" } }
+    if c.clock > 0 { return data.clock_text(c.nums[i], c.clock) }
     plain(c.nums[i])
 }
 
@@ -131,7 +136,18 @@ pub fn reachable(d: data.Data, set: u64) -> Vec<str> {
     out
 }
 
-/// "Miles_per_Gallon" as "Miles per Gallon", "priceUsd" as "Price usd".
+/// CO2, GDP and kWh the way people write them.
+priv fn known_short(w: str) -> str {
+    let s = lower(w)
+    if s == "kwh" { return "kWh" }
+    if s == "mwh" { return "MWh" }
+    if s == "ph" { return "pH" }
+    if one_of(s, ["co2", "gdp", "ppp", "api", "cpu", "gpu", "ram", "url", "uri", "http", "https", "sql", "json", "html", "css", "usd", "eur", "gbp", "uk", "usa", "eu", "bmi", "imdb", "tv", "ip", "dns", "tcp", "rps", "qps", "roi", "kpi", "nps", "arr", "mrr", "uuid", "dna", "rna", "gps", "ui", "ux", "io", "ssd"]) { return upper(s) }
+    if s == "id" { return "ID" }
+    w.clone()
+}
+
+/// "Miles_per_Gallon" as "Miles per Gallon", "priceUsd" as "Price USD".
 pub fn pretty(name: str) -> str {
     let out = ""
     let was_low = false
@@ -139,11 +155,12 @@ pub fn pretty(name: str) -> str {
     for c in name[tail..name.len()].chars() {
         let up = c >= 65 && c <= 90
         if c == 95 { if out.len() > 0 { out.push(" ") }; was_low = false; continue }
-        if up && was_low { out.push(" "); out.push(std.text.from_scalar(c + 32)); was_low = false; continue }
+        if up && was_low && !(out.contains("(") && !out.contains(")")) { out.push(" "); out.push(std.text.from_scalar(c + 32)); was_low = false; continue }
         if out.len() == 0 && c >= 97 && c <= 122 { out.push(std.text.from_scalar(c - 32)) } else { out.push(std.text.from_scalar(c)) }
         was_low = c >= 97 && c <= 122
     }
     if out == "" { return name.clone() }
+    out = std.text.join([known_short(w) for w in out.split(" ")], " ")
     // "Miles_per_Gallon" is one phrase, so only its first word keeps a capital.
     if !out.contains(" per ") { return out.trim() }
     let words: Vec<str> = [w.clone() for w in out.trim().split(" ")]
@@ -336,6 +353,12 @@ priv fn pick(move v: Vals, g: Option<view Groups>) -> Vals {
     v
 }
 
+/// A column's name for people. In pairs of a time and a number without names, the number is just the value.
+priv fn title_of(s: data.Set, k: u64) -> str {
+    if s.cols[k].name == "column_2" && s.cols.count({ c => c.name.starts_with("column_") }) == 2 { return "Value" }
+    pretty(s.cols[k].name)
+}
+
 priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let .Some(r) = reach(d, sc.set, name) else { return .None }
     if r.set == sc.set && r.rows.is_none() { if end_names(d, sc, r.col) is .Some(v) { return .Some(v) } }
@@ -352,17 +375,17 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
             let i = k.to_u64()
             if i >= c.texts.len() || c.texts[i] == "" { nums.push(std.f64.NAN) } else { nums.push(at.ensure(c.texts[i].clone(), 0).to_f64()) }
         }
-        let v = Vals { kind: .Text, nums, levels: at.keys(), title: pretty(c.name), adds: false }
+        let v = Vals { kind: .Text, nums, levels: at.keys(), title: title_of(d.sets[r.set], r.col), adds: false }
         settle_levels(mut v)
         return .Some(v)
     }
     let nums: Vec<f64> = [if k.to_u64() < c.nums.len() { c.nums[k.to_u64()] } else { std.f64.NAN } for k in rows]
     if c.kind == .Time { plain_dates(mut nums) }
     let grain = if c.kind == .Time { grain_of(nums) } else { Grain.Day }
-    let unit = unit_of(c.name)
+    let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { unit_of(c.name) } }
     let w = lower(c.name)
-    let adds = c.kind == .Num && unit != .Percent && additive(w) && !(c.kind == .Num && just_counts(nums))
-    let title = pretty(c.name)
+    let adds = c.kind == .Num && unit != .Percent && additive(w) && !(c.clock > 0 && of_day(w)) && !(c.kind == .Num && just_counts(nums))
+    let title = title_of(d.sets[r.set], r.col)
     if unit == .Dollar && title.ends_with(" $") { title = title[0..title.len() - 2].clone() }
     .Some(Vals { kind: c.kind, nums, levels: [], title, unit, grain, adds })
 }
@@ -521,11 +544,26 @@ pub fn soft(s: str) -> str {
         if out[i] < 65 || out[i] > 90 || (i > 0 && out[i - 1] != 32 && out[i - 1] != 40) { continue }
         let j = i + 1
         while j < out.len() && out[j] >= 97 && out[j] <= 122 { j += 1 }
+        // Months and weekdays keep their capital.
+        if j - i <= 9 && (natural_rank(std.text.from_utf8_lossy(out[i..j].clone())) ?? 99.0) < 28.0 { continue }
         // "Jan 2025" is a name wherever it stands.
         if j + 1 < out.len() && out[j] == 32 && out[j + 1] >= 48 && out[j + 1] <= 57 && data.moment("${std.text.from_utf8_lossy(out[i..j].clone())} 2025").is_some() { continue }
         if j > i + 1 && (j == out.len() || out[j] == 32 || out[j] == 41) { out[i] = out[i] + 32 }
     }
     std.text.from_utf8_lossy(out)
+}
+
+/// Whether clock times in a column of this name are times of the day, which add up to nothing.
+priv fn of_day(w: str) -> bool {
+    w.replace("_", " ").replace("-", " ").split(" ").any({ t => one_of(t, ["time", "finish", "at", "bed", "bedtime", "wake", "woke", "up", "start", "started", "end", "ended", "open", "opens", "close", "closes", "arrival", "arrives", "departure", "departs", "sunrise", "sunset", "pace"]) })
+}
+
+/// A round step for this unit: 15 seconds or 10 minutes for times, 20 or 50 for other numbers.
+pub fn step_for(u: Unit, lo: f64, hi: f64, want: f64) -> f64 {
+    let raw = (hi - lo) / std.f64.max(want, 1.0)
+    if parts_of(u) == 0 || raw > 21600.0 { return nice_step(lo, hi, want) }
+    for s in [1.0f64, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0, 180.0, 300.0, 600.0, 900.0, 1200.0, 1800.0, 3600.0, 7200.0, 10800.0] { if s >= raw * 0.9999 { return s } }
+    21600.0
 }
 
 /// A round step that cuts `lo..hi` into about `want` pieces.
@@ -549,7 +587,7 @@ priv fn bins(v: Vals, want: f64) -> Vals {
     let whole = v.nums.all({ x => std.f64.is_nan(x) || x == std.f64.floor(x) })
     let n = v.nums.len().to_f64()
     let count = std.f64.clamp(std.f64.sqrt(n), 8.0, 30.0)
-    let step = if want > 0.0 { want } else { nice_step(lo, hi, count) }
+    let step = if want > 0.0 { want } else { step_for(v.unit, lo, hi, count) }
     if whole && step < 1.0 { step = 1.0 }
     r.nums = [std.f64.floor(x / step + 1e-9) * step for x in v.nums]
     r.step = step
@@ -558,6 +596,18 @@ priv fn bins(v: Vals, want: f64) -> Vals {
 }
 
 priv fn literal(e: Expr) -> f64 { match e { .Num(n) => n, _ => std.f64.NAN } }
+
+/// One number per row from a run of columns: their sum, average, highest, lowest, first or last.
+priv fn across(d: data.Data, sc: Scope, args: [Expr]) -> Vals fails { Fault } {
+    let how = if args[0] is .Quote(s) { s.clone() } else { "sum" }
+    let parts: Vec<Vals> = []
+    for k in 1..args.len() { parts.push(eval(d, sc, args[k], .None, Run { part: [], ord: [] })?) }
+    if parts[0].kind != .Num { fail .Say { text: "`$how()` needs numbers, and ${parts[0].title} is not one" } }
+    let r = parts[0].clone()
+    r.nums = Vec.from_fn(r.nums.len(), { i => let l: Vec<f64> = []; for p in parts { if !std.f64.is_nan(p.nums[i]) { l.push(p.nums[i]) } }; if l.len() == 0 { std.f64.NAN } else { reduce_one(how, l) } })
+    r.title = "${parts[0].title} to ${soft(parts[parts.len() - 1].title)}"
+    r
+}
 
 /// Works out `e` for every item, or for every group when `g` is given.
 pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
@@ -586,6 +636,13 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
         .Two { op, a, b } => two(d, sc, op, a.view(), b.view(), g, run)?
         .Call { f, args } => call(d, sc, f, args, g, run)?
     }
+}
+
+/// Text without the comma, dash or bracket that led up to something missing.
+priv fn bare_end(t: str) -> str {
+    let n = t.len()
+    while n > 0 && one_of(t[n - 1..n].clone(), [" ", ",", ":", ";", "/", "-", "(", "$", "+", "=", "|", "#", "\n"]) { n -= 1 }
+    t[0..n].clone()
 }
 
 /// A bare word that is no column means itself: `region=EU`.
@@ -633,9 +690,16 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     } } }
     let y = if math { eval(d, sc, b, g, run)? } else { side(d, sc, b, g, run)? }
     let n = x.nums.len()
+    if !math && parts_of(x.unit) > 0 && y.kind == .Text { if b is .Quote(s) { if data.clock_of(s) is .Some(t) { y = numbers(Vec.filled(n, t), "") } } }
     if math {
         if op == .Add && (x.kind == .Text || y.kind == .Text) {
-            let t = from_texts(Vec.from_fn(n, { i => if std.f64.is_nan(x.nums[i]) || std.f64.is_nan(y.nums[i]) { "" } else { "${say(x, x.nums[i])}${say(y, y.nums[i])}" } }), if x.title != "" { x.title } else { y.title })
+            // Where one part is missing the other stands alone, without the signs that joined them.
+            let fixed_a = a is .Quote(_)
+            let fixed_b = b is .Quote(_)
+            let t = from_texts(Vec.from_fn(n, { i =>
+                let (no_x, no_y) = (std.f64.is_nan(x.nums[i]), std.f64.is_nan(y.nums[i]))
+                if no_x || no_y { if (no_x && no_y) || (no_x && fixed_b) || (no_y && fixed_a) { "" } else { if no_y { bare_end(say(x, x.nums[i])) } else { say(y, y.nums[i]) } } } else { "${say(x, x.nums[i])}${say(y, y.nums[i])}" }
+            }), if x.title != "" { x.title } else { y.title })
             return t
         }
         if g is .Some(gs) {
@@ -666,6 +730,15 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             if a is .Num(k) { if k == 100.0 && is_ratio(b, y) { base.unit = .Percent; base.adds = false; base.title = percent_title(b, y.title) } }
         }
         if x.kind == .Time && y.kind == .Time && op == .Sub { base.kind = .Num; base.nums = [v / DAY for v in base.nums]; base.title = "Days" } else { if x.kind == .Time || y.kind == .Time { base.kind = .Time } }
+        // The gap between two times comes in days, so times 24 it is in hours.
+        if x.title == "Days" && y.title == "" { if b is .Num(k) { base.title = if op == .Mul && k == 24.0 { "Hours" } else { if op == .Mul && k == 1440.0 { "Minutes" } else { if op == .Mul && k == 86400.0 { "Seconds" } else { if op == .Div && k == 7.0 { "Weeks" } else { if op == .Div && k >= 365.0 && k < 366.0 { "Years" } else { "Days" } } } } } } }
+        if x.title.starts_with("Hours") && y.title == "" && op == .Mul { if b is .Num(k) { if k == 60.0 { base.title = "Minutes" } } }
+        // Jan plus Feb plus Mar and so on is one stretch.
+        if op == .Add && x.title != "" && y.title != "" && x.title != y.title {
+            let first = x.title[0..(x.title.find(if x.title.contains(" plus ") { " plus " } else { " to " }) ?? x.title.len())].clone()
+            let many = (x.title.contains(" to ") && !x.title.contains(" plus ")) || [1u64 for w in x.title.split(" ") if w == "plus"].len() >= 2
+            if many { base.title = "$first to ${soft(y.title)}" }
+        }
         return base
     }
     let nums: Vec<f64> = if x.kind == .Text || y.kind == .Text {
@@ -717,6 +790,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", _ => v.title.clone() }
         return r
     }
+    if f == "across" { return pick(across(d, sc, args)?, g) }
     if f == "at" {
         let v = numbers([(k + 1).to_f64() for k in sc.items.row], "Step")
         return pick(move v, g)

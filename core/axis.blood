@@ -65,7 +65,7 @@ pub fn Axis.fit(mut x: Axis, nums: [f64], zero: bool, exact: bool, reach: bool) 
     x.zero = lo <= 0.0 && hi >= 0.0
     if lo == hi { lo -= if lo == 0.0 { 0.0 } else { std.f64.abs(lo) * 0.1 }; hi += if hi == 0.0 { 1.0 } else { std.f64.abs(hi) * 0.1 } }
     if exact { x.lo = lo; x.hi = hi; return }
-    let step = nice_step(lo, hi, 5.0)
+    let step = step_for(x.like.unit, lo, hi, 5.0)
     x.lo = std.f64.floor(lo / step + 1e-9) * step
     x.hi = std.f64.ceil(hi / step - 1e-9) * step
     let half = step / 2.0
@@ -105,7 +105,7 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
                 }
                 return out
             }
-            let step = nice_step(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0))
+            let step = step_for(x.like.unit, x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0))
             if (x.like.counted || x.whole || lower(x.title).ends_with("year")) && step < 1.0 { step = 1.0 }
             if x.whole && step != std.f64.floor(step) { step = if step < 1.0 { 1.0 } else { step * 2.0 } }
             let like = x.like.clone()
@@ -119,9 +119,9 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
             while k * step <= x.hi + step * 1e-6 {
                 let v = k * step
                 let shown = if x.both { std.f64.abs(v) } else { v }
-                let t = if big && mark != "" { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {
+                let t = if big && mark != "" && parts_of(like.unit) == 0 { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {
                     let s = fixed(shown, places)
-                    match like.unit { .Dollar => if shown < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", .Plain => s }
+                    match like.unit { .Dollar => if shown < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", _ => s }
                 }
                 }
                 out.push(Tick { at: v, text: t })

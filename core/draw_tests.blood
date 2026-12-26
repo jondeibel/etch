@@ -182,3 +182,77 @@ test "bars that close a story keep the colours of the lines before them" {
     let end = a.views[0].steps[a.views[0].steps.len() - 1].scene
     assert end.contains("\"c\":\"s1\"") && end.contains("\"c\":\"s2\"")
 }
+
+test "clock times are read, compared and written as times" {
+    let a = answer_to("who,half,finish\nAda,1:17:05,2:36:43\nBo,1:20:10,2:41:02\nCy,1:31:00,3:05:59\n", "bar y=who x=finish where finish<2:45:00")
+    assert a.ok
+    assert a.check.contains("drew 2 bars") && a.check.contains("2:41:02")
+}
+
+test "a trend per colour is worked out from the dots of that colour" {
+    let a = answer_to("t,v,k\n1,1,a\n2,2,a\n3,3,a\n1,9,b\n2,6,b\n3,3,b\n", "dot x=t y=v color=k ;; line x=t y=fit(v) color=k")
+    assert a.ok
+    assert a.check.contains("2 lines from 6 rows")
+}
+
+test "columns between two names add up, count needs no brackets, and sort can go by an axis" {
+    let t = "who,Jan,Feb,Mar\na,1,2,3\nb,4,,6\n"
+    let a = answer_to(t, "bar y=who x=sum(Jan..Mar)")
+    assert a.ok && a.check.contains("Total Jan to Mar: 16 in all") && a.check.contains("b is highest at 10")
+    assert answer_to(t, "bar y=who x=count sort=x").ok
+    assert !answer_to(t, "dot x=Jan y=Feb size=Jan..Mar").ok
+}
+
+test "if reads on as else if, and leaves the rest blank without an else" {
+    let t = "n,v\na,1\nb,5\nc,9\n"
+    assert answer_to(t, "bar y=n x=v color=if(v>8,High,v>4,Middle,Low)").views[0].scene.contains("Middle")
+    assert answer_to(t, "bar y=n x=v label=if(v>4,n)").ok
+}
+
+test "text joined to something missing keeps the part that is there" {
+    let a = answer_to("n,p\nRoot,\nLeaf,5\n", "box grid label=n+\": \"+p")
+    assert a.views[0].scene.contains("\"Root\"") && a.views[0].scene.contains("Leaf: 5")
+}
+
+test "a link to a name without a box gets one" {
+    let a = answer_to("{\"parts\":[{\"name\":\"web\"},{\"name\":\"db\"},{\"name\":\"api\"}],\"calls\":[{\"from\":\"Internet\",\"to\":\"web\"},{\"from\":\"web\",\"to\":\"api\"},{\"from\":\"api\",\"to\":\"db\"}]}", "parts box layers label=name ;; calls arrow")
+    assert a.ok && a.check.contains("4 boxes") && a.check.contains("added a box for Internet")
+    assert !a.check.contains("isn't shown")
+}
+
+test "amounts that flow are drawn as bands, and what is lost on the way is told" {
+    let a = answer_to("a,b,n\nPay,Home,100\nHome,Rent,60\nHome,Food,30\n", "arrow flow from=a to=b size=n")
+    assert a.ok && a.check.contains("Home takes in 100 and passes on 90")
+    // A loop can't be laid out from left to right, so it stays a drawing of boxes.
+    assert answer_to("a,b,n\nx,y,5\ny,x,3\n", "arrow flow from=a to=b size=n").ok
+}
+
+test "measures in different units get a picture each, one above the other" {
+    let t = "day,Usage (kWh),Temp (C)\n2024-01-01,500,1\n2024-02-01,400,5\n2024-03-01,300,9\n"
+    let a = answer_to(t, "line x=day y=`Usage (kWh)` ;; line x=day y=`Temp (C)`")
+    assert a.ok && a.check.contains("one picture per scale")
+    assert a.views[0].scene.contains("\"cross\":[{") && a.views[0].scene.contains("Temp (C)")
+}
+
+test "a line breaks where nothing was measured, and a lone spike is pointed out" {
+    let t = "at,v\n"
+    for d in 1u64..41 { if d < 20 || d > 27 { let m = if d > 31 { 2u64 } else { 1u64 }; let q = if d > 31 { d - 31 } else { d }; t.push("2024-0$m-${if q < 10 { "0" } else { "" }}$q,${if d == 33 { 9000u64 } else { 100 + d }}\n") } }
+    let a = answer_to(t, "line x=at y=v")
+    assert a.check.contains("nothing was measured from Jan 19, 2024 to Jan 28, 2024")
+    assert a.check.contains("one value up to 9,000")
+}
+
+test "boxes in groups stand under the names of their groups" {
+    let a = answer_to("task,state\nWrite,Doing\nTest,To do\nShip,To do\n", "box in=state label=task")
+    assert a.ok && a.views[0].scene.contains("\"To do\"") && a.views[0].scene.contains("\"Doing\"")
+}
+
+test "branches of a tree carry what their arrows say, and a wide tree folds up on a phone" {
+    let none: Vec<data.Set> = []
+    let d = try { data.read("name,parent,p\nStart,,\nBuild it ourselves,Start,0.4\nBuy it from a shop,Start,0.6\nWorks right away,Build it ourselves,0.3\nNeeds more work,Build it ourselves,0.7\nArrives in time,Buy it from a shop,0.9\n", "plan")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    for w in [720.0f64, 360.0] {
+        let a = draw(d, "box tree label=name ;; arrow label=p", w)
+        assert a.ok && a.views[0].scene.contains("\"0.9\"")
+        assert !a.check.contains("aren't shown") && !a.check.contains("isn't shown")
+    }
+}

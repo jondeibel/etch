@@ -1,0 +1,255 @@
+/// Two placed pictures: things under the names of their groups, and amounts that flow from one thing to the next.
+namespace core
+
+priv const TILE_GAP: f64 = 6.0
+
+/// How the tiles of a grouped picture are laid out while their places are worked out.
+priv struct Tray { priv cards: Vec<Card>, priv wide: f64, priv tall: f64, priv gap: f64, priv at: Vec<place.Rect>, priv frames: Vec<Frame2>, priv heads: Vec<(f64, f64, str, f64)> }
+
+/// Names that are only a count, such as 1, 2 and 3, say nothing a reader needs.
+priv fn only_counts(v: Vals) -> bool { v.levels.all({ t => t == "" || (is_number(t) && t.len() < 3 && !t.contains(".")) }) }
+
+/// Things under the names of their groups: columns side by side while they fit, one group under another otherwise.
+/// A group inside a group is a frame of its own.
+priv fn grouped(d: data.Data, w: Drawn, at: place.Rect, mut o: Out) -> f64 {
+    let n = w.r.n
+    let dots = w.r.mark == .Dot
+    let names: Vec<str> = if dots { Vec.filled(n, "") } else { Vec.from_fn(n, { i => name_of(d, w.r, i) }) }
+    let ones: Vec<f64> = Vec.filled(n, 1.0)
+    let all: Vec<u64> = Vec.from_fn(n, { i => i })
+    let groups = split_by(w.r.ins[0], all, ones)
+    let k = groups.len()
+    let most: u64 = 0
+    for g in groups { most = std.num.max(most, g.idx.len()) }
+    let blank = place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    let each = (at.w - 12.0 * (k - 1).to_f64()) / k.to_f64()
+    let t = Tray { cards: [], wide: 14.0, tall: 14.0, gap: if dots { 3.0 } else { TILE_GAP }, at: Vec.filled(n, blank), frames: [], heads: [] }
+    let used: f64 = 0.0
+    if w.r.ins.len() == 1 && w.r.down != .Some(true) && !dots && k > 1 && each >= 104.0 && most <= 24 {
+        let room = std.f64.min(each, 230.0)
+        t.cards = [card(q, room - 36.0) for q in names]
+        let left = at.x
+        for j in 0..k {
+            let x = left + j.to_f64() * (room + 12.0)
+            let y = at.y + 32.0
+            for i in groups[j].idx {
+                let h = t.cards[i].size.y
+                t.at[i] = place.Rect { x: x + 8.0, y, w: room - 16.0, h }
+                y += h + TILE_GAP
+            }
+            t.heads.push((x + 10.0, at.y + 15.0, groups[j].name.clone(), room - 20.0))
+            t.frames.push(Frame2 { name: groups[j].name.clone(), at: place.Rect { x, y: at.y, w: room, h: y - at.y + 2.0 } })
+            used = std.f64.max(used, y - at.y + 2.0)
+        }
+        for j in 0..k { t.frames[j].at.h = used }
+    } else {
+        let words: f64 = 0.0
+        if !dots {
+            t.cards = [card(q, 130.0) for q in names]
+            for i in 0..n { for l in t.cards[i].lines { words = std.f64.max(words, width_of(l, "inside")) }; t.tall = std.f64.max(t.tall, t.cards[i].size.y) }
+        }
+        used = std.f64.INFINITY
+        let best = t.clone()
+        // Tighter tiles only where they keep a group on one row.
+        for tight in [false, true] {
+            if tight && dots { break }
+            t.frames = []
+            t.heads = []
+            if !dots { t.wide = if tight { std.f64.max(words + 8.0, 24.0) } else { std.f64.max(words + 18.0, 34.0) }; t.gap = if tight { 3.0 } else { TILE_GAP } }
+            let y = at.y
+            for g in groups {
+                if g.name != "" { t.heads.push((at.x, y + 7.0, g.name.clone(), at.w)); y += 21.0 }
+                let got = shelve(w.r, g.idx, 1, at.x, y, at.w, mut t)
+                y += got.y + 16.0
+            }
+            if y - at.y - 16.0 < used - 20.0 { used = y - at.y - 16.0; best = t.clone() }
+        }
+        t = best
+    }
+    for f in t.frames { o.rect(f.at, Look { c: "frame", r: 8.0 }) }
+    for h in t.heads { o.text(h.0, h.1, cut(h.2, h.3, "strong"), "start", "strong", "", ""); o.spots.insert("head/${h.2}", blank) }
+    for i in 0..n {
+        let b = t.at[i]
+        let tip = o.tell(d, w.r, i)
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { if dots { "s1" } else { "card" } }
+        keep_spot(mut o, w.r, i, b)
+        if dots { o.dot(b.x + 7.0, b.y + 7.0, 6.0, Look { c, id: w.r.ids[i].clone(), tip }); continue }
+        o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 6.0 })
+        o.solid.push(b)
+        let m = t.cards[i].lines.len()
+        for q in 0..m { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0 + (q.to_f64() - (m - 1).to_f64() / 2.0) * 15.0, cut(t.cards[i].lines[q], b.w - 8.0, "inside"), "middle", if q == 0 { "inside" } else { "label" }, w.r.ids[i], c) }
+    }
+    used
+}
+
+/// Sets things in rows no wider than `most`, and groups inside the group in frames that never break unless they have to.
+priv fn shelve(r: Ready, idx: [u64], depth: u64, x: f64, y: f64, most: f64, mut t: Tray) -> place.Pt {
+    if depth >= r.ins.len() {
+        let cols = std.num.max(std.f64.floor((most + t.gap) / (t.wide + t.gap)).to_u64(), 1)
+        for k in 0..idx.len() { t.at[idx[k]] = place.Rect { x: x + (k % cols).to_f64() * (t.wide + t.gap), y: y + (k / cols).to_f64() * (t.tall + t.gap), w: std.f64.min(t.wide, most), h: t.tall } }
+        let rows = (idx.len() + cols - 1) / cols
+        return place.Pt { x: std.num.min(idx.len(), cols).to_f64() * (t.wide + t.gap) - t.gap, y: rows.to_f64() * (t.tall + t.gap) - t.gap }
+    }
+    let pad: f64 = if t.gap < TILE_GAP { 4.0 } else { 6.0 }
+    let bare = only_counts(r.ins[depth])
+    let cx = x
+    let cy = y
+    let row: f64 = 0.0
+    let wide: f64 = 0.0
+    let ones: Vec<f64> = Vec.filled(r.n, 1.0)
+    for g in split_by(r.ins[depth], idx, ones) {
+        let top = if bare || g.name == "" { pad } else { 22.0 }
+        let had = t.frames.len()
+        let heads = t.heads.len()
+        // A frame that doesn't fit beside the last one starts the next row.
+        for again in [false, true] {
+            t.frames.truncate(had)
+            t.heads.truncate(heads)
+            t.frames.push(Frame2 { name: g.name.clone(), at: place.Rect { x: cx, y: cy, w: 0.0, h: 0.0 } })
+            let got = shelve(r, g.idx, depth + 1, cx + pad, cy + top, most - pad * 2.0, mut t)
+            let need = if top > pad { std.f64.min(width_of(g.name, "strong") + pad * 2.0 + 4.0, 180.0) } else { 0.0 }
+            let b = place.Rect { x: cx, y: cy, w: std.f64.max(got.x + pad * 2.0, need), h: got.y + top + pad }
+            if !again && cx > x && b.x + b.w > x + most + 0.5 { cy += row + 8.0; cx = x; row = 0.0; continue }
+            t.frames[had].at = b
+            if top > pad { t.heads.push((cx + pad + 2.0, cy + 12.0, g.name.clone(), b.w - pad * 2.0)) }
+            row = std.f64.max(row, b.h)
+            wide = std.f64.max(wide, b.x + b.w - x)
+            cx += b.w + 8.0
+            break
+        }
+    }
+    place.Pt { x: wide, y: cy + row - y }
+}
+
+/// Whether links with amounts read best as bands: nothing drawn inside or on the ends, all amounts above zero, and nothing that runs in a circle.
+priv fn flows_on(w: Drawn, kids: [Layer], arrows: [Ready], joins: [Join]) -> bool {
+    if arrows.len() != 1 || joins.len() < 2 || w.r.at != 0 || kids.len() > 0 || w.r.ins.len() > 0 || w.r.mark != .Box || w.r.down == .Some(true) { return false }
+    let .Some(z) = arrows[0].size else { return false }
+    if z.kind != .Num || arrows[0].label.is_some() { return false }
+    for j in joins { if j.a == j.b || !(z.nums[j.item] > 0.0) { return false } }
+    depths(w.r.n, joins).is_some()
+}
+
+/// How many links lead up to each thing at most; none when the links run in a circle.
+priv fn depths(n: u64, joins: [Join]) -> Option<Vec<u64>> {
+    let at: Vec<u64> = Vec.filled(n, 0)
+    for turn in 0..n + 1 {
+        let moved_any = false
+        for j in joins { if at[j.b] < at[j.a] + 1 { at[j.b] = at[j.a] + 1; moved_any = true } }
+        if !moved_any { return .Some(at) }
+        if turn == n { return .None }
+    }
+    .Some(at)
+}
+
+/// Amounts as bands as wide as what flows through them, from left to right.
+priv fn sankey(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = w.r.n
+    let a = arrows[0]
+    let .Some(z) = a.size else { return 0.0 }
+    let much: Vec<f64> = [z.nums[j.item] for j in joins]
+    let into: Vec<f64> = Vec.filled(n, 0.0)
+    let out: Vec<f64> = Vec.filled(n, 0.0)
+    for k in 0..joins.len() { out[joins[k].a] += much[k]; into[joins[k].b] += much[k] }
+    let size: Vec<f64> = Vec.from_fn(n, { i => std.f64.max(into[i], out[i]) })
+    let col = depths(n, joins) ?? Vec.filled(n, 0)
+    let last: u64 = 0
+    for c in col { last = std.num.max(last, c) }
+    for i in 0..n { if out[i] == 0.0 { col[i] = last } }
+    let cols: Vec<Vec<u64>> = Vec.from_fn(last + 1, { c => [i for i in 0..n if col[i] == c] })
+    // How tall a unit is: the fullest column fits the height, and every name keeps a line of its own.
+    let busiest: u64 = 0
+    for c in cols { busiest = std.num.max(busiest, c.len()) }
+    let tall = std.f64.clamp(busiest.to_f64() * 46.0, 240.0, 480.0)
+    let gap: f64 = if busiest > 12 { 6.0 } else { 12.0 }
+    let unit = std.f64.INFINITY
+    for c in cols { let sum: f64 = 0.0; for i in c { sum += size[i] }; if sum > 0.0 { unit = std.f64.min(unit, (tall - gap * (c.len() - 1).to_f64()) / sum) } }
+    let high: Vec<f64> = [std.f64.max(x * unit, 1.5) for x in size]
+    let slot: Vec<f64> = [std.f64.max(h, 17.0) for h in high]
+    let mid: Vec<f64> = Vec.filled(n, 0.0)
+    let full: f64 = tall
+    for c in cols { let sum: f64 = 0.0; for i in c { sum += slot[i] + gap }; full = std.f64.max(full, sum - gap) }
+    for c in 0..cols.len() { let q = cols[c].clone(); q.sort_by({ a, b => order(size[b], size[a]) }); let y: f64 = 0.0; for i in q { mid[i] = y + slot[i] / 2.0; y += slot[i] + gap }; cols[c] = q }
+    for turn in 0u64..24 {
+        let forward = turn % 2 == 0
+        for step in 0..cols.len() {
+            let c = if forward { step } else { cols.len() - 1 - step }
+            let want: Vec<f64> = mid.clone()
+            for i in cols[c] {
+                let sum: f64 = 0.0
+                let by: f64 = 0.0
+                for k in 0..joins.len() { let j = joins[k]; if forward && j.b == i { sum += mid[j.a] * much[k]; by += much[k] }; if !forward && j.a == i { sum += mid[j.b] * much[k]; by += much[k] } }
+                if by > 0.0 { want[i] = sum / by }
+            }
+            let q = cols[c].clone()
+            q.sort_by({ a, b => if std.f64.round(want[a]) == std.f64.round(want[b]) { order(size[b], size[a]) } else { order(want[a], want[b]) } })
+            // Down from the top, then up from the bottom, so neighbours part without leaving the page.
+            let y: f64 = 0.0
+            for i in q { mid[i] = std.f64.max(want[i], y + slot[i] / 2.0); y = mid[i] + slot[i] / 2.0 + gap }
+            y = full
+            for back in 0..q.len() { let i = q[q.len() - 1 - back]; mid[i] = std.f64.min(mid[i], y - slot[i] / 2.0); y = mid[i] - slot[i] / 2.0 - gap }
+            cols[c] = q
+        }
+    }
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let side = std.f64.min(at.w * 0.27, 170.0)
+    let lead: f64 = 0.0
+    let tail: f64 = 0.0
+    for i in cols[0] { lead = std.f64.max(lead, std.f64.max(width_of(names[i], "strong"), 44.0) + 10.0) }
+    for i in cols[last] { tail = std.f64.max(tail, std.f64.max(width_of(names[i], "strong"), 44.0) + 10.0) }
+    lead = std.f64.min(lead, side)
+    tail = std.f64.min(tail, side)
+    let bar: f64 = 10.0
+    let hop = if last == 0 { 0.0 } else { (at.w - lead - tail - bar) / last.to_f64() }
+    let xs: Vec<f64> = Vec.from_fn(n, { i => at.x + lead + hop * col[i].to_f64() })
+    let top = at.y + 6.0
+    // The fullest column of up to eight names gets the colours; everything else stays quiet.
+    let paint = pal.paint(d, a, [], mut s)
+    if a.color is .Some(c) { o.key(paint, c, present(c)) }
+    let own: Vec<str> = Vec.filled(n, "other")
+    let pick: u64 = 0
+    for c in 0..cols.len() { if cols[c].len() <= 8 && (cols[pick].len() > 8 || cols[c].len() >= cols[pick].len()) { pick = c } }
+    if cols[pick].len() <= 8 && a.color.is_none() { let q = cols[pick].clone(); q.sort_by({ a, b => order(size[b], size[a]) }); for k in 0..q.len() { own[q[k]] = "s${k + 1}" } }
+    let off_out: Vec<f64> = Vec.from_fn(n, { i => top + mid[i] - high[i] / 2.0 })
+    let off_in = off_out.clone()
+    let y1: Vec<f64> = Vec.filled(joins.len(), 0.0)
+    let y2: Vec<f64> = Vec.filled(joins.len(), 0.0)
+    let turn: Vec<u64> = Vec.from_fn(joins.len(), { k => k })
+    turn.sort_by({ a, b => order(mid[joins[a].b], mid[joins[b].b]) })
+    for k in turn { let h = much[k] * unit; y1[k] = off_out[joins[k].a] + h / 2.0; off_out[joins[k].a] += h }
+    turn.sort_by({ a, b => order(mid[joins[a].a], mid[joins[b].a]) })
+    for k in turn { let h = much[k] * unit; y2[k] = off_in[joins[k].b] + h / 2.0; off_in[joins[k].b] += h }
+    for k in 0..joins.len() {
+        let j = joins[k]
+        let (p, q) = (xs[j.a] + bar, xs[j.b])
+        let m = (p + q) / 2.0
+        let c = if a.color is .Some(v) { paint.of(v, j.item) } else { if own[j.b] != "other" { own[j.b].clone() } else { own[j.a].clone() } }
+        let tip = o.link_tip(d, a, j, w.r)
+        o.path("M${px(p)} ${px(y1[k])}C${px(m)} ${px(y1[k])} ${px(m)} ${px(y2[k])} ${px(q)} ${px(y2[k])}", Look { c, sw: std.f64.max(much[k] * unit, 1.0), o: 0.38, id: a.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
+    }
+    for i in 0..n {
+        let b = place.Rect { x: xs[i], y: top + mid[i] - high[i] / 2.0, w: bar, h: high[i] }
+        let pairs: Vec<(str, str)> = []
+        if into[i] > 0.0 { pairs.push(("In", say(z, into[i]))) }
+        if out[i] > 0.0 { pairs.push(("Out", say(z, out[i]))) }
+        let tip = o.tip(names[i], pairs)
+        o.rect(b, Look { c: own[i].clone(), id: w.r.ids[i].clone(), tip, r: 2.0 })
+        o.solid.push(b)
+        keep_spot(mut o, w.r, i, b)
+        let first = col[i] == 0
+        let (x, align) = if first { (b.x - 7.0, "end") } else { (b.x + bar + 7.0, "start") }
+        let room = (if first { lead } else { if col[i] == last { tail } else { hop - bar } }) - 8.0
+        let y = top + mid[i]
+        let value = brief(z, size[i])
+        if slot[i] >= 30.0 {
+            o.text(x, y - 7.0, cut(names[i], room, "strong"), align, "strong", w.r.ids[i], "")
+            o.text(x, y + 8.0, value, align, "label", w.r.ids[i], "")
+        } else {
+            let both = width_of(names[i], "strong") + width_of("  $value", "label") <= room
+            o.text(x, y, cut(if both { "${names[i]}  $value" } else { names[i].clone() }, room + 4.0, "label"), align, "label", w.r.ids[i], "")
+        }
+    }
+    // What stays behind or goes missing on the way is worth a word.
+    for i in 0..n { if into[i] > 0.0 && out[i] > 0.0 && std.f64.abs(into[i] - out[i]) > size[i] * 0.01 { add(mut s.facts, "${names[i]} takes in ${say(z, into[i])} and passes on ${say(z, out[i])}.") } }
+    full + 14.0
+}

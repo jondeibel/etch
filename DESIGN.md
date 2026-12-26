@@ -90,6 +90,14 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - **Empty hours** and days of the month between the first and the last keep their place.
 - **Colours with a meaning:** scales from disagree to agree run red, grey, blue; words such as Over, Worse and Error are red; a bar inside another, such as the part that is done, is dark.
 - **Before and after:** when some rise and others fall, `x=A..B` ends in a dot at the new value.
+- **Bands:** `arrow flow size=` with no boxes of its own and no loops is drawn as bands, each as wide as its amount. What goes in and doesn't come out is told.
+- **Groups without arrows:** `box in=` is a board with a column per group, or rows of tiles when there are many or they nest.
+- **Missing ends:** a few names that only the links know get a box. Things in no group get no frame.
+- **Two units:** lines or dots over the same x whose units differ, or whose sizes are 40 times apart, get a picture each, one above the other.
+- **Holes and spikes:** a line through evenly spaced times breaks where nothing was measured, and the reply points out a lone value that flattens the rest.
+- **Clock times** such as 17:05 and 2:36:43 are numbers with round steps of 5 or 15 minutes.
+- **Lost messages** in a sequence stop short at a cross.
+- **Narrow pages:** a tree that would shrink below reading size turns into a list with branches.
 - **Times inside times:** where parents hold their children's numbers, as in a profile, nothing is added up. `box tree size=` draws those as a flame graph.
 
 ## Maps
