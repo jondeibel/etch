@@ -63,8 +63,8 @@ pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
 
 pub fn Layer.has(l: Layer, k: Key) -> bool { l.chan(k).is_some() }
 
-@derive(Copy, Eq, Show) priv enum T { Word, Quote, Num, When, Sym }
-priv struct Tok { priv t: T, priv s: str, priv n: f64, priv at: u64 }
+@derive(Copy, Eq, Show) pub enum T { Word, Quote, Num, When, Sym }
+pub struct Tok { pub t: T, pub s: str, pub n: f64, pub at: u64 }
 
 priv fn wordy(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b == 36 || b >= 128 }
 priv fn digit(b: u8) -> bool { b >= 48 && b <= 57 }
@@ -252,11 +252,11 @@ priv fn date_like(s: str) -> Option<f64> {
 pub enum Fault { Say { text: str } }
 
 /// Reads tokens left to right.
-priv struct Feed { priv toks: Vec<Tok>, priv i: u64, priv alone: bool = false }
-priv fn Feed.done(f: Feed) -> bool { f.i >= f.toks.len() }
-priv fn Feed.is_sym(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Sym && f.toks[f.i].s == s }
-priv fn Feed.is_word(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == s }
-priv fn Feed.eat(mut f: Feed, s: str) -> bool {
+pub struct Feed { pub toks: Vec<Tok>, pub i: u64, pub alone: bool = false }
+pub fn Feed.done(f: Feed) -> bool { f.i >= f.toks.len() }
+pub fn Feed.is_sym(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Sym && f.toks[f.i].s == s }
+pub fn Feed.is_word(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == s }
+pub fn Feed.eat(mut f: Feed, s: str) -> bool {
     let hit = f.is_sym(s) || f.is_word(s)
     if hit { f.i += 1 }
     hit
@@ -325,7 +325,7 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
         .Word => {
             if !f.is_sym("(") { return .Name(s) }
             let name = call_name(s)
-            if !call_names().contains(name) {
+            if !call_names().contains(name) && name != "named" {
                 fail .Say { text: "no function `$s`. ${nearest(name, call_names())}Functions: ${std.text.join(call_names(), " ")}" }
             }
             f.i += 1
@@ -637,7 +637,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
-        if w == "where" { l.filter = .Some(any_of(mut f)?); continue }
+        if w == "where" { let more = any_of(mut f)?; l.filter = .Some(both(l.filter, more)); continue }
         if w == "top" {
             if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
             let cut = Top { n: std.num.max(f.toks[f.i].n, 1.0).to_u64(), of: .None, by: .None }
@@ -760,8 +760,9 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
     let now = Sheet { name: "", title: "", sub: "", text: "", layers: [] }
     let shot: Option<Shot> = .None
     let no: u64 = 0
-    let src = text.replace(";; ", "\n").replace(";;", "\n")
-    for line in src.lines() {
+    let lines: Vec<str> = [l.clone() for l in text.replace(";; ", "\n").replace(";;", "\n").lines()]
+    let (pieces, defs) = take_pieces(mut lines, odd, values, sets, mut wrong)
+    for line in lines {
         no += 1
         let body = line.trim()
         if body.starts_with(">") && !body.starts_with(">=") {
@@ -771,13 +772,15 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             let toks = try { lex(body[1..body.len()], odd, values)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); [] } }
             if toks.len() > 0 && toks[0].t == .Quote { next.caption = toks[0].s.clone(); let _ = try toks.remove(0) }
             if toks.len() > 0 {
-                let feed = Feed { toks: move toks, i: 0 }
                 try {
-                    let l = layer(mut feed, no, 0, sets, names, true)?
-                    if next.caption == "" { next.caption = l.quote.clone(); if l.mark != .Rule && l.mark != .Text { l.quote = "" } }
-                    if !l.marked { next.change = .Some(move l) } else {
-                        next.fresh = l.mark != .Rule && l.mark != .Text
-                        flat.push(move l)
+                    for q in written_out(toks, pieces, [])? {
+                        let feed = Feed { toks: q.toks.clone(), i: 0 }
+                        let l = layer(mut feed, no, q.depth, sets, names, true)?
+                        if next.caption == "" { next.caption = l.quote.clone(); if l.mark != .Rule && l.mark != .Text { l.quote = "" } }
+                        if !l.marked { next.change = .Some(move l) } else {
+                            next.fresh = next.fresh || l.mark != .Rule && l.mark != .Text
+                            flat.push(move l)
+                        }
                     }
                 } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
             }
@@ -811,19 +814,22 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             if now.title == "" { now.title = toks[0].s.clone() } else { now.sub = toks[0].s.clone() }
             continue
         }
-        let feed = Feed { toks: move toks, i: 0 }
         try {
-            let l = layer(mut feed, no, depth, sets, names, false)?
-            // Words at the end of a line are what the person should read first.
-            if l.quote != "" && ((l.mark != .Text && l.mark != .Rule) || l.has(.Label)) && depth == 0 {
-                if now.title == "" { now.title = l.quote.clone() } else { if now.sub == "" { now.sub = l.quote.clone(); l.head = l.quote.clone() } }
-                l.quote = ""
+            for q in written_out(toks, pieces, [])? {
+                let feed = Feed { toks: q.toks.clone(), i: 0 }
+                let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
+                // Words at the end of a line are what the person should read first.
+                if l.quote != "" && ((l.mark != .Text && l.mark != .Rule) || l.has(.Label)) && l.depth == 0 {
+                    if now.title == "" { now.title = l.quote.clone() } else { if now.sub == "" { now.sub = l.quote.clone(); l.head = l.quote.clone() } }
+                    l.quote = ""
+                }
+                flat.push(move l)
             }
-            flat.push(move l)
         } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
     }
     close(mut now, mut shot, nest(move flat))
     if now.layers.len() > 0 || now.shots.len() > 0 || out.len() == 0 { out.push(move now) }
+    if defs != "" { for i in 0..out.len() { out[i].text = "$defs${out[i].text}" } }
     out
 }
 

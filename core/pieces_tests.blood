@@ -1,0 +1,54 @@
+/// Marks and values an agent defines for itself.
+namespace core
+
+priv const T4: str = "k,g,v,w\na,x,1,10\nb,x,2,20\nc,y,3,30\nd,y,4,40\n"
+
+test "a piece draws what its body would draw" {
+    let a = answer_to(T4, "def flower(r,k=2) = path dx=r*cos(k*t)*cos(t) dy=r*cos(k*t)*sin(t) t=0..tau\nflower(v) grid label=k color=g")
+    let b = answer_to(T4, "path grid label=k color=g dx=v*cos(2*t)*cos(t) dy=v*cos(2*t)*sin(t) t=0..tau")
+    assert a.ok && b.ok && a.views[0].scene == b.views[0].scene && a.check == b.check
+    let c = answer_to(T4, "def flower(r,k=2) = path dx=r*cos(k*t)*cos(t) dy=r*cos(k*t)*sin(t) t=0..tau\nflower r=v k=1+1 grid label=k color=g")
+    assert c.views[0].scene == b.views[0].scene
+}
+
+test "what is given is worked out before it is put in" {
+    let a = answer_to(T4, "def twice(a) = a*2\nbar y=k x=twice(v+w)")
+    assert a.check.contains("d is highest at 88")
+}
+
+test "a named value is called by its name" {
+    let a = answer_to(T4, "def spread = w-v\nbar y=g x=avg(spread) where spread>9")
+    assert a.ok && a.check.contains("Average spread: y is highest at 31.5") && a.check.contains("x is lowest at 18")
+    let b = answer_to(T4, "def rate = sum(v)/sum(w)*100\nbar y=g x=rate")
+    assert b.check.contains("Rate: ") && b.check.contains("10%")
+}
+
+test "a piece of several layers draws each of them, on one line or on many" {
+    let one = answer_to(T4, "def lolli(x,y) = { rule y=y x=0..x ;; dot y=y x=x }\nlolli x=sum(v) y=g \"Sums\"")
+    let two = answer_to(T4, "def lolli(x,y) = {\n  rule y=y x=0..x\n  dot y=y x=x\n}\nlolli(sum(v),g) \"Sums\"")
+    let three = answer_to(T4, "def lolli(x,y) = { rule y=y x=0..x\n  dot y=y x=x }\nlolli(sum(v),g) \"Sums\"")
+    let four = answer_to(T4, "def lolli(x,y) =\n  rule y=y x=0..x\n  dot y=y x=x\nlolli(sum(v),g) \"Sums\"")
+    assert one.ok && one.check.contains("2 rules") && one.check.contains("2 dots") && one.views[0].scene.contains("\"title\":\"Sums\"")
+    assert one.views[0].scene == two.views[0].scene && two.views[0].scene == three.views[0].scene && three.views[0].scene == four.views[0].scene
+}
+
+test "the line that uses a piece has the last word" {
+    let a = answer_to(T4, "def d(a) = dot x=a y=w color=g where v>1\nd(v) color=k where v<4")
+    assert a.ok && a.check.contains("2 dots") && a.views[0].scene.contains("\"tint\":\"k\"")
+}
+
+test "pieces are made of pieces and reach every tab and step" {
+    let a = answer_to(T4, "def far = v*10\ndef look = color=g label=k\ndef mine(a) = dot x=a y=far look\nmine(w)\n---\nbar y=k x=far\n> \"Large\" where far>20")
+    let last = a.views[a.views.len() - 1].clone()
+    assert a.ok && a.views.count({ v => !v.made }) == 2 && last.steps.len() == 2 && a.views[0].scene.contains("\"tint\":\"g\"")
+    assert last.spec.starts_with("def far = v*10")
+}
+
+test "what is wrong with a piece is said in words" {
+    assert answer_to(T4, "def f(a,b) = dot x=a y=b\nf a=v").check.contains("line 2: `f` needs `b`: f(a, b)")
+    assert answer_to(T4, "def f(a) = dot x=a\nf(v,w)").check.contains("takes only a")
+    assert answer_to(T4, "def bar = dot x=v\nbar x=v").check.contains("already means something")
+    assert answer_to(T4, "def a = b+1\ndef b = a+1\nbar y=k x=a").check.contains("WRONG")
+    assert answer_to(T4, "def f\nbar y=k x=v").check.contains("def name(a,b=2)")
+    assert answer_to(T4, "def f = { dot x=v\nbar y=k x=v").check.contains("never closed")
+}

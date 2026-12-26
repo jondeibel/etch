@@ -1,0 +1,307 @@
+/// Pieces an agent makes up: `def flower(r,k=2.5) = path dx=…` is used like a mark, `def margin = price-cost` like a column.
+namespace core
+
+/// `bare` is false for a piece that stands for a value; then its one line is the value.
+priv struct Piece { priv name: str, priv args: Vec<Param>, priv lines: Vec<PieceLine>, priv drawn: bool, priv at: u64 }
+priv struct Param { priv name: str, priv toks: Vec<Tok>, priv optional: bool }
+priv struct PieceLine { priv depth: u64, priv toks: Vec<Tok> }
+
+priv fn indent_of(line: str) -> u64 {
+    let depth: u64 = 0
+    for i in 0..line.len() { let b = line.byte(i); if b == 32 { depth += 1 } else { if b == 9 { depth += 4 } else { break } } }
+    depth
+}
+
+/// Where in `s` the first of `want` is that stands outside quotes and brackets, or the length of `s`.
+priv fn outside(s: str, want: u8) -> u64 {
+    let quote: u8 = 0
+    let deep: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if quote != 0 { if b == quote { quote = 0 }; continue }
+        if b == want && deep == 0 { return i }
+        if b == 34 || b == 39 || b == 96 { quote = b; continue }
+        if b == 40 || b == 91 { deep += 1 }
+        if (b == 41 || b == 93) && deep > 0 { deep -= 1 }
+    }
+    s.len()
+}
+
+/// Takes the definitions out of the lines, which stay where they are but empty so that later lines keep their numbers.
+/// Also gives back the text of the definitions.
+priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str], mut wrong: Vec<str>) -> (Vec<Piece>, str) {
+    let raw: Vec<(u64, str, str, Vec<(u64, str)>)> = []
+    let kept = ""
+    let i: u64 = 0
+    while i < lines.len() {
+        let line = lines[i].trim().clone()
+        let head = lower(line)
+        if !(head.starts_with("def ") || head.starts_with("let ")) { i += 1; continue }
+        let at = i + 1
+        lines[i] = ""
+        kept.push("$line\n")
+        i += 1
+        let e = outside(line, 61)
+        let name = line[4..std.num.max(e, 4)].trim().clone()
+        let body: str = if e < line.len() { line[e + 1..line.len()].trim().clone() } else { "" }
+        let parts: Vec<(u64, str)> = []
+        if e == line.len() { wrong.push("line $at: a piece is written `def name(a,b=2) = …`, and then used by its name"); continue }
+        if body.starts_with("{") {
+            // Several layers stand between braces, on one line or on many.
+            let rest = body[1..body.len()].clone()
+            let closed = false
+            while true {
+                let z = outside(rest, 125)
+                if rest[0..z].trim() != "" { parts.push((if parts.len() == 0 { 0 } else { indent_of(rest) }, rest[0..z].trim().clone())) }
+                if z < rest.len() { closed = true; break }
+                if i >= lines.len() { break }
+                rest = lines[i].clone()
+                kept.push("$rest\n")
+                lines[i] = ""
+                i += 1
+            }
+            if !closed { wrong.push("line $at: a `{` is never closed") }
+        } else { if body != "" { parts.push((0, body.clone())) } else {
+            while i < lines.len() && lines[i].trim() != "" && indent_of(lines[i]) > 0 {
+                parts.push((indent_of(lines[i]), lines[i].trim().clone()))
+                kept.push("${lines[i]}\n")
+                lines[i] = ""
+                i += 1
+            }
+        } }
+        if parts.len() == 0 { wrong.push("line $at: `def $name =` has nothing after it"); continue }
+        // How far lines are indented counts from the first.
+        if body != "" && parts.len() > 1 { let next = parts[1].0; for q in parts[1..parts.len()] { next = std.num.min(next, q.0) }; parts[0] = (next, parts[0].1.clone()) }
+        let least = parts[0].0
+        for q in parts { least = std.num.min(least, q.0) }
+        parts = [(q.0 - least, q.1.clone()) for q in parts]
+        raw.push((at, name, "", parts))
+    }
+    let out: Vec<Piece> = []
+    for r in raw { try { let p = read_piece(r.0, r.1, r.3, odd, values)?; out.push(move p) } catch { Fault.Say { text: why } => { wrong.push("line ${r.0}: $why") } } }
+    // Whether a piece draws can hang on the pieces it's made of.
+    for _ in 0u64..4 { for k in 0..out.len() { if !out[k].drawn && (out[k].lines[0].toks.any({ t => t.t == .Word && out.any({ q => q.drawn && q.name == lower(t.s) && q.name != out[k].name }) })) { let p = out[k].clone(); p.drawn = true; out[k] = move p } } }
+    (out, kept)
+}
+
+priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: [str]) -> Piece fails { Fault } {
+    let open = outside(head, 32)
+    for i in 0..head.len() { if head.byte(i) == 40 { open = std.num.min(open, i); break } }
+    let name = lower(head[0..open].trim())
+    let rest = head[open..head.len()].trim().clone()
+    if name == "" || !(wordy(name.byte(0))) { fail .Say { text: "a piece needs a name: `def name(a,b=2) = …`" } }
+    if mark_of(name).is_some() || key_of(name).is_some() || words().contains(name) || call_names().contains(call_name(name)) { fail .Say { text: "`$name` already means something here, so give your piece another name" } }
+    if rest.starts_with("(") { rest = if rest.ends_with(")") { rest[1..rest.len() - 1].clone() } else { rest[1..rest.len()].clone() } }
+    let args: Vec<Param> = []
+    let toks = lex(rest, odd, values)?
+    let f = Feed { toks: toks.clone(), i: 0 }
+    while !f.done() {
+        if f.eat(",") { continue }
+        if f.toks[f.i].t != .Word { fail .Say { text: "the names in `def $name(…)` are words: `def $name(a,b=2) = …`" } }
+        let p = Param { name: lower(f.toks[f.i].s), toks: [], optional: false }
+        f.i += 1
+        if f.eat("=") { let from = f.i; let _ = plus(mut f)?; p.toks = toks[from..f.i].to_vec(); p.optional = true }
+        args.push(move p)
+    }
+    let lines: Vec<PieceLine> = []
+    for q in parts { lines.push(PieceLine { depth: q.0, toks: lex(q.1, odd, values)? }) }
+    let drawn = lines.len() > 1 || !all_value(lines[0].toks)
+    Piece { name, args, lines, drawn, at }
+}
+
+/// Whether the words are one value, a list or a range and nothing more.
+priv fn all_value(toks: [Tok]) -> bool {
+    if toks.len() == 1 && toks[0].t == .Word && mark_of(lower(toks[0].s)).is_some() { return false }
+    for whole in [false, true] {
+        let f = Feed { toks: toks.to_vec(), i: 0 }
+        let ok = try { if whole { let _ = any_of(mut f)? } else { let _ = chan(mut f, .X)? }; true } catch { Fault.Say { .. } => false }
+        if ok && f.done() { return true }
+    }
+    false
+}
+
+/// Whether the word at `i` names a key, as `x` does in `x=price`, and isn't compared with something.
+priv fn at_key(toks: [Tok], i: u64) -> bool {
+    if i + 1 >= toks.len() || toks[i + 1].t != .Sym || toks[i + 1].s != "=" || toks[i].t != .Word { return false }
+    if i == 0 { return true }
+    let p = toks[i - 1]
+    if p.t == .Sym { return p.s == ")" || p.s == "]" }
+    !(p.t == .Word && one_of(lower(p.s), ["where", "and", "or", "not"]))
+}
+
+/// A word that stands by itself on a line, where a mark or `grid` would.
+priv fn stands_alone(toks: [Tok], i: u64) -> bool {
+    if toks[i].t != .Word || at_key(toks, i) { return false }
+    if i == 0 { return true }
+    let p = toks[i - 1]
+    if p.t == .Sym { return p.s == ")" || p.s == "]" }
+    !(p.t == .Word && one_of(lower(p.s), ["where", "and", "or", "not", "by", "top"]))
+}
+
+/// Past the `)` that closes the `(` at `i`.
+priv fn past_close(toks: [Tok], i: u64) -> u64 {
+    let deep: u64 = 0
+    for k in i..toks.len() {
+        if toks[k].t != .Sym { continue }
+        if toks[k].s == "(" { deep += 1 }
+        if toks[k].s == ")" { deep -= 1; if deep == 0 { return k + 1 } }
+    }
+    toks.len()
+}
+
+priv fn sym(s: str) -> Tok { Tok { t: .Sym, s: s.clone(), n: 0.0, at: 0 } }
+
+/// Whether a comma or a range stands outside every bracket: such a value goes in as it is.
+priv fn several_of(toks: [Tok]) -> bool {
+    let deep: u64 = 0
+    for t in toks { if t.t != .Sym { continue }; if t.s == "(" { deep += 1 }; if t.s == ")" && deep > 0 { deep -= 1 }; if deep == 0 && (t.s == "," || t.s == "..") { return true } }
+    false
+}
+
+priv fn in_brackets(toks: [Tok]) -> Vec<Tok> {
+    if toks.len() < 2 || several_of(toks) { return toks.to_vec() }
+    let out: Vec<Tok> = [sym("(")]
+    for t in toks { out.push(t.clone()) }
+    out.push(sym(")"))
+    out
+}
+
+/// What was given for each of a piece's names, taken from `(…)` right behind it and from `name=value` further on.
+priv fn given(p: Piece, call: [Tok], mut rest: Vec<Tok>) -> Vec<Vec<Tok>> fails { Fault } {
+    let got: Vec<Option<Vec<Tok>>> = Vec.from_fn(p.args.len(), { _ => Option<Vec<Tok>>.None })
+    let from: u64 = 0
+    let deep: u64 = 0
+    let nth: u64 = 0
+    for k in 0..call.len() + 1 {
+        let ends = k == call.len() || (deep == 0 && call[k].t == .Sym && call[k].s == ",")
+        if !ends { if call[k].t == .Sym { if call[k].s == "(" { deep += 1 }; if call[k].s == ")" && deep > 0 { deep -= 1 } }; continue }
+        if k > from {
+            let one = call[from..k].to_vec()
+            let named = p.args.len()
+            if at_key(one, 0) { for j in 0..p.args.len() { if p.args[j].name == lower(one[0].s) { named = j } } }
+            if named < p.args.len() { got[named] = .Some(one[2..one.len()].to_vec()) } else {
+                if nth >= p.args.len() { fail .Say { text: "`${p.name}` takes ${if p.args.len() == 0 { "nothing" } else { "only ${std.text.join([a.name.clone() for a in p.args], ", ")}" }}" } }
+                got[nth] = .Some(one)
+                nth += 1
+            }
+        }
+        from = k + 1
+    }
+    let i: u64 = 0
+    while i < rest.len() {
+        let was = rest.len()
+        if at_key(rest, i) {
+            for j in 0..p.args.len() {
+                if p.args[j].name != lower(rest[i].s) { continue }
+                let f = Feed { toks: rest.clone(), i: i + 2 }
+                let _ = chan(mut f, .X)?
+                got[j] = .Some(rest[i + 2..f.i].to_vec())
+                let left = rest[0..i].to_vec()
+                for t in rest[f.i..rest.len()] { left.push(t.clone()) }
+                rest = move left
+                break
+            }
+        }
+        if rest.len() == was { i += 1 }
+    }
+    let out: Vec<Vec<Tok>> = []
+    for j in 0..p.args.len() {
+        if got[j] is .Some(v) { out.push(v.clone()); continue }
+        if !p.args[j].optional { fail .Say { text: "`${p.name}` needs `${p.args[j].name}`: ${p.name}(${std.text.join([if a.optional { "${a.name}=…" } else { a.name.clone() } for a in p.args], ", ")})" } }
+        out.push(p.args[j].toks.clone())
+    }
+    out
+}
+
+/// A piece's line with what was given put in place of its names.
+priv fn with_given(p: Piece, line: [Tok], got: [Vec<Tok>]) -> Vec<Tok> {
+    let out: Vec<Tok> = []
+    for i in 0..line.len() {
+        let t = line[i].clone()
+        if t.t == .Quote && t.s.contains("{") { for j in 0..p.args.len() { if got[j].len() == 1 { let v = if got[j][0].t == .Word { "{${got[j][0].s}}" } else { got[j][0].s.clone() }; t.s = t.s.replace("{${p.args[j].name}}", v) } } }
+        if t.t != .Word || at_key(line, i) { out.push(move t); continue }
+        let hit = p.args.len()
+        for j in 0..p.args.len() { if p.args[j].name == lower(t.s) { hit = j } }
+        if hit == p.args.len() { out.push(move t); continue }
+        for q in in_brackets(got[hit]) { out.push(q.clone()) }
+    }
+    out
+}
+
+/// Leaves out the keys that the line using a piece sets itself.
+priv fn without_keys(toks: Vec<Tok>, set: [Tok]) -> Vec<Tok> fails { Fault } {
+    let mine: Vec<Key> = []
+    for i in 0..set.len() { if at_key(set, i) { if key_of(lower(set[i].s)) is .Some(k) { if k != .In { mine.push(k) } } } }
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    while i < toks.len() {
+        if at_key(toks, i) { if key_of(lower(toks[i].s)) is .Some(k) {
+            let f = Feed { toks: toks.clone(), i: i + 2 }
+            let _ = chan(mut f, k)?
+            if !mine.contains(k) { for t in toks[i..f.i] { out.push(t.clone()) } }
+            i = f.i
+            continue
+        } }
+        out.push(toks[i].clone())
+        i += 1
+    }
+    out
+}
+
+/// A line with every piece in it written out: one line, or one for each layer of the piece.
+priv fn written_out(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<PieceLine> fails { Fault } {
+    if busy.len() > 12 { fail .Say { text: "`${busy[0]}` is made of itself" } }
+    for i in 0..toks.len() {
+        if !stands_alone(toks, i) { continue }
+        for p in pieces {
+            if !p.drawn || p.name != lower(toks[i].s) || busy.contains(p.name) { continue }
+            let call: Vec<Tok> = []
+            let after = i + 1
+            if after < toks.len() && toks[after].t == .Sym && toks[after].s == "(" { let z = past_close(toks, after); call = toks[after + 1..std.num.max(z, after + 2) - 1].to_vec(); after = z }
+            let rest = toks[after..toks.len()].to_vec()
+            let got = given(p, call, mut rest)?
+            let deep = busy.clone()
+            deep.push(p.name.clone())
+            let out: Vec<PieceLine> = []
+            // The words behind a piece are the title, which a rule or a text would take for its own.
+            let first: u64 = 0
+            for n in 0..p.lines.len() { if !p.lines[n].toks.any({ t => t.t == .Word && one_of(lower(t.s), ["rule", "text"]) }) { first = n; break } }
+            for n in 0..p.lines.len() {
+                let line = toks[0..i].to_vec()
+                for t in without_keys(with_given(p, p.lines[n].toks, got), rest)? { line.push(t.clone()) }
+                // A title belongs to the picture and not to each of its layers.
+                for k in 0..rest.len() { if n != first && rest[k].t == .Quote && (k == 0 || rest[k - 1].t != .Sym || rest[k - 1].s == ")") { continue }; line.push(rest[k].clone()) }
+                for q in written_out(line, pieces, deep)? { out.push(PieceLine { depth: q.depth + p.lines[n].depth, toks: q.toks.clone() }) }
+            }
+            return out
+        }
+    }
+    [PieceLine { depth: 0, toks: with_values(toks, pieces, busy)? }]
+}
+
+/// Named values written out. A value without anything given keeps its name, for titles and axes.
+priv fn with_values(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Tok> fails { Fault } {
+    if busy.len() > 12 { fail .Say { text: "`${busy[0]}` is made of itself" } }
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    while i < toks.len() {
+        let t = toks[i].clone()
+        i += 1
+        if t.t != .Word || at_key(toks, i - 1) { out.push(move t); continue }
+        let hit: Option<Piece> = .None
+        for p in pieces { if !p.drawn && p.name == lower(t.s) && !busy.contains(p.name) { hit = .Some(p.clone()) } }
+        let .Some(p) = hit else { out.push(move t); continue }
+        let call: Vec<Tok> = []
+        if i < toks.len() && toks[i].t == .Sym && toks[i].s == "(" && p.args.len() > 0 { let z = past_close(toks, i); call = toks[i + 1..std.num.max(z, i + 2) - 1].to_vec(); i = z }
+        let none: Vec<Tok> = []
+        let got = given(p, with_values(call, pieces, busy)?, mut none)?
+        let deep = busy.clone()
+        deep.push(p.name.clone())
+        let body = with_values(with_given(p, p.lines[0].toks, got), pieces, deep)?
+        if several_of(body) || p.args.len() > 0 || body.len() == 1 && body[0].t != .Word { for q in in_brackets(body) { out.push(q.clone()) }; continue }
+        for q in [Tok { t: .Word, s: "named", n: 0.0, at: 0 }, sym("("), Tok { t: .Quote, s: t.s.clone(), n: 0.0, at: 0 }, sym(",")] { out.push(q.clone()) }
+        for q in body { out.push(q.clone()) }
+        out.push(sym(")"))
+    }
+    out
+}
