@@ -271,6 +271,24 @@ pub fn call_names() -> Vec<str> {
     ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with"]
 }
 
+/// `"{name} ({type})"` is the text with each column's value put in. Braces that don't close stay as they are.
+priv fn filled(s: str) -> Expr {
+    let all: Vec<Expr> = []
+    let parts: Vec<str> = [p.clone() for p in s.split("{")]
+    if parts[0] != "" { all.push(.Quote(parts[0].clone())) }
+    for i in 1..parts.len() {
+        let two: Vec<str> = [p.clone() for p in parts[i].split("}")]
+        if two.len() != 2 || two[0].trim() == "" { return .Quote(s.clone()) }
+        // Text between two columns, or two amounts would be added up.
+        if i == 2 && all.len() == 1 { all.push(.Quote("")) }
+        all.push(.Name(two[0].trim().clone()))
+        if two[1] != "" { all.push(.Quote(two[1].clone())) }
+    }
+    let out = all[0].clone()
+    for i in 1..all.len() { out = .Two { op: .Add, a: Box.new(out.clone()), b: Box.new(all[i].clone()) } }
+    out
+}
+
 priv fn atom(mut f: Feed) -> Expr fails { Fault } {
     if f.done() { fail .Say { text: "the line ends where a value should be" } }
     let t = f.toks[f.i].t
@@ -278,7 +296,7 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
     let n = f.toks[f.i].n
     f.i += 1
     match t {
-        .Quote => .Quote(s)
+        .Quote => if s.contains("{") { filled(s) } else { .Quote(s) }
         .Num => .Num(n)
         .When => .When(n, if data.whole(s) is .Some(w) { w.1 } else { n })
         .Word => {
