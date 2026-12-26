@@ -1,0 +1,73 @@
+/// Maths on each row: what `sin(a)`, `r^2`, `max(v,0)` and the like come to.
+namespace core
+
+/// How many values each function takes, from least to most. `min` and `max` of one value are over a group instead.
+priv fn takes(f: str) -> (u64, u64) {
+    match f {
+        "sin" => (1, 1), "cos" => (1, 1), "tan" => (1, 1), "asin" => (1, 1), "acos" => (1, 1), "exp" => (1, 1), "ln" => (1, 1), "floor" => (1, 1), "ceil" => (1, 1), "sign" => (1, 1)
+        "atan" => (1, 2), "pow" => (2, 2), "mod" => (2, 2), "mix" => (3, 3), "rand" => (0, 1), "min" => (2, 99), "max" => (2, 99)
+        _ => (1, 0)
+    }
+}
+
+pub fn is_maths(f: str, n: u64) -> bool { let (_, most) = takes(f); most > 0 && !((f == "min" || f == "max") && n < 2) }
+
+/// Works out `f` for every row. `rand` is the same for the same row every time, so a picture doesn't change when it's drawn again.
+priv fn maths(f: str, parts: [Vals], n: u64) -> Vals fails { Fault } {
+    let (least, most) = takes(f)
+    if parts.len() < least || parts.len() > most {
+        let shape = match f { "atan" => "atan(y,x)", "pow" => "pow(a,b)", "mod" => "mod(a,b)", "mix" => "mix(from,to,part)", "rand" => "rand()", _ => "$f(a)" }
+        fail .Say { text: "`$f()` is written `$shape`" }
+    }
+    for p in parts { if p.kind == .Text { fail .Say { text: "`$f()` needs numbers, and ${if p.title == "" { "\"${p.levels[0]}\"" } else { p.title }} is text" } } }
+    let one: [f64] = if parts.len() > 0 { parts[0].nums.view_of() } else { [] }
+    let nums: Vec<f64> = Vec.from_fn(n, { i =>
+        let a = if parts.len() > 0 { one[i] } else { i.to_f64() }
+        match f {
+            "sin" => std.f64.sin(a)
+            "cos" => std.f64.cos(a)
+            "tan" => std.f64.tan(a)
+            "asin" => std.f64.asin(a)
+            "acos" => std.f64.acos(a)
+            "exp" => std.f64.exp(a)
+            "ln" => if a > 0.0 { std.f64.ln(a) } else { std.f64.NAN }
+            "floor" => std.f64.floor(a)
+            "ceil" => std.f64.ceil(a)
+            "sign" => if a > 0.0 { 1.0 } else { if a < 0.0 { -1.0 } else { a } }
+            "atan" => if parts.len() > 1 { std.f64.atan2(a, parts[1].nums[i]) } else { std.f64.atan(a) }
+            "pow" => std.f64.pow(a, parts[1].nums[i])
+            "mod" => { let b = parts[1].nums[i]; if b == 0.0 { std.f64.NAN } else { a - std.f64.floor(a / b) * b } }
+            "mix" => a + (parts[1].nums[i] - a) * parts[2].nums[i]
+            "rand" => scattered(a)
+            _ => {
+                // A blank is left out, as it is from the smallest of a column.
+                let best = std.f64.NAN
+                for p in parts { let x = p.nums[i]; if !std.f64.is_nan(x) && (std.f64.is_nan(best) || (if f == "min" { x < best } else { x > best })) { best = x } }
+                best
+            }
+        }
+    })
+    let same = one_of(f, ["min", "max", "mix", "floor", "ceil", "mod"])
+    if !same {
+        let v = numbers([if std.f64.is_finite(x) { x } else { std.f64.NAN } for x in nums], if parts.len() > 0 && parts[0].title != "" { if f == "pow" && parts[1].title == "" { "${parts[0].title} ^ ${number(parts[1].nums[0])}" } else { "$f(${soft(parts[0].title)})" } } else { "" })
+        v.adds = false
+        return v
+    }
+    let like: u64 = 0
+    for k in 0..parts.len() { if parts[k].title != "" { like = k; break } }
+    let r = parts[like].clone()
+    r.nums = [if std.f64.is_finite(x) { x } else { std.f64.NAN } for x in nums]
+    r.adds = false
+    if parts.len() > 1 && f != "mix" {
+        let names: Vec<str> = []
+        for p in parts { let t = if p.title != "" { if names.len() == 0 { p.title.clone() } else { soft(p.title) } } else { if p.nums.len() > 0 { say(parts[like], p.nums[0]) } else { "" } }; if !names.contains(t) { names.push(t) } }
+        r.title = if f == "mod" { "${names[0]} mod ${number(parts[1].nums[0])}" } else { if [1u64 for p in parts if p.title != ""].len() > 1 { "${if f == "min" { "Smaller" } else { "Larger" }} of ${soft(std.text.join(names, ", "))}" } else { "${parts[like].title}, ${if f == "min" { "at most" } else { "at least" }} ${names[if like == 0 { names.len() - 1 } else { 0 }]}" } }
+    }
+    r
+}
+
+/// Between 0 and 1, all over the place but always the same for the same number.
+priv fn scattered(x: f64) -> f64 {
+    let s = std.f64.sin(x * 127.1 + 311.7) * 43758.5453
+    s - std.f64.floor(s)
+}

@@ -60,7 +60,9 @@ pub struct Groups { pub of: Vec<u32>, pub first: Vec<u32> }
 
 /// Where expressions look things up.
 /// `pool` holds every row that passed the filter, before `top` kept a few of them.
-pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [] }
+/// `vars` are the numbers that come with the drawing and not from the data: `i`, `n` and `t`, one for each thing drawn.
+/// `of` is the group each row is in, so that totals can use them too: `sum(exp(-(price-t)^2))`.
+pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [], pub vars: Vec<(str, Vec<f64>)> = [], pub of: Vec<u32> = [] }
 
 pub const NONE: u32 = 4294967295
 
@@ -514,7 +516,7 @@ priv fn is_window(f: str) -> bool { one_of(f, ["share", "cum", "rank", "norm", "
 
 pub fn has_agg(e: Expr) -> bool {
     match e {
-        .Call { f, args } => is_agg(f) || args.any({ a => has_agg(a) })
+        .Call { f, args } => (is_agg(f) && !is_maths(f, args.len())) || args.any({ a => has_agg(a) })
         .Two { a, b, .. } => has_agg(a.view()) || has_agg(b.view())
         .Not(a) => has_agg(a.view())
         _ => false
@@ -580,7 +582,8 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     }
     let nums: Vec<f64> = [if k.to_u64() < c.nums.len() { c.nums[k.to_u64()] } else { std.f64.NAN } for k in rows]
     if c.kind == .Time { plain_dates(mut nums) }
-    let grain = if c.kind == .Time { grain_of(nums) } else { Grain.Day }
+    // The whole column tells how exact its dates are; one day that is left of many may happen to be the first of a year.
+    let grain = if c.kind == .Time { let whole = c.nums.clone(); plain_dates(mut whole); grain_of(whole) } else { Grain.Day }
     // Written as `2024 Q1`, so shown that way too.
     if grain == .Month && c.texts.any({ t => t.contains("Q") || t.contains("q") }) { grain = .Quarter }
     let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { if c.unit == "$" { Unit.Dollar } else { if c.unit == "%" { Unit.Percent } else { if c.unit != "" { Unit.Plain } else { if c.kind == .Num && are_years(c.name, nums) { Unit.Year } else { unit_of(c.name) } } } } } }
@@ -942,6 +945,15 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
             }
             if column(d, sc, s) is .Some(v) { return pick(move v, g) }
             if one_of(lower(s), ["null", "none", "nan", "missing"]) { return numbers(Vec.filled(n, std.f64.NAN), "") }
+            if lower(s) == "pi" { return numbers(Vec.filled(n, std.f64.PI), "") }
+            if lower(s) == "tau" { return numbers(Vec.filled(n, std.f64.PI * 2.0), "") }
+            for v in sc.vars { if v.0 == lower(s) {
+                let name = if lower(s) == "i" { "Place in order" } else { if lower(s) == "n" { "How many" } else { "" } }
+                if g.is_none() && sc.of.len() == n && n > 0 { return numbers([v.1[k.to_u64()] for k in sc.of], name) }
+                if v.1.len() != n { fail .Say { text: "`$s` counts what is drawn, so it can't be used here" } }
+                return numbers(v.1.clone(), name)
+            } }
+            if one_of(s, ["i", "n", "t"]) { fail .Say { text: "`${d.sets[sc.set].name}` has no column `$s`; ${if s == "t" { "it runs along a `path`: `path x=cos(t) y=sin(t) t=0..tau`" } else { "it numbers what is drawn, so it can't sort rows into groups or pick them" }}" } }
             fail missing(d, sc, s)
         }
         .Not(a) => {
@@ -1153,6 +1165,11 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
 
 priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     if f == "pct" { let v = eval(d, sc, args[0], g, run)?; v.pct = true; return v }
+    if is_maths(f, args.len()) {
+        let parts: Vec<Vals> = []
+        for a in args { parts.push(eval(d, sc, a, g, run)?) }
+        return maths(f, parts, if g is .Some(gs) { gs.first.len() } else { sc.items.row.len() })?
+    }
     // Taking the first of several and dropping the rest would be a wrong answer that looks right.
     let most: u64 = match f { "across" => 99, "if" => 99, "with" => 99, "bin" => 2, "folder" => 2, "round" => 2, _ => if is_window(f) { 2 } else { 1 } }
     if args.len() > most {

@@ -262,8 +262,12 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     if title == "" { if r.by is .Some(b) { title = say_at(b, i) } }
     if title == "" { if r.x is .Some(x) { if x.kind != .Num { title = say_at(x, i) } } }
     if title == "" { if r.y is .Some(y) { if y.kind != .Num { title = say_at(y, i) } } }
-    tell_one(mut out, title, r.x, r.x2, i)
-    tell_one(mut out, title, r.y, r.y2, i)
+    // Places in a drawing mean nothing by themselves; what the shape is made from does.
+    if r.shape is .Some(q) { for v in q.told { tell_one(mut out, title, .Some(v.clone()), .None, i) } }
+    if !r.canvas && (if r.shape is .Some(q) { q.spot } else { true }) {
+        tell_one(mut out, title, r.x, r.x2, i)
+        tell_one(mut out, title, r.y, r.y2, i)
+    }
     tell_one(mut out, title, r.color, .None, i)
     tell_one(mut out, title, r.size, .None, i)
     tell_one(mut out, title, r.by, .None, i)
@@ -536,7 +540,25 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     let all: Vec<f64> = []
     let zero = false
     let maps = false
+    if ws.any({ w => w.r.canvas }) {
+        // A drawing fills its frame, whatever the numbers are.
+        for w in ws {
+            for v in if side_x { w.x.view_of() } else { w.y.view_of() } { all.push(v) }
+            for v in if side_x { w.x2.view_of() } else { w.y2.view_of() } { all.push(v) }
+            if w.r.shape is .Some(q) {
+                // Cells are as large as their largest shape, whether the outermost ones fill theirs or not.
+                if q.cells.len() > 0 { let rows = ((q.cells.len() - 1) / q.across).to_f64(); if side_x { all.push(-q.far); all.push(q.far * 2.24 * (std.num.min(q.across, q.cells.len()) - 1).to_f64() + q.far) } else { all.push(q.far); all.push(-q.tall * rows - q.far - (q.tall - q.far * 2.24)) } } else {
+                    if !q.spot { for v in if side_x { q.xs.view_of() } else { q.ys.view_of() } { if std.f64.is_finite(v) { all.push(v) } } }
+                }
+            }
+        }
+        let (lo, hi) = range_of(all)
+        ax.lo = lo
+        ax.hi = hi
+        return
+    }
     for w in ws {
+        if w.r.shape is .Some(q) { if !q.spot { for v in if side_x { q.xs.view_of() } else { q.ys.view_of() } { if std.f64.is_finite(v) { all.push(v) } } } }
         let a = if side_x { w.x.view_of() } else { w.y.view_of() }
         let b = if side_x { w.x2.view_of() } else { w.y2.view_of() }
         for v in a { all.push(v) }

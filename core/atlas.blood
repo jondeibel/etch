@@ -75,10 +75,10 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
     let taken: Map<u64, u64> = Map.new()
     let twice: u64 = 0
     for h in hits_at { if h is .Some(k) { if taken.get_cloned(k).is_some() { twice += 1 }; taken.ensure(k, 0) } }
-    if twice > 0 && w.r.mark != .Dot && !w.r.single && w.r.fields == 1 {
+    if twice > 0 && w.r.mark != .Dot && w.r.mark != .Path && !w.r.single && w.r.fields == 1 {
         let first: Map<u64, u64> = Map.new()
         for i in 0..w.r.n { if hits_at[i] is .Some(k) { if first.get_cloned(k) is .Some(j) { add(mut s.look, "${name_of(d, w.r, j)} and ${name_of(d, w.r, i)} are the same place, so only the last one shows; write them the same way in the data"); break }; first.insert(k, i) } }
-    } else if twice > 0 && w.r.mark != .Dot { add(mut s.look, "$twice rows share a place with another and only the last one shows; sum them up, as in `color=sum(v)`, or filter to one year") }
+    } else if twice > 0 && w.r.mark != .Dot && w.r.mark != .Path { add(mut s.look, "$twice rows share a place with another and only the last one shows; sum them up, as in `color=sum(v)`, or filter to one year") }
     // The backdrop: the whole world, the states of one country, or the part of the world the names are in.
     let back: Vec<u64> = [i for i in 0..all.len() if all[i].of == of && all[i].name != "Antarctica"]
     let way: geo.Way = if of == "" { .World } else { if of == "United States of America" { .States } else { .Flat } }
@@ -94,7 +94,7 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
     let box = place.Rect { x: at.x, y: at.y, w: at.w, h: h + 4.0 }
     let grain = if way == .World { 1.0 } else { 0.5 }
     let ground = ""
-    for i in back { if w.r.mark == .Dot || taken.get_cloned(i).is_none() { ground.push(all[i].path(lens, box, grain)) } }
+    for i in back { if w.r.mark == .Dot || w.r.mark == .Path || taken.get_cloned(i).is_none() { ground.push(all[i].path(lens, box, grain)) } }
     o.area(ground, Look { c: "land", sw: 0.8 })
     let most: f64 = 1e-9
     if w.r.size is .Some(z) { most = std.f64.max(range_of(z.nums).1, 1e-9) }
@@ -115,6 +115,13 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
             o.solid.push(b)
             keep_spot(mut o, w.r, i, b)
             if !mini && w.r.label.is_some() { o.offer(b, "rlud", name, "label", id, r) }
+            continue
+        }
+        if w.r.mark == .Path {
+            if w.r.shape is .Some(q) {
+                let k = std.f64.clamp(std.f64.sqrt(at.w * h / std.num.max(known, 1).to_f64()) * 0.34, 8.0, 44.0) / shape_far(q)
+                one_shape(d, w, i, Vec.from_fn(q.per, { j => (c.x + q.xs[i * q.per + j] * k, c.y - q.ys[i * q.per + j] * k) }), w.r.n, mut o)
+            }
             continue
         }
         let path = all[k].path(lens, box, grain)

@@ -1,0 +1,96 @@
+/// Shapes made from formulas, and the maths in them.
+namespace core
+
+/// The first shape in a scene as its bounding box: left, top, right, bottom.
+priv fn shape_box(scene: str, kind: str, nth: u64) -> (f64, f64, f64, f64) {
+    let parts = scene.split("\"k\":\"$kind\"")
+    let d = ""
+    let seen: u64 = 0
+    for p in parts { if p.contains("\"id\":") { let q = p.split("\"d\":\""); if q.len() > 1 { if seen == nth { d = q[1].split("\"")[0].clone(); break }; seen += 1 } } }
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    for leg in d.replace("Z", "").replace("M", "L").split("L") {
+        let xy = leg.trim().split(" ")
+        if xy.len() < 2 { continue }
+        let (x, y) = (std.num.parse_f64(xy[0]) ?? std.f64.NAN, std.num.parse_f64(xy[1]) ?? std.f64.NAN)
+        if std.f64.is_finite(x) && std.f64.is_finite(y) { xs.push(x); ys.push(y) }
+    }
+    if xs.len() == 0 { return (0.0, 0.0, 0.0, 0.0) }
+    let (a, b) = range_of(xs)
+    let (u, v) = range_of(ys)
+    (a, u, b, v)
+}
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.35 }
+
+test "a circle from its formula is closed, filled and round, without axes" {
+    let s = answer_to("k,v\na,1\nb,2\n", "path x=cos(t) y=sin(t) t=0..tau").views[0].scene
+    let (l, t, r, b) = shape_box(s, "area", 0)
+    assert r - l > 100.0 && near(r - l, b - t) && !s.contains("\"tick\"")
+}
+
+test "shapes in a grid are drawn to one scale, a row each" {
+    let a = answer_to("k,v\na,1\nb,2\n", "path grid label=k dx=v*cos(t) dy=v*sin(t) t=0..tau")
+    let s = a.views[0].scene
+    let one = shape_box(s, "area", 0)
+    let two = shape_box(s, "area", 1)
+    assert near((one.2 - one.0) * 2.0, two.2 - two.0) && near((one.1 + one.3) / 2.0, (two.1 + two.3) / 2.0)
+    assert a.check.contains("drew 2 shapes") && a.check.contains("b is highest at 2")
+}
+
+test "corners join up in the order they are written" {
+    let s = answer_to("k,v\na,1\n", "shape x=0,10,5 y=0,0,8").views[0].scene
+    let (l, _, r, _) = shape_box(s, "area", 0)
+    assert r > l && s.contains("Z\"")
+    let open = answer_to("k,v\na,1\nb,2\n", "path x=0,1,2 y=v,v*2,v*3 color=k").views[0].scene
+    assert open.contains("\"k\":\"path\"")
+}
+
+test "a range along t is a ribbon from one edge to the other" {
+    let a = answer_to("k,v\na,10\n", "path x=t y=0..v*t t=0..1")
+    let s = a.views[0].scene
+    let (_, t, _, b) = shape_box(s, "area", 0)
+    assert a.ok && b - t > 100.0
+}
+
+test "a total can follow t, so a line can be worked out from every row" {
+    // Rows at 1 and 3 add up to t*4: 0 at the start and 8 at t=2.
+    let a = answer_to("k,v\na,1\na,3\n", "path x=t y=sum(v*t) t=0..2")
+    assert a.ok && a.check.contains("drew 1 shape from 2 rows") && a.views[0].scene.contains(">8<") == false && a.views[0].scene.contains("\"8\"")
+}
+
+test "one shape for several rows needs one value of each column" {
+    let a = answer_to("k,v\na,1\na,3\n", "path x=t y=v*t t=0..2 by=k color=sum(v)")
+    assert !a.ok && a.check.contains("differ in `v`") && a.check.contains("avg(v)")
+}
+
+test "i and n count what is drawn, spot by spot when there are several" {
+    let a = answer_to("k,v\na,1\nb,2\nc,3\nd,4\n", "dot x=cos(i/n*tau) y=sin(i/n*tau) label=k")
+    assert a.ok && !a.views[0].scene.contains("\"tick\"")
+    let b = answer_to("g,k,v\na,x,1\na,y,2\nb,x,3\nb,y,4\n", "path each=g dx=v*sin(i/n*tau),0 dy=v*cos(i/n*tau),0 color=k")
+    // With two in each picture the second one points straight down.
+    let up = shape_box(b.views[0].scene, "path", 0)
+    let down = shape_box(b.views[0].scene, "path", 1)
+    assert b.ok && near(up.3, down.1) && near(up.0, down.0)
+    assert answer_to("i,v\n7,1\n9,2\n", "dot x=i y=v").views[0].scene.contains("[\"I\",\"9\"]")
+}
+
+test "maths binds the way it is written on paper" {
+    let t = "k,v\na,2\n"
+    assert answer_to(t, "bar y=k x=-v^2").check.contains("a -4")
+    assert answer_to(t, "bar y=k x=v^3^2").check.contains("a 512")
+    assert answer_to(t, "bar y=k x=v*2.5e-1").check.contains("a 0.5")
+    assert answer_to(t, "bar y=k x=max(v,5)-min(v,1)").check.contains("a 4")
+    assert answer_to(t, "bar y=k x=mix(v,4,0.5)").check.contains("a 3")
+    assert answer_to(t, "bar y=k x=mod(-1,v)+floor(v/3)+ceil(v/3)").check.contains("a 2")
+    assert answer_to(t, "bar y=k x=atan(1,1)*4/pi").check.contains("a 1")
+}
+
+test "what a path is missing is said in words" {
+    let t = "k,v\na,1\nb,2\n"
+    assert answer_to(t, "path x=v y=v").check.contains("needs more than one point")
+    assert answer_to(t, "path dx=cos(t) t=0..1").check.contains("go together")
+    assert answer_to(t, "path x=0,1,2 y=0,1").check.contains("3 corners and the other 2")
+    assert answer_to(t, "path x=t y=k t=0..1").check.contains("is text")
+    assert answer_to(t, "dot x=v y=v dx=1").check.contains("belongs to `path`")
+    assert answer_to(t, "path x=t y=ln(t) t=-2..-1").check.contains("comes out blank")
+}

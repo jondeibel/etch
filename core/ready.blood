@@ -55,6 +55,10 @@ pub struct Ready {
     pub live: bool = false
     /// How many columns were listed as one; each row is counted once for each.
     pub fields: u64 = 1
+    /// The outlines of a `path`.
+    pub shape: Option<Shape> = .None
+    /// x and y are places in a drawing: the same scale both ways, and no axes.
+    pub canvas: bool = false
 }
 
 priv fn names_in(e: Expr, mut out: Vec<str>) {
@@ -306,6 +310,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         }
     }
     if l.filter is .Some(f) { l.filter = .Some(meant(d, set, f)?) }
+    let freely = drawn_freely(l)
+    let outline = outline_of(mut l)?
+    if outline.len() > 0 && !grouped_by_data(d, set, l, outline) { if all.len() > 0 { all = [all[0]] }; l.filter = .None; l.tops = [] }
     // A handful of lines split by a name are told apart by colour.
     if l.mark == .Line && !l.has(.Color) && !l.has(.Focus) && !l.polar { if l.chan(.By) is .Some(c) { if c.vals.len() == 1 && c.vals[0] is .Name(n) { if reach(d, set, n) is .Some(r) {
         let q = d.sets[r.set].cols[r.col]
@@ -350,7 +357,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         let names: Vec<str> = []
         for c in l.chans { for v in c.vals { names_in(v, mut names) }; if c.to is .Some(t) { names_in(t, mut names) } }
         let counts = l.chans.any({ c => agg_chan(c) || window_chan(c) })
-        if names.len() == 0 && !counts { all = [all[0]]; l.filter = .None; l.tops = [] }
+        if names.len() == 0 && !counts { if all.len() > 0 { all = [all[0]] }; l.filter = .None; l.tops = [] }
     }
     let sc = Scope { set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
     let no_run = Run { part: [], ord: [] }
@@ -395,7 +402,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if there.any({ t => t }) { keep_items(mut sc.items, there) }
     } } } }
     // One start balance on eighteen rows is one line.
-    if l.mark == .Rule && sc.items.row.len() > 1 && !l.chans.any({ c => c.vals.len() > 1 || agg_chan(c) || window_chan(c) }) {
+    // The same shape at the same spot is one shape, however many rows ask for it.
+    let same = l.mark == .Path && !outline.any({ c => uses_rows(d, set, c) })
+    if (l.mark == .Rule || same) && sc.items.row.len() > 1 && !l.chans.any({ c => c.vals.len() > 1 || agg_chan(c) || window_chan(c) }) {
         let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
         for c in l.chans { split(mut of, eval(d, sc, c.vals[0], .None, no_run)?); if c.to is .Some(t) { split(mut of, eval(d, sc, t, .None, no_run)?) } }
         let seen: Set<u32> = Set.new()
@@ -405,6 +414,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if sc.pool.len() == 0 { sc.pool = sc.items.row.clone() }
     let plain_order = l.chans.any({ c => c.key == .Sort && c.vals[0] is .Name("none") })
     if plain_order { l.chans.retain({ c => c.key != .Sort }) }
+    // A line in a drawing joins its rows in the order they come.
+    if freely && l.mark == .Line && !l.has(.Sort) { plain_order = true }
     let uses_field = names_field(l)
     for c in l.chans {
         if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || (c.key == .Color && !(uses_field && l.mark == .Cell)) || c.key == .Focus { continue }
@@ -454,7 +465,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
         } }
     }
-    pre_agg(d, sc, mut l, mut say_to)?
+    if !(plain_order && l.mark == .Line) { pre_agg(d, sc, mut l, mut say_to)? }
     if d.sets.len() > 1 && d.sets[set].link.is_none() {
         let used: Vec<str> = []
         for c in l.chans { for v in c.vals { names_in(v, mut used) }; if c.to is .Some(t) { names_in(t, mut used) } }
@@ -482,7 +493,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if l.chans[i].vals[0] is .Name(n) { for c in l.chans { if (c.key == .X || c.key == .Y || c.key == .Size) && c.vals.len() == 1 { if c.vals[0] is .Call { args, .. } { if agg_chan(c) && args.len() == 1 { if args[0] is .Name(m) { if m == n { own = .Some(c.vals[0].clone()) } } } } } } }
         if own is .Some(e) { l.chans[i].vals = [e] }
     }
-    let grouped = l.chans.any({ c => c.key != .Sort && agg_chan(c) })
+    let grouped = l.chans.any({ c => c.key != .Sort && agg_chan(c) }) || outline.any({ c => agg_chan(c) })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let by_name = false
     if grouped {
@@ -503,8 +514,11 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     let gs = groups_of(of)
     let g: Option<view Groups> = if grouped { .Some(gs) } else { .None }
+    if grouped { sc.of = gs.of.clone() }
     let n = if grouped { gs.first.len() } else { sc.items.row.len() }
     let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole }
+    if n > 0 && (l.chans.any({ c => counts_off(d, set, c) }) || outline.any({ c => counts_off(d, set, c) })) { sc.vars = counted_off(d, sc, l, g, n)? }
+    r.canvas = freely
     if grouped { r.row = [sc.items.row[i.to_u64()] for i in gs.first]; for i in gs.of { r.count[i.to_u64()] += 1 } } else { r.row = sc.items.row.clone(); r.count = Vec.filled(n, 1) }
     if src.kids.len() > 0 {
         if grouped {
@@ -572,7 +586,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { if r.label.is_none() && !l.has(.Label) && lower(name) != "parent" { r.label = file_names(d.sets[set], name, r.row) }; for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }
                 .From => { r.from = .Some(v) }
                 .To => { r.to = .Some(v) }
-                .Play => {}
+                .Play | .Dx | .Dy | .T => {}
                 .Focus => {
                     let written_out = c.vals.all({ e => e is .Quote(_) })
                     if v.kind == .Flag && !written_out { r.focus = v.nums.clone() } else {
@@ -631,6 +645,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     r.live = l.live
     r.fields = std.num.max(sc.fields.len(), 1)
+    if outline.len() > 0 && n > 0 { trace(d, sc, l, outline, g, mut r)? }
+    // Places in a drawing measure nothing.
+    if r.canvas { for side_x in [true, false] { if r.on(side_x) is .Some(v) { let w = Vals { title: "", base: "", adds: false, counted: false, unit: .Plain, ..v.to_owned() }; if side_x { r.x = .Some(w) } else { r.y = .Some(w) } } } }
     r.ids = ids_of(d, r)
     if r.mark == .Line && !r.live && !r.polar && n > 1 {
         let runs = series_of(r, true)
@@ -690,7 +707,7 @@ priv fn push_name(mut s: str, v: Option<Vals>, i: u64) {
     if v is .Some(k) { if (k.kind == .Text || k.kind == .Time) && !std.f64.is_nan(k.nums[i]) { s.push("/"); s.push(say_at(k, i)) } }
 }
 
-pub fn show_mark(m: Mark) -> str { match m { .Dot => "dot", .Bar => "bar", .Line => "line", .Area => "area", .Box => "box", .Cell => "cell", .Arrow => "arrow", .Text => "text", .Rule => "rule" } }
+pub fn show_mark(m: Mark) -> str { match m { .Dot => "dot", .Bar => "bar", .Line => "line", .Area => "area", .Box => "box", .Cell => "cell", .Arrow => "arrow", .Text => "text", .Rule => "rule", .Path => "path" } }
 
 /// Adds the sum or average a mark needs when many rows land on one spot.
 priv fn pre_agg(d: data.Data, sc: Scope, mut l: Layer, mut say_to: Said) fails { Fault } {

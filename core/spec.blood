@@ -1,8 +1,8 @@
 /// The language: text in, layers out. Every complaint names the line, the word and the nearest valid thing.
 namespace core
 
-@derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play }
+@derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm, Map }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -41,6 +41,10 @@ pub struct Layer {
     pub rail: bool = false
     pub down: Option<bool> = .None
     pub free: bool = false
+    /// `canvas`: x and y are places in a drawing, on the same scale both ways and without axes.
+    pub bare: bool = false
+    /// `sharp`: a path goes straight from one whole number of `t` to the next.
+    pub sharp: bool = false
     pub kids: Vec<Layer>
     /// False when the line named no mark, as in a story step that only changes something.
     pub marked: bool = true
@@ -223,6 +227,14 @@ priv fn number_end(s: str, from: u64) -> u64 {
         i += 1
         while i < n && digit(s.byte(i)) { i += 1 }
     }
+    // `2.5e-3`
+    if i > from && i + 1 < n && (s.byte(i) == 101 || s.byte(i) == 69) {
+        let j = if s.byte(i + 1) == 45 || s.byte(i + 1) == 43 { i + 2 } else { i + 1 }
+        if j < n && digit(s.byte(j)) {
+            while j < n && digit(s.byte(j)) { j += 1 }
+            if j == n || !wordy(s.byte(j)) { return j }
+        }
+    }
     i
 }
 
@@ -267,6 +279,10 @@ priv fn call_name(s: str) -> str {
         "day_of_week" => "weekday"
         "trend" => "fit"
         "log10" => "log"
+        "atan2" => "atan"
+        "ceiling" => "ceil"
+        "lerp" => "mix"
+        "random" => "rand"
         "normalize" => "norm"
         "q1" => "p25"
         "q3" => "p75"
@@ -275,7 +291,7 @@ priv fn call_name(s: str) -> str {
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand"]
 }
 
 /// `"{name} ({type})"` is the text with each column's value put in. Braces that don't close stay as they are.
@@ -335,7 +351,8 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
                 if !f.eat(")") { fail .Say { text: "a `(` is never closed" } }
                 return e
             }
-            if s == "-" { return .Two { op: .Sub, a: Box.new(Expr.Num(0.0)), b: Box.new(atom(mut f)?) } }
+            if s == "-" { return .Two { op: .Sub, a: Box.new(Expr.Num(0.0)), b: Box.new(power(mut f)?) } }
+            if s == "+" { return power(mut f)? }
             fail .Say { text: "didn't expect `$s` here" }
         }
     }
@@ -351,12 +368,19 @@ priv fn choice(args: Vec<Expr>) -> Expr {
     .Call { f: "if", args: [args[0].clone(), args[1].clone(), if rest.len() == 1 { rest[0].clone() } else { choice(rest) }] }
 }
 
-priv fn times(mut f: Feed) -> Expr fails { Fault } {
+/// `r^2`. It binds tighter than a minus in front of it, and `a^b^c` goes from the right.
+priv fn power(mut f: Feed) -> Expr fails { Fault } {
     let a = atom(mut f)?
+    if !f.eat("^") { return a }
+    .Call { f: "pow", args: [move a, power(mut f)?] }
+}
+
+priv fn times(mut f: Feed) -> Expr fails { Fault } {
+    let a = power(mut f)?
     while f.is_sym("*") || f.is_sym("/") {
         let op = if f.is_sym("*") { Op.Mul } else { Op.Div }
         f.i += 1
-        let b = atom(mut f)?
+        let b = power(mut f)?
         a = .Two { op, a: Box.new(move a), b: Box.new(move b) }
     }
     a
@@ -487,6 +511,10 @@ priv fn mark_of(w: str) -> Option<Mark> {
         "arrows" => .Some(.Arrow)
         "text" => .Some(.Text)
         "rule" => .Some(.Rule)
+        "path" => .Some(.Path)
+        "paths" => .Some(.Path)
+        "shape" => .Some(.Path)
+        "polygon" => .Some(.Path)
         _ => .None
     }
 }
@@ -514,6 +542,9 @@ priv fn key_of(w: str) -> Option<Key> {
         "play" => .Some(.Play)
         "animate" => .Some(.Play)
         "frame" => .Some(.Play)
+        "dx" => .Some(.Dx)
+        "dy" => .Some(.Dy)
+        "t" => .Some(.T)
         _ => .None
     }
 }
@@ -550,7 +581,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
@@ -602,7 +633,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 continue
             }
             if w == "top" { f.i += 2 } else {
-                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
@@ -621,8 +652,10 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             continue
         }
         if mark_of(w) is .Some(m) {
-            if marked { fail .Say { text: "two marks on one line; put `$raw` on its own line" } }
+            if marked && !(l.mark == .Path && m == .Path) { fail .Say { text: "two marks on one line; put `$raw` on its own line" } }
             l.mark = m
+            // A shape is a path that closes.
+            if one_of(w, ["shape", "polygon"]) { l.pile = .Fill }
             marked = true
             continue
         }
@@ -650,6 +683,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             "down" => { l.down = .Some(true) }
             "across" => { l.down = .Some(false) }
             "free" => { l.free = true }
+            "canvas" => { l.bare = true }
+            "sharp" => { l.sharp = true }
             _ => { hit = false }
         }
         if hit { continue }
@@ -669,13 +704,13 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         }
         let all = words()
         for s in sets { all.push(s.clone()) }
-        fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule" }
+        fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule path" }
     }
     if loose { l.marked = marked; return l }
-    if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule" } }
+    if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
     if !marked {
         if l.has(.From) || l.has(.To) { l.mark = .Arrow } else {
-            if l.place != .Free { l.mark = .Box } else { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule" } }
+            if l.place != .Free { l.mark = .Box } else { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
         }
     }
     l

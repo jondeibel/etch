@@ -10,6 +10,8 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     troubled(d, r, mut s)
     if r.mark == .Arrow { hub(d, r, mut s); strongest(d, r, mut s); return }
     if r.smooth || r.rail { return }
+    if r.mark == .Path { shape_facts(d, r, mut s); return }
+    if r.canvas { for v in [r.size.clone(), r.color.clone()] { if v is .Some(k) { if k.kind == .Num { rank_fact(d, r, k, mut s); return } } }; return }
     if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s); return } } }
     let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else {
         if r.size is .Some(z) { rank_fact(d, r, z, mut s); return }
@@ -328,6 +330,12 @@ priv fn own_name(d: data.Data, set: u64) -> Option<u64> {
         let seen: Set<u64> = Set.new()
         if q.cols[c].nums.all({ x => !std.f64.is_nan(x) && seen.insert(x.to_bits()) }) { return .Some(c) }
     }
+    // A row for each year goes by its year.
+    for c in 0..q.cols.len() {
+        if q.cols[c].kind != .Num || lower(q.cols[c].name) != "year" { continue }
+        let seen: Set<u64> = Set.new()
+        if q.cols[c].nums.all({ x => !std.f64.is_nan(x) && seen.insert(x.to_bits()) }) { return .Some(c) }
+    }
     .None
 }
 
@@ -344,6 +352,7 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
             return if c.kind == .Time { let ms = c.nums[r.row[i].to_u64()]; say_time(ms, if floor_to(ms, .Day) == ms { .Day } else { .Minute }) } else { cell(c, r.row[i].to_u64()) }
         }
     }
+    if r.mark == .Path && r.single { let t = name_of(d, r, i); if t != "" { return t } }
     for v in r.ins { if !std.f64.is_nan(v.nums[i]) { parts.push(v.levels[v.nums[i].to_u64()].clone()) } }
     if r.on(true) is .Some(x) { if r.on(false) is .Some(y) { if from_first(x.title, y.title) is .Some(k) { let a = if k { x } else { y }; let b = if k { y } else { x }; return "${say_at(a, i)} to ${say_at(b, i)}" } } }
     who_one(mut parts, r.x, i, skip)
@@ -923,6 +932,15 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let set = pretty(unnumbered(if vague && file != "" && file != "data" { d.name } else { d.sets[r.set].name }))
     for v in [r.color.clone(), r.size.clone(), r.x.clone(), r.y.clone()] { if v is .Some(c) { if c.pairs { return "${pretty(d.sets[r.set].name)} by ${soft(c.title)}" } } }
     if r.rail || is_log(r) { return set }
+    if r.canvas || (if r.shape is .Some(q) { !q.spot } else { false }) {
+        // What a drawing shows is what its formulas are made from.
+        let of: Vec<str> = []
+        if r.shape is .Some(q) { for v in q.told { if v.title != "" && v.unit != .Year && !of.contains(v.title) && of.len() < 3 { of.push(if of.len() == 0 { v.title.clone() } else { soft(v.title) }) } } }
+        if of.len() == 0 { for v in [r.size.clone(), r.color.clone()] { if v is .Some(k) { if k.kind == .Num && k.title != "" { of.push(k.title.clone()); break } } } }
+        let where_: Vec<Vals> = if r.by is .Some(b) { [b.clone()] } else { if r.label is .Some(l) { if l.kind == .Text { [l.clone()] } else { [] } } else { [] } }
+        let what = if of.len() == 0 { set.clone() } else { if of.len() == 1 { of[0].clone() } else { "${std.text.join(of.slice(0, of.len() - 1), ", ")} and ${of[of.len() - 1]}" } }
+        return with_by(d, r, what, where_, "")
+    }
     if r.place == .Map {
         let of = if r.color is .Some(c) { if c.kind == .Num { c.title.clone() } else { if r.size is .Some(z) { z.title.clone() } else { set.clone() } } } else { if r.size is .Some(z) { z.title.clone() } else { set.clone() } }
         let where_: Vec<Vals> = if r.label is .Some(l) { [l.clone()] } else { [] }

@@ -1,0 +1,461 @@
+/// Shapes the agent makes up: `path` follows formulas or corners, one shape for each row or group.
+namespace core
+
+/// The outline of every shape, `per` points each, one shape after the other. Points that are NaN break a line.
+pub struct Shape {
+    pub per: u64
+    pub xs: Vec<f64>
+    pub ys: Vec<f64>
+    /// `dx` and `dy` go around a spot and are scaled alike to fit; otherwise the points are places on the axes.
+    pub spot: bool = false
+    /// Both edges of a ribbon, so the outline is always closed.
+    pub ribbon: bool = false
+    /// The measures the shapes are made from, to be told in words.
+    pub told: Vec<Vals> = []
+    /// Cells of `grid`: which one each shape is in, and their names.
+    pub cell: Vec<u64> = []
+    pub cells: Vec<str> = []
+    /// How the cells lie: how many in a row, half the width of one and the step from row to row.
+    pub across: u64 = 1
+    pub far: f64 = 1.0
+    pub tall: f64 = 1.0
+}
+
+priv fn trigs(e: Expr, want: str) -> bool {
+    match e {
+        .Call { f, args } => f == want || args.any({ a => trigs(a, want) })
+        .Two { op: _, a, b } => trigs(a.view(), want) || trigs(b.view(), want)
+        _ => false
+    }
+}
+
+/// `x=r*cos(a) y=r*sin(a)` are places in a drawing and not two measures.
+priv fn drawn_freely(l: Layer) -> bool {
+    if l.bare { return true }
+    let (Option.Some(x), Option.Some(y)) = (l.chan(.X), l.chan(.Y)) else { return false }
+    // One goes by the cosine and the other by the sine of an angle.
+    x.vals.any({ e => trigs(e, "cos") }) && y.vals.any({ e => trigs(e, "sin") }) || x.vals.any({ e => trigs(e, "sin") }) && y.vals.any({ e => trigs(e, "cos") })
+}
+
+/// Takes the outline out of a `path` line, so that what is left is handled like any other mark.
+priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
+    if l.mark != .Path {
+        for c in l.chans { if c.key == .Dx || c.key == .Dy || c.key == .T { fail .Say { text: "`${match c.key { .Dx => "dx", .Dy => "dy", _ => "t" }}=` belongs to `path`, which draws shapes of your own: `path x=A y=B dx=cos(t) dy=sin(t) t=0..tau`" } } }
+        return []
+    }
+    if l.polar || l.rail || !(l.place == .Free || l.place == .Grid || l.place == .Map) { fail .Say { text: "a `path` goes by `x` and `y`, on a `grid` or on a `map`; for a round one use `cos(t)` and `sin(t)`" } }
+    if l.has(.Dx) != l.has(.Dy) { fail .Say { text: "`dx=` and `dy=` go together: they are the shape around its spot" } }
+    let spot = l.has(.Dx)
+    if !spot && (!l.has(.X) || !l.has(.Y)) { fail .Say { text: "`path` needs `x=` and `y=` along `t`, such as `path x=cos(t) y=sin(t) t=0..tau`, or corners, `x=0,10,5 y=0,0,8`; `dx=` and `dy=` draw it around a spot" } }
+    let out: Vec<Chan> = []
+    for c in l.chans { if c.key == .T || (if spot { c.key == .Dx || c.key == .Dy } else { c.key == .X || c.key == .Y }) { out.push(c.clone()) } }
+    if spot { l.chans.retain({ c => c.key != .T && c.key != .Dx && c.key != .Dy }) } else { l.chans.retain({ c => c.key != .T && c.key != .X && c.key != .Y }) }
+    let corners: u64 = 1
+    for c in out { if c.key != .T { corners = std.num.max(corners, c.vals.len()) } }
+    let along = out.any({ c => c.key == .T })
+    if along && corners > 1 { fail .Say { text: "give a `path` either corners, as in `x=0,10,5`, or `t=`, not both" } }
+    if !along && corners < 2 { fail .Say { text: "a `path` needs more than one point: `t=0..tau` with formulas of `t`, or corners such as `x=0,10,5 y=0,0,8`; to join rows by a line use `line`" } }
+    for c in out { if c.key != .T && c.vals.len() != corners && c.vals.len() != 1 { fail .Say { text: "a `path` needs as many `x` as `y`: here one side has $corners corners and the other ${c.vals.len()}" } } }
+    if corners > 1 && out.any({ c => c.to.is_some() }) { fail .Say { text: "a ribbon `y=low..high` goes along `t`, not from corner to corner" } }
+    for c in out { if c.key == .T && c.vals.len() == 1 && c.to.is_none() { fail .Say { text: "`t` needs where it starts and ends: `t=0..1`, or `t=0..tau` for once around" } } }
+    out
+}
+
+/// Columns and totals inside formulas: what the shapes show.
+priv fn measures_in(d: data.Data, set: u64, e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Name(s) => { if reach(d, set, s) is .Some(r) { if d.sets[r.set].cols[r.col].kind == .Num && !out.any({ q => q is .Name(o) && o == s }) { out.push(e.clone()) } } }
+        .Call { f, args } => {
+            if has_agg(e) && !args.any({ a => has_agg(a) }) && !is_maths(f, args.len()) && !is_window(f) { if walks(e) { return }; let t = expr_text(e); if !out.any({ q => expr_text(q) == t }) { out.push(e.clone()) }; return }
+            for a in args { measures_in(d, set, a, mut out) }
+        }
+        .Two { op: _, a, b } => { measures_in(d, set, a.view(), mut out); measures_in(d, set, b.view(), mut out) }
+        _ => {}
+    }
+}
+
+/// Whether a formula has `t` in it.
+priv fn walks(e: Expr) -> bool { let names: Vec<str> = []; names_in(e, mut names); names.any({ s => lower(s) == "t" }) }
+
+/// Columns that stand outside every total.
+priv fn bare_names(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Name(s) => { if !out.contains(s) { out.push(s.clone()) } }
+        .Call { f, args } => { if is_agg(f) && !is_maths(f, args.len()) { return }; for a in args { bare_names(a, mut out) } }
+        .Two { op: _, a, b } => { bare_names(a.view(), mut out); bare_names(b.view(), mut out) }
+        .Not(a) => { bare_names(a.view(), mut out) }
+        _ => {}
+    }
+}
+
+/// One shape for many rows can only be made from what those rows have in common.
+priv fn one_value(d: data.Data, sc: Scope, outline: [Chan], g: Option<view Groups>) fails { Fault } {
+    let .Some(gs) = g else { return }
+    let names: Vec<str> = []
+    for c in outline { for v in c.vals { bare_names(v, mut names) }; if c.to is .Some(t) { bare_names(t, mut names) } }
+    for s in names {
+        if reach(d, sc.set, s).is_none() { continue }
+        let v = eval(d, sc, .Name(s.clone()), .None, Run { part: [], ord: [] })?
+        for i in 0..v.nums.len() {
+            let k = gs.first[gs.of[i].to_u64()].to_u64()
+            if v.nums[i] != v.nums[k] && !(std.f64.is_nan(v.nums[i]) && std.f64.is_nan(v.nums[k])) { fail .Say { text: "each shape here stands for several rows, which differ in `$s`; say which value to use, as in `avg($s)`, or split the shapes with `by=`" } }
+        }
+    }
+}
+
+/// An expression as text, to tell whether two are the same.
+priv fn expr_text(e: Expr) -> str {
+    match e {
+        .Name(s) => lower(s)
+        .Quote(s) => "'$s'"
+        .Num(x) => "$x"
+        .When(x, _) => "$x"
+        .Call { f, args } => "$f(${std.text.join([expr_text(a) for a in args], ",")})"
+        .Two { op, a, b } => "(${expr_text(a.view())} ${op} ${expr_text(b.view())})"
+        .Not(a) => "!${expr_text(a.view())}"
+    }
+}
+
+/// The place of each item among those that share its spot, and how many those are: `i` and `n`.
+priv fn counted_off(d: data.Data, sc: Scope, l: Layer, g: Option<view Groups>, n: u64) -> Vec<(str, Vec<f64>)> fails { Fault } {
+    let of: Vec<u32> = Vec.filled(n, 0)
+    let run = Run { part: [], ord: [] }
+    let turn: Vec<f64> = Vec.from_fn(n, { i => i.to_f64() })
+    let down = false
+    for c in l.chans {
+        let names: Vec<str> = []
+        for v in c.vals { names_in(v, mut names) }
+        if names.any({ q => q == "i" || q == "n" || q == "t" }) || window_chan(c) { continue }
+        if c.key == .Sort { turn = eval_chan(d, sc, c, g, run)?.nums; down = c.down; continue }
+        let shared = c.key == .Each || c.key == .By || c.key == .In || c.key == .X || c.key == .Y || (c.key == .Label && l.place == .Grid)
+        // Along a line of dots x and y differ for each, and then `i` counts all of them.
+        if !shared || ((c.key == .X || c.key == .Y) && l.mark != .Path) { continue }
+        for e in c.vals { split(mut of, eval(d, sc, e, g, run)?) }
+    }
+    let lists: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..n { lists.push_entry(of[i], i) }
+    if lists.len() == n && n > 1 {
+        // With one at each spot there is nothing to count there, so all of them are counted, panel by panel.
+        of = Vec.filled(n, 0)
+        for c in l.chans { if c.key == .Each { for e in c.vals { split(mut of, eval(d, sc, e, g, run)?) } } }
+        lists = Map.new()
+        for i in 0..n { lists.push_entry(of[i], i) }
+    }
+    let nth: Vec<f64> = Vec.filled(n, 0.0)
+    let many: Vec<f64> = Vec.filled(n, 0.0)
+    for q in lists.values_view() {
+        let ids = q.clone()
+        ids.sort_by({ a, b => if down { order(turn[b], turn[a]) } else { order(turn[a], turn[b]) } })
+        for k in 0..ids.len() { nth[ids[k]] = k.to_f64(); many[ids[k]] = ids.len().to_f64() }
+    }
+    [("i", nth), ("n", many)]
+}
+
+/// Follows every outline: works its formulas out again for each step of `t`.
+priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view Groups>, mut r: Ready) fails { Fault } {
+    let n = r.n
+    one_value(d, sc, outline, g)?
+    let part: Vec<u32> = Vec.filled(n, 0)
+    if r.each is .Some(e) { split(mut part, e) }
+    let turn: Vec<f64> = if r.sort is .Some(v) { if r.sort_down { [-x for x in v.nums] } else { v.nums.clone() } } else { [] }
+    let run = Run { part, ord: turn }
+    let here = sc.clone()
+    let base = sc.vars.clone()
+    let ts: Vec<Vec<f64>> = []
+    let sharp = false
+    let corners: u64 = 1
+    for c in outline {
+        if c.key != .T { corners = std.num.max(corners, c.vals.len()); continue }
+        if c.vals.len() > 1 { sharp = true; for v in c.vals { let q = eval(d, sc, v, g, run)?; ts.push(q.nums.clone()) }; continue }
+        let a = eval(d, sc, c.vals[0], g, run)?
+        let .Some(to) = c.to else { continue }
+        let z = eval(d, sc, to, g, run)?
+        if a.kind == .Text || z.kind == .Text { fail .Say { text: "`t=` runs from one number to another, as in `t=0..tau`" } }
+        let long: f64 = 0.0
+        for i in 0..n { let q = std.f64.abs(z.nums[i] - a.nums[i]); if std.f64.is_finite(q) { long = std.f64.max(long, q) } }
+        if l.sharp {
+            // Straight from one whole number to the next, so `t=0..10` has eleven corners.
+            let steps = std.num.clamp(std.f64.ceil(long - 1e-9), 1.0, 4000.0).to_u64()
+            for k in 0..steps + 1 { ts.push(Vec.from_fn(n, { i => let q = z.nums[i] - a.nums[i]; if std.f64.is_nan(q) { q } else { if q >= 0.0 { std.f64.min(a.nums[i] + k.to_f64(), z.nums[i]) } else { std.f64.max(a.nums[i] - k.to_f64(), z.nums[i]) } } })) }
+        } else {
+            let turns = long / std.f64.TAU
+            let steps = std.f64.clamp(std.f64.max(turns, 1.0) * 72.0, 72.0, 1440.0)
+            // Thousands of shapes are small ones.
+            steps = std.f64.clamp(steps, 10.0, std.f64.max(160000.0 / std.num.max(n, 1).to_f64(), 10.0)).to_u64().to_f64()
+            for k in 0..steps.to_u64() + 1 { let q = k.to_f64() / steps; ts.push(Vec.from_fn(n, { i => a.nums[i] + (z.nums[i] - a.nums[i]) * q })) }
+        }
+    }
+    let per = if ts.len() > 0 { ts.len() } else { corners }
+    if per * n > 2000000 { fail .Say { text: "that is ${commas("${per * n}")} points; draw fewer shapes with `where` or `top`" } }
+    let sides: Vec<Vec<f64>> = [[], [], [], []]
+    let like: Vec<Option<Vals>> = [.None, .None]
+    for k in 0..per {
+        if ts.len() > 0 { here.vars = base.clone(); here.vars.push(("t", ts[k].clone())) }
+        for c in outline {
+            if c.key == .T { continue }
+            let at: u64 = if c.key == .X || c.key == .Dx { 0 } else { 1 }
+            let v = eval(d, here, c.vals[if c.vals.len() > k && ts.len() == 0 { k } else { 0 }], g, run)?
+            if v.kind == .Text { fail .Say { text: "a `path` goes from number to number, and ${v.title} is text; put it at a name with `${if at == 0 { "x" } else { "y" }}=${lower(v.title)}` and draw around that with `dx=` and `dy=`" } }
+            for x in v.nums { sides[at].push(x) }
+            if c.to is .Some(t) { let w = eval(d, here, t, g, run)?; for x in w.nums { sides[at + 2].push(x) } } else { if outline.any({ q => q.to.is_some() && q.key != .T }) { for x in v.nums { sides[at + 2].push(x) } } }
+            if like[at] is .Some(p) { if p.title == "" && v.title != "" || p.kind != .Time && v.kind == .Time { like[at] = .Some(v) } } else { like[at] = .Some(v) }
+        }
+    }
+    // Corners around a spot make a closed shape, unless they only go from left to right like a small line.
+    let back = false
+    for k in 1..per { for i in 0..n { if sides[0][k * n + i] < sides[0][(k - 1) * n + i] { back = true } } }
+    if back && ts.len() == 0 && per > 2 && outline.any({ c => c.key == .Dx }) { for side in 0u64..2 { for i in 0..n { sides[side].push(sides[side][i]) } }; per += 1 }
+    let ribbon = sides[2].len() > 0
+    let all = if ribbon { per * 2 } else { per }
+    // From step by step to shape by shape; the far edge of a ribbon runs back.
+
+    let shape = Shape { per: all, xs: Vec.with_capacity(all * n), ys: Vec.with_capacity(all * n), spot: outline.any({ c => c.key == .Dx }), ribbon }
+    for i in 0..n { for k in 0..all {
+        let (near, from) = if k < per { (0u64, k * n + i) } else { (2u64, (per * 2 - 1 - k) * n + i) }
+        shape.xs.push(sides[near][from])
+        shape.ys.push(sides[near + 1][from])
+    } }
+    let made: Vec<Expr> = []
+    for c in outline { for v in c.vals { measures_in(d, sc.set, v, mut made) }; if c.to is .Some(t) { measures_in(d, sc.set, t, mut made) } }
+    for e in made { if shape.told.len() < 6 { shape.told.push(eval(d, sc, e, g, run)?) } }
+    let free = shape.spot && r.x.is_none() && r.y.is_none() && l.place != .Map
+    if !shape.spot || free {
+        shape.spot = false
+        if like[0] is .Some(v) { r.x = .Some(Vals { nums: middles(shape.xs, all), adds: false, counted: false, log: false, ..v.clone() }) }
+        if like[1] is .Some(v) { r.y = .Some(Vals { nums: middles(shape.ys, all), adds: false, counted: false, log: false, ..v.clone() }) }
+        if free { r.canvas = true }
+    }
+    if l.place == .Grid {
+        if r.each.is_some() { fail .Say { text: "`grid` already gives each name a place of its own; leave out `grid` or `each=`" } }
+        if !r.canvas { fail .Say { text: "on a `grid` a `path` takes `dx=` and `dy=` and no `x` or `y`, since the grid says where it goes" } }
+        let name: Option<Vals> = if r.label is .Some(v) { .Some(as_levels(v)) } else { if r.by is .Some(b) { .Some(b.clone()) } else { .None } }
+        let seen: Map<str, u64> = Map.new()
+        for i in 0..n { let t = if name is .Some(v) { say_at(v, i) } else { "$i" }; shape.cell.push(seen.ensure(t, 0)) }
+        if name.is_some() { shape.cells = seen.keys() } else { shape.cells = Vec.filled(n, "") }
+    }
+    r.shape = .Some(shape)
+}
+
+/// The middle of each shape along one side.
+priv fn middles(xs: [f64], per: u64) -> Vec<f64> { Vec.from_fn(xs.len() / per, { i => let (lo, hi) = range_of(xs[i * per..(i + 1) * per]); (lo + hi) / 2.0 }) }
+
+/// Puts the cells of a `grid` in rows, as many side by side as the width has room for. All layers use the same cells.
+priv fn lay_cells(mut rs: Vec<Ready>, w: f64, mut pal: Palette) {
+    let far: f64 = 1e-9
+    let names: Map<str, u64> = Map.new()
+    let most: u64 = 0
+    for r in rs { if r.shape is .Some(s) { if s.cells.len() > 0 {
+        for k in 0..s.xs.len() { if std.f64.is_finite(s.xs[k]) && std.f64.is_finite(s.ys[k]) { far = std.f64.max(far, std.f64.max(std.f64.abs(s.xs[k]), std.f64.abs(s.ys[k]))) } }
+        if s.named() { for c in s.cells { names.ensure(c.clone(), 0) } }
+        most = std.num.max(most, s.cells.len())
+    } } }
+    if most == 0 { return }
+    if pal.hold is .Some(h) {
+        // From step to step every name keeps its place and every shape its scale.
+        let q = h.clone()
+        if q.looking { q.cell = std.f64.max(q.cell, far); for c in names.keys() { if !q.cells.contains(c) { q.cells.push(c.clone()) } } } else {
+            far = std.f64.max(far, q.cell)
+            if names.keys().all({ c => q.cells.contains(c) }) { let same: Map<str, u64> = Map.new(); for c in q.cells { same.ensure(c.clone(), 0) }; names = same }
+        }
+        pal.hold = .Some(move q)
+    }
+    let all: Vec<str> = if names.len() > 0 { names.keys() } else { Vec.filled(most, "") }
+    for r in mut rs { into_cells(mut r, w, far, all) }
+}
+
+priv fn into_cells(mut r: Ready, w: f64, far: f64, all: [str]) {
+    let .Some(s) = r.shape.clone() else { return }
+    if s.cells.len() == 0 { return }
+    if s.named() { s.cell = [view_index(all, s.cells[k]) for k in s.cell] }
+    s.cells = all.to_vec()
+    let n = s.cells.len()
+    let most = std.num.clamp(std.f64.floor(w / 92.0).to_u64(), 1, n)
+    let across = std.num.min(std.num.max(std.f64.ceil(std.f64.sqrt(n.to_f64() * 2.2)).to_u64(), std.num.min(n, 3)), most)
+    s.across = across
+    s.far = far
+    let wide = far * 2.24
+    let tall = if s.named() { far * 2.24 + wide * across.to_f64() / w * 22.0 } else { wide }
+    s.tall = tall
+    let per = s.per
+    for i in 0..r.n {
+        let (cx, cy) = ((s.cell[i] % across).to_f64() * wide, (s.cell[i] / across).to_f64() * -tall)
+        for k in i * per..(i + 1) * per { s.xs[k] += cx; s.ys[k] += cy }
+    }
+    for side_x in [true, false] {
+        let v = if side_x { r.x.clone() } else { r.y.clone() }
+        let .Some(q) = v else { continue }
+        let nums: Vec<f64> = Vec.from_fn(r.n, { i => if side_x { (s.cell[i] % across).to_f64() * wide } else { (s.cell[i] / across).to_f64() * -tall } })
+        let moved = Vals { nums, ..q }
+        if side_x { r.x = .Some(moved) } else { r.y = .Some(moved) }
+    }
+    r.shape = .Some(s)
+}
+
+pub fn Shape.named(s: Shape) -> bool { s.cells.any({ c => c != "" }) }
+
+/// How far a shape around a spot may reach, in pixels, so that neighbours stay apart.
+priv fn spot_reach(w: Drawn, x: Axis, y: Axis, wide: f64, tall: f64) -> f64 {
+    let seen: Set<Pair> = Set.new()
+    let spots: Vec<(f64, f64)> = []
+    for i in 0..w.r.n {
+        let (a, b) = (if w.x.len() > i { w.x[i] } else { 0.0 }, if w.y.len() > i { w.y[i] } else { 0.0 })
+        if std.f64.is_finite(a) && std.f64.is_finite(b) && seen.insert(Pair { a: a.to_bits(), b: b.to_bits() }) { spots.push((a, b)) }
+    }
+    let panels = if w.r.each is .Some(e) { std.num.max(e.levels.len(), 1) } else { 1 }
+    let n = std.f64.max(seen.len().to_f64() / panels.to_f64(), 1.0)
+    let far = std.f64.clamp(std.f64.sqrt(wide * tall / n) * 0.5, 9.0, 46.0)
+    if panels == 1 && seen.len() > 2 && seen.len() <= 1200 && w.x.len() > 0 && w.y.len() > 0 {
+        // Spots in a row or on a ring stand closer than their number alone tells.
+        let at: Vec<(f64, f64)> = [(share_of(x, p.0) * wide, share_of(y, p.1) * tall) for p in spots]
+        let near: Vec<f64> = []
+        for i in 0..at.len() {
+            let best = std.f64.INFINITY
+            for j in 0..at.len() { if i != j { let (dx, dy) = (at[i].0 - at[j].0, at[i].1 - at[j].1); let q = dx * dx + dy * dy; if q < best { best = q } } }
+            if std.f64.is_finite(best) { near.push(std.f64.sqrt(best)) }
+        }
+        if near.len() > 0 { near.sort_by({ a, b => order(a, b) }); far = std.f64.min(far, std.f64.max(near[near.len() / 2] * 0.6, far * 0.45)) }
+    }
+    if x.kind == .Band { far = std.f64.min(far, wide / std.num.max(x.levels.len(), 1).to_f64() * 0.48) }
+    if y.kind == .Band { far = std.f64.min(far, tall / std.num.max(y.levels.len(), 1).to_f64() * 0.48) }
+    std.f64.max(far, 5.0)
+}
+
+/// How far along its axis a value is, from 0 to 1.
+priv fn share_of(a: Axis, v: f64) -> f64 { let q = a.clone(); q.set(0.0, 1.0); q.pos(v) }
+
+/// Leaves out the points a straight line already passes through.
+priv fn path_text(pts: [(f64, f64)], close: bool) -> str {
+    let out = ""
+    let started = false
+    let last: (f64, f64) = (0.0, 0.0)
+    let from: u64 = 0
+    let n = pts.len()
+    for k in 0..n {
+        let p = pts[k]
+        if !std.f64.is_finite(p.0) || !std.f64.is_finite(p.1) { started = false; continue }
+        if !started { out.push("M${px(p.0)} ${px(p.1)}"); started = true; last = p; from = k; continue }
+        if k + 1 < n && std.f64.is_finite(pts[k + 1].0) && std.f64.is_finite(pts[k + 1].1) {
+            let q = pts[k + 1]
+            let (dx, dy) = (q.0 - last.0, q.1 - last.1)
+            let long = std.f64.sqrt(dx * dx + dy * dy)
+            // Every point left out so far is still beside the line, on the way and not turning back.
+            let straight = long > 0.0 && k - from < 40
+            let was = last
+            for j in from + 1..k + 1 {
+                if !straight { break }
+                let m = pts[j]
+                straight = std.f64.abs((m.0 - last.0) * dy - (m.1 - last.1) * dx) / long < 0.06 && (m.0 - was.0) * dx + (m.1 - was.1) * dy >= 0.0
+                was = m
+            }
+            if straight && (q.0 - p.0) * dx + (q.1 - p.1) * dy >= 0.0 { continue }
+        }
+        out.push("L${px(p.0)} ${px(p.1)}")
+        last = p
+        from = k
+    }
+    if close && out != "" { out.push("Z") }
+    out
+}
+
+/// Thickness of a line: `size=3` is three pixels, a column goes from thin to thick.
+priv fn thick(r: Ready, i: u64) -> f64 {
+    let .Some(z) = r.size else { return 2.0 }
+    if std.f64.is_nan(z.nums[i]) { return 0.0 }
+    if z.title == "" { return std.f64.clamp(z.nums[i], 0.5, 60.0) }
+    let most = range_of(z.nums).1
+    if most > 0.0 { std.f64.max(z.nums[i] / most, 0.0) * 13.0 + 1.0 } else { 2.0 }
+}
+
+priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
+    let .Some(s) = w.r.shape else { return }
+    let per = s.per
+    let scale = if s.spot { spot_reach(w, p.x, p.y, p.box.w, p.box.h) / shape_far(s) } else { 1.0 }
+    for i in idx {
+        let (cx, cy) = (if w.x.len() > i { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }, if w.y.len() > i { p.y.pos(w.y[i]) } else { p.box.y + p.box.h / 2.0 })
+        if s.spot && !(std.f64.is_finite(cx) && std.f64.is_finite(cy)) { continue }
+        one_shape(d, w, i, Vec.from_fn(per, { k => let (a, b) = (s.xs[i * per + k], s.ys[i * per + k]); if s.spot { (cx + a * scale, cy - b * scale) } else { (p.x.pos(a), p.y.pos(b)) } }), idx.len(), mut o)
+    }
+    if s.named() {
+        let k = std.f64.abs(p.x.b - p.x.a) / (p.x.hi - p.x.lo)
+        let shown: Set<u64> = Set.new()
+        for i in idx {
+            if !shown.insert(s.cell[i]) { continue }
+            let c = s.cell[i]
+            let x = p.x.pos((c % s.across).to_f64() * s.far * 2.24)
+            let y = p.y.pos((c / s.across).to_f64() * -s.tall - s.far)
+            o.text(x, y + 11.0, cut(s.cells[c], s.far * 2.24 * k - 4.0, "label"), "middle", "label", "", "")
+        }
+    }
+}
+
+/// How far the largest shape reaches from its spot, in the units of its formulas.
+priv fn shape_far(s: Shape) -> f64 {
+    let far: f64 = 1e-12
+    for k in 0..s.xs.len() { let q = std.f64.sqrt(s.xs[k] * s.xs[k] + s.ys[k] * s.ys[k]); if std.f64.is_finite(q) { far = std.f64.max(far, q) } }
+    far
+}
+
+/// Draws the shape of item `i` through `pts`, which are places on the page; `many` is how many it is drawn with.
+priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, mut o: Out) {
+    let .Some(s) = w.r.shape else { return }
+        let there: Vec<(f64, f64)> = [q for q in pts if std.f64.is_finite(q.0) && std.f64.is_finite(q.1)]
+        if there.len() < 2 { return }
+        let (x0, x1) = range_of([q.0 for q in there])
+        let (y0, y1) = range_of([q.1 for q in there])
+        let (a, z) = (there[0], there[there.len() - 1])
+        let meets = there.len() > 3 && std.f64.abs(a.0 - z.0) < 0.6 && std.f64.abs(a.1 - z.1) < 0.6 && (x1 - x0 > 1.2 || y1 - y0 > 1.2)
+        let filled = w.r.pile == .Fill || s.ribbon || (meets && w.r.size.is_none())
+        let tip = o.tell(d, w.r, i)
+        let look = Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }
+        let text = path_text(if filled { there } else { pts.to_vec() }, filled || meets)
+        if x1 - x0 < 0.3 && y1 - y0 < 0.3 { return }
+        if filled { o.area(text, Look { sw: 1.0, o: if many > 1 { 0.9 } else { 1.0 }, ..look }) } else { let t = thick(w.r, i); if t <= 0.0 { return }; o.path(text, Look { sw: t, ..look }) }
+        let hold = place.Rect { x: x0, y: y0, w: std.f64.max(x1 - x0, 1.0), h: std.f64.max(y1 - y0, 1.0) }
+        o.middles.push((hold.x + hold.w / 2.0, hold.y + hold.h / 2.0))
+        o.spots.insert(w.r.ids[i].clone(), hold.clone())
+        if w.r.label is .Some(l) { if s.cells.len() == 0 { let t = say_at(l, i); if t != "" {
+            // Along an axis a name stands at the left end, on the line the shape rises from.
+            if s.ribbon && !w.r.canvas { let q = if a.0 <= z.0 { a } else { z }; o.offer(place.Rect { x: q.0 - 4.0, y: q.1 - 15.0, w: 1.0, h: 12.0 }, "r", t, "label", w.r.ids[i], hold.w) } else { if filled || s.spot { o.offer(hold, if filled && !s.spot && width_of(t, "inside") + 6.0 < hold.w && hold.h > 15.0 { "c" } else { "durl" }, t, "label", w.r.ids[i], hold.w * hold.h) } else { o.offer(place.Rect { x: z.0 - 2.0, y: z.1 - 2.0, w: 4.0, h: 4.0 }, "rudl", t, "label", w.r.ids[i], hold.w + hold.h) } }
+        } } }
+}
+
+/// What the formulas show, in words, since nobody can read it off an axis.
+priv fn shape_facts(d: data.Data, r: Ready, mut s: Said) {
+    let .Some(q) = r.shape else { return }
+    if q.per > 0 {
+        // A shape with neither width nor height is a speck.
+        let flat: u64 = 0
+        for i in 0..r.n { let (a, b) = range_of(q.xs[i * q.per..(i + 1) * q.per]); let (u, v) = range_of(q.ys[i * q.per..(i + 1) * q.per]); if a == b && u == v { flat += 1 } }
+        if flat > 0 { add(mut s.look, "$flat of ${r.n} shapes have no size: their formulas don't change with `t`") }
+    }
+    for k in 0..std.num.min(q.told.len(), 3) { if q.told[k].unit != .Year && distinct(q.told[k]) > 1 { rank_fact(d, r, q.told[k], mut s) } }
+    let gone: u64 = 0
+    for i in 0..r.n { let there: u64 = 0; for k in i * q.per..(i + 1) * q.per { if std.f64.is_finite(q.xs[k]) && std.f64.is_finite(q.ys[k]) { there += 1 } }; if there < 2 { gone += 1 } }
+    if gone == r.n { add(mut s.wrong, "line ${r.at}: none of the shapes has a place to go: every point of their formulas comes out blank"); return }
+    if gone > 0 { add(mut s.look, "$gone of ${r.n} shapes come out blank, since a value in their formulas is missing") }
+}
+
+/// Whether a formula asks for `i` or `n` and no column has that name.
+priv fn counts_off(d: data.Data, set: u64, c: Chan) -> bool {
+    let names: Vec<str> = []
+    for v in c.vals { names_in(v, mut names) }
+    if c.to is .Some(t) { names_in(t, mut names) }
+    names.any({ s => (s == "i" || s == "n") && reach(d, set, s).is_none() })
+}
+
+/// A shape made of numbers alone, such as a circle around everything, is drawn once and not for every row.
+priv fn grouped_by_data(d: data.Data, set: u64, l: Layer, outline: [Chan]) -> bool {
+    let names: Vec<str> = []
+    let more = false
+    for c in outline { for v in c.vals { names_in(v, mut names) }; if c.to is .Some(t) { names_in(t, mut names) }; if agg_chan(c) || counts_off(d, set, c) { more = true } }
+    for c in l.chans { for v in c.vals { names_in(v, mut names) }; if agg_chan(c) || counts_off(d, set, c) { more = true } }
+    more || names.any({ s => reach(d, set, s).is_some() })
+}
+
+/// Whether a formula has a column, a total or a place in line in it, so that it can differ from row to row.
+priv fn uses_rows(d: data.Data, set: u64, c: Chan) -> bool {
+    let names: Vec<str> = []
+    for v in c.vals { names_in(v, mut names) }
+    if c.to is .Some(t) { names_in(t, mut names) }
+    agg_chan(c) || window_chan(c) || names.any({ s => s == "i" || s == "n" || reach(d, set, s).is_some() })
+}

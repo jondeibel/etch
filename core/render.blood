@@ -38,6 +38,7 @@ priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
         if w.r.mark == .Cell && f.x.kind == .Band { h = std.f64.clamp(plot_w / std.f64.max(f.x.levels.len().to_f64(), 1.0), if f.x.same { 8.0 } else { 16.0 }, 32.0); if f.x.same { return h } }
         if w.r.mark == .Cell && f.x.kind == .Time { h = std.f64.clamp(plot_w * step_of(w.r.x, w.x) / (f.x.hi - f.x.lo), 13.0, 26.0) }
         if w.r.mark == .Area { h = std.f64.max(h, 40.0) }
+        if w.r.mark == .Path { h = std.f64.max(h, std.f64.clamp(620.0 / f.y.levels.len().to_f64(), 34.0, 84.0)) }
         // Links between dots need room to go from row to row.
         if w.r.mark == .Arrow && w.r.x.is_none() && w.r.y.is_none() && f.y.levels.len() <= 10 { h = std.f64.max(h, 46.0) }
         if w.r.mark == .Arrow && f.x.kind == .Nothing { return std.f64.clamp(900.0 / f.y.levels.len().to_f64(), 14.0, 24.0) }
@@ -64,6 +65,7 @@ priv fn swarms(w: Drawn, f: Frame) -> bool {
 pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed_frame: Option<view Frame>, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
 
     own_panel(mut rs)
+    lay_cells(mut rs, at.w, mut pal)
     let (ws, frame) = draws(d, move rs, at.w, mut o, mut s, mut pal)
     if fixed_frame is .Some(f) { rescale(mut frame, f) }
     if frame.x.kind == .Time || frame.y.kind == .Time { unfinished(ws, mut frame, pal.hold.is_some(), mut s) }
@@ -75,15 +77,18 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let panels: Vec<str> = []
     for w in ws { if w.r.each is .Some(e) { panels = e.levels.clone(); break } }
     let count = std.num.max(panels.len(), 1)
+    // A drawing has no axes, and one step across is as long as one step up.
+    let canvas = ws.any({ w => w.r.canvas }) && frame.x.kind == .Amount && frame.y.kind == .Amount
     let own_x = count > 1 && own_ranges(ws, frame, count)
-    let free_x = count > 1 && !tracks && own_scale(ws, frame.x)
-    let free_y = count > 1 && own_scale(ws, frame.y)
+    let free_x = count > 1 && !tracks && !canvas && own_scale(ws, frame.x)
+    let free_y = count > 1 && !canvas && own_scale(ws, frame.y)
     let ends = if mini || count > 1 { 0.0 } else { end_room(ws, frame, at.w) }
 
     let y_ticks = frame.y.clone()
     y_ticks.set(0.0, 200.0)
     let named = frame.y.kind == .Band
-    let left = if mini || is_map(frame) || frame.y.kind == .Nothing { 0.0 } else { if named { std.f64.min(widest(y_ticks.ticks(40.0), "label"), at.w * 0.34) + 10.0 } else { scale_room(frame.y) + 8.0 } }
+
+    let left = if mini || is_map(frame) || canvas || frame.y.kind == .Nothing { 0.0 } else { if named { std.f64.min(widest(y_ticks.ticks(40.0), "label"), at.w * 0.34) + 10.0 } else { scale_room(frame.y) + 8.0 } }
     if pal.hold is .Some(h) {
         if h.looking { let q = h.clone(); q.left = std.f64.max(q.left, left); pal.hold = .Some(move q) } else { left = std.f64.max(left, h.left) }
     }
@@ -92,6 +97,8 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let measure_x = quiet && ws.any({ w => w.r.mark == .Bar && !w.up })
     // Around a centre line only thickness means anything, so there is no scale to read.
     let measure_y = (quiet && ws.any({ w => w.r.mark == .Bar && w.up })) || ws.any({ w => w.r.pile == .Center && w.up && w.piled })
+    // Shapes set one above the other by `i` have no scale either.
+    if ws.any({ w => w.r.mark == .Path }) && frame.y.kind == .Amount && frame.y.title.contains("lace in order") { measure_y = true }
     left = std.f64.max(left, o.inset)
     if measure_y { left = 0.0 }
     if free_y { left = 0.0; for p in 0..count { left = std.f64.max(left, scale_room(panel_axis(ws, frame.y, p, false)) + 8.0) } }
@@ -115,7 +122,19 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             pads = if measure_x { (if lo < 0.0 { wide } else { 0.0 }, if hi > 0.0 { wide } else { 0.0 }, 0.0, 0.0) } else { (0.0, 0.0, if lo < 0.0 { 16.0 } else { 0.0 }, if hi > 0.0 { 16.0 } else { 0.0 }) }
         }
     }
-    let map0 = is_map(frame)
+    let map0 = is_map(frame) || canvas
+    if canvas { let q = 10.0f64; pads = (q, q, q, q) }
+    if ws.any({ w => w.r.shape is .Some(q) && q.spot }) && !mini {
+        // Shapes around the outermost spots stay whole.
+        let wide = at.w - left
+        for w in ws {
+            if w.r.shape is .Some(q) { if q.spot {
+                let far = spot_reach(w, frame.x, frame.y, wide, if at.h > 0.0 { at.h } else { if frame.y.kind == .Band { row_height(ws, frame, wide) * frame.y.levels.len().to_f64() } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } }) + 3.0
+                if frame.x.kind != .Band { pads.0 = std.f64.max(pads.0, far); pads.1 = std.f64.max(pads.1, far) }
+                if frame.y.kind != .Band { pads.2 = std.f64.max(pads.2, far); pads.3 = std.f64.max(pads.3, far) }
+            } }
+        }
+    }
     // Dots at the very end of a scale stay whole, and so do the points a short line is drawn with.
     if !mini && !map0 && count == 1 && ends == 0.0 && ws.any({ w => w.r.mark == .Dot || (w.r.mark == .Line && w.r.n <= 40) || (w.r.mark == .Bar && w.x2.len() > 0) }) {
         let r: f64 = if ws.any({ w => w.r.mark == .Dot && w.r.size.is_some() }) { 14.0 } else { 6.0 }
@@ -136,7 +155,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     }
     let gap = if count > 1 { 18.0 } else { 0.0 }
     let pw = if free_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
-    let map = is_map(frame)
+    let map = is_map(frame) || canvas
     // Pictures one below the other share their names at the very top.
     let flags: Vec<Flag> = if (count == 1 || (cols == 1 && !own_x && !free_x)) && !mini && !map { flags_for(ws, frame, at.x + left + pads.0, pw - pads.0 - pads.1, at.x + at.w) } else { [] }
     let flag_top = at.y + (if y_title { 16.0 } else { 0.0 })
@@ -146,12 +165,24 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let ph = if at.h > 0.0 { at.h - head - foot } else {
         if named { row_height(ws, frame, pw) * frame.y.levels.len().to_f64() } else {
             if frame.y.kind == .Nothing { if frame.x.kind == .Nothing { 60.0 } else { if ws.any({ w => w.r.place == .Swarm }) { 150.0 } else { 60.0 } } } else {
-                if map {
+                if canvas {
+                    let (across, up) = (std.f64.max(frame.x.hi - frame.x.lo, 1e-12), std.f64.max(frame.y.hi - frame.y.lo, 1e-12))
+                    let most = if ws.any({ w => if w.r.shape is .Some(q) { q.cells.len() > 0 } else { false } }) { 2400.0 } else { if count > 1 { 420.0 } else { 620.0 } }
+                    std.f64.clamp((pw - 20.0) * up / across + 20.0, 60.0, most)
+                } else { if map {
                     let mid = (frame.y.lo + frame.y.hi) / 2.0 * std.f64.PI / 180.0
                     std.f64.clamp(pw * (frame.y.hi - frame.y.lo) / std.f64.max((frame.x.hi - frame.x.lo) * std.f64.cos(mid), 0.001), 160.0, 620.0)
-                } else { if tracks { 118.0 } else { if count > 1 { std.f64.clamp(pw * 0.72, 110.0, 190.0) } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } } }
+                } else { if tracks { 118.0 } else { if count > 1 { std.f64.clamp(pw * 0.72, 110.0, 190.0) } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } } } }
             }
         }
+    }
+    if canvas {
+        // Whichever way has room to spare gets it on both sides, so circles stay round.
+        let (iw, ih) = (pw - 20.0, std.f64.max(ph - 20.0, 1.0))
+        let k = std.f64.min(iw / std.f64.max(frame.x.hi - frame.x.lo, 1e-12), ih / std.f64.max(frame.y.hi - frame.y.lo, 1e-12))
+        let (mx, my) = ((frame.x.lo + frame.x.hi) / 2.0, (frame.y.lo + frame.y.hi) / 2.0)
+        frame.x.lo = mx - iw / k / 2.0; frame.x.hi = mx + iw / k / 2.0
+        frame.y.lo = my - ih / k / 2.0; frame.y.hi = my + ih / k / 2.0
     }
     let rows = (count + cols - 1) / cols
     let ph_all = ph + (if count > 1 { HEAD } else { 0.0 })
@@ -174,7 +205,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
         let last_row = p + cols >= count
         if !mini && !map { frame_lines(pan, ws, c == 0 || free_y, last_row || own_x || free_x, measure_x, measure_y, left, at, mut o, mut s) }
-        if map0 && !mini { land_under(pan, mut o); o.land = true }
+        if map0 && !canvas && !mini { land_under(pan, mut o); o.land = true }
         let mark = o.items.len()
         for w in ws { if w.r.mark != .Arrow { layer_on(d, w, pan, ws, mini, quiet, mut o, mut s) } }
         if ws.any({ w => w.r.mark == .Arrow }) {
@@ -524,6 +555,7 @@ priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quie
         .Rule => draw_rules(d, w, p, idx, mut o)
         .Text => draw_words(w, p, idx, ws, mut o)
         .Arrow => draw_joins(d, w, p, idx, ws, mut o, mut s)
+        .Path => draw_shapes(d, w, p, idx, mut o)
     }
     o.limit = .None
 }
