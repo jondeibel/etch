@@ -106,10 +106,19 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
                 return out
             }
             let step = step_for(x.like.unit, x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0))
+            // Rounding the step up can leave a short scale with one or two numbers, too few to read values from.
+            if gap <= 46.0 && x.hi > x.lo {
+                for n in 2u64..12 {
+                    if std.f64.floor(x.hi / step + 1e-6) - std.f64.ceil(x.lo / step - 1e-6) >= 2.0 { break }
+                    let finer = step_for(x.like.unit, x.lo, x.hi, n.to_f64())
+                    if finer < step && len * finer / (x.hi - x.lo) >= 26.0 { step = finer }
+                }
+            }
             if (x.like.counted || x.whole || lower(x.title).ends_with("year")) && step < 1.0 { step = 1.0 }
             if x.whole && step != std.f64.floor(step) { step = if step < 1.0 { 1.0 } else { step * 2.0 } }
             let like = x.like.clone()
             like.step = 0.0
+            like.flip = false
             let places = places_of(step)
             let big = std.f64.max(std.f64.abs(x.lo), std.f64.abs(x.hi)) >= 10000.0
             // One unit for the whole scale, with as many decimals as its steps need: 142.5K, never 143K for it.
@@ -118,7 +127,7 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
             let k = std.f64.ceil(x.lo / step - 1e-6)
             while k * step <= x.hi + step * 1e-6 {
                 let v = k * step
-                let shown = if x.both { std.f64.abs(v) } else { v }
+                let shown = if x.both || x.like.flip { std.f64.abs(v) } else { v }
                 let t = if big && mark != "" && parts_of(like.unit) == 0 { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {
                     let s = fixed(shown, places)
                     match like.unit { .Dollar => if shown < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", _ => s }

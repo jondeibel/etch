@@ -268,8 +268,9 @@ priv fn band_labels(w: Drawn, p: Panel, room: f64, mut o: Out) {
     let put = place.spread(at, Vec.filled<f64>(ends.len(), 14.0), 1.0, p.box.y - 4.0, p.box.y + p.box.h + 4.0)
     let far = p.box.x + p.box.w
     for j in 0..ends.len() {
-        o.dot(far + 7.0, put[j], 3.5, Look { c: ends[j].c.clone() })
-        o.text(far + 14.0, put[j], cut(ends[j].name, room - 14.0, "label"), "start", "label", "", "")
+        let id = if ends[j].name.ends_with(" others") { "" } else { "area/${w.r.set}/${ends[j].name}/${if p.level >= 0.0 { px(p.level) } else { "" }}" }
+        o.dot(far + 7.0, put[j], 3.5, Look { c: ends[j].c.clone(), id: id.clone() })
+        o.text(far + 14.0, put[j], cut(ends[j].name, room - 14.0, "label"), "start", "label", id, "")
     }
 }
 
@@ -419,7 +420,7 @@ priv fn keep_spot(mut o: Out, r: Ready, i: u64, at: place.Rect) {
 priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quiet: bool, mut o: Out, mut s: Said) {
     let idx = mine(w, p)
     match w.r.mark {
-        .Bar => draw_bars(d, w, p, idx, quiet, mut o)
+        .Bar => draw_bars(d, w, p, idx, quiet, ws.any({ q => q.r.mark == .Bar && q.r.at < w.r.at }), mut o)
         .Dot => draw_dots(d, w, p, idx, ws, mini, mut o)
         .Line => draw_lines(d, w, p, idx, mini, mut o)
         .Area => draw_areas(d, w, p, idx, mini, mut o)
@@ -430,7 +431,7 @@ priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quie
     }
 }
 
-priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut o: Out) {
+priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, over: bool, mut o: Out) {
     let b = p.box
     let along = if w.up { p.x.view() } else { p.y.view() }
     let grow = if w.up { p.y.view() } else { p.x.view() }
@@ -486,6 +487,23 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
             o.solid.push(spot)
             keep_spot(mut o, w.r, i, spot)
             if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say(l, l.nums[i]), "label", w.r.ids[i], 1000.0 + len) }
+            continue
+        }
+        // Something that starts and ends at once, such as a launch, is a point in time.
+        // The done part of a task that hasn't started is nothing at all.
+        if ranged && over && len < 0.5 {
+            if w.r.label is .Some(l) { let whole = o.spots.get_cloned_str(w.r.ids[i]) ?? place.Rect { x: g0, y: mid - 8.0, w: 0.0, h: 16.0 }; if !w.up { o.offer(whole, "rl", say(l, l.nums[i]), "label", w.r.ids[i], 1000.0) } }
+            continue
+        }
+        if ranged && len < 2.0 && grow.kind == .Time && along.kind == .Band {
+            let id = w.r.ids[i].clone()
+            let r = std.f64.clamp(thick * 0.45, 3.0, 6.0)
+            let (cx, cy) = if w.up { (mid, g0) } else { (g0, mid) }
+            o.dot(cx, cy, r, Look { c: hue(w, i), id: id.clone(), tip: o.tell(d, w.r, i) })
+            let spot = place.Rect { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }
+            o.solid.push(spot)
+            keep_spot(mut o, w.r, i, spot)
+            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say(l, l.nums[i]), "label", id, 1000.0) }
             continue
         }
         if len > 0.0 && len < 1.0 && !w.piled { len = 1.0 }
@@ -711,8 +729,11 @@ priv fn end_labels(ws: [Drawn], p: Panel, room: f64, mut o: Out) {
             if last[k] is .Some(j) { if w.x[i] > w.x[j] { last[k] = .Some(i) } } else { last[k] = .Some(i) }
         }
         let ks: Vec<u64> = []
+        // Among many grey lines, the lowest one is asked about as often as the highest.
+        let low = w.runs
+        if w.runs > 8 && w.r.focus.len() == 0 { for k in 0..w.runs { if last[k] is .Some(i) { if low == w.runs || (if last[low] is .Some(j) { w.y[i] < w.y[j] } else { true }) { low = k } } } }
         for k in 0..w.runs {
-            if last[k] is .Some(i) { if (w.runs <= 8 || hue(w, i) != "other") && (w.r.focus.len() == 0 || w.r.focus[i] == 1.0 || w.runs <= 8) { ks.push(k) } }
+            if last[k] is .Some(i) { if (w.runs <= 8 || k == low || hue(w, i) != "other") && (w.r.focus.len() == 0 || w.r.focus[i] == 1.0 || w.runs <= 8) { ks.push(k) } }
         }
         let at: Vec<f64> = [if last[k] is .Some(i) { p.y.pos(w.y[i]) } else { 0.0 } for k in ks]
         let put = place.spread(at, Vec.filled<f64>(ks.len(), 14.0), 1.0, p.box.y - 4.0, p.box.y + p.box.h + 4.0)
@@ -725,8 +746,10 @@ priv fn end_labels(ws: [Drawn], p: Panel, room: f64, mut o: Out) {
             if far - x > p.box.w * 0.12 { o.offer(place.Rect { x: x - 3.0, y: at[j] - 3.0, w: 6.0, h: 6.0 }, "rRUud", names[ks[j]], if c == "other" { "note" } else { "label" }, w.r.ids[i], 1e6); continue }
             // The dot beside a name moves with it, so a nudged name never sits next to another line's end.
             if x < far - 3.0 || std.f64.abs(put[j] - at[j]) > 1.0 { o.path("M${px(x)} ${px(at[j])}L${px(far + 7.0)} ${px(put[j])}", Look { c: "axis", sw: 1.0 }) }
-            o.dot(far + 7.0, put[j], 3.5, Look { c: c.clone() })
-            o.text(far + 14.0, put[j], cut(names[ks[j]], room - 14.0, "label"), "start", if c == "other" { "note" } else { "label" }, "", "")
+            // Pointing at the name is pointing at the line.
+            let id = "line/${w.r.set}/${names[ks[j]]}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
+            o.dot(far + 7.0, put[j], 3.5, Look { c: c.clone(), id: id.clone() })
+            o.text(far + 14.0, put[j], cut(names[ks[j]], room - 14.0, "label"), "start", if c == "other" { "note" } else { "label" }, id, "")
         }
     }
 }
@@ -949,7 +972,14 @@ pub fn link_spots(d: data.Data, r: Ready, o: Out) -> Vec<Option<(place.Rect, pla
 
 priv fn end_key(d: data.Data, r: Ready, i: u64, first: bool, rows: Option<(Vec<u32>, Vec<u32>)>, of: Option<u64>, o: Out) -> str {
     let own: Option<Vals> = if first { r.from.clone() } else { r.to.clone() }
-    if own is .Some(v) { return "name/${say(v, v.nums[i])}" }
+    if own is .Some(v) {
+        let t = say(v, v.nums[i])
+        // `users.id` points at the box called users.
+        if !o.spots.contains_str("name/$t") { if (try std.text.find(t, ".")) is .Ok(k) { if o.spots.contains_str("name/${t[0..k]}") { return "name/${t[0..k]}" } } }
+        return "name/$t"
+    }
+    // Rows that sit inside a box start their arrow there.
+    if first && r.to.is_some() && d.sets[r.set].link.is_none() { if d.sets[r.set].up is .Some(up) { let j = up.row[r.row[i].to_u64()]; if j != NONE { return "name/${cell(d.sets[up.set].cols[name_col(d.sets[up.set])], j.to_u64())}" } } }
     if rows is .Some(p) {
         let row = if first { p.0[r.row[i].to_u64()] } else { p.1[r.row[i].to_u64()] }
         if of is .Some(k) {
@@ -962,6 +992,40 @@ priv fn end_key(d: data.Data, r: Ready, i: u64, first: bool, rows: Option<(Vec<u
     ""
 }
 
+/// What each band of a stack is worth at each x, from the top band down, with the grey ones added up.
+priv fn band_stops(w: Drawn, p: Panel, y: Vals, names: [str], mut stops: Map<u64, Vec<str>>) -> u64 {
+    let at: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..w.r.n { if !std.f64.is_nan(w.x[i]) && !std.f64.is_nan(y.nums[i]) { at.push_entry(w.x[i].to_bits(), i) } }
+    for x in at.keys() {
+        let list: Vec<u64> = (at.lookup(x) ?? []).clone()
+        list.sort_by({ a, b => order(w.run[a].to_f64(), w.run[b].to_f64()) })
+        let total: f64 = 0.0
+        for i in list { total += w.y[i] - w.y2[i] }
+        let low = if w.r.pile == .Center { -total / 2.0 } else { 0.0 }
+        let rows: Vec<str> = []
+        let greys: u64 = 0
+        let sum: f64 = 0.0
+        let from: f64 = low
+        for i in list {
+            let high = low + w.y[i] - w.y2[i]
+            let c = hue(w, i)
+            let k = w.run[i].to_u64()
+            let name = if names[k] == "" { y.title.clone() } else { names[k].clone() }
+            if c == "other" && w.paint.folded > 1 {
+                if greys == 0 { from = low }
+                if greys > 0 { let _ = rows.pop() ?? "" }
+                greys += 1
+                sum += y.nums[i]
+                if greys > 1 { name = "$greys others" }
+                rows.push("[\"other\",${quoted(name)},${quoted(say(y, sum))},${px(p.y.pos((from + high) / 2.0))},${px((p.y.pos(from) - p.y.pos(high)) / 2.0)}]")
+            } else { rows.push("[\"$c\",${quoted(name)},${quoted(say(y, y.nums[i]))},${px(p.y.pos((low + high) / 2.0))},${px((p.y.pos(low) - p.y.pos(high)) / 2.0)}]") }
+            low = high
+        }
+        for j in 0..rows.len() { stops.push_entry(x, rows[rows.len() - 1 - j].clone()) }
+    }
+    at.len() * 8
+}
+
 /// Values of every line at each x, for the crosshair.
 priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
     if p.x.kind != .Time && p.x.kind != .Amount { return }
@@ -972,11 +1036,12 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
     // A trend drawn over dots leaves the pointer to the dots, which are the data.
     let dots = ws.any({ w => w.r.mark == .Dot })
     for w in ws {
-        if (w.r.mark != .Line && w.r.mark != .Area) || !w.up || w.runs > 12 || w.r.sorted || (dots && w.r.smooth) { continue }
+        if (w.r.mark != .Line && w.r.mark != .Area) || !w.up || w.runs > 60 || w.r.sorted || (dots && w.r.smooth) { continue }
         let names = run_names(w)
         let (Option.Some(x), Option.Some(y)) = (w.r.on(true), w.r.on(false)) else { continue }
         like = .Some(x.to_owned())
         if in_degrees(y.to_owned()) { plus = true }
+        if bands(w) { total += band_stops(w, p, y.to_owned(), names, mut stops); continue }
         for i in 0..w.r.n {
             if std.f64.is_nan(w.x[i]) || std.f64.is_nan(y.nums[i]) { continue }
             let k = w.run[i].to_u64()
@@ -985,7 +1050,7 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
         }
     }
     let .Some(v) = like else { return }
-    if total > 9000 { return }
+    if total > (if ws.any({ w => w.runs > 12 }) { 5000 } else { 9000 }) { return }
     let xs: Vec<f64> = [std.f64.from_bits(k) for k in stops.keys_view()]
     xs.sort_by({ a, b => order(a, b) })
     let parts: Vec<str> = []

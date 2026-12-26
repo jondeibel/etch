@@ -145,6 +145,7 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     let by_text = false
     let down = true
     let done = false
+    let balance = false
     for r in rs {
         if done { break }
         if asked && !r.sorted { continue }
@@ -169,15 +170,30 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
         }
         if r.mark == .Dot || r.mark == .Rule || (r.sorted && !v.adds) { for k in 0..n { let l = std.mem.replace(mut lists[k], []); l.sort_by({ a, b => order(a, b) }); sum[k] = quantile(l, 0.5) } }
         done = true
+        // Opinions balance around the middle, so agreement minus disagreement orders them.
+        if !r.sorted && r.pile == .Center && r.color.is_some() {
+            if r.color is .Some(c) { if leaning(c.levels) is .Some(rising) {
+                let m = c.levels.len()
+                sum = Vec.filled(n, 0.0)
+                for i in 0..at.len() {
+                    if std.f64.is_nan(at[i]) || std.f64.is_nan(v.nums[i]) || std.f64.is_nan(c.nums[i]) { continue }
+                    let q = c.nums[i].to_u64()
+                    let side = if q * 2 + 1 < m { -1.0f64 } else { if q * 2 + 1 > m { 1.0 } else { 0.0 } }
+                    sum[at[i].to_u64()] += v.nums[i] * (if rising { side } else { 0.0 - side })
+                }
+                balance = true
+            } }
+        }
     }
     if !done { return }
+    if !asked && !by_text && n > 1 && sum.all({ q => q == sum[0] }) { return }
     let idx: Vec<u64> = Vec.from_fn(n, { i => i })
     if by_text { idx.sort_by({ a, b => if down { std.text.cmp(words[b], words[a]) } else { std.text.cmp(words[a], words[b]) } }) } else {
         idx.sort_by({ a, b => if down || std.f64.is_nan(sum[a]) { order(if std.f64.is_nan(sum[b]) { std.f64.NEG_INFINITY } else { sum[b] }, if std.f64.is_nan(sum[a]) { std.f64.NEG_INFINITY } else { sum[a] }) } else { order(sum[a], sum[b]) } })
     }
     let names: Vec<str> = [ax.levels[i].clone() for i in idx]
     ax.levels = names
-    if !asked && n > 2 { add(mut s.guess, "${if ax.title == "" { "names" } else { soft(ax.title) }} sorted largest first (`sort=` changes it)") }
+    if !asked && n > 2 { add(mut s.guess, "${if ax.title == "" { "names" } else { soft(ax.title) }} sorted ${if balance { "from most in favour to most against" } else { "largest first" }} (`sort=` changes it)") }
 }
 
 /// Stacks, centres, mirrors or fills one layer, writing both ends of every bar or band.
@@ -329,10 +345,11 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         for k in run { runs = std.num.max(runs, k.to_u64() + 1) }
         let ranged = r.x2.is_some() || r.y2.is_some()
         let solid = (r.mark == .Bar || r.mark == .Area) && !ranged
-        let adds = if measure is .Some(m) { m.adds || m.counted } else { false }
+        let steps = r.pile == .Auto && funnel(r).is_some()
+        let adds = !steps && (if measure is .Some(m) { m.adds || m.counted } else { false })
         let shared = same_place(r, up, run)
         let stack = solid && shared && (r.pile == .Stack || r.pile == .Fill || r.pile == .Center || (r.pile == .Auto && adds))
-        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)".replace("since  adds", "since the parts add") } else { "bars side by side, since ${if measure is .Some(m) { if m.title == "" { "these numbers" } else { soft(m.title) } } else { "these numbers" }} can't be added up" }) }
+        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if steps { "bars side by side, since each is part of the one before it, like a funnel (`stack` adds them up)" } else { if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)".replace("since  adds", "since the parts add") } else { "bars side by side, since ${if measure is .Some(m) { if m.title == "" { "these numbers" } else { soft(m.title) } } else { "these numbers" }} can't be added up" } }) }
         let w = Drawn { x: onto(ax, r.x), x2: onto(ax, r.x2), y: onto(ay, r.y), y2: onto(ay, r.y2), r, paint, up, run, runs, apart: solid && shared && !stack && r.mark == .Bar && runs > 1, piled: stack }
         if solid { let mode = w.r.pile; let each: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }; pile(mut w, mode, each) }
         out.push(move w)
@@ -460,6 +477,12 @@ priv fn matrix(d: data.Data, mut ws: Vec<Drawn>, mut ax: Axis, mut ay: Axis) {
     ws[0].y = ny
 }
 
+/// Whether something begins and ends at once on the last moment of all.
+priv fn points_at(a: [f64], b: [f64], last: f64) -> bool {
+    for i in 0..a.len() { if a[i] == b[i] && a[i] >= last { return true } }
+    false
+}
+
 priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     if ax.kind == .Band || ax.kind == .Nothing { return }
     let all: Vec<f64> = []
@@ -486,8 +509,13 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     if fill && zero { ax.lo = 0.0; ax.hi = 100.0; ax.zero = true; return }
     let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
     ax.fit(all, zero, maps || (binned && !zero), !maps && (!binned || zero))
-    if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad }
+    if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad } else {
+        // A task that starts and ends on the last day is a dot, which needs its other half too.
+        if side_x && ax.kind == .Time && ws.any({ w => w.r.mark == .Bar && w.x2.len() > 0 && w.x.len() == w.x2.len() && points_at(w.x, w.x2, ax.hi) }) { ax.hi += (ax.hi - ax.lo) * 0.012 }
+    }
     if maps { let pad = (ax.hi - ax.lo) * 0.03; ax.lo -= pad; ax.hi += pad }
+    // A dot on the very last value would hang over the edge of the page.
+    if side_x && !maps && ax.kind == .Amount && !ax.log && range_of(all).1 >= ax.hi && ws.any({ w => w.r.mark == .Dot || (w.r.mark == .Bar && w.r.x2.is_some()) }) { ax.hi += (ax.hi - ax.lo) * 0.012 }
 }
 
 /// Width of a bar or cell in axis units when the axis is a number line.
@@ -524,7 +552,7 @@ pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut 
         }
     }
     let every = full_levels(d, r.set, c.title, r.mark == .Arrow)
-    let made = paint_of(v, weight, every, r.mark == .Line && v.levels.len() <= 8 && !as_name && false)
+    let made = paint_of(v, weight, every, r.fields > 1 && c.title == "" && r.mark != .Bar && r.mark != .Cell && !v.levels.all({ l => natural_rank(l).is_some() }))
     if made.folded > 0 { add(mut s.guess, "colours for the 7 largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
     if p.hold is .Some(h) {
         if made.job == .Amount || made.job == .Side {

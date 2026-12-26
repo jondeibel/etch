@@ -14,7 +14,8 @@ priv fn log_like(xs: [f64]) -> bool {
 }
 
 /// `weight` decides who keeps a colour of its own when there are more than eight names.
-pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
+/// `apart` says the names are columns side by side, whose order means nothing.
+pub fn paint_of(v: Vals, weight: [f64], every: [str], apart: bool) -> Paint {
     if v.kind == .Num || v.kind == .Time {
         let (lo, hi) = range_of(v.nums)
         if lo < 0.0 && hi > 0.0 && (std.f64.min(-lo, hi) > 0.08 * std.f64.max(-lo, hi)) {
@@ -29,7 +30,7 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
         // Red against, blue for, grey between.
         return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: Vec.from_fn(n, { i => let q = std.f64.round(85.0 - 170.0 * i.to_f64() / (n - 1).to_f64()).to_i64(); "d${if rising { q } else { -q }}" }) }
     }
-    if w.ordered && n > 3 && n <= 12 && v.kind == .Text && !big {
+    if w.ordered && n > 3 && n <= 12 && v.kind == .Text && !apart {
         return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: ["q${std.f64.round(25.0 + 70.0 * i.to_f64() / (n - 1).to_f64()).to_u64()}" for i in 0..n] }
     }
     if yes_no(w.levels) { return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens: [if says_yes(t) { "s1" } else { "other" } for t in w.levels] } }
@@ -40,7 +41,7 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], big: bool) -> Paint {
         let fits = !w.ordered && every.len() <= 8 && rank.all({ k => k < every.len() })
         let tokens: Vec<str> = Vec.filled(n, "other")
         for k in 0..n { tokens[idx[k]] = "s${(if fits && rank[idx[k]] < 8 { rank[idx[k]] } else { k }) + 1}" }
-        if !w.ordered { warned(mut tokens, w.levels) }
+        if !w.ordered { warned(mut tokens, w.levels); hushed(mut tokens, w.levels) }
         return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens }
     }
     let total: Vec<f64> = Vec.filled(n, 0.0)
@@ -108,6 +109,8 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
             if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { std.text.cmp(a.0, b.0) } }) }
             // Bare numbers say nothing without what they count.
             if o.legend.len() > first && p.names.all({ s => s == "" || is_number(s) }) && p.title != "" && !lower(p.title).ends_with("year") { let l = o.legend[first].clone(); o.raws.push(l.clone()); o.legend[first] = (l.0.clone(), "${p.title} ${l.1}") }
+            let grey: Vec<str> = [p.names[i].clone() for i in 0..p.names.len() if p.tokens[i] == "other"]
+            if other && p.folded == 0 && grey.len() == 1 && grey[0] != "" { if !have.contains(grey[0]) { o.legend.push(("other", grey[0].clone())) }; return }
             if other && !have.contains("Other") { o.legend.push(("other", if p.folded > 0 { "${p.folded} others" } else { "Other" })) }
         }
         .Amount => { o.ramp = "{\"c\":\"seq\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}" }
@@ -150,8 +153,22 @@ priv fn warned(mut tokens: Vec<str>, names: [str]) {
     for i in 0..tokens.len() { if tokens[i] == "s8" && i != k { tokens[i] = tokens[k].clone() } }
     tokens[k] = "s8"
     // The rest move up, so the first of them keeps the main colour.
+    // Orange is too close to the red, so it waits until the others are used.
     let q: u64 = 1
-    for i in 0..tokens.len() { if i != k && q < 8 { tokens[i] = "s$q"; q += 1 } }
+    for i in 0..tokens.len() { if i != k && q < 8 { tokens[i] = "s$q"; q += 1; if q == 2 && tokens.len() < 8 { q = 3 } } }
+}
+
+/// Grey for the one level that means nothing is there, so what is there stands out.
+priv fn hushed(mut tokens: Vec<str>, names: [str]) {
+    if tokens.contains("other") || names.len() < 2 { return }
+    let quiet: Vec<u64> = [i for i in 0..names.len() if one_of(lower(names[i]), ["empty", "none", "free", "vacant", "unused", "nothing", "blank", "rest", "the rest", "others", "other", "n/a"])]
+    if quiet.len() != 1 { return }
+    let k = quiet[0]
+    for i in 0..tokens.len() { if i > k && tokens[i] != "s8" { tokens[i] = tokens[i - 1].clone() } }
+    // Those after it move up one, so the first colour is never skipped.
+    let q: u64 = 1
+    let red = tokens.contains("s8") && tokens.len() < 8
+    for i in 0..tokens.len() { if i == k { tokens[i] = "other"; continue }; if red && tokens[i] == "s8" { continue }; tokens[i] = "s$q"; q += 1; if red && q == 2 { q = 3 } }
 }
 priv fn sounds_bad(t: str) -> bool {
     let words: Vec<str> = [w.clone() for w in lower(t).replace("-", " ").replace("_", " ").split(" ")]

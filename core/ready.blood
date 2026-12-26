@@ -197,17 +197,17 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         }
     }
     if l.filter is .Some(f) { l.filter = .Some(meant(d, set, f)?) }
+    // A handful of lines split by a name are told apart by colour.
+    if l.mark == .Line && !l.has(.Color) && !l.has(.Focus) && !l.polar { if l.chan(.By) is .Some(c) { if c.vals.len() == 1 && c.vals[0] is .Name(n) { if reach(d, set, n) is .Some(r) {
+        let q = d.sets[r.set].cols[r.col]
+        let seen: Set<str> = Set.new()
+        if q.kind == .Text { for t in q.texts { if t != "" && seen.len() < 9 { seen.insert(t.clone()) } } }
+        if seen.len() >= 2 && seen.len() <= 7 { l.chans.push(Chan { key: .Color, ..c.to_owned() }) }
+    } } } }
     for i in 0..l.tops.len() { if l.tops[i].by is .Some(b) { let e = meant(d, set, b)?; l.tops[i].by = .Some(e) } }
-    // `focus=GOOG` names a value; a column of that name would win.
-    for i in 0..l.chans.len() {
-        if l.chans[i].key != .Focus { continue }
-        let shown: Vec<str> = []
-        for c in l.chans { if (c.key == .X || c.key == .Y) && c.vals.len() > 1 { for e in c.vals { shown.push(lower(expr_name(e))) } } }
-        let vals: Vec<Expr> = [if e is .Name(n) { if shown.contains(lower(n)) || reach(d, set, n).is_none() && lower(n) != "field" { Expr.Quote(n.clone()) } else { e.clone() } } else { e.clone() } for e in l.chans[i].vals]
-        l.chans[i].vals = move vals
-    }
     // `x=field y=Jan..Dec` takes every column from one to the other.
-    if l.mark == .Line || l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) }) {
+    let heaped = l.pile == .Center || l.pile == .Fill || l.pile == .Stack || l.pile == .Group
+    if l.mark == .Line || heaped || l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) }) {
         for i in 0..l.chans.len() {
             let c = l.chans[i].clone()
             if c.vals.len() != 1 { continue }
@@ -221,6 +221,14 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             l.chans[i].vals = move many
             l.chans[i].to = .None
         }
+    }
+    // `focus=GOOG` names a value; a column of that name would win.
+    for i in 0..l.chans.len() {
+        if l.chans[i].key != .Focus { continue }
+        let shown: Vec<str> = []
+        for c in l.chans { if (c.key == .X || c.key == .Y) && c.vals.len() > 1 { for e in c.vals { shown.push(lower(expr_name(e))) } } }
+        let vals: Vec<Expr> = [if e is .Name(n) { if shown.contains(lower(n)) || reach(d, set, n).is_none() && lower(n) != "field" { Expr.Quote(n.clone()) } else { e.clone() } } else { e.clone() } for e in l.chans[i].vals]
+        l.chans[i].vals = move vals
     }
     // `log(a,b,c)` and `sum(a,b,c)` do the same to each of several columns.
     for i in 0..l.chans.len() {
@@ -238,12 +246,39 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let sc = Scope { set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
     let no_run = Run { part: [], ord: [] }
     if l.filter is .Some(f) {
-        let v = eval(d, sc, f, .None, no_run)?
+        // `where price=min(price)` compares each row with its own line, panel or name, or with everything when there is none.
+        let own = no_run.clone()
+        if has_agg(f) || has_own_window(f) {
+            own = Run { part: Vec.filled(sc.items.row.len(), 0), ord: [], wide: true }
+            let tested: Vec<str> = []
+            names_in(f, mut tested)
+            let by: Vec<str> = []
+            for c in l.chans {
+                if c.vals.len() != 1 || !(c.key == .Each || c.key == .Color || c.key == .By || c.key == .X || c.key == .Y) { continue }
+                let .Name(n) = c.vals[0] else { continue }
+                if tested.any({ t => lower(t) == lower(n) }) || by.contains(lower(n)) { continue }
+                let q = eval(d, sc, c.vals[0], .None, no_run)?
+                if q.kind != .Text || (distinct(q) == sc.items.row.len() && c.key != .Each) { continue }
+                split(mut own.part, q)
+                by.push(lower(n))
+            }
+            add(mut say_to.guess, if by.len() == 0 { "the filter compares with all rows" } else { "the filter compares within each ${std.text.join(by, " and ")}" })
+        }
+        let v = eval(d, sc, f, .None, own)?
+        // A filter on the distance to a trend must not move that trend.
+        if has_window(f) && !has_own_window(f) { sc.pool = sc.items.row.clone() }
         let keep: Vec<bool> = [x == 1.0 || (v.kind == .Num && x > 0.0) for x in v.nums]
         let before = sc.items.row.len()
         keep_items(mut sc.items, keep)
         if sc.items.row.len() == 0 && before > 0 { fail .Say { text: "the filter keeps none of the $before rows of `${d.sets[set].name}`" } }
     }
+    // A column without a reference has nothing to point at, so it is no broken link.
+    if l.mark == .Arrow { for k in [Key.From, Key.To] { if l.chan(k) is .Some(c) { if c.vals.len() == 1 && c.vals[0] is .Name(_) {
+        let v = eval(d, sc, c.vals[0], .None, no_run)?
+        let there: Vec<bool> = [!std.f64.is_nan(x) for x in v.nums]
+        if there.any({ t => t }) { keep_items(mut sc.items, there) }
+    } } } }
+    if sc.pool.len() == 0 { sc.pool = sc.items.row.clone() }
     let plain_order = l.chans.any({ c => c.key == .Sort && c.vals[0] is .Name("none") })
     if plain_order { l.chans.retain({ c => c.key != .Sort }) }
     let uses_field = l.chans.any({ c => c.vals.any({ e => let n: Vec<str> = []; names_in(e, mut n); n.any({ s => lower(s) == "field" }) }) })
@@ -282,6 +317,17 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     pre_agg(d, sc, mut l, mut say_to)?
     let whole: Option<f64> = .None
     if l.tops.len() > 0 { whole = total_of(d, sc, l)?; keep_top(d, mut sc, l, mut say_to)? }
+    // Names that are only numbers in disguise, such as A017, are put in the order they were picked by.
+    if l.mark == .Bar && l.tops.len() == 1 && !l.has(.Sort) {
+        for k in [Key.X, Key.Y] {
+            let .Some(c) = l.chan(k) else { continue }
+            let .Some(other) = l.chan(if k == .X { Key.Y } else { Key.X }) else { continue }
+            let b = if l.tops[0].by is .Some(q) { q.clone() } else { other.vals[0].clone() }
+            if c.vals.len() != 1 || c.to.is_some() || !(c.vals[0] is .Name(_)) { continue }
+            let v = eval(d, sc, c.vals[0], .None, no_run)?
+            if v.kind == .Text && v.levels.len() > 1 && v.levels.all({ t => (natural_rank(t) ?? 0.0) >= 1000.0 }) { l.chans.push(Chan { key: .Sort, vals: [move b], to: .None, down: true }); break }
+        }
+    }
 
     // `y=avg(v) label=v` writes the averages; splitting by every value of v would leave nothing to average.
     for i in 0..l.chans.len() {
@@ -328,6 +374,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
             if c.vals.len() == 1 && c.to.is_none() { v.col = plain_col(c.vals[0]) }
             v.as_is = c.to.is_none() && c.vals.all({ e => e is .Name(_) })
+            // `x=-days` turns the axis round; the numbers still read as they are.
+            if (c.key == .X || c.key == .Y) && c.vals.len() == 1 && l.mark != .Bar && l.mark != .Area && v.kind == .Num && v.unit != .Year { if c.vals[0] is .Two { op, a, b: _ } { if op == .Sub && a.view() is .Num(k) && k == 0.0 && v.nums.all({ q => std.f64.is_nan(q) || q <= 0.0 }) { v.flip = true } } }
             if v.kind == .Num && (c.key == .X || c.key == .Y) && l.mark == .Bar && c.vals.len() == 1 && names_things(d, set, l, c.vals[0]) { v = as_levels(v); v.ordered = false }
             // `x=field` over columns called 1962, 1970, 2015 runs along the years, not from name to name.
             if c.key == .X && (l.mark == .Line || l.mark == .Area) && v.kind == .Text && v.title == "" && v.levels.len() > 2 && v.levels.all({ t => is_number(t) }) {
@@ -360,6 +408,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                         let want: Vec<str> = [lower(expr_name(e)) for e in c.vals]
                         let base: Option<Vals> = if r.color is .Some(k) { .Some(as_levels(k)) } else { .None }
                         r.focus = Vec.from_fn(n, { i => if written_out || (v.kind == .Text && v.levels.len() == 1) { let hit = names_hit(r, i, want, base); if hit { 1.0 } else { 0.0 } } else { 0.0 } })
+                        if n > 0 && r.focus.all({ q => q == 0.0 }) { r.focus = []; add(mut say_to.look, "nothing here is called ${std.text.join([expr_name(e) for e in c.vals], " or ")}, so nothing is picked out") }
                     }
                 }
                 .Sort => {
@@ -475,7 +524,8 @@ priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<boo
     let measure: Option<Expr> = t.by.clone()
     for k in [Key.X, Key.Y, Key.Color, Key.Size, Key.By, Key.Label] {
         let .Some(c) = l.chan(k) else { continue }
-        if agg_chan(c) || window_chan(c) || c.vals.len() > 1 { if measure.is_none() && !window_chan(c) { measure = .Some(c.vals[0].clone()) }; continue }
+        let runs = c.vals.any({ v => has_own_window(v) })
+        if agg_chan(c) || runs || c.vals.len() > 1 { if measure.is_none() && !runs { measure = .Some(c.vals[0].clone()) }; continue }
         let v = eval(d, sc, c.vals[0], .None, no_run)?
         if v.kind == .Text { if cat.is_none() { cat = .Some(move v) } } else { if measure.is_none() && v.kind == .Num { measure = .Some(c.vals[0].clone()) } }
     }
@@ -489,12 +539,14 @@ priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<boo
         Expr.Call { f: if probe.adds { "sum" } else { "max" }, args: [m.clone()] }
     }
     let v = eval(d, sc, e, .Some(gs), no_run)?
+    // One row per name has no total.
+    if gs.first.len() == gs.of.len() && !has_agg(m) { v.title = eval(d, sc, m, .None, no_run)?.title }
     let idx: Vec<u64> = Vec.from_fn(gs.first.len(), { i => i })
     idx.sort_by({ a, b => falling(v.nums[a], v.nums[b]) })
     let keep: Vec<bool> = Vec.filled(gs.first.len(), false)
     for k in 0..t.n { if !std.f64.is_nan(v.nums[idx[k]]) { keep[idx[k]] = true } }
     for i in 0..gs.of.len() { if !keep[gs.of[i].to_u64()] { keep_row[i] = false } }
-    add(mut say_to.look, "shows the top ${t.n} of ${gs.first.len()} ${if cat is .Some(c) { "values of ${soft(c.title)}" } else { "rows" }} by ${soft(v.title)}")
+    add(mut say_to.look, "shows the top ${t.n} of ${gs.first.len()} ${if cat is .Some(c) { "values of ${soft(c.title)}" } else { "rows" }}${if t.by is .Some(e) { if e is .Two { op, a, b: _ } { if op == .Sub && a.view() is .Num(k) && k == 0.0 { ", lowest first," } else { "" } } else { "" } } else { "" }} by ${soft(v.title)}")
 }
 
 /// Which run each item belongs to: the lines of a line chart, the layers of a stack.

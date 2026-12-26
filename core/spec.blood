@@ -103,7 +103,7 @@ priv fn lex(s: str, odd: [str]) -> Vec<Tok> fails { Fault } {
         if b == 34 || b == 39 || b == 96 {
             let end = std.text.find_byte_from(s, i + 1, { c => c == b })
             let .Some(e) = end else { fail .Say { text: "a quote is never closed: ${s[start..n]}" } }
-            out.push(Tok { t: .Quote, s: s[i + 1..e].clone(), n: 0.0, at: start })
+            out.push(Tok { t: .Quote, s: s[i + 1..e].clone().replace("\\n", "\n"), n: 0.0, at: start })
             i = e + 1
             continue
         }
@@ -697,7 +697,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<S
         if toks.len() == 0 { continue }
         // A title and its second line may share a line, alone or behind a layer.
         let k = toks.len()
-        if k >= 2 && toks[k - 1].t == .Quote && toks[k - 2].t == .Quote && (k == 2 || toks[k - 3].t != .Sym) && depth == 0 && now.title == "" {
+        if k >= 2 && toks[k - 1].t == .Quote && toks[k - 2].t == .Quote && (k == 2 || toks[k - 3].t != .Sym || toks[k - 3].s == ")") && depth == 0 && now.title == "" {
             now.title = toks[k - 2].s.clone()
             now.sub = toks[k - 1].s.clone()
             toks.truncate(k - 2)
@@ -711,7 +711,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<S
         try {
             let l = layer(mut feed, no, depth, sets, names, false)?
             // Words at the end of a line are what the person should read first.
-            if l.quote != "" && l.mark != .Rule && l.mark != .Text && depth == 0 {
+            if l.quote != "" && l.mark != .Rule && (l.mark != .Text || l.has(.Label)) && depth == 0 {
                 if now.title == "" { now.title = l.quote.clone() } else { if now.sub == "" { now.sub = l.quote.clone() } }
                 l.quote = ""
             }

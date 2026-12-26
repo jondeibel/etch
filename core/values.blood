@@ -2,7 +2,7 @@
 namespace core
 
 /// `Short` is a stretch of time in two parts (17:05) and `Long` one in three (2:36:43).
-@derive(Copy, Eq, Show) pub enum Unit { Plain, Dollar, Percent, Short, Long }
+@derive(Copy, Eq, Show) pub enum Unit { Plain, Dollar, Percent, Short, Long, Year }
 
 /// How many parts a unit of time has, 0 for anything else.
 pub fn parts_of(u: Unit) -> u64 { match u { .Short => 2, .Long => 3, _ => 0 } }
@@ -28,6 +28,8 @@ pub struct Vals {
     pub col: str = ""
     /// Named as they are in the data, with nothing worked out.
     pub as_is: bool = false
+    /// The axis runs from large to small; the numbers are held negated.
+    pub flip: bool = false
 }
 
 pub fn numbers(move nums: Vec<f64>, title: str) -> Vals { Vals { kind: .Num, nums, levels: [], title: title.clone() } }
@@ -38,7 +40,8 @@ pub struct Items { pub row: Vec<u32>, pub fld: Vec<u32> }
 pub struct Groups { pub of: Vec<u32>, pub first: Vec<u32> }
 
 /// Where expressions look things up.
-pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str> }
+/// `pool` holds every row that passed the filter, before `top` kept a few of them.
+pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [] }
 
 pub const NONE: u32 = 4294967295
 
@@ -70,7 +73,11 @@ pub fn match_rows(d: data.Data, set: u64, col: u64, of: u64, key: u64) -> Vec<u3
     }
     let at: Map<str, u32> = Map.with_capacity(far.rows)
     for i in 0..far.rows { at.ensure(cell(far.cols[key], i), i.to_u32()) }
-    Vec.from_fn(d.sets[set].rows, { i => at.get_cloned_str(cell(c, i)) ?? NONE })
+    // A key such as `users.id` names the table before its dot.
+    Vec.from_fn(d.sets[set].rows, { i =>
+        let t = cell(c, i)
+        at.get_cloned_str(t) ?? (if (try std.text.find(t, ".")) is .Ok(k) { at.get_cloned_str(t[0..k]) ?? NONE } else { NONE })
+    })
 }
 
 priv fn reach(d: data.Data, set: u64, name: str) -> Option<Reach> {
@@ -176,6 +183,13 @@ priv fn unit_of(name: str) -> Unit {
     if name.contains("$") || w.ends_with("usd") || w.contains("price") || w.contains("revenue") || w.contains("salary") || w.ends_with("cost") || w.starts_with("cost ") || w.starts_with("cost_") || w.contains("budget") || w.ends_with("gross") { return .Dollar }
     if name.contains("%") || w.ends_with("pct") || w.ends_with("percent") || w.contains("percentage") { return .Percent }
     .Plain
+}
+
+/// Whether a column such as `born` or `year_built` holds years, which are written without a comma.
+priv fn are_years(name: str, nums: [f64]) -> bool {
+    let any = false
+    for w in lower(name).replace("_", " ").replace(".", " ").split(" ") { if one_of(w, ["year", "yr", "born", "birth", "died", "death", "founded", "established", "est", "built", "opened", "closed", "released", "since", "birthyear", "deathyear", "season", "vintage"]) { any = true } }
+    any && nums.all({ x => std.f64.is_nan(x) || (x == std.f64.floor(x) && x >= 1000.0 && x <= 2200.0) }) && nums.any({ x => x >= 1000.0 })
 }
 
 /// Position of a level in an order everyone knows, if it has one.
@@ -346,8 +360,19 @@ pub fn has_window(e: Expr) -> bool {
     }
 }
 
+/// Windows that go along the picture's own axis, unlike `fit(rent, size)`, which names what it goes along.
+pub fn has_own_window(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => (is_window(f) && args.len() < 2) || args.any({ a => has_own_window(a) })
+        .Two { a, b, .. } => has_own_window(a.view()) || has_own_window(b.view())
+        .Not(a) => has_own_window(a.view())
+        _ => false
+    }
+}
+
 /// `part` and `ord` say, per output value, which run it belongs to and its place in it; both empty until known.
-pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [] }
+/// `wide` gives every row its group's total instead of one value per group, as a filter needs.
+pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false }
 
 priv fn pick(move v: Vals, g: Option<view Groups>) -> Vals {
     let .Some(gs) = g else { return v }
@@ -385,11 +410,12 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let nums: Vec<f64> = [if k.to_u64() < c.nums.len() { c.nums[k.to_u64()] } else { std.f64.NAN } for k in rows]
     if c.kind == .Time { plain_dates(mut nums) }
     let grain = if c.kind == .Time { grain_of(nums) } else { Grain.Day }
-    let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { unit_of(c.name) } }
+    let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { if c.unit == "$" { Unit.Dollar } else { if c.unit == "%" { Unit.Percent } else { if c.unit != "" { Unit.Plain } else { if c.kind == .Num && are_years(c.name, nums) { Unit.Year } else { unit_of(c.name) } } } } } }
     let w = lower(c.name)
-    let adds = c.kind == .Num && unit != .Percent && additive(w) && !(c.clock > 0 && of_day(w)) && !(c.kind == .Num && just_counts(nums))
+    let adds = c.kind == .Num && unit != .Percent && unit != .Year && additive(w) && !(c.clock > 0 && of_day(w)) && !(c.kind == .Num && just_counts(nums))
     let title = title_of(d.sets[r.set], r.col)
-    if unit == .Dollar && title.ends_with(" $") { title = title[0..title.len() - 2].clone() }
+    if c.unit != "" && c.unit != "$" && c.unit != "%" && !title.contains("(") { title = "$title (${c.unit})" }
+    if unit == .Dollar { for t in [" $", " USD", " usd"] { if title.ends_with(t) && title.len() > t.len() { title = title[0..title.len() - t.len()].clone() } } }
     .Some(Vals { kind: c.kind, nums, levels: [], title, unit, grain, adds })
 }
 
@@ -644,7 +670,14 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
 /// Text without the comma, dash or bracket that led up to something missing.
 priv fn bare_end(t: str) -> str {
     let n = t.len()
-    while n > 0 && one_of(t[n - 1..n].clone(), [" ", ",", ":", ";", "/", "-", "(", "$", "+", "=", "|", "#", "\n"]) { n -= 1 }
+    while n > 0 {
+        let c = t.byte(n - 1)
+        if c < 128 { if one_of(std.text.from_scalar(c.to_u32()), [" ", ",", ":", ";", "/", "-", "(", "$", "+", "=", "|", "#", "\n"]) { n -= 1; continue }; break }
+        // The long dashes and the middle dot take three and two bytes.
+        if t[0..n].ends_with("–") || t[0..n].ends_with("—") { n -= 3; continue }
+        if t[0..n].ends_with("·") { n -= 2; continue }
+        break
+    }
     t[0..n].clone()
 }
 
@@ -693,6 +726,17 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     } } }
     let y = if math { eval(d, sc, b, g, run)? } else { side(d, sc, b, g, run)? }
     let n = x.nums.len()
+    // A date in quotes is still a date; anything else in quotes next to one can only be a mistake.
+    let ranks = op == .Lt || op == .Gt || op == .Le || op == .Ge
+    if y.kind == .Text && (ranks || op == .Sub || op == .Eq || op == .Ne) { if b is .Quote(s) {
+        if x.kind == .Time {
+            if data.moment(s) is .Some(t) { if ranks || op == .Sub || s.trim().len() >= 10 { y = Vals { kind: .Time, nums: Vec.filled(n, t), levels: [], adds: false } } } else { if ranks || op == .Sub { fail .Say { text: "${soft(x.title)} holds dates, and \"$s\" isn't one; write it as 2026-03-20" } } }
+        } else { if x.kind == .Num && ranks && parts_of(x.unit) == 0 {
+            let t = std.num.parse_f64(s.trim()) ?? std.f64.NAN; if std.f64.is_nan(t) { fail .Say { text: "${soft(x.title)} holds numbers, and \"$s\" isn't one" } }
+            y = numbers(Vec.filled(n, t), "")
+        } }
+    } }
+    if y.kind == .Time && x.kind == .Text { if a is .Quote(s) { if data.moment(s) is .Some(t) { x = Vals { kind: .Time, nums: Vec.filled(n, t), levels: [], adds: false } } } }
     if !math && parts_of(x.unit) > 0 && y.kind == .Text { if b is .Quote(s) { if data.clock_of(s) is .Some(t) { y = numbers(Vec.filled(n, t), "") } } }
     if math {
         if op == .Add && (x.kind == .Text || y.kind == .Text) {
@@ -725,7 +769,14 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         if x.title != "" && y.title != "" {
             let sign = match op { .Add => "plus", .Sub => "minus", .Mul => "times", _ => "per" }
             base.title = if x.title == y.title { x.title.clone() } else { "${x.title} $sign ${soft(y.title)}" }
+            let below = "${y.title} expected from "
+            if op == .Sub && x.title.starts_with(below) { base.title = "${y.title} below the trend for ${x.title[below.len()..x.title.len()]}"; base.adds = false }
+            let trend_of = "${x.title} expected from "
+            if op == .Sub && y.title.starts_with(trend_of) { base.title = "${x.title} compared with the trend for ${y.title[trend_of.len()..y.title.len()]}"; base.adds = false }
             if op == .Div { base.unit = if x.unit == y.unit { .Plain } else { x.unit }; base.adds = false }
+            // One year minus another is an age.
+            if x.unit == .Year { base.unit = y.unit; base.adds = false }
+            if base.unit == .Year { base.unit = .Plain }
         }
         if x.title == "" && op == .Sub { base.unit = y.unit }
         if op == .Mul {
@@ -773,9 +824,15 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
 }
 
 priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
+    if is_agg(f) && g.is_none() && run.wide {
+        let gs = groups_of(run.part)
+        let v = call(d, sc, f, args, .Some(gs), Run { part: [], ord: [] })?
+        v.nums = [v.nums[k.to_u64()] for k in run.part]
+        return v
+    }
     if is_agg(f) {
         let .Some(gs) = g else { fail .Say { text: "`$f()` can't sit inside a filter or another `$f()`; filter with `where` and rank with `top N by`" } }
-        let set_name = soft(pretty(d.sets[sc.set].name))
+        let set_name = soft(pretty(unnumbered(d.sets[sc.set].name)))
         if args.len() == 0 {
             if f != "count" { fail .Say { text: "`$f()` needs a column: `$f(VALUE)`" } }
             let v = numbers(reduce("count", Vec.filled(sc.items.row.len(), 1.0), gs), "Number of $set_name")
@@ -820,6 +877,23 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
     let v = eval(d, sc, args[0], g, run)?
     if is_window(f) {
         if v.kind == .Text { fail .Say { text: "`$f()` needs numbers, and ${v.title} is text" } }
+        if args.len() > 1 {
+            // `fit(rent, size)`: along another number than the one on the axis.
+            let few = g.is_none() && sc.pool.len() > sc.items.row.len() && sc.fields.len() < 2
+            if few {
+                // The trend is that of all rows, not of the few that `top` leaves in the picture.
+                let whole = eval(d, Scope { set: sc.set, items: Items { row: sc.pool.clone(), fld: Vec.filled(sc.pool.len(), 0) }, fields: [] }, .Call { f: f.clone(), args: args.clone() }, .None, Run { part: [], ord: [] })?
+                let at: Map<u32, f64> = Map.new()
+                for i in 0..sc.pool.len() { at.insert(sc.pool[i], whole.nums[i]) }
+                whole.nums = [at.lookup(k) ?? std.f64.NAN for k in sc.items.row]
+                return whole
+            }
+            let along = eval(d, sc, args[1], g, run)?
+            if along.kind == .Text { fail .Say { text: "`$f(value, along)` needs a number or a date to go along, and ${along.title} is text" } }
+            let w = window(f, v, Run { part: [], ord: along.nums.clone() })
+            if f == "fit" { w.title = "${v.title} expected from ${soft(along.title)}" }
+            return w
+        }
         return window(f, v, run)
     }
     if f == "if" {
@@ -875,7 +949,12 @@ pub fn find_col(s: data.Set, name: str) -> Option<u64> {
     let want = squash(name)
     if want == "" { return .None }
     for i in 0..s.cols.len() { if squash(s.cols[i].name) == want { return .Some(i) } }
-    .None
+    // `paid` stands for `stages.paid` when no other column ends that way.
+    let one: Option<u64> = .None
+    for i in 0..s.cols.len() {
+        if (try std.text.rfind(s.cols[i].name, ".")) is .Ok(k) { if squash(s.cols[i].name[k + 1..s.cols[i].name.len()]) == want { if one.is_some() { return .None }; one = .Some(i) } }
+    }
+    one
 }
 
 pub fn is_number(s: str) -> bool { !std.f64.is_nan(std.num.parse_f64(s) ?? std.f64.NAN) }
@@ -916,4 +995,11 @@ priv fn just_counts(xs: [f64]) -> bool {
     if xs.len() < 5 { return false }
     for i in 1..xs.len() { if xs[i] != xs[i - 1] + 1.0 { return false } }
     xs[0] == 0.0 || xs[0] == 1.0
+}
+
+/// "10-elections" and "03_orders" are numbered to keep files in order; a reader only needs the name.
+pub fn unnumbered(t: str) -> str {
+    let b = std.bytes.of_str(t)
+    if b.len() < 5 || b[0] < 48 || b[0] > 57 || b[1] < 48 || b[1] > 57 || (b[2] != 45 && b[2] != 95) || b[3] < 65 { return t.clone() }
+    t[3..t.len()].clone()
 }

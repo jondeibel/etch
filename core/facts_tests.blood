@@ -1,0 +1,110 @@
+/// The rules that came out of real requests: funnels, logs, trends, dates in quotes, units and schemas.
+namespace core
+
+priv fn reply(text: str, spec: str) -> Answer {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(text, "03_things")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    draw(d, spec, 720.0, "")
+}
+
+priv const LOG: str = "time,who,message\n14:02,maria,deploy is out\n14:09,bot,errors at 4%\n14:11,sam,looking\n14:36,maria,rolled back\n"
+priv const PLAN: str = "task,start,end,done\nDesign,2026-01-05,2026-01-20,100\nBuild,2026-01-21,2026-03-01,60\nTest,2026-03-02,2026-03-20,0\nShip,2026-03-21,2026-03-21,0\n"
+priv const FLATS: str = "id,size,rent\nA001,10 m²,$100\nA002,20 m²,$200\nA003,30 m²,$300\nA004,40 m²,$200\nA005,50 m²,$500\nA006,60 m²,$600\n"
+
+test "words against a time are a log, in order, and the title loses the file's number" {
+    let a = reply(LOG, "text y=time label=message color=who")
+    assert a.ok
+    assert a.check.contains("4 entries, 14:02 to 14:36")
+    assert a.check.contains("longest gap is 14:11 to 14:36")
+    assert a.views[0].scene.contains("\"Things\"")
+}
+
+test "a date in quotes is a date, and other words next to a date are refused" {
+    let a = reply(PLAN, "bar y=task x=start..end where end<\"2026-03-10\"")
+    assert a.check.contains("drew 2 bars")
+    let b = reply(PLAN, "bar y=task x=start..end where end<\"soon\"")
+    assert !b.ok && b.check.contains("holds dates")
+    let c = reply(PLAN, "bar y=task x=done where done<\"many\"")
+    assert !c.ok && c.check.contains("holds numbers")
+}
+
+test "what is late is named" {
+    let a = reply(PLAN, "bar y=task x=start..end color=if(done<100 and end<2026-03-10,\"Late\",\"Fine\")")
+    assert a.check.contains("Late: Build.")
+}
+
+test "units in cells are read and the trend is that of every row" {
+    let a = reply(FLATS, "bar y=id x=fit(rent,size)-rent top 1")
+    assert a.ok
+    assert a.check.contains("A004")
+    let b = reply(FLATS, "bar y=id x=fit(rent,size)-rent where fit(rent,size)-rent>50")
+    assert b.check.contains("A004")
+    // The trend through all six rows is 400 at 40 m² less what A004 pulls it down.
+    let whole = reply(FLATS, "bar y=id x=fit(rent,size)-rent")
+    let k = whole.check.find("A004 is highest at ")?
+    let said = whole.check[k..k + 24].clone()
+    assert a.check.contains(said[0..4])
+    assert b.check.contains(said[19..22])
+}
+
+test "amounts below zero lead with the furthest" {
+    let a = reply("name,gap\nx,-5\ny,-50\nz,-20\n", "bar y=name x=gap")
+    assert a.check.contains("y is lowest at -50, then z -20; x is nearest zero at -5")
+}
+
+test "columns that shrink from step to step are a funnel" {
+    let a = reply("source,visited,joined,paid\nads,1000,100,10\nfriends,500,200,100\nsearch,800,200,40\n", "bar y=source x=visited,joined,paid")
+    assert a.ok
+    assert a.check.contains("Visited to paid: friends 20%")
+}
+
+test "years are written without a comma and an axis can run backwards" {
+    let a = reply("year,n\n1921,4\n1987,9\n2001,3\n", "dot x=year y=n label=year")
+    assert !a.check.contains("1,9")
+    let b = reply("days,price\n30,100\n20,120\n10,180\n1,300\n", "line x=-days y=price")
+    assert b.ok && !b.check.contains("-30")
+}
+
+test "a schema is one line per thing, and columns without a reference are no broken links" {
+    let t = "{\"tables\":[{\"name\":\"users\",\"columns\":[{\"name\":\"id\",\"type\":\"int\",\"references\":null},{\"name\":\"mail\",\"type\":\"text\",\"references\":null}]},{\"name\":\"orders\",\"columns\":[{\"name\":\"id\",\"type\":\"int\",\"references\":null},{\"name\":\"user_id\",\"type\":\"int\",\"references\":\"users.id\"}]}]}"
+    let a = reply(t, "tables box layers label=name ;; columns text y=name label=type ;; columns arrow to=references")
+    assert a.ok
+    assert a.check.contains("drew 2 boxes")
+    assert a.check.contains("1 arrow")
+    assert !a.check.contains("aren't shown")
+}
+
+test "names that had to be cut are counted" {
+    let a = reply("name,v\nsmall,1\n", "box grid label=name")
+    assert !a.check.contains("cut short")
+}
+
+priv fn first_of(text: str) -> str {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(text, "things")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    let all = first_specs(d)
+    if all.len() == 0 { "" } else { all[0].clone() }
+}
+
+test "the first picture suits the data, with names in backticks where they need it" {
+    assert first_of("Region,2025 sales,2026 sales\nNorth,10,12\nSouth,9,7\nEast,4,8\n") == "bar y=Region x=`2025 sales`..`2026 sales`"
+    assert first_of("Party,2018,2022,2026\nRed,40,30,20\nBlue,30,35,41\nGreen,10,12,15\n") == "line x=field y=`2018`..`2026` color=Party"
+    assert first_of("Question,Disagree,Neutral,Agree\nPay is fair,5,3,9\nHours suit me,2,4,11\n") == "bar y=Question x=Disagree..Agree center"
+    assert first_of("source,visited,joined,paid\nads,1000,100,10\nfriends,500,200,100\nsearch,800,200,40\n") == "bar y=source x=visited,joined,paid"
+    assert first_of("time,who,message\n14:02,maria,the deploy is out now\n14:09,bot,errors are at four percent\n14:11,maria,rolling it back now\n14:20,bot,errors are back to zero\n") == "text y=time label=message color=who"
+    assert first_of("id,task,start,end\nT1,Design,2026-01-05,2026-01-20\nT2,Build,2026-01-21,2026-03-01\nT3,Ship,2026-03-02,2026-03-03\n") == "bar y=task x=start..end"
+}
+
+test "one dot picked from every panel is listed" {
+    let rows = "route,days,price\n"
+    for r in ["A", "B"] { for k in 1u64..9 { rows = "$rows$r,$k,${if k == 5 { 50 } else { 100 + k }}\n" } }
+    let a = reply(rows, "line x=days y=smooth(price) each=route ;; dot x=days y=price each=route where price=min(price)")
+    assert a.ok && a.check.contains("A $$50 at 5; B $$50 at 5")
+}
+
+test "picking out columns by name works on a range of columns, and a name nobody has is said" {
+    let t = "day,Ash,Birch,Cedar,Dogwood\n1,1,2,3,4\n2,2,3,4,5\n3,3,5,6,7\n"
+    let a = reply(t, "line x=day y=Ash..Dogwood color=field focus=Birch")
+    assert a.ok && !a.check.contains("nothing here is called")
+    assert reply(t, "line x=day y=Ash..Dogwood color=field focus=Elm").check.contains("nothing here is called Elm")
+}

@@ -1,0 +1,103 @@
+/// Lists read from top to bottom: events by the time they happened, or boxes one under the other with all of their words.
+namespace core
+
+struct Row { lines: Vec<str>, lead: str, who: str, day: str, tall: f64 }
+
+/// Words against a time and nothing else: a log, which reads as a list and not as a plot.
+pub fn is_log(r: Ready) -> bool {
+    if (r.mark != .Text && r.mark != .Dot) || r.label.is_none() || r.quote != "" || r.x.is_some() || r.y2.is_some() || r.each.is_some() || r.size.is_some() || r.n > 400 { return false }
+    if r.y is .Some(y) { y.kind == .Time || parts_of(y.unit) > 0 } else { false }
+}
+
+/// Events in the order they happened: the time, a dot in its colour, who, and everything that was said.
+pub fn log_list(d: data.Data, r: Ready, at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let .Some(y) = r.y else { return 0.0 }
+    let .Some(l) = r.label else { return 0.0 }
+    let paint = pal.paint(d, r, [], mut s)
+    let order: Vec<u64> = [i for i in 0..r.n if !std.f64.is_nan(y.nums[i])]
+    if order.len() < r.n { add(mut s.look, "${r.n - order.len()} of ${r.n} have no time and are left out") }
+    order.sort_by_key({ i => y.nums[i] })
+    let clocked = y.kind == .Time && (y.grain == .Hour || y.grain == .Minute || y.grain == .Second)
+    let tags = if r.color is .Some(c) { if c.kind == .Text && c.title != l.title { c.levels.all({ t => width_of(t, "strong") < 130.0 }) } else { false } } else { false }
+    let rows: Vec<Row> = []
+    let lead_w: f64 = 0.0
+    let who_w: f64 = 0.0
+    let day = ""
+    for i in order {
+        let whole = say(y, y.nums[i])
+        let k = if clocked { whole.rfind(", ") catch { NotFound => whole.len() } } else { whole.len() }
+        let lead = if clocked && k < whole.len() { whole[k + 2..whole.len()].clone() } else { whole.clone() }
+        let new_day = if clocked && k < whole.len() { whole[0..k].clone() } else { "" }
+        let who = if tags { if r.color is .Some(c) { say(c, c.nums[i]) } else { "" } } else { "" }
+        lead_w = std.f64.max(lead_w, width_of(lead, "label"))
+        who_w = std.f64.max(who_w, width_of(who, "strong"))
+        rows.push(Row { lines: [], lead, who, day: if new_day != day { new_day.clone() } else { "" }, tall: 0.0 })
+        day = new_day
+    }
+    // On a narrow page the name goes above the words instead of beside them.
+    let above = who_w > 0.0 && at.w < 480.0
+    let line_x = at.x + lead_w + 16.0
+    let who_x = line_x + 14.0
+    let text_x = if above || who_w == 0.0 { who_x } else { who_x + who_w + 14.0 }
+    let room = std.f64.min(at.x + at.w - text_x, 660.0)
+    let cy = at.y
+    let spots: Vec<f64> = []
+    let from = std.f64.NAN
+    for k in 0..rows.len() {
+        let i = order[k]
+        let t = say(l, l.nums[i])
+        rows[k].lines = place.wrap(t, room, 13.0, false, 8)
+        if rows[k].day != "" {
+            o.text(at.x, cy + 10.0, rows[k].day, "start", "strong", "", "")
+            cy += 26.0
+        }
+        let head = if above { 16.0 } else { 0.0 }
+        let tall = head + std.f64.max(rows[k].lines.len().to_f64(), 1.0) * 18.0 + 11.0
+        rows[k].tall = tall
+        spots.push(cy)
+        if std.f64.is_nan(from) { from = cy + 8.0 }
+        cy += tall
+    }
+    if spots.len() > 1 { o.path("M${px(line_x)} ${px(from)}V${px(spots[spots.len() - 1] + 8.0)}", Look { c: "axis", sw: 1.0 }) }
+    let last = ""
+    for k in 0..rows.len() {
+        let i = order[k]
+        let (id, top) = (r.ids[i].clone(), spots[k])
+        let c = if r.focus.len() > i && r.focus[i] != 1.0 { "other" } else { if r.color is .Some(v) { paint.of(v, i) } else { paint.tokens[0].clone() } }
+        let tip = o.tell(d, r, i)
+        keep_spot(mut o, r, i, place.Rect { x: line_x - 5.0, y: top + 3.0, w: 10.0, h: 10.0 })
+        if rows[k].lead != last || rows[k].day != "" { o.text(line_x - 14.0, top + 8.0, rows[k].lead, "end", "label", id, "") }
+        last = rows[k].lead.clone()
+        o.dot(line_x, top + 8.0, 4.5, Look { c, id: id.clone(), tip })
+        o.text(who_x, top + 8.0, rows[k].who, "start", "strong", id, "")
+        let first = top + 8.0 + if above { 16.0 } else { 0.0 }
+        for q in 0..rows[k].lines.len() { o.text(text_x, first + q.to_f64() * 18.0, rows[k].lines[q], "start", "words", id, "") }
+    }
+    if r.color is .Some(v) { let shown = present(v); o.key(paint, v, shown) }
+    cy - at.y - 6.0
+}
+
+/// Boxes one under the other, as wide as the page, with every word they hold.
+pub fn stacked_cards(d: data.Data, w: Drawn, at: place.Rect, mut o: Out) -> f64 {
+    let n = w.r.n
+    let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
+    let widest: f64 = 0.0
+    for t in names { for q in t.split("\n") { widest = std.f64.max(widest, width_of(q, "words")) } }
+    let wide = std.f64.min(at.w, std.f64.clamp(widest + 40.0, 240.0, 680.0))
+    let cy = at.y
+    for i in 0..n {
+        let lines: Vec<(str, bool)> = []
+        let parts = names[i].split("\n")
+        for k in 0..parts.len() { for t in place.wrap(parts[k], wide - 34.0, 13.0, k == 0 && parts.len() > 1, 8) { lines.push((t.clone(), k == 0 && parts.len() > 1)) } }
+        let b = place.Rect { x: at.x, y: cy, w: wide, h: std.f64.max(lines.len().to_f64(), 1.0) * 18.0 + 13.0 }
+        let id = w.r.ids[i].clone()
+        let tip = o.tell(d, w.r, i)
+        keep_spot(mut o, w.r, i, b)
+        o.rect(b, Look { c: "card", id: id.clone(), tip, r: 7.0 })
+        o.solid.push(b)
+        if w.r.color.is_some() || w.r.focus.len() > 0 { o.rect(place.Rect { x: b.x + 7.0, y: b.y + 7.0, w: 4.0, h: b.h - 14.0 }, Look { c: hue(w, i), id: id.clone(), r: 2.0 }) }
+        for k in 0..lines.len() { o.text(b.x + 20.0, b.y + 15.0 + k.to_f64() * 18.0, lines[k].0, "start", if lines[k].1 { "strong" } else { "words" }, id, "") }
+        cy += b.h + 7.0
+    }
+    cy - at.y - 7.0
+}

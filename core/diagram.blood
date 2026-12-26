@@ -115,7 +115,7 @@ pub fn place_layer(d: data.Data, r: Ready, kids: [Layer], arrows: [Ready], at: p
             .Web => web(d, w, arrows, joins, at, mut o, mut s, mut pal)
             .Map => map_places(d, w, arrows, joins, at, mini, mut o, mut s, mut pal)
             .Ring => if w.r.size.is_some() || w.r.ins.len() > 0 { sunburst(d, w, at, mut o, mut s) } else { wheel(d, w, arrows, joins, at, mut o, mut s, mut pal) }
-            _ => if w.r.ins.len() > 0 && joins.len() == 0 && kids.len() == 0 && (w.r.mark == .Box || w.r.mark == .Dot) { grouped(d, w, at, mut o) } else { tiles(d, w, kids, arrows, joins, at, mini, mut o, mut s, mut pal) }
+            _ => if w.r.ins.len() > 0 && joins.len() == 0 && kids.len() == 0 && (w.r.mark == .Box || w.r.mark == .Dot) { grouped(d, w, at, mut o) } else { if w.r.down == .Some(true) && w.r.mark == .Box && joins.len() == 0 && kids.len() == 0 { stacked_cards(d, w, at, mut o) } else { tiles(d, w, kids, arrows, joins, at, mini, mut o, mut s, mut pal) } }
         }
     }
     if w.r.color is .Some(v) { if !mini { let grouped = (how == .Pack || how == .Grid || how == .Free) && w.r.ins.len() > 0 && w.r.ins[0].title == v.title && w.paint.folded == 0 && o.legend.len() == 0 && heads_shown(o, v); if !grouped { let shown = present(v); o.key(w.paint, v, shown) } } }
@@ -1041,7 +1041,9 @@ priv fn wrap(t: str, room: f64) -> Vec<str> {
     if t == "" { return [] }
     let two = fold_in(t, room, 2, "label")
     if two.len() == 2 { return two }
-    fold_in(t, room, 3, "label")
+    let three = fold_in(t, room, 3, "label")
+    // A word too long for its place is broken before it is cut.
+    if three.any({ q => q.ends_with("…") }) { place.wrap(t, room, 12.0, false, 4) } else { three }
 }
 
 /// Whether a message was lost on the way, going by its colour: "Lost", "dropped", "timed out", or yes in a column called lost.
@@ -1053,9 +1055,12 @@ priv fn lost(a: Ready, i: u64) -> bool {
     one_of(t, words) || (one_of(t, ["yes", "true"]) && one_of(lower(v.title), words))
 }
 
-priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said) -> f64 {
+priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], page: place.Rect, mut o: Out, mut s: Said) -> f64 {
     let n = w.r.n
     if n == 0 { return 0.0 }
+    // Numbers in a margin on the left match the steps named in the reply.
+    let gutter = joins.len() >= 4 && page.w >= 560.0
+    let at = if gutter { place.Rect { x: page.x + 24.0, w: page.w - 24.0, ..page } } else { page }
     let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
     let col: Vec<u64> = Vec.from_fn(n, { i => i })
     if w.r.x is .Some(x) { if x.kind != .Text { let idx: Vec<u64> = Vec.from_fn(n, { i => i }); idx.sort_by({ a, b => order(x.nums[a], x.nums[b]) }); for k in 0..n { col[idx[k]] = k } } }
@@ -1072,6 +1077,8 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     // Words wrap sooner on a narrow page, so they never have to shrink.
     for longest in [220.0f64, 170.0, 130.0, 100.0, 76.0] {
         gaps = near.clone()
+        // What something does by itself is written in the space beside its line.
+        for k in 0..joins.len() { let a = col[joins[k].a]; if joins[k].a == joins[k].b && a + 1 < n { gaps[a + 1] = std.f64.max(gaps[a + 1], std.f64.min(width_of(texts[k], "label"), longest) + 48.0) } }
         for span in 1..n {
             for k in 0..joins.len() {
                 let a = std.num.min(col[joins[k].a], col[joins[k].b])
@@ -1111,8 +1118,12 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     for a in arrows { paints.push(quiet.paint(d, a, [], mut s)); if a.color is .Some(c) { o.key(paints[paints.len() - 1], c, present(c)) } }
     let y = top + 14.0
     let open: Vec<(u64, u64, f64)> = []
+
+
+    let nth: u64 = 0
     for k in turn {
         let j = joins[k]
+        nth += 1
         let a = arrows[j.from]
         let x1 = xs[col[j.a]]
         let x2 = xs[col[j.b]]
@@ -1124,6 +1135,7 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
         let id = a.ids[j.item].clone()
         let rows = said[k].len()
         if rows > 1 { y += (rows - 1).to_f64() * 14.0 }
+        if gutter { o.text(page.x + 9.0, y, "$nth", "middle", "tick", id, "") }
         if j.a == j.b {
             o.path("M${px(x1 + 1.0)} ${px(y)}H${px(x1 + 24.0)}Q${px(x1 + 30.0)} ${px(y)} ${px(x1 + 30.0)} ${px(y + 6.0)}Q${px(x1 + 30.0)} ${px(y + 13.0)} ${px(x1 + 24.0)} ${px(y + 13.0)}H${px(x1 + TIP + 1.0)}", Look { c, sw: 1.6, arrow: true, id: id.clone(), tip, ends })
             for q in 0..rows { o.text(x1 + 36.0, y + 6.0 - (rows - 1 - q).to_f64() * 14.0, said[k][q], "start", "label", id, "") }

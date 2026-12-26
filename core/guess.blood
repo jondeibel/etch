@@ -9,15 +9,15 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
             if s.rows == 0 || out.len() > 0 { continue }
             if l.of is .Some(of) {
                 let n = d.sets[of].rows
-                let paint = if few_groups(d.sets[of], 2, 8, l.key) is .Some(c) { " color=${d.sets[of].cols[c].name}" } else { "" }
+                let paint = if few_groups(d.sets[of], 2, 8, l.key) is .Some(c) { " color=${tick(d.sets[of].cols[c].name)}" } else { "" }
                 if of == same_set(d, s.name) {
-                    if n <= 60 { out.push("${d.sets[of].name} dot tree") }
-                } else { out.push("${d.sets[of].name} ${if n <= 40 { "box layers" } else { "dot web" }}$paint\n${s.name} arrow") }
+                    if n <= 60 { out.push("${tick(d.sets[of].name)} ${if n <= 30 { "box" } else { "dot" }} tree") }
+                } else { out.push("${tick(d.sets[of].name)} ${if n <= 40 { "box layers" } else { "dot web" }}$paint${titled(d.sets[of])}\n${tick(s.name)} arrow") }
             } else {
-                let from = s.cols[l.from].name.clone()
-                let to = s.cols[l.to].name.clone()
-                if s.rows <= 60 { out.push("${s.name} arrow") } else {
-                    let by = [c.name.clone() for c in s.cols if c.kind == .Num && c.name != from && c.name != to]
+                let from = tick(s.cols[l.from].name)
+                let to = tick(s.cols[l.to].name)
+                if s.rows <= 60 { out.push("${tick(s.name)} arrow") } else {
+                    let by = [tick(c.name) for c in s.cols if c.kind == .Num && tick(c.name) != from && tick(c.name) != to]
                     let size = if by.len() > 0 { "sum(${by[0]})" } else { "count()" }
                     out.push("bar y=$to x=$size top 15 $to by $size\n---\nbar y=$from x=$size top 15 $from by $size")
                 }
@@ -33,53 +33,199 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     nums.sort_by({ a, b => order(worth(s.cols[a].name), worth(s.cols[b].name)) })
     if nums.len() > 1 && lower(s.cols[nums[0]].name) == "x" { nums.swap(0, 1) }
     let named: Option<u64> = .None
-    for i in 0..s.cols.len() { if named.is_none() && s.cols[i].kind == .Text && s.cols[i].name != nest && kinds_in(s.cols[i], 50) * 2 > std.num.min(s.rows, 80) { named = .Some(i) } }
+    // A title says more than an id.
+    for pass in 0u64..2 { for i in 0..s.cols.len() { if named.is_none() && s.cols[i].kind == .Text && s.cols[i].name != nest && (pass == 1 || !is_id(s.cols[i].name)) && kinds_in(s.cols[i], 50) * 2 > std.num.min(s.rows, 80) { named = .Some(i) } } }
     let time: Option<u64> = .None
     for i in 0..s.cols.len() { if time.is_none() && s.cols[i].kind == .Time { time = .Some(i) } }
     for i in 0..s.cols.len() { if time.is_none() && (s.cols[i].kind == .Time || (s.cols[i].kind == .Num && lower(s.cols[i].name) == "year" && kinds_in(s.cols[i], 4) > 3)) { time = .Some(i) } }
     let group = few_groups(s, 2, 12, 9999)
-    let own = if d.sets.len() == 1 { "" } else { "${s.name} " }
+    if named.is_none() && time.is_none() && nest == "" { time = counter(s, group, nums) }
+    if time is .Some(t) { nums.retain({ i => i != t }) }
+    let own = if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }
     if nest != "" && nums.len() > 0 {
-        let label = if named is .Some(i) { " label=${s.cols[i].name}" } else { "" }
-        out.push("${own}box pack size=${s.cols[nums[0]].name} in=$nest$label")
+        let label = if named is .Some(i) { " label=${tick(s.cols[i].name)}" } else { "" }
+        out.push("${own}box pack size=${tick(s.cols[nums[0]].name)} in=${tick(nest)}$label")
     }
     let (lon, lat) = ("", "")
     for c in s.cols { let n = lower(c.name); if one_of(n, ["longitude", "lon", "lng"]) { lon = c.name.clone() }; if one_of(n, ["latitude", "lat"]) { lat = c.name.clone() } }
-    if lon != "" && lat != "" { out.push("${own}dot x=$lon y=$lat") }
+    if lon != "" && lat != "" { out.push("${own}dot x=${tick(lon)} y=${tick(lat)}") }
     let times: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Time]
     if times.len() == 2 && named.is_some() && s.rows <= 60 {
         let a = s.cols[times[0]]
         let b = s.cols[times[1]]
         let fits = true
         for i in 0..s.rows { if i < a.nums.len() && i < b.nums.len() && a.nums[i] > b.nums[i] { fits = false } }
-        if fits { if named is .Some(i) { out.push("${own}bar y=${s.cols[i].name} x=${a.name}..${b.name}${if group is .Some(g) { " color=${s.cols[g].name}" } else { "" }}"); time = .None } }
+        if fits { if named is .Some(i) { out.push("${own}bar y=${tick(s.cols[i].name)} x=${tick(a.name)}..${tick(b.name)}${if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { "" }}"); time = .None; if out.len() > 1 { out.swap(0, out.len() - 1) } } }
     }
+    if schema(d, k) is .Some(t) { out.push(t) }
+    if nest == "" && s.rows <= 40 { if one_measure(s, named, time, own) is .Some(t) { out.push(t.clone()); if named.is_none() { time = .None }; if t.ends_with(" center") || t.contains("field") { return out } } }
+    if s.rows <= 60 { if log_of(s, group, own) is .Some(t) { out.push(t); return out } }
     if time is .Some(t) {
-        let by = if group is .Some(g) { " color=${s.cols[g].name}" } else { "" }
+        let by = if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { above(d, k) }
         // One reading per date stands as it is; several are averaged.
         if nums.len() > 0 {
-            let y = s.cols[nums[0]].name
+            let y = tick(s.cols[nums[0]].name)
             // Hundreds of moments make a hedge of spikes, so they are gathered into weeks, months or years.
             if kinds_in(s.cols[t], 260) >= 260 && s.cols[t].kind == .Time && jumpy(s.cols[t], s.cols[nums[0]]) {
-                out.push("${own}line x=bin(${s.cols[t].name}) y=${if tallies(lower(y)) { "sum" } else { "avg" }}($y)$by")
+                out.push("${own}line x=bin(${tick(s.cols[t].name)}) y=${if tallies(lower(y)) { "sum" } else { "avg" }}($y)$by")
             } else {
-                let several = kinds_in(s.cols[t], s.rows) * (if group is .Some(g) { kinds_in(s.cols[g], 40) } else { 1 }) < s.rows
-                out.push("${own}line x=${s.cols[t].name} y=${if several { if tallies(lower(y)) { "sum($y)" } else { "avg($y)" } } else { y.clone() }}$by")
+                let several = kinds_in(s.cols[t], s.rows) * (if group is .Some(g) { kinds_in(s.cols[g], 40) } else { if by != "" { if s.up is .Some(u) { d.sets[u.set].rows } else { 1 } } else { 1 } }) < s.rows
+                out.push("${own}line x=${tick(s.cols[t].name)} y=${if several { if tallies(lower(y)) { "sum($y)" } else { "avg($y)" } } else { y.clone() }}$by")
             }
-        } else { out.push("${own}bar x=month(${s.cols[t].name})") }
+        } else { out.push("${own}bar x=month(${tick(s.cols[t].name)})") }
     }
     if s.rows <= 30 && named.is_some() && nums.len() > 0 && nest == "" {
-        if named is .Some(i) { out.push("${own}bar y=${s.cols[i].name} x=${s.cols[nums[0]].name}") }
+        if named is .Some(i) { out.push("${own}bar y=${tick(s.cols[i].name)} x=${tick(s.cols[nums[0]].name)}") }
     } else {
-        if group is .Some(g) { out.push(if nums.len() > 0 { "${own}bar y=${s.cols[g].name} x=median(${s.cols[nums[0]].name})" } else { "${own}bar y=${s.cols[g].name}" }) }
+        if group is .Some(g) { out.push(if nums.len() > 0 { "${own}bar y=${tick(s.cols[g].name)} x=median(${tick(s.cols[nums[0]].name)})" } else { "${own}bar y=${tick(s.cols[g].name)}" }) }
     }
-    if nums.len() > 1 && nest == "" { out.push("${own}dot x=${s.cols[nums[1]].name} y=${s.cols[nums[0]].name}${if few_groups(s, 2, 8, 9999) is .Some(g) { " color=${s.cols[g].name}" } else { "" }}") }
-    if out.len() < 3 && nums.len() > 0 && s.rows > 20 { out.push("${own}bar x=bin(${s.cols[nums[0]].name})") }
+    if nums.len() > 1 && nest == "" { out.push("${own}dot x=${tick(s.cols[nums[1]].name)} y=${tick(s.cols[nums[0]].name)}${if few_groups(s, 2, 8, 9999) is .Some(g) { " color=${tick(s.cols[g].name)}" } else { "" }}") }
+    if out.len() < 3 && nums.len() > 0 && s.rows > 20 { out.push("${own}bar x=bin(${tick(s.cols[nums[0]].name)})") }
     if out.len() == 0 {
-        for i in 0..s.cols.len() { if out.len() == 0 { out.push(if s.cols[i].kind == .Num { "${own}bar x=bin(${s.cols[i].name})" } else { "${own}bar y=${s.cols[i].name} top 20" }) } }
+        for i in 0..s.cols.len() { if out.len() == 0 { out.push(if s.cols[i].kind == .Num { "${own}bar x=bin(${tick(s.cols[i].name)})" } else { "${own}bar y=${tick(s.cols[i].name)} top 20" }) } }
     }
     while out.len() > 4 { let _ = out.try_pop() }
     out
+}
+
+/// A name as it has to be written in a spec: in backticks unless it is one plain word.
+priv fn tick(name: str) -> str {
+    let b = std.bytes.of_str(name)
+    let plain = b.len() > 0 && !(b[0] >= 48 && b[0] <= 57) && b.all({ c => c == 95 || c >= 128 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) })
+    if plain && !words().contains(lower(name)) { name.clone() } else { "`$name`" }
+}
+
+/// A number that counts along: every value once, or once in every group, in even steps. Matchdays, days left, seconds.
+priv fn counter(s: data.Set, group: Option<u64>, nums: [u64]) -> Option<u64> {
+    let groups = if group is .Some(g) { kinds_in(s.cols[g], 40) } else { 1 }
+    if s.rows < 8 { return .None }
+    for i in 0..s.cols.len() {
+        if s.cols[i].kind != .Num || !nums.any({ k => k != i }) { continue }
+        let n = kinds_in(s.cols[i], s.rows + 1)
+        if n < 6 || n * groups != s.rows { continue }
+        let xs: Vec<f64> = s.cols[i].nums.clone()
+        xs.sort_by({ a, b => order(a, b) })
+        xs.dedup()
+        if xs.len() != n || xs.any({ x => std.f64.is_nan(x) }) { continue }
+        let step = (xs[n - 1] - xs[0]) / (n - 1).to_f64()
+        let even = true
+        for k in 1..n { if std.f64.abs(xs[k] - xs[k - 1] - step) > step * 0.02 { even = false; break } }
+        if even { return .Some(i) }
+    }
+    .None
+}
+
+priv fn is_id(name: str) -> bool { let n = lower(name); one_of(n, ["id", "key", "uuid", "code", "sku"]) || n.ends_with("_id") || n.ends_with(" id") || n.ends_with(".id") }
+
+/// Names the boxes of a linked set by its title when it has one beside its id.
+priv fn titled(s: data.Set) -> str {
+    let k = name_col(s)
+    if k < s.cols.len() && !is_id(s.cols[k].name) { return "" }
+    for c in s.cols { if c.kind == .Text && !is_id(c.name) && kinds_in(c, s.rows + 1) == s.rows { return " label=${tick(c.name)}" } }
+    ""
+}
+
+/// Tables with their columns inside, as every description of a database has them.
+priv fn schema(d: data.Data, k: u64) -> Option<str> {
+    let s = d.sets[k]
+    let .Some(u) = s.up else { return .None }
+    let p = d.sets[u.set]
+    let (Option.Some(own), Option.Some(kind)) = (find_col(s, "name"), find_col(s, "type")) else { return .None }
+    if p.rows < 2 || p.rows > 40 || s.rows < p.rows || find_col(p, "name").is_none() || s.cols[own].kind != .Text || s.cols[kind].kind != .Text { return .None }
+    let refers = find_col(s, "references") ?? s.cols.len()
+    let links = if refers < s.cols.len() && s.cols[refers].kind == .Text { "\n${tick(s.name)} arrow to=references" } else { "" }
+    .Some("${tick(p.name)} box layers label=name\n${tick(s.name)} text y=name label=type$links")
+}
+
+/// Something said at every moment.
+priv fn log_of(s: data.Set, group: Option<u64>, own: str) -> Option<str> {
+    let at = [i for i in 0..s.cols.len() if s.cols[i].kind == .Time || s.cols[i].clock > 0]
+    if at.len() != 1 || s.rows < 3 || s.cols.any({ c => c.kind == .Num && c.clock == 0 && measures(c, s.rows) }) { return .None }
+    for i in 0..s.cols.len() {
+        if s.cols[i].kind != .Text { continue }
+        let long: u64 = 0
+        for t in s.cols[i].texts { long += t.len() }
+        if long < s.rows * 14 || kinds_in(s.cols[i], s.rows) * 3 < s.rows * 2 { continue }
+        return .Some("${own}text y=${tick(s.cols[at[0]].name)} label=${tick(s.cols[i].name)}${if group is .Some(g) { if g != i { " color=${tick(s.cols[g].name)}" } else { "" } } else { "" }}")
+    }
+    .None
+}
+
+/// Columns that hold one measure: years, months, answers from against to for, steps that lose people, or teams over time.
+priv fn one_measure(s: data.Set, named: Option<u64>, time: Option<u64>, own: str) -> Option<str> {
+    let best: (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i < s.cols.len() {
+        if s.cols[i].kind != .Num || s.cols[i].clock > 0 && named.is_none() || time == .Some(i) { i += 1; continue }
+        let j = i + 1
+        while j < s.cols.len() && s.cols[j].kind == .Num && s.cols[j].unit == s.cols[i].unit && s.cols[j].clock == s.cols[i].clock && time != .Some(j) && (named.is_none() || kin(s.cols[i].name, s.cols[j].name)) { j += 1 }
+        if j - i > best.1 - best.0 { best = (i, j) }
+        i = j
+    }
+    // Visited, signed up, paid: nothing in the names is the same, but what they say is one journey.
+    if best.1 - best.0 < 3 && named.is_some() {
+        let first = s.cols.len()
+        let last: u64 = 0
+        for k in 0..s.cols.len() { if s.cols[k].kind == .Num && s.cols[k].clock == 0 && (first == s.cols.len() || last == k) { if first == s.cols.len() { first = k }; last = k + 1 } }
+        if last > first + 2 && [1u64 for k in first..last if on_the_way(s.cols[k].name)].len() >= 2 { best = (first, last) }
+    }
+    let (from, till) = best
+    let n = till - from
+    if n < 2 { return .None }
+    let heads: Vec<str> = [s.cols[k].name.clone() for k in from..till]
+    let (a, z) = (tick(heads[0]), tick(heads[n - 1]))
+    let .Some(i0) = named else {
+        let .Some(t) = time else { return .None }
+        return if n <= 8 && alike(s, from, till) { .Some("${own}line x=${tick(s.cols[t].name)} y=$a..$z color=field") } else { .None }
+    }
+    let name = tick(s.cols[i0].name)
+    if time.is_some() { return .None }
+    if n >= 3 && leaning(heads).is_some() { return .Some("${own}bar y=$name x=$a..$z center") }
+    if n == 2 { return if std.bytes.of_str(heads[0]).any({ b => b >= 48 && b <= 57 }) { .Some("${own}bar y=$name x=$a..$z") } else { .None } }
+    if n <= 7 && s.rows <= 12 && !std.bytes.of_str(heads[0]).any({ b => b >= 48 && b <= 57 }) {
+        let falls = true
+        for r in 0..s.rows { for k in from + 1..till { if !(s.cols[k].nums[r] <= s.cols[k - 1].nums[r]) { falls = false } } }
+        if falls { return .Some("${own}bar y=$name x=${std.text.join([tick(h) for h in heads], ",")}") }
+    }
+    if heads.all({ h => natural_rank(h).is_some() || std.bytes.of_str(h).any({ b => b >= 48 && b <= 57 }) }) { return .Some("${own}line x=field y=$a..$z ${if s.rows <= 8 { "color" } else { "by" }}=$name") }
+    .None
+}
+
+/// Words for the steps people take from looking to buying.
+priv fn on_the_way(name: str) -> bool {
+    let t = lower(name)
+    ["visit", "view", "impression", "click", "sign", "join", "regist", "activat", "trial", "cart", "checkout", "paid", "purchas", "bought", "order", "convert", "subscri", "lead", "install", "appl", "interview", "offer", "hired"].any({ w => t.contains(w) })
+}
+
+/// Names of one kind: the same but for a number, both months or both answers, or both under the same key.
+priv fn kin(a: str, b: str) -> bool {
+    let digits = std.bytes.of_str(a).any({ c => c >= 48 && c <= 57 }) && std.bytes.of_str(b).any({ c => c >= 48 && c <= 57 })
+    if digits { return undated(a) == undated(b) }
+    let (p, q) = (natural_rank(a), natural_rank(b))
+    if p.is_some() && q.is_some() { return true }
+    let (i, j) = (a.find(".") ?? 0, b.find(".") ?? 0)
+    i > 0 && i == j && a[0..i] == b[0..j]
+}
+
+/// Whether columns share a scale: none is more than twenty times another.
+priv fn alike(s: data.Set, from: u64, till: u64) -> bool {
+    let lo = std.f64.INFINITY
+    let hi: f64 = 0.0
+    for k in from..till { let q = range_of(s.cols[k].nums); let m = std.f64.max(std.f64.abs(q.0), std.f64.abs(q.1)); lo = std.f64.min(lo, m); hi = std.f64.max(hi, m) }
+    lo > 0.0 && hi <= lo * 20.0
+}
+
+/// A column's name without the numbers in it.
+priv fn undated(name: str) -> str { std.text.from_utf8_lossy([b for b in std.bytes.of_str(name) if b < 48 || b > 57]).trim().clone() }
+
+/// Colours by the things these rows are nested in, when they have names and there are only a few.
+priv fn above(d: data.Data, k: u64) -> str {
+    let .Some(u) = d.sets[k].up else { return "" }
+    let p = d.sets[u.set]
+    if p.rows < 2 || p.rows > 12 { return "" }
+    let c = name_col(p)
+    if c >= p.cols.len() || p.cols[c].kind != .Text || kinds_in(p.cols[c], 13) != p.rows { return "" }
+    " color=${tick(p.name)}.${tick(p.cols[c].name)}"
 }
 
 /// The number of the set a self-linking set such as `parent` rows belongs to, or a number no set has.
