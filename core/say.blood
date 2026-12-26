@@ -81,6 +81,12 @@ priv fn dress(t: str, u: Unit) -> str {
     }
 }
 
+/// Money has two decimals or none: $560.20, $28, and more only for less than a cent.
+priv fn cents(x: f64, t: str) -> str {
+    let a = std.f64.abs(x)
+    if a >= 0.01 && a < 10000.0 && x != std.f64.floor(x) && t.contains(".") { commas(fixed(x, 2)) } else { t.clone() }
+}
+
 /// A value in full, for tooltips and the check.
 pub fn say(v: Vals, given: f64) -> str { say_in(v, given, v.unit, false) }
 
@@ -104,8 +110,10 @@ priv fn say_in(v: Vals, given: f64, unit: Unit, whole: bool) -> str {
             if p > 0 { return if v.step > 0.0 { "${data.clock_text(x, p)} to ${data.clock_text(x + v.step, p)}" } else { data.clock_text(x, p) } }
             if v.step > 0.0 { return "${dress(number(x), unit)} to ${dress(number(x + v.step), unit)}" }
             if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
-            if whole && exact(x) != number(x) { return dress(exact(x), unit) }
-            dress(if unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) }, unit)
+            // What the person points at keeps every digit the data has; $28.8 is still $28.80.
+            let of_cents = std.f64.abs(x * 100.0 - std.f64.round(x * 100.0)) < 1e-6
+            if whole && (exact(x) != number(x) || (unit == .Dollar && !of_cents)) { return dress(if unit == .Dollar && of_cents { cents(x, exact(x)) } else { exact(x) }, unit) }
+            dress(if unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { if unit == .Dollar { cents(x, number(x)) } else { number(x) } }, unit)
         }
     }
 }
@@ -119,5 +127,12 @@ pub fn brief(v: Vals, given: f64) -> str {
     if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
     let a = std.f64.abs(x)
     let t = if a >= 10000.0 { compact(x) } else { if a >= 100.0 { commas(fixed(x, 0)) } else { if a >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) } } }
-    dress(if v.unit == .Percent && a >= 1.0 { if a >= 10.0 { fixed(x, 0) } else { trim_zeros(fixed(x, 1)) } } else { t }, v.unit)
+    dress(if v.unit == .Percent && a >= 1.0 { if a >= 10.0 { fixed(x, 0) } else { trim_zeros(fixed(x, 1)) } } else { if v.unit == .Dollar { cents(x, t) } else { t } }, v.unit)
+}
+
+/// Two parts of a text. A price written as `"${price}"` has its sign already, and so has a share before a `%`.
+pub fn put_together(a: str, b: str) -> str {
+    if b.starts_with("$$") && a.contains("$$") && !a.ends_with(" ") && !a.ends_with("(") { return "$a${b[1..b.len()]}" }
+    if a.ends_with("%") && b.starts_with("%") { return "$a${b[1..b.len()]}" }
+    "$a$b"
 }

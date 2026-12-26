@@ -101,6 +101,7 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
     let r_max = std.f64.clamp(at.w / 26.0, 8.0, 26.0)
     let seq: Vec<u64> = Vec.from_fn(w.r.n, { i => i })
     if w.r.mark == .Dot { if w.r.size is .Some(z) { seq.sort_by({ a, b => order(z.nums[b], z.nums[a]) }) } }
+    if w.r.figure { if w.r.shape is .Some(q) { let far = reaches(q, w.r.n); seq.sort_by({ a, b => order(far[b], far[a]) }) } }
     for i in seq {
         let .Some(k) = hits_at[i] else { continue }
         let c = lens.to(all[k].lon, all[k].lat)
@@ -119,7 +120,18 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
         }
         if w.r.mark == .Path {
             if w.r.shape is .Some(q) {
-                let k = std.f64.clamp(std.f64.sqrt(at.w * h / std.num.max(known, 1).to_f64()) * 0.34, 8.0, 44.0) / shape_far(q)
+                let k = std.f64.clamp(std.f64.sqrt(at.w * h / std.num.max(known, 1).to_f64()) * 0.3, 8.0, 34.0) / shape_far(q)
+                if w.r.figure {
+                    // Its parts are drawn afterwards, each with its own colour.
+                    let far: f64 = 1.0
+                    for j in i * q.per..(i + 1) * q.per { let a = std.f64.hypot(q.xs[j], q.ys[j]) * k; if std.f64.is_finite(a) { far = std.f64.max(far, a) } }
+                    o.nodes.push(Node { i, x: c.x, y: c.y, k, mx: 0.0, my: 0.0 })
+                    let b = place.Rect { x: c.x - far, y: c.y - far, w: far * 2.0, h: far * 2.0 }
+                    keep_spot(mut o, w.r, i, b)
+                    o.solid.push(b)
+                    if !mini && w.r.label.is_some() { o.offer(b, "dudrl", name, "label", id, far) }
+                    continue
+                }
                 one_shape(d, w, i, Vec.from_fn(q.per, { j => (c.x + q.xs[i * q.per + j] * k, c.y - q.ys[i * q.per + j] * k) }), w.r.n, mut o)
             }
             continue

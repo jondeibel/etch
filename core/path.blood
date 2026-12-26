@@ -515,6 +515,43 @@ priv fn spot_reach(w: Drawn, x: Axis, y: Axis, wide: f64, tall: f64) -> f64 {
     std.f64.max(far, 5.0)
 }
 
+priv fn round_spots(w: Drawn) -> bool { if w.r.shape is .Some(q) { q.spot } else { false } }
+
+/// How far the largest shape of a picture may reach from its spot, in pixels. Where a few are much larger than the rest they may reach further than their neighbours would allow, as large bubbles do.
+priv fn figure_reach(ws: [Drawn], x: Axis, y: Axis, wide: f64, tall: f64) -> f64 {
+    let at: Map<Pair, u64> = Map.new()
+    let far: Vec<f64> = []
+    let (lead, most): (u64, u64) = (ws.len(), 0)
+    for q in 0..ws.len() {
+        if !round_spots(ws[q]) { continue }
+        let had = at.len()
+        if ws[q].r.n > most { most = ws[q].r.n; lead = q }
+        if ws[q].r.shape is .Some(s) { for i in 0..ws[q].r.n {
+            let (a, b) = (if ws[q].x.len() > i { ws[q].x[i] } else { 0.0 }, if ws[q].y.len() > i { ws[q].y[i] } else { 0.0 })
+            if !std.f64.is_finite(a) || !std.f64.is_finite(b) { continue }
+            let k = at.ensure(Pair { a: a.to_bits(), b: b.to_bits() }, far.len())
+            if k == far.len() { far.push(0.0) }
+            for j in i * s.per..(i + 1) * s.per { let r = std.f64.hypot(s.xs[j], s.ys[j]); if std.f64.is_finite(r) { far[k] = std.f64.max(far[k], r) } }
+        } }
+        if at.len() > had && ws[q].r.n == most { lead = q }
+    }
+    if lead == ws.len() { return 9.0 }
+    let reach = spot_reach(ws[lead], x, y, wide, tall)
+    let top = range_of(far).1
+    if far.len() < 6 || top <= 0.0 || x.kind == .Band || y.kind == .Band { return reach }
+    let sum: f64 = 0.0
+    for r in far { sum += r * r / (top * top) }
+    let usual = std.f64.max(std.f64.sqrt(sum / far.len().to_f64()), 0.05)
+    if usual > 0.8 { reach } else { std.f64.max(reach, std.f64.min(reach / usual, std.f64.min(46.0, std.f64.min(wide, tall) * 0.16))) }
+}
+
+/// Pixels for one unit of the shapes, the same for all lines of a picture: the eye stays on the fish and the drop as large as the box it is compared with.
+priv fn figure_scale(ws: [Drawn], x: Axis, y: Axis, wide: f64, tall: f64) -> f64 {
+    let far: f64 = 1e-12
+    for w in ws { if round_spots(w) { if w.r.shape is .Some(s) { far = std.f64.max(far, shape_far(s)) } } }
+    figure_reach(ws, x, y, wide, tall) / far
+}
+
 /// How far along its axis a value is, from 0 to 1.
 priv fn share_of(a: Axis, v: f64) -> f64 { let q = a.clone(); q.set(0.0, 1.0); q.pos(v) }
 
@@ -571,10 +608,10 @@ priv fn name_room(pts: [(f64, f64)], hold: place.Rect) -> f64 {
     hold.w * std.f64.clamp(part * 1.15, 0.35, 1.0)
 }
 
-priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
+priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
     let .Some(s) = w.r.shape else { return }
     let per = s.per
-    let scale = if s.spot { spot_reach(w, p.x, p.y, p.box.w, p.box.h) / shape_far(s) } else { 1.0 }
+    let scale = if s.spot { figure_scale(ws, p.x, p.y, p.box.w, p.box.h) } else { 1.0 }
     // Among shapes of one size the names all go inside, or else all go under.
     if w.r.label is .Some(l) { if !s.spot && idx.len() > 1 {
         let least = std.f64.INFINITY
@@ -611,6 +648,48 @@ priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
             for q in 0..lines.len() { o.text(x, y + 11.0 + q.to_f64() * 12.0, lines[q], "middle", "label", "", "") }
         }
     }
+}
+
+priv fn place_key(w: Drawn, i: u64) -> Pair { Pair { a: (if i < w.x.len() { w.x[i] } else { 0.0 }).to_bits(), b: (if i < w.y.len() { w.y[i] } else { 0.0 }).to_bits() } }
+
+/// Where the lines from `from` on stop being parts of one figure: shapes that stand at the places of the first.
+priv fn parts_till(ws: [Drawn], from: u64) -> u64 {
+    if !round_spots(ws[from]) || ws[from].r.each.is_some() { return from + 1 }
+    let there: Set<Pair> = Set.new()
+    for i in 0..ws[from].r.n { there.insert(place_key(ws[from], i)) }
+    let k = from + 1
+    while k < ws.len() {
+        if !round_spots(ws[k]) || ws[k].r.each.is_some() { break }
+        let odd = false
+        for i in 0..ws[k].r.n { if !there.contains(place_key(ws[k], i)) { odd = true; break } }
+        if odd { break }
+        k += 1
+    }
+    k
+}
+
+/// Draws figures one after the other, not line after line, so that the eye of one fish never lies on the next.
+priv fn draw_together(d: data.Data, parts: [Drawn], p: Panel, ws: [Drawn], mut o: Out) {
+    let at: Map<Pair, u64> = Map.new()
+    let items: Vec<Vec<(u64, u64)>> = []
+    for q in 0..parts.len() { for i in mine(parts[q], p) {
+        let k = at.ensure(place_key(parts[q], i), items.len())
+        if k == items.len() { items.push([]) }
+        items[k].push((q, i))
+    } }
+    let scale = figure_scale(ws, p.x, p.y, p.box.w, p.box.h)
+    o.limit = .Some(place.Rect { x: p.box.x - 16.0, y: p.box.y - 16.0, w: p.box.w + 32.0, h: p.box.h + 32.0 })
+    for l in items { for z in l { one_part(d, parts[z.0], z.1, scale, p, mut o) } }
+    o.limit = .None
+    o.worn = 0
+}
+
+priv fn one_part(d: data.Data, w: Drawn, i: u64, scale: f64, p: Panel, mut o: Out) {
+    let .Some(s) = w.r.shape else { return }
+    let (cx, cy) = (if w.x.len() > i { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }, if w.y.len() > i { p.y.pos(w.y[i]) } else { p.box.y + p.box.h / 2.0 })
+    if !std.f64.is_finite(cx) || !std.f64.is_finite(cy) { return }
+    o.put_on(w.r.wear)
+    one_shape(d, w, i, Vec.from_fn(s.per, { k => (cx + s.xs[i * s.per + k] * scale, cy - s.ys[i * s.per + k] * scale) }), w.r.n, mut o)
 }
 
 /// How far the largest shape reaches from its spot, in the units of its formulas.
@@ -684,6 +763,8 @@ priv fn shape_facts(d: data.Data, r: Ready, mut s: Said) {
     // A free drawing whose shapes are all alike says what its colours say.
     if q.told.len() == 0 && !r.pointed { if r.color is .Some(c) { if c.kind == .Num && c.title != "" && c.unit != .Year && distinct(c) > 1 && r.n > 1 { rank_fact(d, r, said_once(d, r, c), mut s) } } }
     for k in 0..std.num.min(q.told.len(), 3) { if q.told[k].unit != .Year && distinct(q.told[k]) > 1 { rank_fact(d, r, said_once(d, r, q.told[k]), mut s) } }
+    // What the colours say besides their size comes last.
+    if q.told.len() > 0 && !r.pointed { if r.color is .Some(c) { if c.kind == .Num && c.title != "" && c.unit != .Year && distinct(c) > 1 && r.n > 1 && !q.told.any({ v => v.title == c.title }) { rank_fact(d, r, said_once(d, r, c), mut s) } } }
     let gone: u64 = 0
     for i in 0..r.n { let there: u64 = 0; for k in i * q.per..(i + 1) * q.per { if std.f64.is_finite(q.xs[k]) && std.f64.is_finite(q.ys[k]) { there += 1 } }; if there < 2 { gone += 1 } }
     if gone == r.n { add(mut s.wrong, "line ${r.at}: none of the shapes has a place to go: every point of their formulas comes out blank"); return }

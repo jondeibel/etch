@@ -166,13 +166,9 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     if ws.any({ w => w.r.shape is .Some(q) && q.spot }) && !mini {
         // Shapes around the outermost spots stay whole.
         let wide = at.w - left
-        for w in ws {
-            if w.r.shape is .Some(q) { if q.spot {
-                let far = spot_reach(w, frame.x, frame.y, wide, if at.h > 0.0 { at.h } else { if frame.y.kind == .Band { row_height(ws, frame, wide) * frame.y.levels.len().to_f64() } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } }) + 3.0
-                if frame.x.kind != .Band { pads.0 = std.f64.max(pads.0, far); pads.1 = std.f64.max(pads.1, far) }
-                if frame.y.kind != .Band { pads.2 = std.f64.max(pads.2, far); pads.3 = std.f64.max(pads.3, far) }
-            } }
-        }
+        let far = figure_reach(ws, frame.x, frame.y, wide, if at.h > 0.0 { at.h } else { if frame.y.kind == .Band { row_height(ws, frame, wide) * frame.y.levels.len().to_f64() } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } }) + 3.0
+        if frame.x.kind != .Band { pads.0 = std.f64.max(pads.0, far); pads.1 = std.f64.max(pads.1, far) }
+        if frame.y.kind != .Band { pads.2 = std.f64.max(pads.2, far); pads.3 = std.f64.max(pads.3, far) }
     }
     // Words at the end of a scale don't lie on its numbers.
     if !mini && !map0 && (frame.y.kind == .Amount || frame.y.kind == .Time) && ws.any({ w => w.r.mark == .Text && w.y.len() > 1 && w.x.len() > 1 }) { pads.2 = std.f64.max(pads.2, 10.0); pads.3 = std.f64.max(pads.3, 10.0) }
@@ -265,7 +261,12 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if !mini && !map { frame_lines(pan, ws, c == 0 || free_y, last_row || own_x || free_x, measure_x || blank_x, measure_y, left, at, mut o, mut s) }
         if map0 && !canvas && !mini { land_under(pan, mut o); o.land = true }
         let mark = o.items.len()
-        for w in ws { if w.r.mark != .Arrow { layer_on(d, w, pan, ws, mini, quiet, mut o, mut s) } }
+        let after: u64 = 0
+        for q in 0..ws.len() {
+            if ws[q].r.mark == .Arrow || q < after { continue }
+            after = parts_till(ws, q)
+            if after > q + 1 { draw_together(d, ws[q..after], pan, ws, mut o) } else { layer_on(d, ws[q], pan, ws, mini, quiet, mut o, mut s) }
+        }
         if ws.any({ w => w.r.mark == .Arrow }) {
             // Links go under the things they join, though only drawing those tells where they are.
             let above = o.items[mark..o.items.len()].clone()
@@ -629,7 +630,7 @@ priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quie
         .Rule => draw_rules(d, w, p, idx, mut o)
         .Text => draw_words(w, p, idx, ws, mut o)
         .Arrow => draw_joins(d, w, p, idx, ws, mut o, mut s)
-        .Path => draw_shapes(d, w, p, idx, mut o)
+        .Path => draw_shapes(d, w, p, idx, ws, mut o)
     }
     o.limit = .None
     o.worn = 0
@@ -1370,6 +1371,30 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
 }
 
 /// Whether words sit on a point of a line or on a dot, and if so whether that point is a low one, which has its room below.
+priv fn nearly(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 1e-7 * std.f64.max(1.0, std.f64.abs(a)) }
+
+/// The figure standing where these words are to go, so that they are written beside it rather than over it.
+priv fn figure_at(w: Drawn, i: u64, ws: [Drawn], o: Out) -> Option<place.Rect> {
+    if w.x.len() <= i || w.y.len() <= i { return .None }
+    let all: Option<place.Rect> = .None
+    for q in ws {
+        if !(round_spots(q) || q.r.canvas && q.r.mark == .Path && q.r.shape.is_some()) || q.x.len() == 0 || q.y.len() == 0 { continue }
+        for j in 0..q.r.n { if nearly(q.x[j], w.x[i]) && nearly(q.y[j], w.y[i]) { if o.spots.get_cloned_str(q.r.ids[j]) is .Some(b) {
+            all = .Some(if all is .Some(a) { let (x, y) = (std.f64.min(a.x, b.x), std.f64.min(a.y, b.y)); place.Rect { x, y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y } } else { b })
+        } } }
+    }
+    all
+}
+
+/// Type grows with the square root of what it stands for, so twice as much looks twice as much.
+priv fn type_size(r: Ready, i: u64) -> f64 {
+    let .Some(z) = r.size else { return 0.0 }
+    if i >= z.nums.len() || std.f64.is_nan(z.nums[i]) { return 0.0 }
+    if z.title == "" { return std.f64.clamp(std.f64.round(z.nums[i]), 6.0, 96.0) }
+    let most = range_of(z.nums).1
+    if most > 0.0 { std.f64.round(11.0 + 25.0 * std.f64.sqrt(std.f64.max(z.nums[i] / most, 0.0))) } else { 0.0 }
+}
+
 priv fn on_point(w: Drawn, i: u64, ws: [Drawn]) -> Option<(bool, bool)> {
     if w.x.len() <= i || w.y.len() <= i { return .None }
     for q in ws {
@@ -1428,9 +1453,63 @@ priv fn broken_words(w: Drawn, p: Panel, idx: [u64], style: str) -> Map<u64, Vec
     out
 }
 
+
+/// The boxes of a free drawing, in pixels.
+priv fn free_boxes(ws: [Drawn], p: Panel) -> Vec<place.Rect> {
+    let out: Vec<place.Rect> = []
+    for q in ws {
+        if q.x2.len() != q.x.len() || q.y2.len() != q.y.len() || q.r.mark == .Arrow { continue }
+        for i in 0..q.x.len() {
+            let (a, b, c, d) = (p.x.pos(q.x[i]), p.x.pos(q.x2[i]), p.y.pos(q.y[i]), p.y.pos(q.y2[i]))
+            out.push(place.Rect { x: std.f64.min(a, b), y: std.f64.min(c, d), w: std.f64.abs(b - a), h: std.f64.abs(d - c) })
+        }
+    }
+    out
+}
+
+/// How many of these boxes words of this size around (x, y) would lie on; words at the edge of the picture move inwards.
+priv fn lies_on(all: [place.Rect], page: f64, x: f64, y: f64, wide: f64, tall: f64) -> u64 {
+    let at = place.Rect { x: std.f64.max(std.f64.min(x - wide / 2.0, page - wide), 0.0), y: y - tall / 2.0, w: wide, h: tall }
+    let n: u64 = 0
+    for b in all { if hits(at, b) { n += 1 } }
+    n
+}
+
+priv fn room_in(b: place.Rect, drawing: bool, t: str, style: str) -> bool {
+    let part = if drawing { 1.0 } else { 0.62 }
+    b.w * part > width_of(t, style) + (if drawing { 5.0 } else { 0.0 }) && b.h * part > size_of(style) * (if drawing { 0.85 } else { 1.0 })
+}
+
+/// The largest lettering at which the few words of a free drawing still stand clear of each other and of what they were clear of.
+priv fn free_type(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], o: Out) -> f64 {
+    let .Some(l) = w.r.label else { return 0.0 }
+    if !ws.any({ q => q.r.canvas }) || w.r.quote != "" || idx.len() > 24 || w.x.len() == 0 || w.y.len() == 0 { return 0.0 }
+    let boxes = free_boxes(ws, p)
+    for tall in [15.0f64, 14.0, 13.0] {
+        let style = "f${fixed(tall, 0)}"
+        let all: Vec<(f64, f64, f64)> = []
+        for i in idx { let t = say_at(l, i); if t != "" && t != "missing" { all.push((p.x.pos(w.x[i]), p.y.pos(w.y[i]), width_of(t, style))) } }
+        let clear = true
+        for a in 0..all.len() { for b in a + 1..all.len() {
+            let (q, r) = (all[a], all[b])
+            if std.f64.abs(q.1 - r.1) < tall + 3.0 && std.f64.abs(q.0 - r.0) < (q.2 + r.2) / 2.0 + 8.0 { clear = false }
+        } }
+        for i in idx {
+            let t = say_at(l, i)
+            let (x, y) = (p.x.pos(w.x[i]), p.y.pos(w.y[i]))
+            // A plate behind the words still holds them.
+            if clear && t != "" { if figure_at(w, i, ws, o) is .Some(b) { if room_in(b, w.r.canvas, t, "label") && !room_in(b, w.r.canvas, t, style) { clear = false } } }
+            if clear && t != "" && lies_on(boxes, o.w, x, y, width_of(t, style) + 4.0, tall) > lies_on(boxes, o.w, x, y, width_of(t, "label"), 12.0) { clear = false }
+        }
+        if clear { return tall }
+    }
+    0.0
+}
+
 priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
-    let look = if w.r.quote != "" { "note" } else { if w.r.bold { "strong" } else { "label" } }
-    let split = if w.r.quote == "" && w.r.lean == "" { broken_words(w, p, idx, look) } else { Map.new<u64, Vec<str>>() }
+    let free = if w.r.size.is_none() { free_type(w, p, idx, ws, o) } else { 0.0 }
+    let plain = if w.r.quote != "" { "note" } else { if free > 0.0 { "${if w.r.bold { "F" } else { "f" }}${fixed(free, 0)}" } else { if w.r.bold { "strong" } else { "label" } } }
+    let split = if w.r.quote == "" && w.r.lean == "" && w.r.size.is_none() { broken_words(w, p, idx, plain) } else { Map.new<u64, Vec<str>>() }
     let seen: Set<str> = Set.new()
     for i in idx {
         let x = if w.x.len() > 0 { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }
@@ -1439,6 +1518,8 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
         let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { tell_value(w.r, i) } }
         if !seen.insert("$t ${px(x)} ${px(y)}") { continue }
         if t == "" || t == "missing" { continue }
+        let tall = type_size(w.r, i)
+        let look = if tall > 0.0 { "${if w.r.bold { "F" } else { "f" }}${fixed(tall, 0)}" } else { plain.clone() }
         if w.r.lean != "" || split.lookup(i).is_some() {
             let id = if w.r.quote != "" { "" } else { w.r.ids[i].clone() }
             let lines: Vec<str> = split.lookup(i) ?? [t.clone()]
@@ -1446,8 +1527,13 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
             for q in lines { wide = std.f64.max(wide, width_of(q, look)) }
             let side = if w.r.lean == "" { "middle" } else { w.r.lean.clone() }
             let x0 = match side { "start" => x, "end" => x - wide, _ => x - wide / 2.0 }
-            let h = 14.0 * lines.len().to_f64()
+            let h = (size_of(look) + 2.0) * lines.len().to_f64()
             o.tags.push(Tag { text: t.clone(), style: look.clone(), id, rank: 1e7, spots: [place.Rect { x: x0, y: y + q - h / 2.0, w: wide, h } for q in [0.0f64, -5.0, 5.0, -10.0, 10.0]], align: Vec.filled(5, side), lines: if lines.len() > 1 { lines } else { [] } })
+            continue
+        }
+        if figure_at(w, i, ws, o) is .Some(b) {
+            // Inside when there is room, as on a large fish; beside it otherwise.
+            o.offer(b, if room_in(b, w.r.canvas, t, look) { "cudrl" } else { "udrlURLD" }, t, look, w.r.ids[i], 1e7)
             continue
         }
         let at = on_point(w, i, ws)

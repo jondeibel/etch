@@ -379,8 +379,11 @@ const FONT = { label: '400 12px', strong: '600 12px', tick: '400 11px', axis: '4
 let family = FONTS.sans
 const wide2d = document.createElement('canvas').getContext('2d')
 const fitted = () => +root.style.getPropertyValue('--fit') || 1
+/** `f22` is type of 22 pixels and `F22` the same in bold. */
+const big = s => /^f\d+$/i.test(s || '') && [s[0] === 'F' ? 700 : 400, +s.slice(1)]
 function textWidth(t, s) {
-  wide2d.font = `${FONT[s] || FONT.label} ${family}`
+  const b = big(s)
+  wide2d.font = `${b ? `${b[0]} ${b[1]}px` : FONT[s] || FONT.label} ${family}`
   return wide2d.measureText(t).width * fitted()
 }
 
@@ -423,6 +426,25 @@ function hatched(c) {
   }
   return patterns.get(c)
 }
+const washes = new Map()
+/** A fill that changes on its way over the shape: from one colour into another, or lit from above so that flat shapes look round. */
+function washed(p, rgb) {
+  const [w, h] = [p.b[2] - p.b[0], p.b[3] - p.b[1]], white = [255, 255, 255], dark = [12, 14, 28]
+  // A ball is lit at one spot, a bead or a candle along its length.
+  const how = p.wr.to ? 'down' : w < h * 0.6 ? 'along' : w > h * 1.6 ? 'down' : 'ball', c = css(rgb), name = how + c + (p.wr.to || '')
+  if (!washes.has(name)) {
+    if (washes.size > 500) { const [old, g] = washes.entries().next().value; g.remove(); washes.delete(old) }
+    const g = svg(how === 'ball' ? 'radialGradient' : 'linearGradient')
+    g.id = 'wash' + (washed.n = (washed.n || 0) + 1)
+    for (const [k, v] of Object.entries(how === 'ball' ? { cx: 0.5, cy: 0.5, r: 0.62, fx: 0.36, fy: 0.3 } : how === 'down' ? { x1: 0, y1: 0, x2: 0, y2: 1 } : {})) g.setAttribute(k, v)
+    const stops = p.wr.to ? [[0, rgb], [1, hex(p.wr.to)]] : how === 'ball' ? [[0, blend(rgb, white, 0.6)], [0.4, blend(rgb, white, 0.16)], [0.75, rgb], [1, blend(rgb, dark, 0.24)]]
+      : [[0, blend(rgb, white, 0.14)], [0.2, blend(rgb, white, 0.42)], [0.5, rgb], [1, blend(rgb, dark, 0.26)]]
+    for (const [at, v] of stops) { const s = svg('stop'); s.setAttribute('offset', at); s.setAttribute('stop-color', css(v)); g.append(s) }
+    hatches.append(g)
+    washes.set(name, g)
+  }
+  return `url(#${washes.get(name).id}) ${c}`
+}
 const isShape = it => it.k === 'rect' || it.k === 'dot'
 const plain = new Set(['grid', 'axis', 'link', 'frame', 'row'])
 const who = it => it.id ?? (it.tip != null ? 'tip ' + it.tip : undefined)
@@ -442,7 +464,7 @@ function prepare(scene) {
       p.wr = wr
       if (wr.fade) p.fade = wr.fade
       if (it.k !== 'path' && (wr.outline || wr.soft || wr.hatch || wr.sketch || wr.dash)) { p.edge = wr.thick ? clamp(wr.thick / 2, 1, 4) : 1.6; p.open = !!(wr.outline || wr.soft || wr.hatch || wr.dash) }
-      if (wr.glow) glowing++
+      if (wr.glow || wr.shadow) glowing++
     } else if (whole && whole.sketch && (it.c === 'grid' || it.c === 'axis')) p.wr = { sketch: 1 }
     if (scene.style && scene.style.plain && it.c === 'grid') p.off = true
     if (isShape(it)) {
@@ -453,8 +475,10 @@ function prepare(scene) {
         p.ring = r < 2.5 ? 0 : dots > 150 ? 1 : 2
       } else {
         const inset = it.c === 'card' ? 0.5 : 0, w = Math.max(0, it.w - 2 * inset), h = Math.max(0, it.h - 2 * inset), side = it.round || 'all'
-        const r = Math.min(wr && wr.round !== undefined && (it.r || /^[qd]/.test(it.c)) ? wr.round : it.r || 0, w / (side === 'left' || side === 'right' ? 1 : 2), h / (side === 'top' || side === 'bottom' ? 1 : 2))
-        const on = names => (names.includes(side) ? r : 0)
+        // Corners asked for on the line itself are round all the way; those of the whole look only where a mark has corners.
+        const asked = it.wr && own[it.wr - 1] && own[it.wr - 1].round, all = asked !== undefined && asked !== 0
+        const r = Math.min(all ? asked : wr && wr.round !== undefined && (it.r || /^[qd]/.test(it.c)) ? wr.round : it.r || 0, w / (all || side !== 'left' && side !== 'right' ? 2 : 1), h / (all || side !== 'top' && side !== 'bottom' ? 2 : 1))
+        const on = names => (all || names.includes(side) ? r : 0)
         p.v = [it.x + inset, it.y + inset, w, h, on(['all', 'top', 'left']), on(['all', 'top', 'right']), on(['all', 'bottom', 'right']), on(['all', 'bottom', 'left'])]
         p.ring = 0
       }
@@ -463,7 +487,8 @@ function prepare(scene) {
       p.g = 'text'
       p.tw = textWidth(it.t, it.s)
       p.dx = it.a === 'end' ? -p.tw : it.a === 'middle' ? -p.tw / 2 : 0
-      p.b = it.up ? [it.x - 7, it.y - 4 - p.tw / 2, it.x + 7, it.y - 4 + p.tw / 2] : [it.x + p.dx, it.y - 10, it.x + p.dx + p.tw, it.y + 3]
+      const tall = big(it.s) ? big(it.s)[1] / 12 : 1
+      p.b = it.up ? [it.x - 7, it.y - 4 - p.tw / 2, it.x + 7, it.y - 4 + p.tw / 2] : [it.x + p.dx, it.y - 10 * tall, it.x + p.dx + p.tw, it.y + 3 * tall]
       if (it.rot) {
         const a = it.rot * Math.PI / 180, far = [p.dx, p.dx + p.tw].map(q => [it.x + q * Math.cos(a), it.y - 4 + q * Math.sin(a)])
         p.b = [Math.min(far[0][0], far[1][0]) - 5, Math.min(far[0][1], far[1][1]) - 5, Math.max(far[0][0], far[1][0]) + 5, Math.max(far[0][1], far[1][1]) + 5]
@@ -499,8 +524,20 @@ function prepare(scene) {
     const x = (p.b[0] + p.b[2]) / 2, y = p.it.y - 4
     for (let k = fills.length - 1; k >= 0; k--) {
       const f = fills[k]
-      if (f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3] && (f.g === 'shape' || [p.b[0] + 2, x, p.b[2] - 2].every(q => holds(f, q, y)))) { p.on = f.it.c; p.bare = f.open; break }
+      if (f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3] && (f.g === 'shape' || [p.b[0] + 2, x, p.b[2] - 2].every(q => holds(f, q, y)))) {
+        p.on = f.it.c; p.bare = f.open
+        // Where one colour runs into another, the words lie on the shade at their height.
+        if (f.wr && f.wr.to && f.it.c[0] === '#') p.on = '#' + blend(hex(f.it.c), hex(f.wr.to), clamp((y - f.b[1]) / (f.b[3] - f.b[1] || 1), 0, 1)).map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
+        break
+      }
     }
+  }
+  // A pale eye on a fish or a wide pale sky is seen well enough as it was given; only what lies on the paper itself has to stand out from it.
+  if (s.parts.length <= 3000) for (const p of s.parts) {
+    if (p.g === 'text' || !p.it.c || p.it.c[0] !== '#') continue
+    if ((p.b[2] - p.b[0]) * (p.b[3] - p.b[1]) > 0.2 * s.w * s.h) { p.given = true; continue }
+    const mid = p.f && p.f[0] ? p.f[0].length >> 2 << 1 : 0, [x, y] = p.g === 'path' && p.f[0] ? [p.f[0][mid], p.f[0][mid + 1]] : [(p.b[0] + p.b[2]) / 2, (p.b[1] + p.b[3]) / 2]
+    p.given = fills.some(f => f.i < p.i && f.it.c !== p.it.c && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3] && (f.g === 'shape' || holds(f, x, y)))
   }
   s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2])
   const named = id => { const l = s.byId.get(id) || [], t = l.find(p => p.it.tip != null && s.tips[p.it.tip]); return t ? s.tips[t.it.tip][0] : l.find(p => p.g === 'text')?.it.t }
@@ -522,7 +559,7 @@ function inside(s, p) {
 
 function colourOf(p) {
   const it = p.it
-  if (p.g !== 'text') return it.sh ? blend(tone(it.c), mode === 'dark' ? [8, 10, 16] : [20, 24, 40], it.sh / 100) : tone(it.c)
+  if (p.g !== 'text') return it.sh ? blend(tone(it.c), mode === 'dark' ? [8, 10, 16] : [20, 24, 40], it.sh / 100) : p.given ? hex(it.c) : tone(it.c)
   if (p.bare) return it.s === 'tick' || it.s === 'axis' || it.s === 'quiet' ? soft : ink
   if (it.s === 'inside' || (p.on && !/^(card|frame|grid|surface)$/.test(p.on))) return onFill(p.on ? tone(p.on) : surface)
   if (it.c && it.c !== 'ink') return tone(it.c)
@@ -574,7 +611,8 @@ function paint(n, rgb, o) {
       n.e.setAttribute('fill', w.hatch ? hatched(c) : p.open && !w.soft ? 'none' : c)
       if (w.soft && !w.hatch) n.e.setAttribute('fill-opacity', mode === 'dark' ? 0.3 : 0.22)
       n.e.setAttribute('stroke', p.open ? c : css(blend(rgb, ink, 0.45))); n.e.setAttribute('stroke-width', n2(p.edge))
-    } else n.e.setAttribute('fill', c)
+    } else n.e.setAttribute('fill', w && (w.shine || w.to) ? washed(p, rgb) : c)
+    if (w && w.shadow && p.g !== 'text' && now && now.glow) n.e.style.filter = `drop-shadow(0 2px 3px rgba(10, 14, 30, ${mode === 'dark' ? 0.7 : 0.35}))`
     if (w && w.glow && p.g !== 'text') {
       if (now && now.glow) n.e.style.filter = `drop-shadow(0 0 ${mode === 'dark' ? 5 : 4}px ${c})`
       else if (p.g !== 'path' && !p.edge) { n.e.setAttribute('stroke', c); n.e.setAttribute('stroke-opacity', 0.3); n.e.setAttribute('stroke-width', 4) }
@@ -626,6 +664,7 @@ function dress(n) {
   if (p.g === 'text') {
     n.e = svg('text', (FONT[it.s] ? it.s : 'label') + (it.up ? ' up' : ''))
     n.e.textContent = it.t
+    if (big(it.s)) { n.e.style.fontSize = `calc(${big(it.s)[1]}px * var(--fit))`; n.e.style.fontWeight = big(it.s)[0] }
   } else {
     n.e = svg('path', p.edge ? 'edged' : p.g === 'shape' ? 'shape' : p.crisp && !p.wr ? 'crisp' : '')
     if (p.off) n.e.setAttribute('visibility', 'hidden')

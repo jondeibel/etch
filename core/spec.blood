@@ -149,7 +149,7 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
             while e < n && (digit(s.byte(e)) || (s.byte(e) >= 97 && s.byte(e) <= 102) || (s.byte(e) >= 65 && s.byte(e) <= 70)) { e += 1 }
             let whole = (e - i == 4 || e - i == 5 || e - i == 7 || e - i == 9) && (e == n || !wordy(s.byte(e)))
             let k = out.len()
-            if !whole || k == 0 || !(out[k - 1].t == .Sym && one_of(out[k - 1].s, ["=", ",", "("]) || out[k - 1].t == .Quote && out[k - 1].s.starts_with("#")) { break }
+            if !whole || k == 0 || !(out[k - 1].t == .Sym && one_of(out[k - 1].s, ["=", ",", "(", ".."]) || out[k - 1].t == .Quote && out[k - 1].s.starts_with("#")) { break }
             out.push(Tok { t: .Quote, s: s[i..e].clone(), n: 0.0, at: i })
             i = e
             continue
@@ -639,7 +639,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "nokey", "bold", "moving", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "nokey", "bold", "moving", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "shine", "shadow", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
@@ -694,8 +694,17 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                     continue
                 }
                 let c = chan(mut f, k)?
+                // A column's name with spaces in it is often put in quotes.
+                if one_of(w, ["x", "y", "size", "by", "each", "sort", "color"]) { c.vals = [if v is .Quote(q) { if q.contains(" ") && one_name(lower(q), names) { Expr.Name(q.clone()) } else { v.clone() } } else { v.clone() } for v in c.vals] }
                 // `label=none` leaves the names out.
                 if k == .Label && c.vals.len() == 1 && c.to.is_none() { if c.vals[0] is .Name(n) { if one_of(lower(n), ["none", "null"]) && !one_name(lower(n), names) { l.hush = true; continue } } }
+                // `color=#8ec5f0..#e8f4ff` runs from the one at the top into the other.
+                if k == .Color && c.vals.len() == 1 { if c.to is .Some(t) { if own_tint(c.vals[0], names) is .Some(a) { if own_tint(t, names) is .Some(b) {
+                    if !a.starts_with("#") || !b.starts_with("#") { fail .Say { text: "`color=A..B` runs from one colour into another; give two of them, such as `color=#8ec5f0..white`" } }
+                    l.wear.tint = a
+                    l.wear.to = b
+                    continue
+                } } } }
                 if k == .Color && c.vals.len() == 1 && c.to.is_none() { if own_tint(c.vals[0], names) is .Some(hex) {
                     l.wear.tint = hex
                     // The last pair of `#8a93a855` says how much shows through.
@@ -986,7 +995,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             if toks.len() > 0 && toks[0].t == .Quote { next.caption = toks[0].s.clone(); let _ = try toks.remove(0) }
             if toks.len() > 0 {
                 try {
-                    for q in written_out(toks, pieces, [])? {
+                    for q in written_out(unquoted(toks, pieces), pieces, [])? {
                         let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
                         let l = layer(mut feed, no, q.depth, sets, names, true)?
                         if next.caption == "" { next.caption = l.quote.clone(); if l.mark != .Rule && l.mark != .Text { l.quote = "" } }
@@ -1028,7 +1037,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             continue
         }
         try {
-            for q in written_out(toks, pieces, [])? {
+            for q in written_out(unquoted(toks, pieces), pieces, [])? {
                 if is_style(q.toks, sets) { read_style(q.toks[1..q.toks.len()], mut style)?; now.style = style.clone(); styled.push("$line\n"); continue }
                 let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
                 let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
@@ -1097,7 +1106,7 @@ priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
         if change.tops.len() > 0 { out[i].tops = change.tops.clone() }
         if change.pile != .Auto { out[i].pile = change.pile }
         for w in change.wear.words { if !out[i].wear.words.contains(w) { out[i].wear.words.push(w.clone()) } }
-        if change.wear.tint != "" { out[i].wear.tint = change.wear.tint.clone(); out[i].chans.retain({ q => q.key != .Color }) }
+        if change.wear.tint != "" { out[i].wear.tint = change.wear.tint.clone(); out[i].wear.to = change.wear.to.clone(); out[i].chans.retain({ q => q.key != .Color }) }
         if change.wear.round >= 0.0 { out[i].wear.round = change.wear.round }
         if change.wear.thick > 0.0 { out[i].wear.thick = change.wear.thick }
         if change.wear.fade > 0.0 { out[i].wear.fade = change.wear.fade }

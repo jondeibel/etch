@@ -148,6 +148,18 @@ priv fn col_of(v: Vals, name: str) -> data.Col {
     data.Col { name: name.clone(), kind: v.kind, nums: v.nums.clone(), texts: [], clock: parts_of(v.unit), unit, flat: !v.adds, years: v.unit == .Year }
 }
 
+/// The columns beside it that a helper column is worked out from: `len=20-night` goes by night.
+priv fn goes_by(e: Expr, cols: [data.Col]) -> Vec<str> {
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    let out: Vec<str> = []
+    for s in names { for c in cols { if lower(c.name) == lower(s) && !c.run {
+        let own: Vec<str> = if c.aid { c.from.clone() } else { [c.name.clone()] }
+        for t in own { if !out.contains(t) { out.push(t.clone()) } }
+    } } }
+    out
+}
+
 /// A column called `p` says what it holds in the words of its formula, "Highest price".
 priv fn told_col(d: data.Data, set: u64, e: Expr, v: Vals, name: str) -> data.Col {
     let c = col_of(v, name)
@@ -541,7 +553,9 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     for f in m.fields {
         if !late.contains(lower(f.name)) { if find_col(small, f.name) is .Some(k) { keep.push(small.cols[k].clone()) }; continue }
         let e = meant(d, home, opened_fields(f.vals[0], m.fields))?
-        keep.push(told_col(d, home, e, eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name))
+        let made = told_col(d, home, e, eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name)
+        if made.aid { let from = goes_by(f.vals[0], keep); if from.len() > 0 { made.from = move from } }
+        keep.push(move made)
     }
     small.cols = move keep
     small.up = .None
@@ -570,6 +584,8 @@ priv fn one_each(d: data.Data, set: u64, e: Expr, m: Making, keys: [str]) -> boo
         let runs = try { groups_of(parted(d, set, m)?).first.len() } catch { Fault.Say { .. } => of.len() }
         if runs < of.len() { return false }
     }
+    // With a row for each there is nothing to total either: `x=life*2 s=pop/max(pop)` means the largest of all.
+    if m.by.len() == 0 && gs.first.len() == of.len() && of.len() > 1 { return false }
     for s in names {
         if one_of(lower(s), keys) || reach(d, set, s).is_none() { continue }
         let v = try { eval(d, sc, .Name(s.clone()), .None, none)? } catch { Fault.Say { .. } => return false }

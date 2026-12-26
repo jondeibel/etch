@@ -1,0 +1,98 @@
+/// Things made of several shapes, light and shade, lettering, and prices in words.
+namespace core
+
+priv const SEAS: str = "land,sea,people,age,price\nFrance,north,400,30,28.8\nBrazil,south,100,50,5\nChina,east,1600,40,125.55\nIndia,east,900,20,223.02\n"
+
+priv fn seen_as(spec: str) -> str { let a = answer_to(SEAS, spec); if a.ok && a.views.len() > 0 { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+priv fn told_as(spec: str) -> str { answer_to(SEAS, spec).check }
+priv fn often(s: str, part: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.split(part) { n += 1 }
+    n - 1
+}
+priv fn widest_of(t: str) -> f64 {
+    let s = answer_to(t, "circle(sqrt(v)) x=a y=b nokey").views[0].scene.clone()
+    let w: f64 = 0.0
+    for k in 0u64..40 { let b = shape_box(s, "area", k); w = std.f64.max(w, b.2 - b.0) }
+    w
+}
+
+test "the parts of a thing keep their sizes on axes too" {
+    let s = seen_as("oval(8,4) x=age y=people color=#111111 nokey ;; circle(1) dx=2 x=age y=people color=#222222 nokey")
+    // One whole thing after the other, so that the eye of the first never lies on the second.
+    let (body, eye) = (shape_box(s, "area", 0), shape_box(s, "area", 1))
+    assert near(body.2 - body.0, (eye.2 - eye.0) * 4.0)
+    assert near((eye.0 + eye.2) / 2.0 - (body.0 + body.2) / 2.0, eye.2 - eye.0)
+}
+
+test "a few large ones may stand larger than the crowd allows" {
+    let rows: Vec<str> = ["${k % 25},${k / 25},${if k == 9 { "100" } else { "1" }}" for k in 0u64..300]
+    let t = "a,b,v\n${std.text.join(rows, "\n")}\n"
+    assert widest_of(t) > widest_of(t.replace(",100\n", ",1\n")) * 2.0
+}
+
+test "a thing of several shapes stands on one map" {
+    let s = seen_as("def face = { circle(5) color=#eeaa00 ;; circle(1,-2,2) color=#111111 }\nface map label=land nokey")
+    assert often(s, "\"c\":\"land\"") == 1 && often(s, "#eeaa00") == 4 && often(s, "#111111") == 4 && s.contains("Brazil")
+}
+
+test "light and shade" {
+    let s = seen_as("rect(9,4) x=0 y=0 color=#8ec5f0..white ;; circle(1) x=1 y=1 color=teal shine shadow")
+    assert s.contains("\"to\":\"#ffffff\"") && s.contains("\"shine\":1") && s.contains("\"shadow\":1")
+}
+
+test "the words of a free drawing are as large as they fit" {
+    let few = seen_as("dot canvas x=age y=people/20 color=#111111 ;; text x=age y=people/20-9 label=land")
+    assert few.contains("\"s\":\"f15\"")
+    // Side by side and close, long names stay small.
+    let close = seen_as("dot canvas x=age*0 y=people color=#111111 ;; text x=age y=0 label=\"{land} in the {sea} with {people} people\"")
+    assert !close.contains("\"s\":\"f15\"")
+    // On axes the numbers and names keep their usual size.
+    assert !seen_as("dot x=age y=people ;; text x=age y=people label=land").contains("\"s\":\"f15\"")
+}
+
+test "words on a plate of their own stay on it" {
+    let s = seen_as("rect(40,3) canvas x=age y=people/20 color=#24140c nokey ;; text x=age y=people/20 label=age color=white")
+    let plate = shape_box(s, "area", 0)
+    // The first row is 30 years old; its number stands in the middle of its plate.
+    let before = s.split("\"t\":\"30\"")[0].split("\"y\":")
+    let y = std.num.parse_f64(before[before.len() - 1].split(",")[0]) ?? 0.0
+    assert y > plate.1 && y < plate.3
+}
+
+test "lettering has a size" {
+    let s = seen_as("canvas\ntext x=age y=people label=land size=20 bold")
+    assert s.contains("\"s\":\"F20\"")
+    let t = seen_as("canvas\ntext x=age y=people/20 label=land size=people")
+    assert t.contains("\"s\":\"f36\"") && t.contains("\"s\":\"f17\"")
+}
+
+test "prices in words have one sign and two decimals" {
+    let one = seen_as("canvas\ntext x=age y=people label=\"$${price}\"")
+    assert one.contains("\"t\":\"$$28.80\"") && one.contains("\"t\":\"$$5\"")
+    assert seen_as("canvas\ntext x=age y=people label=\"{land} costs {price}\"").contains("France costs $$28.80")
+}
+
+test "one box asked for is one box" {
+    assert often(seen_as("canvas\nbox x=0..9 y=0..4 color=#dddddd ;; dot x=age y=people"), "#dddddd") == 1
+}
+
+test "a name in quotes that was given to a formula is that formula" {
+    let s = seen_as("def Years lived = age*2\ndot x=\"Years lived\" y=people")
+    assert s.contains("Years lived") && s.contains("\"tick\"") && s.contains("\"t\":\"80\"")
+}
+
+test "a helper column of totals is read in what it goes by" {
+    let s = seen_as("set c = sea old=avg(age) len=60-old\nc circle(len) grid label=sea")
+    assert !s.contains("\"Len\"") && s.contains("\"Old\"")
+}
+
+test "a share of the largest needs no groups" {
+    let t = told_as("set c = s=people/max(people) at=age*3-10\nc circle(s*5) x=at y=0 label=land")
+    assert t.starts_with("OK") && t.contains("..1")
+}
+
+test "a running total comes back to nothing" {
+    let a = answer_to("k,v\n1,0.1\n2,0.2\n3,-0.3\n", "bar x=k y=cum(v)")
+    assert a.ok && !a.check.contains("0000")
+}

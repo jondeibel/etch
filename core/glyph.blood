@@ -13,12 +13,14 @@ priv fn thing_of(d: data.Data, r: Ready, i: u64) -> str {
     "$row"
 }
 
+priv fn makes_figures(p: Place) -> bool { for_nodes(p) || p == .Map }
+
 /// Neighbouring lines whose shapes go to the same places.
 priv fn figures(placed: Vec<Ready>) -> Vec<Vec<Ready>> {
     let out: Vec<Vec<Ready>> = []
     for r in placed {
         let last = out.len()
-        if last > 0 && r.shape.is_some() && for_nodes(r.place) { let q = out[last - 1][0]; if q.shape.is_some() && q.place == r.place && q.single == r.single { out[last - 1].push(r.clone()); continue } }
+        if last > 0 && r.shape.is_some() && makes_figures(r.place) { let q = out[last - 1][0]; if q.shape.is_some() && q.place == r.place && q.single == r.single { out[last - 1].push(r.clone()); continue } }
         out.push([r.clone()])
     }
     out
@@ -54,24 +56,24 @@ priv fn whole_figure(d: data.Data, parts: [Ready]) -> (Ready, Vec<Vec<u64>>) {
     }, of)
 }
 
+priv fn figure_part(d: data.Data, w: Drawn, i: u64, z: Node, mut o: Out) {
+    let .Some(q) = w.r.shape else { return }
+    o.put_on(w.r.wear)
+    let tip = o.tell(d, w.r, i)
+    let _ = shape_on(as_plain(w.r), i, Vec.from_fn(q.per, { j => (z.x + (q.xs[i * q.per + j] - z.mx) * z.k, z.y - (q.ys[i * q.per + j] - z.my) * z.k) }), Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }, 1, mut o)
+}
+
 /// Draws the parts of every figure where the layout put it.
 priv fn draw_figures(d: data.Data, parts: [Ready], of: [Vec<u64>], nodes: [Node], mut o: Out, mut s: Said, mut pal: Palette) {
     let at: Map<u64, u64> = Map.new()
     for k in 0..nodes.len() { at.insert(nodes[k].i, k) }
-    for p in 0..parts.len() {
-        let r = parts[p]
-        let .Some(q) = r.shape else { continue }
-        let paint = pal.paint(d, r, [], mut s)
-        let w = Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r: r.clone() }
-        let plain = as_plain(r)
-        o.put_on(r.wear)
-        for i in 0..r.n {
-            let .Some(k) = at.lookup(of[p][i]) else { continue }
-            let z = nodes[k]
-            let tip = o.tell(d, r, i)
-            shape_on(plain, i, Vec.from_fn(q.per, { j => (z.x + (q.xs[i * q.per + j] - z.mx) * z.k, z.y - (q.ys[i * q.per + j] - z.my) * z.k) }), Look { c: hue(w, i), id: r.ids[i].clone(), tip }, 1, mut o)
-        }
-        o.worn = 0
-        if p > 0 { if r.color is .Some(v) { if (if parts[0].color is .Some(c) { !same_column(c, v) } else { true }) { o.key(w.paint, v, present(v)) } } }
-    }
+    let ws: Vec<Drawn> = []
+    for r in parts { let paint = pal.paint(d, r, [], mut s); ws.push(Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r: r.clone() }) }
+    let hues: Vec<Option<Vals>> = [r.color.clone() for r in parts]
+    // One figure after the other, so that where two overlap their parts don't mix.
+    let own: Vec<Vec<(u64, u64)>> = Vec.from_fn(nodes.len(), { _ => Vec.new<(u64, u64)>() })
+    for p in 0..parts.len() { for i in 0..parts[p].n { if at.lookup(of[p][i]) is .Some(k) { own[k].push((p, i)) } } }
+    for k in 0..own.len() { for m in own[k] { figure_part(d, ws[m.0], m.1, nodes[k], mut o) } }
+    o.worn = 0
+    for p in 1..hues.len() { if hues[p] is .Some(v) { if (if hues[0] is .Some(c) { !same_column(c, v) } else { true }) { o.key(ws[p].paint, v, present(v)) } } }
 }
