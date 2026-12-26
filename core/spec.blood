@@ -54,6 +54,8 @@ pub struct Layer {
     pub wear: Wear = Wear {}
     /// `floor=1..floors`: the line is drawn once for each, and the name can be used in its other keys.
     pub runs: Vec<Field> = []
+    /// `polar=year` and `spiral=year`: how much of x goes once around.
+    pub wind: Option<Wind> = .None
 }
 
 /// One step of a story, written `> "caption" changes`. A fresh one starts from its own layers, any other from the picture before the steps.
@@ -601,7 +603,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
@@ -659,6 +661,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 l.chans.push(move c)
                 continue
             }
+            if w == "polar" || w == "spiral" { f.i += 2; l.wind = .Some(wind_of(w == "spiral", plus(mut f)?)?); continue }
             if wear_key(f.toks, mut f.i, mut l.wear)? { continue }
             // `floor=1..floors` for a name the line uses itself draws it once for each.
             if w != "top" && f.toks.count({ q => q.t != .Sym && (lower(q.s) == w || q.t == .Quote && lower(q.s).contains("{$w}")) }) > 1 {
@@ -717,6 +720,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             "center" => { l.pile = .Center }
             "mirror" => { l.pile = .Mirror }
             "polar" => { l.polar = true }
+            "spiral" => { l.wind = .Some(Wind { spiral: true }) }
             "rail" => { l.rail = true }
             "down" => { l.down = .Some(true) }
             "across" => { l.down = .Some(false) }
@@ -779,6 +783,17 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         }
     }
     l
+}
+
+priv fn wind_of(spiral: bool, e: Expr) -> Wind fails { Fault } {
+    let word = if spiral { "spiral" } else { "polar" }
+    if e is .Name(s) {
+        let w = lower(s)
+        let one = if w.ends_with("s") { w[0..w.len() - 1].clone() } else { w }
+        if one_of(one, ["year", "quarter", "month", "week", "day", "hour", "minute"]) { return Wind { spiral, of: one } }
+    }
+    if plain_num(e) is .Some(n) { if n > 0.0 { return Wind { spiral, n } } }
+    fail .Say { text: "`$word=` takes how much goes once around: year, quarter, month, week, day, hour, or a number such as `$word=24`" }
 }
 
 priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w }) }
@@ -991,6 +1006,7 @@ priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
         if i == lead {
             if change.place != .Free { out[i].place = change.place }
             if change.polar { out[i].polar = true }
+            if change.wind.is_some() { out[i].wind = change.wind.clone() }
             if change.down.is_some() { out[i].down = change.down }
         }
     }

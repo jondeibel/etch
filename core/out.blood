@@ -45,6 +45,8 @@ pub struct Out {
     pub style: str = ""
     /// Shapes are cut to this while it is set, so nothing drawn in a panel can cover what is around it.
     pub limit: Option<place.Rect> = .None
+    /// While this is set everything is drawn on a strip that is wound round a circle or a spiral.
+    pub bend: Option<Bend> = .None
 }
 
 pub fn Out.new(w: f64) -> Out {
@@ -116,6 +118,13 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
         if x1 <= x0 || y1 <= y0 { return }
         r = place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
     }
+    if o.bend.clone() is .Some(b) {
+        if l.tip > 0 { o.middles.push(b.at(r.x + r.w / 2.0, r.y + r.h / 2.0)) }
+        o.open("area")
+        o.items.push(",\"d\":\"${b.slice(r)}\"")
+        o.look(l)
+        return
+    }
     if l.tip > 0 { o.middles.push((r.x + r.w / 2.0, r.y + r.h / 2.0)) }
     o.open("rect")
     o.items.push(",\"x\":${px(r.x)},\"y\":${px(r.y)},\"w\":${px(r.w)},\"h\":${px(r.h)}")
@@ -123,8 +132,9 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
     o.look(l)
 }
 
-pub fn Out.dot(mut o: Out, x: f64, y: f64, r: f64, l: Look) {
-    if !std.f64.is_finite(x) || !std.f64.is_finite(y) { return }
+pub fn Out.dot(mut o: Out, x0: f64, y0: f64, r: f64, l: Look) {
+    if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) { return }
+    let (x, y) = if o.bend is .Some(b) { b.at(x0, y0) } else { (x0, y0) }
     if l.tip > 0 { o.middles.push((x, y)) }
     o.open("dot")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"r\":${px(r)}")
@@ -133,21 +143,32 @@ pub fn Out.dot(mut o: Out, x: f64, y: f64, r: f64, l: Look) {
 
 pub fn Out.path(mut o: Out, d: str, l: Look) {
     if d == "" { return }
+    let wound = if o.bend is .Some(b) { b.path(d) } else { d.clone() }
     o.open("path")
-    o.items.push(",\"d\":\"$d\"")
+    o.items.push(",\"d\":\"$wound\"")
     o.look(l)
 }
 
 pub fn Out.area(mut o: Out, d: str, l: Look) {
     if d == "" { return }
+    let wound = if o.bend is .Some(b) { b.path(d) } else { d.clone() }
     o.open("area")
-    o.items.push(",\"d\":\"$d\"")
+    o.items.push(",\"d\":\"$wound\"")
     o.look(l)
 }
 
 /// `y` is the middle of the line of text.
 pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: str, on: str) {
     if t == "" { return }
+    if o.bend.clone() is .Some(b) {
+        // The words themselves stay level, with their middle where it would be on the strip.
+        let half = if align == "middle" { 0.0 } else { width_of(t, style) / 2.0 * (if align == "end" { -1.0 } else { 1.0 }) }
+        let p = b.at(x + half, y)
+        o.bend = .None
+        o.text(p.0, p.1, t, "middle", style, id, on)
+        o.bend = .Some(move b)
+        return
+    }
     if t.ends_with("…") { o.clipped += 1 }
     o.open("text")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\"")
@@ -161,6 +182,16 @@ pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: 
 pub fn Out.upright(mut o: Out, x: f64, y: f64, t: str, style: str, id: str, on: str) {
     o.open("text")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\",\"a\":\"middle\",\"up\":1,\"id\":${quoted(id)},\"on\":\"$on\"}")
+}
+
+/// Text along the spoke of a circle, `a` clockwise from the top, starting at the rim and never upside down.
+pub fn Out.spoke(mut o: Out, x: f64, y: f64, t: str, a: f64, style: str) {
+    if t == "" { return }
+    if t.ends_with("…") { o.clipped += 1 }
+    let left = std.f64.sin(a) < -1e-9
+    let turn = a * 360.0 / std.f64.TAU - (if left { 270.0 } else { 90.0 })
+    o.open("text")
+    o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\",\"rot\":${px(turn)}${if left { ",\"a\":\"end\"" } else { "" }}}")
 }
 
 pub fn size_of(style: str) -> f64 { match style { "tick" => 11.0, "axis" => 11.0, "head" => 13.0, "words" => 13.0, _ => 12.0 } }
@@ -179,7 +210,15 @@ pub fn Out.tip(mut o: Out, title: str, pairs: [(str, str)]) -> u64 {
 }
 
 /// Offers a label at the given sides of a box or dot, best side first.
-pub fn Out.offer(mut o: Out, at: place.Rect, sides: str, text: str, style: str, id: str, rank: f64) {
+pub fn Out.offer(mut o: Out, flat: place.Rect, sides_: str, text: str, style: str, id: str, rank: f64) {
+    let at = flat.clone()
+    let sides = sides_.clone()
+    if o.bend is .Some(b) {
+        // Outwards first, whichever way that is here.
+        let p = b.at(flat.x + flat.w / 2.0, flat.y)
+        at = place.Rect { x: p.0 - 3.0, y: p.1 - 3.0, w: 6.0, h: 6.0 }
+        sides = if std.f64.abs(p.0 - b.cx) > std.f64.abs(p.1 - b.cy) { if p.0 > b.cx { "rUDudl" } else { "lLRudr" } } else { if p.1 < b.cy { "uULrld" } else { "dDRrlu" } }
+    }
     let w = width_of(text, style)
     let h = size_of(style) + 3.0
     let cy = at.y + at.h / 2.0

@@ -30,7 +30,11 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
     let side = if at.h > 0.0 { std.f64.min(at.w, at.h) } else { std.f64.clamp(at.w * 0.62, 240.0, 420.0) }
     let cx = at.x + at.w / 2.0
     let cy = at.y + side / 2.0
-    let r1 = side / 2.0 - (if mini { 2.0 } else { 26.0 })
+    // Many names stand along their spokes, where each has a line to itself.
+    let along = !mini && f.x.kind == .Band && f.x.levels.len() > 14 && !steady(f.x)
+    if along && at.h <= 0.0 { side = std.f64.min(at.w, 560.0); cy = at.y + side / 2.0 }
+    let named = if along { let far: f64 = 0.0; for l in f.x.levels { far = std.f64.max(far, width_of(l, "label")) }; std.f64.min(far, side * 0.17) } else { 0.0 }
+    let r1 = side / 2.0 - (if mini { 2.0 } else { if along { named + 12.0 } else { 26.0 } })
     let bars = ws.any({ w => w.r.mark == .Bar })
     let r0 = if bars { r1 * 0.16 } else { 0.0 }
     let y = f.y.clone()
@@ -52,7 +56,9 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
                 let a = x.pos(i.to_f64()) + turn
                 let sx = std.f64.sin(a)
                 let sy = -std.f64.cos(a)
+                if along { o.spoke(cx + sx * (r1 + 6.0), cy + sy * (r1 + 6.0), cut(f.x.levels[i], named + 1.0, "label"), a, "label"); if bars { continue } }
                 if !bars { o.path("M${px(cx)} ${px(cy)}L${px(cx + sx * r1)} ${px(cy + sy * r1)}", Look { c: "grid", sw: 1.0 }) }
+                if along { continue }
                 o.text(cx + sx * (r1 + 10.0), cy + sy * (r1 + 12.0), cut(f.x.levels[i], std.f64.max(at.w / 2.0 - r1 - 14.0, 40.0), "label"), if sx > 0.2 { "start" } else { if sx < -0.2 { "end" } else { "middle" } }, "label", "", "")
             }
         }

@@ -1,0 +1,269 @@
+/// Any mark wound round a circle or a spiral: `polar=year` puts every year on one circle, `spiral=year` one after the other.
+namespace core
+
+/// What goes once around: a stretch of time, or `n` of whatever x counts. An empty `of` with no `n` is left to the data.
+pub struct Wind { pub spiral: bool, pub of: str = "", pub n: f64 = 0.0 }
+
+/// A flat strip and where it lies when it is wound up. `x` counts pixels along the strip, `y` down from its outer edge.
+pub struct Bend { pub cx: f64, pub cy: f64, pub r0: f64, pub gap: f64, pub t0: f64, pub per: f64, pub tall: f64 }
+
+pub fn Bend.turn(b: Bend, x: f64) -> f64 { b.t0 + x * b.per }
+priv fn Bend.far(b: Bend, x: f64, y: f64) -> f64 { b.r0 + x * b.per * b.gap + b.tall - y }
+pub fn Bend.at(b: Bend, x: f64, y: f64) -> (f64, f64) {
+    let a = b.turn(x) * std.f64.TAU
+    let r = std.f64.max(b.far(x, y), 0.0)
+    (b.cx + std.f64.sin(a) * r, b.cy - std.f64.cos(a) * r)
+}
+
+/// A piece of the strip as a slice of the ring.
+pub fn Bend.slice(b: Bend, r: place.Rect) -> str {
+    let wide = r.w * b.per * std.f64.TAU
+    if b.gap == 0.0 {
+        let a = b.turn(r.x) * std.f64.TAU
+        let whole = std.f64.floor(a / std.f64.TAU) * std.f64.TAU
+        return slice_path(b.cx, b.cy, std.f64.max(b.far(r.x, r.y + r.h), 0.0), std.f64.max(b.far(r.x, r.y), 0.0), a - whole, a - whole + wide)
+    }
+    let steps = std.f64.clamp(std.f64.ceil(wide / 0.07), 1.0, 2000.0).to_u64()
+    let out = ""
+    for k in 0..steps + 1 { let p = b.at(r.x + r.w * k.to_f64() / steps.to_f64(), r.y); out.push("${if k == 0 { "M" } else { "L" }}${px(p.0)} ${px(p.1)}") }
+    for k in 0..steps + 1 { let p = b.at(r.x + r.w * (steps - k).to_f64() / steps.to_f64(), r.y + r.h); out.push("L${px(p.0)} ${px(p.1)}") }
+    out.push("Z")
+    out
+}
+
+/// A drawn line, point by point, with more points where it goes round a long way.
+pub fn Bend.path(b: Bend, d: str) -> str {
+    let out = ""
+    let from: (f64, f64) = (0.0, 0.0)
+    let start: (f64, f64) = (0.0, 0.0)
+    let i: u64 = 0
+    let n = d.len()
+    while i < n {
+        let c = d.byte(i)
+        i += 1
+        if c == 90 { out.push(b.along(from, start)); out.push("Z"); from = start; continue }
+        let want: u64 = if c == 72 || c == 86 { 1 } else { 2 }
+        let nums: Vec<f64> = []
+        while nums.len() < want && i < n {
+            while i < n && (d.byte(i) == 32 || d.byte(i) == 44) { i += 1 }
+            let e = i
+            while e < n && (d.byte(e) == 45 || d.byte(e) == 46 || is_digit(d.byte(e))) { e += 1 }
+            if e == i { break }
+            nums.push(std.num.parse_f64(d[i..e]) ?? 0.0)
+            i = e
+        }
+        if nums.len() < want { break }
+        let to = if c == 72 { (nums[0], from.1) } else { if c == 86 { (from.0, nums[0]) } else { (nums[0], nums[1]) } }
+        if c == 77 { let p = b.at(to.0, to.1); out.push("M${px(p.0)} ${px(p.1)}"); start = to } else { out.push(b.along(from, to)) }
+        from = to
+    }
+    out
+}
+
+priv fn Bend.along(b: Bend, p: (f64, f64), q: (f64, f64)) -> str {
+    let steps = std.f64.clamp(std.f64.ceil(std.f64.abs(q.0 - p.0) * b.per * std.f64.TAU / 0.07), 1.0, 2000.0).to_u64()
+    let out = ""
+    for k in 1..steps + 1 { let s = k.to_f64() / steps.to_f64(); let m = b.at(p.0 + (q.0 - p.0) * s, p.1 + (q.1 - p.1) * s); out.push("L${px(m.0)} ${px(m.1)}") }
+    out
+}
+
+/// The box around a wound piece, for labels to keep clear of.
+pub fn Bend.around(b: Bend, r: place.Rect) -> place.Rect {
+    let xs: Vec<f64> = []
+    let ys: Vec<f64> = []
+    let steps = std.f64.clamp(std.f64.ceil(r.w * b.per * std.f64.TAU / 0.3), 1.0, 40.0).to_u64()
+    for k in 0..steps + 1 { for y in [r.y, r.y + r.h] { let p = b.at(r.x + r.w * k.to_f64() / steps.to_f64(), y); xs.push(p.0); ys.push(p.1) } }
+    let ((x0, x1), (y0, y1)) = (range_of(xs), range_of(ys))
+    place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+priv fn grain_named(of: str) -> Option<Grain> { match of { "year" => .Some(.Year), "quarter" => .Some(.Quarter), "month" => .Some(.Month), "week" => .Some(.Week), "day" => .Some(.Day), "hour" => .Some(.Hour), "minute" => .Some(.Minute), _ => .None } }
+
+/// How many times round a value is, counted from wherever such turns begin: 2014.5 is the middle of 2014.
+pub fn Wind.turns(w: Wind, v: f64) -> f64 {
+    if !std.f64.is_finite(v) { return std.f64.NAN }
+    let .Some(g) = grain_named(w.of) else { return v / std.f64.max(w.n, 1e-12) }
+    let at = floor_to(v, g)
+    let part = (v - at) / (step_from(at, g, 1) - at)
+    let whole: f64 = match g {
+        .Year => civil(at).y.to_f64()
+        .Quarter => (civil(at).y * 4 + (civil(at).m - 1) / 3).to_f64()
+        .Month => (civil(at).y * 12 + civil(at).m - 1).to_f64()
+        .Week => std.f64.round((at / DAY + 3.0) / 7.0)
+        .Day => std.f64.round(at / DAY)
+        .Hour => std.f64.round(at / 3600000.0)
+        _ => std.f64.round(at / 60000.0)
+    }
+    whole + part
+}
+
+/// What is written around the rim: where each name goes, and where the line for it runs, both in parts of a turn.
+priv fn rim(w: Wind, f: Axis, small: bool) -> Vec<(f64, f64, str)> {
+    if f.kind == .Band {
+        let n = std.num.min(f.levels.len(), std.f64.round(w.n).to_u64())
+        if w.spiral && f.levels.len().to_f64() > w.n * 1.01 { return [] }
+        return [((i.to_f64() + 0.5) / w.n, i.to_f64() / w.n, f.levels[i].clone()) for i in 0..n]
+    }
+    match w.of {
+        "year" => {
+            let out: Vec<(f64, f64, str)> = []
+            for m in 1i64..13 { let (a, z) = ((ms_of(2023, m, 1) - ms_of(2023, 1, 1)) / DAY / 365.0, (step_from(ms_of(2023, m, 1), .Month, 1) - ms_of(2023, 1, 1)) / DAY / 365.0); out.push(((a + z) / 2.0, a, if small { month_name(m)[0..1].clone() } else { month_name(m) })) }
+            out
+        }
+        "quarter" => [(0.167, 0.0, "1st month"), (0.5, 0.333, "2nd month"), (0.833, 0.667, "3rd month")]
+        "month" => [((k * 5).to_f64() / 30.44, (k * 5).to_f64() / 30.44, "${k * 5 + 1}") for k in 0u64..6]
+        "week" => { let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]; [((k.to_f64() + 0.5) / 7.0, k.to_f64() / 7.0, names[k].clone()) for k in 0u64..7] }
+        "day" => { let every: u64 = if small { 6 } else { 3 }; [((k * every).to_f64() / 24.0, (k * every).to_f64() / 24.0, "${k * every}:00") for k in 0..24 / every] }
+        "hour" | "minute" => [(k.to_f64() / 6.0, k.to_f64() / 6.0, if k == 0 { if w.of == "hour" { "0 min" } else { "0 s" } } else { "${k * 10}" }) for k in 0u64..6]
+        _ => {
+            let step = step_for(.Plain, 0.0, w.n, if small { 4.0 } else { 8.0 })
+            let out: Vec<(f64, f64, str)> = []
+            let k: f64 = 0.0
+            while k * step < w.n - step * 0.4 { out.push((k * step / w.n, k * step / w.n, number(k * step))); k += 1.0 }
+            out
+        }
+    }
+}
+
+/// What a turn is called: the year or the day it stands for.
+priv fn turn_name(w: Wind, f: Axis, k: f64) -> str {
+    if f.kind == .Band { return "" }
+    let i = std.f64.round(k)
+    match w.of {
+        "year" => "${i.to_i64()}"
+        "quarter" => "${std.f64.floor(i / 4.0).to_i64()} Q${(i - std.f64.floor(i / 4.0) * 4.0).to_i64() + 1}"
+        "month" => { let y = std.f64.floor(i / 12.0); "${month_name((i - y * 12.0).to_i64() + 1)} ${y.to_i64()}" }
+        "week" => { let c = civil((i * 7.0 - 3.0) * DAY); "${month_name(c.m)} ${c.d}" }
+        "day" => { let c = civil(i * DAY); "${month_name(c.m)} ${c.d}" }
+        "hour" => { let c = civil(i * 3600000.0); "${c.h}:00" }
+        _ => ""
+    }
+}
+
+/// How much goes once around, when only `spiral` or `polar` was said.
+priv fn fitting(w: Wind, ax: Axis) -> Wind {
+    if w.of != "" || w.n > 0.0 { return w.clone() }
+    let span = ax.hi - ax.lo
+    if ax.kind == .Time { return Wind { of: if span > 500.0 * DAY { "year" } else { if ax.like.grain == .Hour || ax.like.grain == .Minute || ax.like.grain == .Second { if span > DAY * 1.2 { "day" } else { "hour" } } else { if span > 60.0 * DAY { "month" } else { "week" } } }, ..w.clone() } }
+    Wind { n: if ax.kind == .Band { ax.levels.len().to_f64() } else { std.f64.max(span, 1e-9) }, ..w.clone() }
+}
+
+pub fn wound_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let asked = Wind { spiral: false }
+    let line: u64 = 0
+    for r in rs { if r.wind is .Some(w) { asked = w.clone(); line = r.at } }
+    // The strip takes the way across; bars that lie on their side stand up again.
+    for r in mut rs { if r.mark == .Bar && some_name(r.y) && !some_name(r.x) { swap_axes(mut r) } }
+    if rs.any({ r => r.mark != .Rule && r.mark != .Text && r.x.is_none() }) { add(mut s.wrong, "line $line: a wound picture needs `x=`, which goes around: `bar spiral=year x=date y=rain`"); return 0.0 }
+    let (ws, f) = draws(d, move rs, 4000.0, mut o, mut s, mut pal)
+    let wind = fitting(asked, f.x)
+    if f.x.kind != .Time && wind.of != "" { add(mut s.wrong, "line $line: `${if wind.spiral { "spiral" } else { "polar" }}=${wind.of}` needs dates along x, and ${soft(f.x.title)} holds ${if f.x.kind == .Band { "names" } else { "numbers" }}; give a number, as in `=12`"); return 0.0 }
+    // A number next to dates is a number of days.
+    let wound = Wind { n: if f.x.kind == .Time { wind.n * DAY } else { wind.n }, ..wind.clone() }
+    let x = f.x.clone()
+    if x.kind == .Amount && !x.log { let all: Vec<f64> = []; for w in ws { for v in w.x { all.push(v) }; for v in w.x2 { all.push(v) } }; let (lo, hi) = range_of(all); x.lo = lo; x.hi = hi + (if ws.any({ w => w.r.mark != .Line && w.r.mark != .Area && w.x2.len() == 0 }) { min_gap(all) } else { 0.0 }) }
+    if x.kind != .Band { x.wind = .Some(wound.clone()) }
+    // A range has no foot to stand on, so the ring is filled from its lowest value to its highest.
+    let fy = f.y.clone()
+    if fy.kind == .Amount && !fy.log && !grows_from_zero(ws) { let all: Vec<f64> = []; for w in ws { for v in w.y { all.push(v) }; for v in w.y2 { all.push(v) } }; let (lo, hi) = range_of(all); if hi > lo { fy.lo = lo - (hi - lo) * 0.03; fy.hi = hi + (hi - lo) * 0.03 } }
+    let panels: Vec<str> = []
+    for w in ws { if w.r.each is .Some(e) { panels = e.levels.clone(); break } }
+    let count = std.num.max(panels.len(), 1)
+    let head: f64 = if count > 1 { HEAD } else { 0.0 }
+    let cols: u64 = if count > 1 { std.num.min(panels_across(at.w, if at.w < 500.0 { 150.0 } else { 210.0 }, count), 4) } else { 1 }
+    for w in ws { if w.r.each.is_some() { if w.r.down is .Some(v) { cols = if v { 1 } else { count } } } }
+    let gap: f64 = if count > 1 { 18.0 } else { 0.0 }
+    let pw = (at.w - gap * (cols - 1).to_f64()) / cols.to_f64()
+    let side = if at.h > 0.0 { std.f64.min(pw, (at.h - head) / ((count + cols - 1) / cols).to_f64() - head) } else { std.f64.min(pw, if wind.spiral { 640.0 } else { 520.0 }) }
+    let solid_marks = ws.any({ w => w.r.mark != .Line && w.r.mark != .Dot && w.r.mark != .Text && w.r.mark != .Rule })
+    let tight = side < 260.0
+    let edge = if mini { 2.0 } else { if tight { 17.0 } else { 26.0 } }
+    let r1 = side / 2.0 - edge
+    for p in 0..count {
+        let x0 = at.x + (p % cols).to_f64() * (pw + gap)
+        let y0 = at.y + (p / cols).to_f64() * (side + head + 12.0) + head
+        let (cx, cy) = (x0 + pw / 2.0, y0 + side / 2.0)
+        if count > 1 { o.text(cx, y0 - 10.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "middle", "strong", "", "") }
+        let own = x.clone()
+        let level = if count > 1 { p.to_f64() } else { -1.0 }
+        if count > 1 && x.kind != .Band && wind.spiral { let (lo, hi) = panel_range(ws, p, count); own.lo = lo; own.hi = hi }
+        let (t0, t1): (f64, f64) = if own.kind == .Band { (0.0, own.levels.len().to_f64() / wound.n) } else { (wound.turns(own.lo), wound.turns(own.hi)) }
+        let long = std.f64.max(t1 - t0, 1e-6)
+        if !std.f64.is_finite(long) || long > 400.0 { add(mut s.wrong, "line $line: that is ${number(std.f64.round(long))} times around; take more at once, such as `=year`"); return 0.0 }
+        let r0 = r1 * (if wind.spiral { 0.16 } else { if solid_marks { 0.3 } else { 0.12 } })
+        let step = if wind.spiral { (r1 - r0) / (long + 0.88) } else { 0.0 }
+        let tall = if wind.spiral { step * 0.88 } else { r1 - r0 }
+        // As long as the strip is halfway up, so that what is drawn on it keeps its proportions.
+        let wide = std.f64.TAU * (r0 + (long * step + tall) / 2.0) * long
+        let bend = Bend { cx, cy, r0, gap: step, t0, per: long / wide, tall }
+        own.set(0.0, wide)
+        let y = fy.clone()
+        y.set(tall, 0.0)
+        let late: Vec<(f64, f64, str, str)> = if mini { [] } else { wound_frame(bend, wound, own, y, long, r1, tight, mut o) }
+        let pan = Panel { box: place.Rect { x: 0.0, y: 0.0, w: wide, h: tall }, x: own.clone(), y, level }
+        pan.half_x = half_step(ws, pan.x, true)
+        pan.half_y = half_step(ws, pan.y, false)
+        o.bend = .Some(bend.clone())
+        let from = o.solid.len()
+        let most_turn = std.f64.NEG_INFINITY
+        let least_turn = std.f64.INFINITY
+        for w in ws { if w.r.mark == .Arrow { continue }; layer_on(d, w, pan, ws, mini, false, mut o, mut s)
+            // A line has no spots of its own to point at.
+            if w.r.mark == .Line && w.r.n <= 4000 { for i in mine(w, pan) { let (px_, py_) = (pan.x.pos(w.x[i]), pan.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })); if std.f64.is_finite(px_) && std.f64.is_finite(py_) { let tip = o.tell(d, w.r, i); o.dot(px_, py_, 4.0, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip, o: 0.01 }) } } } }
+        o.bend = .None
+        for k in from..o.solid.len() { o.solid[k] = bend.around(o.solid[k]) }
+        for t in late { o.text(t.0, t.1, t.2, t.3, "tick", "", "") }
+        let turns: f64 = 0.0
+        for w in ws { for i in mine(w, pan) { if w.x.len() > i && own.kind != .Band { let u = wound.turns(w.x[i]); if std.f64.is_finite(u) { most_turn = std.f64.max(most_turn, u); least_turn = std.f64.min(least_turn, u) } } } }
+        turns = most_turn - least_turn
+        if !wind.spiral && turns > 1.0 && ws.any({ w => w.r.mark == .Bar || w.r.mark == .Cell || w.r.mark == .Area }) { add(mut s.look, "${number(std.f64.ceil(turns))} times around lie on top of each other, and the largest hides the rest; `spiral=` lays them out one after the other, `each=` gives each a circle of its own") }
+    }
+    if !mini { for w in ws { if w.r.color is .Some(v) { if w.r.mark == .Text { continue }; o.key(w.paint, v, if v.kind == .Num && (w.paint.job == .Which || w.paint.job == .Step) { as_levels(v).levels } else { present(v) }) } } }
+    ((count + cols - 1) / cols).to_f64() * (side + head + 12.0) - 12.0
+}
+
+/// Rings for the scale, spokes and names around the rim, and on a spiral the line each turn stands on.
+priv fn wound_frame(b: Bend, w: Wind, x: Axis, y: Axis, long: f64, r1: f64, tight: bool, mut o: Out) -> Vec<(f64, f64, str, str)> {
+    let late: Vec<(f64, f64, str, str)> = []
+    let grid = Look { c: "grid", sw: 1.0 }
+    let names = rim(w, x, tight && x.kind != .Band)
+    let every = if names.len() > 14 && x.kind != .Band { (names.len() + 11) / 12 } else { 1 }
+    for k in 0..names.len() {
+        let n = names[k]
+        let (sx, sy) = (std.f64.sin(n.1 * std.f64.TAU), -std.f64.cos(n.1 * std.f64.TAU))
+        if every == 1 { o.path("M${px(b.cx + sx * b.r0)} ${px(b.cy + sy * b.r0)}L${px(b.cx + sx * r1)} ${px(b.cy + sy * r1)}", grid) }
+        if k % every != 0 { continue }
+        let (tx, ty) = (std.f64.sin(n.0 * std.f64.TAU), -std.f64.cos(n.0 * std.f64.TAU))
+        let far = r1 + (if tight { 8.0 } else { 11.0 })
+        if x.kind == .Band && names.len() > 14 { o.spoke(b.cx + tx * (r1 + 5.0), b.cy + ty * (r1 + 5.0), cut(n.2, 90.0, "tick"), n.0 * std.f64.TAU, "tick"); continue }
+        let side = if x.kind == .Band { if tx > 0.25 { "start" } else { if tx < -0.25 { "end" } else { "middle" } } } else { "middle" }
+        o.text(b.cx + tx * far, b.cy + ty * far, cut(n.2, std.f64.max(b.r0 + r1, 44.0), "tick"), side, "tick", "", "")
+    }
+    if w.spiral {
+        o.path(b.path("M0 ${px(b.tall)}L${px(1.0 / b.per * long)} ${px(b.tall)}"), grid)
+        // The name of each turn stands where it begins.
+        let k = std.f64.ceil(b.t0 - 1e-9)
+        let skip = std.f64.max(std.f64.ceil(15.0 / b.gap), 1.0)
+        while k < b.t0 + long - 0.02 {
+            let t = turn_name(w, x, k)
+            let r = b.r0 + (k - b.t0) * b.gap + b.tall / 2.0
+            if t != "" { late.push((b.cx - 3.0, b.cy - r, t, "end")) }
+            k += skip
+        }
+        return late
+    }
+    let ts = if y.kind == .Amount || y.kind == .Time { y.ticks(if tight { 26.0 } else { 34.0 }) } else { [] }
+    for t in ts {
+        let r = b.r0 + b.tall - y.pos(t.at)
+        if r < b.r0 - 0.5 || r > r1 + 0.5 { continue }
+        o.path(ring_path(b.cx, b.cy, r), Look { c: if t.at == 0.0 { "axis" } else { "grid" }, sw: 1.0 })
+        if r > b.r0 + 4.0 || y.lo != 0.0 { late.push((b.cx, b.cy - r, t.text.clone(), "middle")) }
+    }
+    if ts.len() == 0 { for r in [b.r0, r1] { o.path(ring_path(b.cx, b.cy, r), grid) } }
+    late
+}
+
+/// Bars and areas that grow from zero keep it on the scale.
+priv fn grows_from_zero(ws: [Drawn]) -> bool { ws.any({ w => (w.r.mark == .Bar || w.r.mark == .Area) && w.r.y2.is_none() }) }
+
+priv fn ring_path(cx: f64, cy: f64, r: f64) -> str { "M${px(cx)} ${px(cy - r)}A${px(r)} ${px(r)} 0 1 1 ${px(cx)} ${px(cy + r)}A${px(r)} ${px(r)} 0 1 1 ${px(cx)} ${px(cy - r)}Z" }
