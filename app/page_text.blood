@@ -34,10 +34,14 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .tabs button[aria-selected=true] { color: var(--ink); font-weight: 600; box-shadow: inset 0 -2px var(--ink); }
 /* Bold text is wider. Reserving that width keeps the row still when the choice changes. */
 .tabs button::after { content: attr(data-t); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
-.tabs .made { font-size: 12px; }
-.tabs .first-made { margin-left: 4px; }
-.tabs .first-made::before { content: ""; position: absolute; width: 1px; height: 14px; margin: 2px 0 0 -11px; background: var(--line); }
 
+.headline { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 20px; }
+.headline h1 { flex: 1 1 260px; }
+.ways { display: flex; flex-wrap: wrap; gap: 0 2px; margin: 0 0 0 -8px; font-size: 12px; }
+.ways button { padding: 3px 8px; border-radius: 6px; color: var(--soft); transition: color .12s, background-color .12s; }
+.ways button:hover { color: var(--ink); }
+.ways button[aria-selected=true] { color: var(--ink); font-weight: 600; background: var(--wash); }
+.ways button::after { content: attr(data-t); display: block; height: 0; overflow: hidden; visibility: hidden; font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 8px 0 0 -4px; font-size: 12px; }
 .legend button { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 4px; transition: opacity .15s; }
 .legend.some button:not(.on) { opacity: .45; }
@@ -104,6 +108,18 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .tip .near { color: var(--ink); }
 .tip p { margin: 4px 0 0; color: var(--soft); }
 
+.cuts { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 0; font-size: 12px; }
+.cuts button, .tip .only { padding: 3px 9px; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--line); transition: background-color .12s; }
+.cuts button:hover, .tip .only:hover { background: var(--wash); }
+.cuts .cut { background: var(--wash); box-shadow: none; }
+.cuts .x { margin-left: 7px; color: var(--soft); }
+.tip.held { pointer-events: auto; max-width: min(380px, calc(100vw - 8px)); }
+.tip .only { display: block; margin: 8px 0 2px; }
+.tip .spans { display: grid; grid-template-columns: auto auto auto auto auto; gap: 2px 8px; margin: 4px 0 0; text-align: right; font-variant-numeric: tabular-nums; }
+.tip .spans .name { display: flex; align-items: center; gap: 7px; color: var(--soft); text-align: left; }
+.tip .spans .to { color: var(--soft); }
+.tip .spans strong { font-weight: 600; padding-left: 6px; }
+.hint { float: right; color: var(--soft); padding: 4px 0; }
 .more { margin: 10px 0 0; font-size: 12px; }
 .more > button { color: var(--soft); padding: 4px 0; }
 .more > button:hover { color: var(--ink); }
@@ -132,7 +148,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 @media (pointer: coarse) {
-  .tabs button, .legend button, .more > button { padding-top: 10px; padding-bottom: 10px; }
+  .tabs button, .ways button, .legend button, .more > button { padding-top: 10px; padding-bottom: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation: none !important; }
@@ -497,10 +513,11 @@ const haloOf = p => (p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
 // ---- What is on the screen
 
 const top = {
-  tabs: el('div', 'tabs'), title: el('h1'), sub: el('p', 'sub'), legend: el('div', 'legend'), ramp: el('div', 'ramp'),
+  tabs: el('div', 'tabs'), title: el('h1'), ways: el('div', 'ways'), sub: el('p', 'sub'), legend: el('div', 'legend'), only: el('div', 'cuts'), ramp: el('div', 'ramp'),
   stage: el('div', 'stage'), player: el('div', 'player'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
 }
-top.tabs.setAttribute('role', 'tablist')
+for (const t of [top.tabs, top.ways]) t.setAttribute('role', 'tablist')
+top.ways.setAttribute('aria-label', 'Show as')
 top.said.setAttribute('aria-live', 'polite')
 top.tip.setAttribute('aria-hidden', 'true')
 const layers = {}
@@ -655,7 +672,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   for (const m of old) if (moving && !used.has(m) && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
   layers.main.append(ghosts)
   for (const [name, list] of Object.entries(group)) layers[name].append(...list)
-  layers.front.append(crossline)
+  layers.front.append(band, crossline)
   const tall = Math.max(floor, moving && motion ? Math.max(motion.h, s.h) : moving ? Math.max(shownHeight, s.h) : s.h)
   fit(tall)
   if (!moving) { motion = null; crowd.hidden = true; settled(); return }
@@ -691,7 +708,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
         if (n.head) full[n.p.layer].push(n.head)
       }
       for (const [name, list] of Object.entries(full)) layers[name].replaceChildren(...list)
-      layers.front.append(crossline)
+      layers.front.append(band, crossline)
       crowd.hidden = true
     }
     fit(Math.max(s.h, floor))
@@ -830,8 +847,8 @@ function around(s, id) {
 /** Shows `want` at full strength over a faded picture. The fading is one layer's opacity, so it costs the same with 3,000 marks as with 3. */
 function light() {
   if (!now || motion || playing) return
-  const pick = pinned || (hovered && !hovered.cross ? hovered : null)
-  const key = pick && (pick.tone ? 'tone ' + pick.tone : 'id ' + pick.id) + (pinned ? ' pinned' : '')
+  const pick = held && held.ids ? held : pinned || (hovered && !hovered.cross ? hovered : null)
+  const key = pick && (pick.ids ? 'held ' + pick.box : pick.tone ? 'tone ' + pick.tone : 'id ' + pick.id) + (pinned ? ' pinned' : '')
   mark(pick)
   if (key === lit) return
   lit = key
@@ -843,7 +860,7 @@ function light() {
   if (!pick) { layers.main.style.opacity = ''; return }
   const s = now, g = svg('g')
   let far
-  if (pick.tone) {
+  if (pick.ids) { far = new Map(); for (const id of pick.ids) far.set(id, 0) } else if (pick.tone) {
     far = new Map()
     for (const p of s.parts) if (p.it.c === pick.tone && p.layer === 'main') far.set(p.who ?? p, 0)
   } else far = pinned ? flow(s, pick.id).far : around(s, pick.id)
@@ -866,11 +883,11 @@ function light() {
     g.append(o)
   }
   layers.over.append(g)
-  layers.main.style.opacity = pinned || pick.tone ? 0.14 : links ? 0.3 : 0.45
+  layers.main.style.opacity = pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
 }
 /** The legend and the ramp answer too. */
 function mark(pick) {
-  const c = pick && (pick.tone || (now.byId.get(pick.id) || []).map(p => p.it.c).find(c => legendTones.has(c)))
+  const c = pick && (pick.tone || (now.byId.get(pick.ids ? undefined : pick.id) || []).map(p => p.it.c).find(c => legendTones.has(c)))
   top.legend.classList.toggle('some', !!c)
   for (const [t, b] of legendTones) { b.classList.toggle('on', t === c); b.setAttribute('aria-pressed', String(!!pinned && pinned.tone === t)) }
   if (!top.ramp.hidden && rampAt) {
@@ -881,7 +898,7 @@ function mark(pick) {
   }
 }
 function drop() {
-  hovered = null; lit = null
+  hovered = null; lit = null; held = null; grip = null; band.replaceChildren(); top.tip.classList.remove('held')
   layers.main.style.opacity = ''
   crossline.replaceChildren()
   hideTip()
@@ -951,7 +968,7 @@ function hover(h) {
   light()
 }
 function point(e) {
-  if (!now || motion || playing) return
+  if (!now || motion || playing || held || dragged) return
   const r = top.stage.getBoundingClientRect(), x = (e.x - r.left) / scale, y = (e.y - r.top) / scale
   const c = crossUnder(x, y)
   if (c) { top.stage.classList.toggle('can', !!lineNear(x, y)); hover(c); return }
@@ -967,6 +984,7 @@ function lineNear(x, y) {
 }
 function pin(p) {
   pinned = p
+  drawOnly()
   hovered = null
   light()
   if (p && !p.tone) readTip(p)
@@ -1059,23 +1077,215 @@ function placeTip(list, x, y, low) {
 }
 function hideTip() { top.tip.classList.remove('on') }
 
+// ---- Dragging across the picture: how much changed between two places, or what a group has in common
+
+let grip = null, held = null, dragged = false
+const band = svg('g')
+/** "$1.5K" as 1500; undefined when it isn't one plain number. */
+function amount(t) {
+  const m = /^([-−+]?)[$€£]?([-−]?[\d,]*\.?\d+)\s?(K|M|B|%)?$/.exec(String(t).trim())
+  if (!m) return
+  const v = +m[2].replace(/,/g, '').replace('−', '-') * ({ K: 1e3, M: 1e6, B: 1e9 }[m[3]] || 1)
+  return m[1] === '-' || m[1] === '−' ? -v : v
+}
+const signed = v => (v < 0 ? '−' : '+') + (Math.abs(v) >= 100 ? Math.round(Math.abs(v)).toLocaleString('en-US') : +Math.abs(v).toFixed(1))
+function change(a, b) {
+  const p = amount(a), q = amount(b)
+  if (p === undefined || q === undefined) return ''
+  if (/%\s*$/.test(a)) return signed(q - p) + ' points'
+  return p > 0 && q >= 0 ? signed((q - p) / p * 100) + '%' : ''
+}
+function drawBand(b) {
+  const p = svg('path', 'crisp')
+  p.setAttribute('d', `M${n2(b[0])} ${n2(b[1])}H${n2(b[2])}V${n2(b[3])}H${n2(b[0])}Z`)
+  p.setAttribute('fill', css(ink)); p.setAttribute('fill-opacity', mode === 'dark' ? 0.09 : 0.06)
+  p.setAttribute('stroke', css(tone('axis')))
+  band.replaceChildren(p)
+}
+/** The stretch of a crosshair chart between two of its stops. */
+function readSpan(cross, i, j) {
+  if (i > j) [i, j] = [j, i]
+  const part = cross.stops.slice(i, j + 1), lines = new Map()
+  for (const [, , vals] of part) for (const [c, t, v] of vals) { const l = lines.get(c + t); if (l) l.b = v; else lines.set(c + t, { c, t, a: v, b: v }) }
+  const rows = [...lines.values()].map(l => { const p = amount(l.a), q = amount(l.b); return { ...l, by: p > 0 ? (q - p) / p : q - p } }).sort((a, b) => b.by - a.by)
+  held = { cross, i, j, box: [part[0][0], cross.y0, part[part.length - 1][0], cross.y1] }
+  drawBand(held.box)
+  const grid = el('div', 'spans')
+  for (const r of rows.slice(0, 12)) {
+    const name = el('span', 'name', r.t)
+    name.prepend(key(r.c))
+    grid.append(name, el('span', '', r.a), el('span', 'to', '→'), el('span', '', r.b), el('strong', '', change(r.a, r.b)))
+  }
+  const list = [el('b', '', `${part[0][1]} to ${part[part.length - 1][1]}`), grid]
+  if (rows.length > 12) list.push(el('p', '', `${rows.length - 12} more`))
+  showHeld(list)
+  return [list[0].textContent, ...rows.map(r => `${r.t} ${r.a} to ${r.b}, ${change(r.a, r.b)}`)].join(', ')
+}
+function readGroup(box) {
+  const s = now, ids = new Set()
+  let all = 0
+  const every = new Set()
+  for (const p of s.pick) {
+    if (p.g !== 'shape' || p.it.c === 'frame') continue
+    if (!every.has(p.who)) { every.add(p.who); all++ }
+    const b = p.b, x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2
+    if (p.it.k === 'dot' ? x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3] : b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1]) ids.add(p.who)
+  }
+  if (!ids.size) { letGo(); return }
+  held = { ids, box }
+  drawBand(box)
+  const list = [el('b', '', `${ids.size.toLocaleString('en-US')} of ${all.toLocaleString('en-US')}`)], tints = new Map(), fields = new Map(), names = []
+  for (const id of ids) {
+    const c = (s.byId.get(id) || []).map(p => p.it.c).find(c => legendTones.has(c)), tip = s.tipOf(id)
+    if (c) tints.set(c, (tints.get(c) || 0) + 1)
+    if (!tip) continue
+    names.push(tip[0])
+    for (const [k, v] of tip.slice(1)) { const n = amount(v); if (n !== undefined) (fields.get(k) || fields.set(k, []).get(k)).push([n, v]) }
+  }
+  const dl = el('dl')
+  if (tints.size && legendTones.size > 1) for (const [c, n] of [...tints].sort((a, b) => b[1] - a[1])) { const dt = el('dt', '', legendTones.get(c).textContent); dt.prepend(key(c)); dl.append(dt, el('dd', '', n.toLocaleString('en-US'))) }
+  let spread = 0
+  fields.delete('Rows')
+  const few = names.length <= 6 && names.every(Boolean) && new Set(names).size === names.length
+  if (ids.size > 1) for (const [k, l] of fields) {
+    if (l.length < ids.size * 0.6 || spread++ >= 4) continue
+    // Sums and counts add up; anything else is described by its spread.
+    if (/^(Total|Number of) /.test(k) && !l.some(v => /%/.test(v[1]))) {
+      const t = l.reduce((a, v) => a + v[0], 0)
+      dl.append(el('dt', '', k), el('dd', '', `${(+t.toPrecision(4)).toLocaleString('en-US')} together`))
+      if (few) continue
+    }
+    l.sort((a, b) => a[0] - b[0])
+    const lo = l[0][1], hi = l[l.length - 1][1]
+    dl.append(el('dt', '', k), el('dd', '', lo === hi ? lo : l.length < 3 ? `${lo} and ${hi}` : `${lo} to ${hi}, middle ${l[(l.length - 1) >> 1][1]}`))
+  }
+  if (few) list.push(el('p', '', names.join(', ')))
+  if (dl.children.length) list.push(dl)
+  lit = null
+  light()
+  showHeld(list)
+  return list.map(e => e.textContent).join(', ')
+}
+function showHeld(list) {
+  const want = cutFor(held.box, !!held.cross)
+  if (want) {
+    const b = el('button', 'only', 'Keep only this')
+    b.addEventListener('click', () => { const w = want; letGo(); keep([...only, w]) })
+    list.push(b)
+  }
+  const [x0, y0, x1] = held.box
+  top.tip.classList.add('held')
+  placeTip(list, held.cross ? x1 : (x0 + x1) / 2, held.cross ? (y0 + held.box[3]) / 3 : y0, held.cross ? null : held.box[3])
+}
+function letGo() {
+  if (!held && !grip) return
+  held = null; grip = null
+  band.replaceChildren()
+  top.tip.classList.remove('held')
+  hideTip()
+  lit = null
+  light()
+}
+
+// A part of the picture can be kept: the filter goes over every view, and the drawing is made again to fit it.
+let only = []
+const quoteName = t => '`' + t + '`', quoteText = t => (t.includes('"') ? `'${t}'` : `"${t}"`)
+const canKeep = () => canCall && !!picture.data && !!picture.spec && !stepsOf(views()[at])
+function cutFor(box, across) {
+  if (!canKeep()) return
+  const c = (now.scene.cuts || []).find(c => box[0] < c.box[2] && box[2] > c.box[0] && box[1] < c.box[3] && box[3] > c.box[1])
+  if (!c) return
+  const parts = [], words = []
+  for (const side of across ? ['x'] : ['x', 'y']) {
+    const a = c[side], lo = box[side === 'x' ? 0 : 1], hi = box[side === 'x' ? 2 : 3]
+    if (!a) { if (across) return; continue }
+    if (a.names) {
+      const hit = a.names.filter(([at], i) => { const w = a.names.length > 1 ? Math.abs(a.names[1][0] - a.names[0][0]) / 2 : 1e9; return at + w * 0.9 > lo && at - w * 0.9 < hi }).map(q => q[1])
+      if (!hit.length || hit.length === a.names.length || hit.length > 40) continue
+      parts.push(`${quoteName(a.col)}=${hit.map(quoteText).join(',')}`)
+      words.push(hit.length > 3 ? `${hit.length} of ${a.names.length} ${a.col}` : hit.join(', '))
+      continue
+    }
+    const v = p => a.lo + (a.hi - a.lo) * (p - a.a) / (a.b - a.a), [p, q] = [v(lo), v(hi)].sort((x, y) => x - y)
+    if (a.time) {
+      if (q - p < 3 * 864e5) return
+      const day = ms => new Date(ms).toISOString().slice(0, 10)
+      parts.push(`${quoteName(a.col)}>=${day(p)} and ${quoteName(a.col)}<=${day(q)}`)
+      words.push(`${day(p)} to ${day(q)}`)
+    } else {
+      const digits = Math.max(0, 2 - Math.floor(Math.log10(Math.abs(a.hi - a.lo) || 1))), f = Math.min(8, digits), t = x => x.toFixed(f)
+      // A minus sign would be read as a subtraction, so negative ends are written from zero.
+      const put = x => (x < 0 ? `(0-${t(-x)})` : t(x))
+      parts.push(`${quoteName(a.col)}>=${put(p)} and ${quoteName(a.col)}<=${put(q)}`)
+      words.push(`${a.col} ${+t(p)} to ${+t(q)}`)
+    }
+  }
+  if (parts.length) return { text: parts.join(' and '), say: words.join(', ') }
+}
+async function keep(next) {
+  const before = only
+  only = next
+  drawOnly()
+  if (!await redraw(picture.data, picture.spec)) { only = before; drawOnly() }
+}
+/** What the picture is narrowed to, each with a way back, and an offer to narrow it to the colour picked out. */
+function drawOnly() {
+  const list = only.map(o => {
+    const b = el('button', 'cut', o.say)
+    b.append(el('span', 'x', '×'))
+    b.setAttribute('aria-label', `Stop showing only ${o.say}`)
+    b.addEventListener('click', () => keep(only.filter(q => q !== o)))
+    return b
+  })
+  const s = now && now.scene, pick = pinned && pinned.tone && pinned.tone !== 'other' && s && s.tint && canKeep() && legendTones.get(pinned.tone)
+  if (pick) {
+    const name = s.legend.find(l => l.c === pinned.tone), raw = s.bare && name === s.legend.find(l => l.t.endsWith(s.bare)) ? s.bare : name.t, b = el('button', 'only', `Keep only ${name.t}`)
+    b.addEventListener('click', () => { pinned = null; keep([...only, { text: `${quoteName(s.tint)}=${quoteText(raw)}`, say: name.t }]) })
+    list.push(b)
+  }
+  top.only.hidden = !list.length
+  top.only.replaceChildren(...list)
+}
+
 // ---- Pointer and keys
 
 let queued = 0
+const spotOf = e => { const r = top.stage.getBoundingClientRect(); return [clamp((e.clientX - r.left) / scale, 0, now.w), clamp((e.clientY - r.top) / scale, 0, now.h)] }
 top.stage.addEventListener('pointermove', e => {
+  if (grip && (dragged || Math.hypot(e.clientX - grip.sx, e.clientY - grip.sy) > 6)) { drag(e); return }
   pointer = { x: e.clientX, y: e.clientY }
   if (!queued) queued = requestAnimationFrame(() => { queued = 0; if (pointer) point(pointer) })
 })
 top.stage.addEventListener('pointerleave', e => {
-  if (e.pointerType === 'touch') return
+  if (e.pointerType === 'touch' || dragged) return
   pointer = null
-  if (now && !motion) hover(null)
+  if (now && !motion && !held) hover(null)
 })
 top.stage.addEventListener('pointerdown', e => {
   if (e.pointerType === 'touch') { pointer = { x: e.clientX, y: e.clientY }; point(pointer) }
+  if (!now || motion || playing || e.button || (e.pointerType === 'touch' && !now.cross.length)) return
+  const [x, y] = spotOf(e), cross = crossUnder(x, y)
+  dragged = false
+  if (cross || now.pick.some(p => p.g === 'shape')) grip = { x, y, sx: e.clientX, sy: e.clientY, cross }
 })
+function drag(e) {
+  if (!dragged) { dragged = true; pinned = null; held = null; top.tip.classList.remove('held'); hover(null); try { top.stage.setPointerCapture(e.pointerId) } catch { /* The pointer is already gone. */ } }
+  const [x, y] = spotOf(e), g = grip
+  if (g.cross) {
+    const c = g.cross.cross, at = crossUnder(clamp(x, c.x0, c.x1), clamp(y, c.y0, c.y1))
+    if (at && at.i !== g.cross.i) readSpan(c, g.cross.i, at.i)
+  } else drawBand(g.box = [Math.min(g.x, x), Math.min(g.y, y), Math.max(g.x, x), Math.max(g.y, y)])
+}
+top.stage.addEventListener('pointerup', () => {
+  const g = grip
+  grip = null
+  if (dragged && g && g.box) top.said.textContent = readGroup(g.box) || ''
+})
+top.stage.addEventListener('pointercancel', () => { dragged = false; letGo() })
 document.addEventListener('click', e => {
-  if (!now || motion || playing || e.target.closest('button, input, textarea, a, .panel, .player')) return
+  if (dragged) { dragged = false; return }
+  if (!now || motion || playing || e.target.closest('button, input, textarea, a, .panel, .player, .tip')) return
+  if (held) { letGo(); if (pointer) point(pointer); return }
   let want = null
   if (top.stage.contains(e.target)) {
     const r = top.stage.getBoundingClientRect(), x = (e.clientX - r.left) / scale, y = (e.clientY - r.top) / scale
@@ -1090,6 +1300,7 @@ document.addEventListener('click', e => {
   if (!pinned && pointer) point(pointer)
 })
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && held) { letGo(); e.preventDefault(); return }
   if (e.key === 'Escape' && (pinned || hovered)) { pinned = null; hover(null); e.preventDefault() }
 })
 let keyed_at = null
@@ -1137,25 +1348,30 @@ let legendTones = new Map(), rampAt = null, open = false, draft = null, reply = 
 const views = () => (narrow && picture.narrow && picture.narrow.length ? picture.narrow : picture.wide)
 function setText(e, t) { e.textContent = t || ''; e.hidden = !t }
 
+/** Views Splat added show the same thing another way; they belong to the view before them. */
+const baseOf = i => { const l = views(); while (i > 0 && l[i] && l[i].made) i--; return i }
 function drawTabs() {
-  const list = views(), focused = top.tabs.contains(document.activeElement)
-  top.tabs.hidden = list.length < 2
-  const own = list.map((v, i) => [v, i]).filter(([v]) => !v.made), made = list.map((v, i) => [v, i]).filter(([v]) => v.made)
-  top.tabs.replaceChildren(...[...own, ...made].map(([v, i], k) => {
-    const b = el('button', v.made ? 'made' + (k === own.length && own.length ? ' first-made' : '') : '', v.name)
-    b.dataset.t = v.name
+  const list = views(), base = baseOf(at), held = top.tabs.contains(document.activeElement) ? top.tabs : top.ways.contains(document.activeElement) ? top.ways : null
+  const own = list.map((v, i) => i).filter(i => !list[i].made), ways = list.map((v, i) => i).filter(i => baseOf(i) === base)
+  const button = (i, name, on) => {
+    const b = el('button', '', name)
+    b.dataset.t = name
     b.setAttribute('role', 'tab')
-    b.setAttribute('aria-selected', String(i === at))
-    b.tabIndex = i === at ? 0 : -1
+    b.setAttribute('aria-selected', String(on))
+    b.tabIndex = on ? 0 : -1
     b.addEventListener('click', () => go(i))
     return b
-  }))
-  if (focused) top.tabs.querySelector('[aria-selected=true]').focus()
+  }
+  top.tabs.hidden = own.length < 2
+  top.tabs.replaceChildren(...own.map(i => button(i, list[i].name, i === base)))
+  top.ways.hidden = ways.length < 2
+  top.ways.replaceChildren(...(ways.length < 2 ? [] : ways.map(i => button(i, list[i].way || list[i].name, i === at))))
+  if (held) held.querySelector('[aria-selected=true]')?.focus()
 }
-top.tabs.addEventListener('keydown', e => {
+for (const row of [top.tabs, top.ways]) row.addEventListener('keydown', e => {
   const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
   if (!d) return
-  const all = [...top.tabs.children], i = all.indexOf(document.activeElement)
+  const all = [...row.children], i = all.indexOf(document.activeElement)
   if (i < 0) return
   e.preventDefault()
   all[(i + d + all.length) % all.length].click()
@@ -1242,6 +1458,8 @@ function fillMore() {
   b.setAttribute('aria-expanded', String(open))
   b.addEventListener('click', () => { open = !open; drawMore() })
   top.more.replaceChildren(b)
+  const hint = s && !stepsOf(view) && (s.cross.length ? 'Drag across to compare two moments' : s.pick.filter(p => p.it.k === 'dot').length > 12 ? 'Drag over marks to sum them up' : '')
+  if (hint) top.more.append(el('span', 'hint', hint))
   if (!open) return
   const panel = el('div', 'panel')
   if (canCall && picture.data) {
@@ -1364,7 +1582,7 @@ function draw(how, pacing) {
   const list = views()
   at = clamp(at, 0, Math.max(0, list.length - 1))
   const view = list[at]
-  if (!view) { now = null; for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; return }
+  if (!view) { now = null; for (const k of ['tabs', 'title', 'ways', 'sub', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; return }
   const steps = stepsOf(view)
   beat = steps ? clamp(beat, 0, steps.length - 1) : 0
   floor = steps ? steps.reduce((h, s) => Math.max(h, s.scene.h || 0), 0) : 0
@@ -1377,6 +1595,7 @@ function draw(how, pacing) {
   top.stage.setAttribute('aria-label', `${scene.title || view.name}. Arrow keys move through it, Enter keeps a choice.`)
   const legend = JSON.stringify([scene.legend, scene.ramp, mode])
   if (!pacing || legend !== legendOf) { legendOf = legend; drawLegend(scene) }
+  if (!pacing) drawOnly()
   drawPlayer(steps)
   show(scene, how, pacing)
   if (!playing) drawMore()
@@ -1390,9 +1609,10 @@ function go(i) {
 }
 function load(p, how) {
   stop()
-  const name = (views()[at] || {}).name
+  const { name, way } = views()[at] || {}
   picture = p
-  at = Math.max(0, views().findIndex(v => v.name === name))
+  const same = views().findIndex(v => v.name === name && v.way === way)
+  at = same >= 0 ? same : Math.max(0, views().findIndex(v => v.name === name))
   beat = 0
   draw(how)
 }
@@ -1441,14 +1661,15 @@ function belongs(args) {
   return (picture.spec || '') === String(args.spec ?? '') && (mine === d || (mine[0] === '#' && +mine.split('-')[1] === new TextEncoder().encode(d).length))
 }
 async function redraw(data, spec, swap) {
-  if (working) return
+  if (swap) only = []
+  if (working) return false
   working = true
   reply = ''
-  if (swap) { top.stage.hidden = true; top.player.hidden = top.title.hidden = top.sub.hidden = top.legend.hidden = top.ramp.hidden = top.more.hidden = top.tabs.hidden = true }
+  if (swap) { top.stage.hidden = true; top.player.hidden = top.title.hidden = top.sub.hidden = top.legend.hidden = top.only.hidden = top.ramp.hidden = top.more.hidden = top.tabs.hidden = top.ways.hidden = true }
   else { top.stage.classList.add('busy'); const b = top.more.querySelector('.go'); if (b) b.disabled = true }
   let p, trouble = ''
   try {
-    const r = await ask('tools/call', { name: 'redraw', arguments: { data, spec } })
+    const r = await ask('tools/call', { name: 'redraw', arguments: { data, spec, only: only.map(o => o.text).join(' and ') } })
     p = r.structuredContent
     if (r.isError || !p) trouble = (r.content || []).map(c => c.text).filter(Boolean).join('\n') || 'Nothing came back.'
   } catch (e) { trouble = e.message || 'Nothing came back.' }
@@ -1457,8 +1678,9 @@ async function redraw(data, spec, swap) {
   if (p && p.check && !/^OK\b/.test(p.check)) reply = p.check
   if (trouble) reply = trouble
   if (p && p.wide && p.wide.length) { draft = reply ? spec : null; load(p, swap ? 'cut' : 'move') }
-  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'sub', 'legend', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
+  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'ways', 'sub', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
   else { draft = spec; drawMore() }
+  return !!(p && p.wide && p.wide.length)
 }
 window.addEventListener('message', e => {
   const m = e.data
@@ -1485,7 +1707,9 @@ window.addEventListener('message', e => {
 // ---- Start
 
 readTheme()
-for (const e of [top.tabs, top.title, top.sub, top.legend, top.ramp, top.stage, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
+const headline = el('div', 'headline')
+headline.append(top.title, top.ways)
+for (const e of [top.tabs, headline, top.sub, top.legend, top.only, top.ramp, top.stage, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = p } catch { /* No picture yet: the host's tool-input brings one. */ }
@@ -1502,6 +1726,7 @@ if (framed) {
     post({ method: 'ui/notifications/initialized', params: {} })
     report()
     if (open || canCall) drawMore()
+    drawOnly()
   }, () => {})
   // A plain HTML frame never answers, but may still listen for the height.
   setTimeout(() => { greeted = true; report() }, 300)

@@ -106,6 +106,12 @@ priv fn lex(s: str, odd: [str]) -> Vec<Tok> fails { Fault } {
             continue
         }
         let odd_len = known_at(s, i, odd)
+        if odd_len > 0 && digit(b) {
+            let e = i + odd_len
+            let longer = e + 1 < n && (s.byte(e) == 45 || s.byte(e) == 46) && digit(s.byte(e + 1))
+            let compared = out.any({ t => t.t == .Word && lower(t.s) == "where" }) && out.len() > 0 && out[out.len() - 1].t == .Sym && one_of(out[out.len() - 1].s, ["=", "<", ">", "<=", ">=", "!="])
+            if longer || compared || (e < n && s.byte(e) == 37) { odd_len = 0 }
+        }
         if odd_len > 0 {
             out.push(Tok { t: .Word, s: s[i..i + odd_len].clone(), n: 0.0, at: start })
             i += odd_len
@@ -596,6 +602,8 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<S
         let plain = n.len() > 0
         for i in 0..n.len() { if !(wordy(n.byte(i)) || digit(n.byte(i))) { plain = false; break } }
         if !plain && n.len() > 1 && wordy(n.byte(0)) { odd.push(lower(n)) }
+        // A column called 1980 is a column, not a number.
+        if n.len() > 1 && is_number(n) && digit(n.byte(0)) { odd.push(lower(n)) }
     }
     let out: Vec<Sheet> = []
     let flat: Vec<Layer> = []
@@ -646,7 +654,15 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>) -> Vec<S
             continue
         }
         let feed = Feed { toks: move toks, i: 0 }
-        try { flat.push(layer(mut feed, no, depth, sets, names, false)?) } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
+        try {
+            let l = layer(mut feed, no, depth, sets, names, false)?
+            // Words at the end of a line are what the person should read first.
+            if l.quote != "" && l.mark != .Rule && l.mark != .Text && depth == 0 {
+                if now.title == "" { now.title = l.quote.clone() } else { if now.sub == "" { now.sub = l.quote.clone() } }
+                l.quote = ""
+            }
+            flat.push(move l)
+        } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
     }
     close(mut now, mut shot, nest(move flat))
     if now.layers.len() > 0 || now.shots.len() > 0 || out.len() == 0 { out.push(move now) }
@@ -690,8 +706,8 @@ priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
             out[i].chans.push(c.clone())
         }
         if change.filter is .Some(f) {
-            let both = match out[i].filter.clone() { .Some(g) => Expr.Two { op: .And, a: Box.new(move g), b: Box.new(f.clone()) }, .None => f.clone() }
-            out[i].filter = .Some(move both)
+            let next = refiltered(out[i].filter, f)
+            out[i].filter = .Some(move next)
         }
         if change.tops.len() > 0 { out[i].tops = change.tops.clone() }
         if change.pile != .Auto { out[i].pile = change.pile }
@@ -702,4 +718,36 @@ priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
         }
     }
     out
+}
+
+/// Reads a filter that the page adds to a whole drawing, such as "`price`>5 and `region`='EU'".
+pub fn filter_of(text: str) -> Option<Expr> {
+    let toks = try { lex(text, [])? } catch { Fault.Say { .. } => return .None }
+    if toks.len() == 0 { return .None }
+    let f = Feed { toks: move toks, i: 0 }
+    try { let e = any_of(mut f)?; if f.done() { .Some(e) } else { .None } } catch { Fault.Say { .. } => .None }
+}
+pub fn both(a: Option<Expr>, b: Expr) -> Expr {
+    match a.clone() { .Some(g) => Expr.Two { op: .And, a: Box.new(move g), b: Box.new(b.clone()) }, .None => b.clone() }
+}
+
+/// A step that tests a column again replaces what the picture tested it for; other tests stay.
+priv fn refiltered(base: Option<Expr>, f: Expr) -> Expr {
+    let again: Vec<str> = []
+    tested(f, mut again)
+    let kept: Vec<Expr> = []
+    if base is .Some(b) { terms(b, mut kept) }
+    let out: Option<Expr> = .None
+    for t in kept {
+        let cols: Vec<str> = []
+        tested(t, mut cols)
+        if cols.len() > 0 && cols.all({ c => again.any({ a => lower(a) == lower(c) }) }) { continue }
+        let next = both(out, t)
+        out = .Some(move next)
+    }
+    both(out, f)
+}
+priv fn terms(e: Expr, mut out: Vec<Expr>) {
+    if e is .Two { op, a, b } { if op == .And { terms(a.view(), mut out); terms(b.view(), mut out); return } }
+    out.push(e.clone())
 }

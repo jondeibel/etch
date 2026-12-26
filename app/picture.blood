@@ -2,29 +2,29 @@
 namespace app
 
 /// One finished drawing. `payload` is the JSON the page reads.
-pub struct Drawn { pub data: str, pub spec: str, pub size: u64, pub modified: i64, pub check: str, pub payload: str }
+pub struct Drawn { pub data: str, pub spec: str, pub only: str, pub size: u64, pub modified: i64, pub check: str, pub payload: str }
 
 /// T3 Code refuses a page over 5,242,880 bytes. The rest is for the page itself.
 pub const ROOM: u64 = 5_100_000
 priv const KEEP_DRAWN: u64 = 8
 
 /// Draws `spec` for a wide and a narrow page, or gives back the same drawing from before if the data hasn't changed.
-pub fn Desk.draw(mut d: Desk, arg: str, spec: str) -> u64 needs { std.sys.Fs } fails { NoData } {
+pub fn Desk.draw(mut d: Desk, arg: str, spec: str, only: str = "") -> u64 needs { std.sys.Fs } fails { NoData } {
     let at = d.find(arg)?
     let size = d.sources[at].size
     let modified = d.sources[at].modified
     let name = d.name_for(arg)
     for i in 0..d.drawn.len() {
         let k = d.drawn[i]
-        if k.data == name && k.spec == spec && k.size == size && k.modified == modified { return i }
+        if k.data == name && k.spec == spec && k.only == only && k.size == size && k.modified == modified { return i }
     }
-    let wide = core.draw(d.sources[at].data, spec, 720.0)
-    let narrow = core.draw(d.sources[at].data, spec, 360.0)
+    let wide = core.draw(d.sources[at].data, spec, 720.0, only)
+    let narrow = core.draw(d.sources[at].data, spec, 360.0, only)
     let check = wide.check.clone()
     let (payload, fits) = pack(wide.views, narrow.views, name, spec, ROOM)
     if !fits { check.push("\nLook: the picture is too large to show. Draw fewer marks: filter, take the top ones, or group them.") }
     if d.drawn.len() >= KEEP_DRAWN { let _ = try d.drawn.remove(0) }
-    d.drawn.push(Drawn { data: name, spec: spec.clone(), size, modified, check, payload })
+    d.drawn.push(Drawn { data: name, spec: spec.clone(), only: only.clone(), size, modified, check, payload })
     d.drawn.len() - 1
 }
 
@@ -64,7 +64,9 @@ priv fn push_views(mut out: std.bytes.Bytes, views: [core.View], made: bool) {
         std.json.push_str(mut out, v.name)
         out.push_str(",\"spec\":")
         std.json.push_str(mut out, v.spec)
-        out.push_str(",\"made\":${v.made},\"scene\":")
+        out.push_str(",\"made\":${v.made},\"way\":")
+        std.json.push_str(mut out, v.way)
+        out.push_str(",\"scene\":")
         // One message is one line, so a scene may not bring its own line breaks. Inside JSON strings they are always escaped.
         if v.steps.len() > 0 {
             out.push_str("{},\"steps\":[")

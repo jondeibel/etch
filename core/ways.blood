@@ -1,0 +1,203 @@
+/// Other pictures of the same data, one click away, that cost the agent nothing. Each is offered only where it stays true.
+namespace core
+
+pub struct Way { pub name: str, pub layers: Vec<Layer> }
+
+priv const MOST_PANELS: u64 = 12
+
+/// How to see `layers` differently, the picture itself first. Empty when there is only one good way.
+pub fn ways(d: data.Data, layers: [Layer]) -> Vec<Way> {
+    let marks: Vec<Layer> = [l.clone() for l in layers if l.mark != .Arrow]
+    let arrows: Vec<Layer> = [l.clone() for l in layers if l.mark == .Arrow]
+    if marks.len() != 1 || marks[0].kids.len() > 0 || arrows.any({ l => l.kids.len() > 0 }) { return [] }
+    let l = marks[0]
+    if l.has(.Each) || l.free { return [] }
+    let s = Said.new()
+    let r = try { ready(d, l, .None, .None, mut s)? } catch { Fault.Say { .. } => return [] }
+    if r.n == 0 { return [] }
+    let out: Vec<Way> = []
+    if arrows.len() > 0 { links_ways(d, l, arrows, r, mut out) } else { match l.mark {
+        .Line => { line_ways(l, r, mut out) }
+        .Area => { area_ways(l, r, mut out) }
+        .Bar => { bar_ways(l, r, mut out) }
+        .Dot => { dot_ways(l, r, mut out) }
+        .Cell => { cell_ways(l, r, mut out) }
+        .Box => { box_ways(l, r, mut out) }
+        _ => {}
+    } }
+    if out.len() < 2 { [] } else { out }
+}
+
+priv fn way(mut out: Vec<Way>, name: str, move l: Layer) { out.push(Way { name: name.clone(), layers: [move l] }) }
+
+/// The layer with one key set, or taken away.
+priv fn put(l: Layer, k: Key, v: Option<Chan>) -> Layer {
+    let q = l.clone()
+    q.chans.retain({ c => c.key != k })
+    if v is .Some(c) { let n = c.clone(); n.key = k; q.chans.push(move n) }
+    q
+}
+priv fn of_expr(e: Expr) -> Option<Chan> { .Some(Chan { key: .X, vals: [e.clone()], to: .None, down: false }) }
+priv fn copy_of(l: Layer, k: Key) -> Option<Chan> { if l.chan(k) is .Some(c) { .Some(c.to_owned()) } else { .None } }
+priv fn piled(l: Layer, p: Pile) -> Layer { let q = l.clone(); q.pile = p; q }
+
+/// How many colours split the picture, or 0 when colour isn't a group.
+priv fn tints(r: Ready) -> u64 { if r.color is .Some(c) { if c.kind == .Text { return distinct(c) } }; 0 }
+/// One small picture per colour, each named by its heading, so the colour itself can go.
+priv fn apart(l: Layer) -> Layer { put(put(l, .Each, copy_of(l, .Color)), .Focus, .None) }
+
+priv fn all_above(v: Option<Vals>, least: f64) -> bool {
+    let .Some(q) = v else { return false }
+    q.nums.all({ x => std.f64.is_nan(x) || x >= least })
+}
+
+priv fn line_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    let k = tints(r)
+    if l.polar || r.y2.is_some() || r.sorted || k < 2 { return }
+    let .Some(y) = r.y else { return }
+    if y.kind != .Num { return }
+    way(mut out, "Lines", l.clone())
+    if k <= MOST_PANELS { way(mut out, "Apart", apart(l)) }
+    let plain = if l.chan(.Y) is .Some(c) { c.vals.len() == 1 && !has_window(c.vals[0]) } else { false }
+    if plain && r.x is .Some(x) {
+        if x.kind == .Time && all_above(r.y, 0.0000001) {
+            if copy_of(l, .Y) is .Some(c) { way(mut out, "Growth", put(l, .Y, of_expr(Expr.Call { f: "change", args: [c.vals[0].clone()] }))) }
+        }
+    }
+    if (is_total(l, .Y) || !l.has(.Y)) && k <= MOST_PANELS && all_above(r.y, 0.0) && !l.has(.Focus) {
+        let a = Layer { mark: .Area, ..l.clone() }
+        way(mut out, "Stacked", a.clone())
+        way(mut out, "Share", piled(a, .Fill))
+    }
+}
+
+priv fn area_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    let k = tints(r)
+    if l.polar || r.y2.is_some() || k < 2 || !all_above(r.y, 0.0) { return }
+    way(mut out, match l.pile { .Fill => "Share", .Center => "Stream", _ => "Stacked" }, l.clone())
+    if l.pile == .Fill || l.pile == .Center { way(mut out, "Stacked", piled(l, .Stack)) }
+    if l.pile != .Fill { way(mut out, "Share", piled(l, .Fill)) }
+    way(mut out, "Lines", Layer { mark: .Line, pile: .Auto, ..l.clone() })
+    if k <= MOST_PANELS { way(mut out, "Apart", piled(apart(l), .Auto)) }
+}
+
+priv fn bar_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    if r.x2.is_some() || r.y2.is_some() || l.pile == .Mirror { return }
+    let k = tints(r)
+    if l.place == .Ring {
+        if l.has(.X) || l.has(.In) || k < 2 { return }
+        way(mut out, "Ring", l.clone())
+        let q = put(put(put(l, .Y, copy_of(l, .Color)), .X, copy_of(l, .Y)), .Color, .None)
+        q.place = .Free
+        way(mut out, "Bars", q)
+        return
+    }
+    if l.place != .Free || l.polar { return }
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return }
+    // The names stand on one side, the amounts on the other.
+    let wide = x.kind == .Num && x.step == 0.0 && (y.kind != .Num || y.step > 0.0)
+    let amount = if wide { r.x.clone() } else { r.y.clone() }
+    let names = if wide { r.y.clone() } else { r.x.clone() }
+    let (Option.Some(a), Option.Some(n)) = (amount.clone(), names) else { return }
+    if a.kind != .Num || !a.adds || !all_above(amount, 0.0) { return }
+    let (ak, nk): (Key, Key) = if wide { (.X, .Y) } else { (.Y, .X) }
+    if k >= 2 && r.n > distinct(n) {
+        if l.pile == .Fill { way(mut out, "Share", l.clone()) }
+        if l.pile == .Group { way(mut out, "Side by side", l.clone()) }
+        way(mut out, "Stacked", piled(l, .Stack))
+        if l.pile != .Group && k <= 5 && distinct(n) * k <= 60 { way(mut out, "Side by side", piled(l, .Group)) }
+        if l.pile != .Fill { way(mut out, "Share", piled(l, .Fill)) }
+        if k <= MOST_PANELS { way(mut out, "Apart", piled(apart(l), .Auto)) }
+        return
+    }
+    if n.kind != .Text || n.ordered || l.has(.Color) || l.has(.Focus) || l.has(.By) { return }
+    let many = distinct(n)
+    if many < 2 || many != r.n { return }
+    way(mut out, "Bars", l.clone())
+    if many <= 6 {
+        let q = put(put(put(l, .Color, copy_of(l, nk)), .Y, copy_of(l, ak)), .X, .None)
+        q.place = .Ring
+        way(mut out, "Ring", q)
+    }
+    if many >= 5 && many <= 80 {
+        let q = put(put(put(put(l, .Size, copy_of(l, ak)), .Label, copy_of(l, nk)), .X, .None), .Y, .None)
+        q.mark = .Box
+        q.place = .Pack
+        way(mut out, "Blocks", q)
+    }
+}
+
+priv fn dot_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    let k = tints(r)
+    if l.place != .Free || l.polar || r.x.is_none() || r.y.is_none() || k < 2 || k > 9 || r.n > 4000 || r.sorted || r.x2.is_some() || r.y2.is_some() { return }
+    let both = if r.x is .Some(x) { x.kind == .Num } else { false }
+    let other = if r.y is .Some(y) { y.kind == .Num } else { false }
+    if !both || !other { return }
+    way(mut out, "Together", l.clone())
+    way(mut out, "Apart", apart(l))
+}
+
+priv fn cell_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    let (Option.Some(x), Option.Some(y), Option.Some(c)) = (r.x.clone(), r.y.clone(), r.color.clone()) else { return }
+    if c.kind != .Num || r.x2.is_some() || r.y2.is_some() { return }
+    let rows = distinct(y)
+    if x.kind == .Text && !x.ordered || rows < 2 || rows > MOST_PANELS || distinct(x) < 4 || r.n < distinct(x) + 2 { return }
+    way(mut out, "Grid", l.clone())
+    let q = put(put(put(l, .Y, copy_of(l, .Color)), .Color, copy_of(l, .Y)), .Label, .None)
+    q.mark = .Line
+    if rows <= 8 { way(mut out, "Lines", q.clone()) }
+    way(mut out, "Apart", apart(q))
+}
+
+priv fn box_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    if r.size.is_none() || !(l.place == .Pack || l.place == .Ring) || !all_above(r.size, 0.0) { return }
+    way(mut out, if l.place == .Pack { "Blocks" } else { "Rings" }, l.clone())
+    if r.ins.len() > 0 { let q = l.clone(); q.place = if l.place == .Pack { .Ring } else { .Pack }; way(mut out, if l.place == .Pack { "Rings" } else { "Blocks" }, q) }
+    if l.has(.Label) {
+        let q = put(put(put(put(l, .X, copy_of(l, .Size)), .Y, copy_of(l, .Label)), .Size, .None), .Label, .None)
+        q.chans.retain({ c => c.key != .In })
+        q.mark = .Bar
+        q.place = .Free
+        if r.n > 20 && q.tops.len() == 0 { q.tops.push(Top { n: 20, of: copy_expr(l, .Label), by: copy_expr(l, .Size) }) }
+        way(mut out, if r.n > 20 { "Top 20" } else { "Bars" }, q)
+    }
+}
+priv fn copy_expr(l: Layer, k: Key) -> Option<Expr> { if l.chan(k) is .Some(c) { .Some(c.vals[0].clone()) } else { .None } }
+
+/// Boxes with arrows can flow in one direction, float by who is linked, or become a table of from and to.
+priv fn links_ways(d: data.Data, l: Layer, arrows: [Layer], r: Ready, mut out: Vec<Way>) {
+    if !(l.mark == .Box || l.mark == .Dot) { return }
+
+    if l.rail { return }
+    let own = match l.place { .Layers => "Flow", .Web => "Web", _ => "" }
+    if own == "" { return }
+    out.push(linked(l, arrows, own))
+    if l.place == .Web && r.n <= 40 { let q = l.clone(); q.mark = .Box; q.place = .Layers; out.push(linked(q, arrows, "Flow")) }
+    if l.place == .Layers && !l.has(.In) && r.n >= 6 { let q = l.clone(); q.mark = .Dot; q.place = .Web; q.down = .None; out.push(linked(q, arrows, "Web")) }
+    let set = set_for(d, arrows[0], .Some(r.set))
+    if arrows.len() > 1 || r.n < 4 || r.n > 60 { return }
+    let .Some(k) = d.sets[set].link else { return }
+    let s = d.sets[set]
+    let cell = Layer { at: arrows[0].at, depth: 0, set: .Some(set), mark: .Cell, chans: [], kids: [], filter: arrows[0].filter.clone() }
+    cell.chans.push(Chan { key: .X, vals: [.Name(s.cols[k.to].name.clone())], to: .None, down: false })
+    cell.chans.push(Chan { key: .Y, vals: [.Name(s.cols[k.from].name.clone())], to: .None, down: false })
+    // A table needs a number to shade by; one that only says "linked" is easier to follow as arrows.
+    let shade: Option<Expr> = .None
+    for key in [Key.Size, Key.Label] {
+        if shade.is_some() { continue }
+        if arrows[0].chan(key) is .Some(c) { if c.vals[0] is .Name(n) { if find_col(s, n) is .Some(i) { if s.cols[i].kind == .Num { shade = .Some(.Name(n.clone())) } } } }
+    }
+    let .Some(by) = shade else { return }
+    cell.chans.push(Chan { key: .Color, vals: [by], to: .None, down: false })
+    way(mut out, "Table", cell)
+}
+priv fn linked(q: Layer, arrows: [Layer], name: str) -> Way {
+    let ls: Vec<Layer> = [q.clone()]
+    for a in arrows { ls.push(a.clone()) }
+    Way { name: name.clone(), layers: ls }
+}
+/// Summed or counted on purpose, so stacking the parts is honest.
+priv fn is_total(l: Layer, k: Key) -> bool {
+    let .Some(c) = l.chan(k) else { return false }
+    if c.vals[0] is .Call { f, .. } { f == "sum" || f == "count" } else { false }
+}

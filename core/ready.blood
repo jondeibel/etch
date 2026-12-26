@@ -40,6 +40,8 @@ pub struct Ready {
     /// First source row of each item, and how many rows it stands for.
     pub row: Vec<u32>
     pub count: Vec<u32>
+    /// What the measure adds up to over every row, when `top` left some out.
+    pub whole: Option<f64> = .None
     /// True when every item is exactly one row.
     pub single: bool
     pub ids: Vec<str>
@@ -109,7 +111,7 @@ priv fn eval_chan(d: data.Data, sc: Scope, c: Chan, g: Option<view Groups>, run:
     if sc.fields.len() != c.vals.len() {
         let parts: Vec<Vals> = []
         for e in c.vals { parts.push(eval(d, sc, e, g, run)?) }
-        let texts: Vec<str> = Vec.from_fn(parts[0].nums.len(), { i => std.text.join([say(p, p.nums[i]) for p in parts if !std.f64.is_nan(p.nums[i])], "\n") })
+        let texts: Vec<str> = Vec.from_fn(parts[0].nums.len(), { i => std.text.join([if p.kind == .Num && p.title != "" && parts.count({ q => q.kind == .Num }) > 1 { "${say(p, p.nums[i])} ${soft(p.title)}" } else { say(p, p.nums[i]) } for p in parts if !std.f64.is_nan(p.nums[i])], "\n") })
         return from_texts(texts, std.text.join([p.title.clone() for p in parts], ", "))
     }
     let n = if g is .Some(gs) { gs.first.len() } else { sc.items.row.len() }
@@ -195,8 +197,20 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if !hx && !hy && (l.place == .Ring || l.polar) { l.chans.push(Chan { key: .Y, vals: [if l.chan(.Size) is .Some(s) { s.vals[0].clone() } else { count.clone() }], to: .None, down: false }) }
         if !hx && !hy && !(l.place == .Ring || l.polar) { fail .Say { text: "`${lower(show_mark(l.mark))}` needs `x=` or `y=`" } }
     }
+    // Two numbers against each other with a year on each point are a path through the years.
+    if l.mark == .Line && !l.has(.Sort) && l.has(.X) && l.has(.Y) {
+        if l.chan(.Label) is .Some(c) { if c.vals.len() == 1 && c.vals[0] is .Name(_) {
+            let q = eval(d, sc, c.vals[0], .None, no_run)?
+            let x = if l.chan(.X) is .Some(cx) { eval(d, sc, cx.vals[0], .None, no_run)? } else { q.clone() }
+            if (q.kind == .Time || lower(q.title).ends_with("year")) && x.kind == .Num {
+                l.chans.push(Chan { key: .Sort, vals: [c.vals[0].clone()], to: .None, down: false })
+                add(mut say_to.guess, "joined in order of ${soft(q.title)}")
+            }
+        } }
+    }
     pre_agg(d, sc, mut l, mut say_to)?
-    if l.tops.len() > 0 { keep_top(d, mut sc, l, mut say_to)? }
+    let whole: Option<f64> = .None
+    if l.tops.len() > 0 { whole = total_of(d, sc, l)?; keep_top(d, mut sc, l, mut say_to)? }
 
     let grouped = l.chans.any({ c => c.key != .Sort && agg_chan(c) })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
@@ -211,7 +225,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let gs = groups_of(of)
     let g: Option<view Groups> = if grouped { .Some(gs) } else { .None }
     let n = if grouped { gs.first.len() } else { sc.items.row.len() }
-    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [] }
+    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole }
     if grouped { r.row = [sc.items.row[i.to_u64()] for i in gs.first]; for i in gs.of { r.count[i.to_u64()] += 1 } } else { r.row = sc.items.row.clone(); r.count = Vec.filled(n, 1) }
     if src.kids.len() > 0 {
         if grouped {
@@ -229,6 +243,14 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             if window_chan(c) != (pass == 1) { continue }
             let v = eval_chan(d, sc, c, g, run)?
             if c.vals.len() == 1 { if c.vals[0] is .Call { f, args } { if f == "log" && (c.key == .X || c.key == .Y) && args.len() > 0 { v = eval(d, sc, args[0], g, run)?; v.log = true } } }
+            if c.vals.len() == 1 && c.to.is_none() { v.col = plain_col(c.vals[0]) }
+            if v.kind == .Num && (c.key == .X || c.key == .Y) && l.mark == .Bar && c.vals.len() == 1 && names_things(d, set, l, c.vals[0]) { v = as_levels(v); v.ordered = false }
+            // `x=field` over columns called 1962, 1970, 2015 runs along the years, not from name to name.
+            if c.key == .X && (l.mark == .Line || l.mark == .Area) && v.kind == .Text && v.title == "" && v.levels.len() > 2 && v.levels.all({ t => is_number(t) }) {
+                let at: Vec<f64> = [std.num.parse_f64(t) ?? std.f64.NAN for t in v.levels]
+                v = numbers([if std.f64.is_nan(q) { q } else { at[q.to_u64()] } for q in v.nums], if at.all({ q => q >= 1000.0 && q < 3000.0 }) { "Year" } else { "" })
+                v.adds = false
+            }
             let far: Option<Vals> = if c.to is .Some(t) { .Some(eval(d, sc, t, g, run)?) } else { .None }
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
@@ -269,6 +291,17 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if l.chan(.Y) is .Some(c) { if c.vals[0] is .Call { f, .. } { r.smooth = f == "fit" || f == "smooth" } }
     r.live = l.live
     r.ids = ids_of(d, r)
+    if r.mark == .Line && !r.live && !r.polar && n > 1 {
+        let runs = series_of(r, true)
+        let seen: Set<u32> = Set.new()
+        if runs.all({ k => seen.insert(k) }) { fail .Say { text: "every line would have a single point; to join two values of each name use `bar y=NAME x=A..B`, such as `x=first(V)..last(V)`" } }
+    }
+    if r.mark == .Bar && !r.live && r.x2.is_none() && r.y2.is_none() {
+        if r.x is .Some(x) { if r.y is .Some(y) { if x.kind != .Num && y.kind != .Num {
+            let day: Option<str> = if x.kind == .Time { .Some(x.title.clone()) } else { if y.kind == .Time { .Some(y.title.clone()) } else { .None } }
+            fail .Say { text: if day is .Some(t) { "a bar's length can't show a date; use `dot`, or a bar from one date to another, `x=START..END` (here $t)" } else { "a bar needs a number for its length, such as `count()`; use `cell` or `dot` for two names" } }
+        } } }
+    }
     r
 }
 
@@ -357,7 +390,7 @@ priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<boo
     }
     let v = eval(d, sc, e, .Some(gs), no_run)?
     let idx: Vec<u64> = Vec.from_fn(gs.first.len(), { i => i })
-    idx.sort_by({ a, b => order(v.nums[b], v.nums[a]) })
+    idx.sort_by({ a, b => falling(v.nums[a], v.nums[b]) })
     let keep: Vec<bool> = Vec.filled(gs.first.len(), false)
     for k in 0..t.n { if !std.f64.is_nan(v.nums[idx[k]]) { keep[idx[k]] = true } }
     for i in 0..gs.of.len() { if !keep[gs.of[i].to_u64()] { keep_row[i] = false } }
@@ -421,4 +454,41 @@ priv fn nest_in(d: data.Data, set: u64, name: str, rows: [u32]) -> Option<Vec<Va
     }
     if out.len() == 0 { return .None }
     .Some(out)
+}
+
+/// The column behind `date` or `bin(age)`; nothing for values worked out from several rows.
+priv fn plain_col(e: Expr) -> str {
+    match e {
+        .Name(s) => if lower(s) == "field" { "" } else { s.clone() }
+        .Call { f, args } => if one_of(f, ["bin", "date", "log"]) && args.len() > 0 { plain_col(args[0]) } else { "" }
+        _ => ""
+    }
+}
+
+/// The sum or count a layer measures, over all its rows.
+priv fn total_of(d: data.Data, sc: Scope, l: Layer) -> Option<f64> fails { Fault } {
+    if sc.items.row.len() == 0 { return .None }
+    let all = groups_of(Vec.filled(sc.items.row.len(), 0))
+    for k in [Key.X, Key.Y, Key.Size, Key.Color] {
+        let .Some(c) = l.chan(k) else { continue }
+        if c.vals.len() > 1 || c.to.is_some() || window_chan(c) { continue }
+        if c.vals[0] is .Call { f, .. } { if f == "sum" || f == "count" { return .Some(eval(d, sc, c.vals[0], .Some(all), Run { part: [], ord: [] })?.nums[0]) } }
+        if has_agg(c.vals[0]) { continue }
+        let v = eval(d, sc, c.vals[0], .None, Run { part: [], ord: [] })?
+        if v.kind != .Num || !v.adds { continue }
+        let t: f64 = 0.0
+        for x in v.nums { if !std.f64.is_nan(x) { t += x } }
+        return .Some(t)
+    }
+    .None
+}
+
+/// A number that only says which one: the ends of links, ids, and whatever `top` picks from.
+priv fn names_things(d: data.Data, set: u64, l: Layer, e: Expr) -> bool {
+    let .Name(s) = e else { return false }
+    if l.tops.any({ t => if t.of is .Some(q) { expr_name(q) == s } else { false } }) { return true }
+    let w = lower(s)
+    if w == "id" || w.ends_with("_id") || w.ends_with(" id") { return true }
+    if d.sets[set].link is .Some(k) { if find_col(d.sets[set], s) is .Some(c) { return c == k.from || c == k.to } }
+    false
 }

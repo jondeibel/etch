@@ -202,6 +202,51 @@ test('untrusted text stays text', (() => { const p = fixture('layers'); const ba
   await t.until(TIP + `.includes('onerror')`)
   is(await t.eval(`window.hacked===undefined`), true, 'ran it')
 })
+const DRAG = async (t, [x0, y0], [x1, y1]) => {
+  const M = (type, x, y, more = {}) => t.send('Input.dispatchMouseEvent', { type, x, y, ...more })
+  await M('mouseMoved', x0, y0); await M('mousePressed', x0, y0, { button: 'left', clickCount: 1 })
+  for (let k = 1; k <= 6; k++) await M('mouseMoved', x0 + (x1 - x0) * k / 6, y0 + (y1 - y0) * k / 6, { button: 'left', buttons: 1 })
+  await M('mouseReleased', x1, y1, { button: 'left', clickCount: 1 })
+  await t.wait(60)
+}
+test('drag: over lines, how much each changed between two moments; Escape ends it', 'lines', async (t, p) => {
+  const c = p.wide[0].scene.cross, a = c.stops[20], z = c.stops[90]
+  await DRAG(t, await spot(t, a[0], 100), await spot(t, z[0], 130))
+  const tip = await t.eval(TIP)
+  ok(tip.startsWith(`${a[1]} to ${z[1]}`), 'the span: ' + tip)
+  for (const [, n, v] of a[2]) { const to = z[2].find(q => q[1] === n)[2]; ok(tip.includes(v) && tip.includes(to), n) }
+  const [, , from] = a[2][0], till = z[2].find(q => q[1] === a[2][0][1])[2], by = (till - from) / from * 100
+  ok(tip.includes((by < 0 ? '−' : '+') + (Math.abs(by) >= 100 ? Math.round(Math.abs(by)).toLocaleString('en-US') : +Math.abs(by).toFixed(1)) + '%'), 'the change: ' + tip)
+  await t.move(...await spot(t, 60, 60)); await t.wait(40)
+  is(await t.eval(TIP), tip, 'stays while the pointer moves on')
+  await t.press('Escape')
+  is([await t.eval(TIP), await t.eval(FADE)], ['', 1], 'cleared')
+})
+test('drag: over dots, what the picked ones have in common', 'scatter', async (t, p) => {
+  const dots = p.wide[0].scene.items.filter(i => i.k === 'dot'), box = [200, 100, 420, 300], hit = dots.filter(d => d.x >= box[0] && d.x <= box[2] && d.y >= box[1] && d.y <= box[3])
+  await DRAG(t, await spot(t, box[0], box[1]), await spot(t, box[2], box[3]))
+  const tip = await t.eval(TIP)
+  ok(tip.startsWith(`${hit.length} of ${dots.length}`), `${hit.length} dots: ` + tip)
+  ok(await t.eval(LIT) >= hit.length && await t.eval(FADE) < 0.2, 'they are lit and the rest is faint')
+  const power = hit.map(d => +p.wide[0].scene.tips[d.tip][1][1]).sort((a, b) => a - b)
+  ok(tip.includes(`${power[0]} to ${power.at(-1)}, middle ${power[(power.length - 1) >> 1]}`), 'the spread: ' + tip)
+  await t.click(...await spot(t, 700, 20))
+  is([await t.eval(TIP), await t.eval(FADE)], ['', 1], 'a click elsewhere clears')
+})
+const WAYS = (() => { const p = fixture('files'); for (const l of [p.wide, p.narrow]) { l[0].way = 'Map'; l[2].made = true; l[2].way = 'Dots'; l.splice(1, 0, l.pop()) } return p })()
+test('ways: another way to see one picture sits beside its title, not among the tabs', WAYS, async t => {
+  const list = q => t.eval(`[...document.querySelectorAll('${q} button')].map(b=>b.dataset.t)`)
+  is([await list('.tabs'), await list('.ways')], [['Map', 'Largest'], ['Map', 'Dots']], 'tabs and ways')
+  const [r, w] = await t.eval(`[document.querySelector('.ways').getBoundingClientRect().right,innerWidth]`)
+  ok(r <= w, `cut off at the right: ${r}`)
+  await t.eval(`document.querySelectorAll('.ways button')[1].click()`)
+  await t.wait(40); await quiet(t)
+  is(await t.eval(`document.querySelectorAll('.main .shape').length`), 118, 'the other way is drawn')
+  is(await t.eval(`document.querySelector('.tabs [aria-selected=true]').dataset.t`), 'Map', 'the tab stays')
+  await t.eval(`document.querySelectorAll('.tabs button')[1].click()`)
+  await t.wait(40); await quiet(t)
+  is(await t.eval(`document.querySelector('.ways').hidden`), true, 'no ways for the other tab')
+})
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 
 let failed = 0

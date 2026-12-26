@@ -1,0 +1,61 @@
+/// Whole drawings: what the answer says, and that nothing written in a spec can bring the program down.
+namespace core
+
+priv const CARS: str = "name,year,2021,kind,lon\na,2001,5,x,1\nb,2002,7,x,2\nc,2003,,y,3\nd,2004,20,y,4\n"
+
+priv fn answer(spec: str, only: str = "") -> Answer {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(CARS, "cars")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    draw(d, spec, 720.0, only)
+}
+
+test "a column named with a number is a column, and a number after a comparison is a number" {
+    let a = answer("bar y=name x=2021 where 2021>5")
+    assert a.ok
+    assert a.check.contains("d is highest at 20")
+    assert a.check.contains("drew 2 bars")
+}
+
+test "shares under top are of everything" {
+    let a = answer("bar y=name x=2021 top 1 by 2021")
+    assert a.check.contains("32 in all")
+    assert a.check.contains("20 of it shown")
+}
+
+test "a story leaves out a start that says nothing" {
+    let a = answer("dot x=year y=2021 label=name\n> \"First\" where year<2003\n> \"All\" where year<2005")
+    assert a.ok
+    assert a.views[0].steps.len() == 2
+}
+
+test "keep only narrows every view" {
+    let a = answer("bar y=name x=2021\n---\ndot x=year y=2021", "`kind`=\"x\"")
+    assert a.ok
+    assert a.check.contains("drew 2 bars")
+    assert a.check.contains("drew 2 dots")
+}
+
+test "lines with one point each are refused with what to write instead" {
+    let a = answer("line x=2021 y=name by=name")
+    assert !a.ok
+    assert a.check.contains("x=A..B")
+}
+
+/// The server draws for every agent, so a crash would take all of them down.
+test "odd specs over odd data never crash" {
+    let marks: Vec<str> = ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule"]
+    let words: Vec<str> = ["", " polar", " stack", " fill", " mirror", " center", " pack", " tree", " ring", " web", " layers", " rail", " swarm", " grid", " free each=kind", " play=year", " top 2 by 2021", " where 2021>100", " focus=a", " sort=2021"]
+    let ends: Vec<str> = ["", " x=2021", " y=name", " x=2021 y=name", " x=year y=2021", " x=name y=kind color=2021", " x=0..2021 y=name", " x=2021 color=kind size=2021 label=name", " y=norm(2021) x=bin(year)", " in=kind"]
+    let odd: Vec<str> = [CARS, "n,v\n", "n,v\nx,\n", "n,v\nx,0\ny,0\n", "n,v\nx,-5\ny,1e300\n", "[]", "{}", "[1,2,3]"]
+    let n: u64 = 0
+    for k in 0..odd.len() {
+        let d = try { data.read(odd[k], "odd")? } catch { _ => continue }
+        for m in marks { for w in words { for e in ends {
+            n += 1
+            if n % (if k == 0 { 3 } else { 23 }) != 0 { continue }
+            let spec = "$m$w$e"
+            let a = draw(d, if k == 0 { spec } else { spec.replace("2021", "v").replace("name", "n") }, 360.0)
+            assert a.check != ""
+        } } }
+    }
+}

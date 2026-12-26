@@ -12,6 +12,14 @@ priv fn widest(ts: [Tick], style: str) -> f64 {
     w
 }
 
+/// Room for the numbers beside a scale, however tall it turns out: a taller one has finer steps and longer numbers.
+priv fn scale_room(a: Axis) -> f64 {
+    let w: f64 = 0.0
+    let sizes: Vec<(f64, f64)> = [(120.0, 34.0), (200.0, 40.0), (280.0, 46.0), (360.0, 46.0)]
+    for q in sizes { let t = a.clone(); t.set(0.0, q.0); w = std.f64.max(w, widest(t.ticks(q.1), "tick")) }
+    w
+}
+
 priv fn is_map(f: Frame) -> bool {
     let a = lower(f.x.title)
     let b = lower(f.y.title)
@@ -55,12 +63,14 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     for w in ws { if w.r.each is .Some(e) { panels = e.levels.clone(); break } }
     let count = std.num.max(panels.len(), 1)
     let own_x = count > 1 && own_ranges(ws, frame, count)
+    let free_x = count > 1 && own_scale(ws, frame.x)
+    let free_y = count > 1 && own_scale(ws, frame.y)
     let ends = if mini || count > 1 { 0.0 } else { end_room(ws, frame, at.w) }
 
     let y_ticks = frame.y.clone()
     y_ticks.set(0.0, 200.0)
     let named = frame.y.kind == .Band
-    let left = if mini || is_map(frame) || frame.y.kind == .Nothing { 0.0 } else { if named { std.f64.min(widest(y_ticks.ticks(40.0), "label"), at.w * 0.34) + 10.0 } else { widest(y_ticks.ticks(40.0), "tick") + 8.0 } }
+    let left = if mini || is_map(frame) || frame.y.kind == .Nothing { 0.0 } else { if named { std.f64.min(widest(y_ticks.ticks(40.0), "label"), at.w * 0.34) + 10.0 } else { scale_room(frame.y) + 8.0 } }
     if pal.hold is .Some(h) {
         if h.looking { let q = h.clone(); q.left = std.f64.max(q.left, left); pal.hold = .Some(move q) } else { left = std.f64.max(left, h.left) }
     }
@@ -69,6 +79,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     // Around a centre line only thickness means anything, so there is no scale to read.
     let measure_y = (quiet && ws.any({ w => w.r.mark == .Bar && w.up })) || ws.any({ w => w.r.pile == .Center && w.up && w.piled })
     if measure_y { left = 0.0 }
+    if free_y { left = 0.0; for p in 0..count { left = std.f64.max(left, scale_room(panel_axis(ws, frame.y, p, false)) + 8.0) } }
     // Bars that carry their own numbers need no round scale, only room for the numbers past their ends.
     let pads: (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
     if quiet && (measure_x || measure_y) {
@@ -90,7 +101,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         }
     }
     let map0 = is_map(frame)
-    let foot = if mini || map0 || frame.x.kind == .Nothing || measure_x { 0.0 } else { 20.0 }
+    let foot: f64 = if mini || map0 || frame.x.kind == .Nothing || measure_x { 0.0 } else { 20.0 }
     let x_title = !mini && !map0 && !measure_x && frame.x.title != "" && frame.x.kind == .Amount
     let y_title = !mini && !map0 && !measure_y && frame.y.title != "" && frame.y.kind == .Amount
     let head = (if y_title { 20.0 } else { if mini { 1.0 } else { 6.0 } })
@@ -103,8 +114,9 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if own_x { cols = 1 } else { if count > most && most > 2 { if (most - 1 - (count - 1) % (most - 1)) < (most - 1 - (count - 1) % most) { cols = most - 1 } } }
     }
     let gap = if count > 1 { 18.0 } else { 0.0 }
-    let pw = (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64()
+    let pw = if free_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
     let map = is_map(frame)
+    if foot > 0.0 && folds(frame.x, pw / std.num.max(frame.x.levels.len(), 1).to_f64()) { foot += 12.0 }
     let ph = if at.h > 0.0 { at.h - head - foot } else {
         if named { row_height(ws, frame, pw) * frame.y.levels.len().to_f64() } else {
             if frame.y.kind == .Nothing { if frame.x.kind == .Nothing { 60.0 } else { if ws.any({ w => w.r.place == .Swarm }) { 150.0 } else { 60.0 } } } else {
@@ -117,24 +129,27 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     }
     let rows = (count + cols - 1) / cols
     let ph_all = ph + (if count > 1 { HEAD } else { 0.0 })
-    let row_gap = if own_x { 30.0 } else { if count > 1 { 12.0 } else { 0.0 } }
+    let row_gap = if own_x || free_x { 30.0 } else { if count > 1 { 12.0 } else { 0.0 } }
     if y_title { o.text(at.x, at.y + 7.0, frame.y.title, "start", "axis", "", "") }
     let slanted: Option<Vec<Tick>> = .None
     for p in 0..count {
         let c = p % cols
         let r = p / cols
-        let x0 = at.x + left + c.to_f64() * (pw + gap)
+        let x0 = at.x + left + c.to_f64() * (pw + gap + (if free_y { left } else { 0.0 }))
         let y0 = at.y + head + r.to_f64() * (ph_all + row_gap) + (if count > 1 { HEAD } else { 0.0 })
         let pan = Panel { box: place.Rect { x: x0, y: y0, w: pw, h: ph }, x: frame.x.clone(), y: frame.y.clone(), level: if count > 1 { p.to_f64() } else { -1.0 } }
         if own_x { let (lo, hi) = panel_range(ws, p, count); pan.x.lo = lo; pan.x.hi = hi }
+        if free_x { pan.x = panel_axis(ws, frame.x, p, true) }
+        if free_y { pan.y = panel_axis(ws, frame.y, p, false) }
         pan.x.set(x0 + pads.0, x0 + pw - pads.1)
         if frame.y.kind == .Band { pan.y.set(y0, y0 + ph) } else { pan.y.set(y0 + ph - pads.2, y0 + pads.3) }
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
         let last_row = p + cols >= count
-        if !mini && !map { frame_lines(pan, ws, c == 0, last_row || own_x, measure_x, measure_y, left, at, mut o, mut s) }
+        if !mini && !map { frame_lines(pan, ws, c == 0 || free_y, last_row || own_x || free_x, measure_x, measure_y, left, at, mut o, mut s) }
         for w in ws { layer_on(d, w, pan, ws, mini, quiet, mut o, mut s) }
         if ends > 0.0 { end_labels(ws, pan, ends, mut o) }
         if count == 1 && !mini { crosshair(ws, pan, mut o) }
+        if !mini && !map0 { cuts(pan, mut o) }
     }
     let used = head + rows.to_f64() * ph_all + (rows - 1).to_f64() * row_gap + foot
     if x_title { o.text(at.x + left + (at.w - left - ends) / 2.0, at.y + used + 7.0, frame.x.title, "middle", "axis", "", ""); used += 16.0 }
@@ -163,11 +178,12 @@ priv fn panel_range(ws: [Drawn], p: u64, count: u64) -> (f64, f64) {
     for k in 0..count {
         let a = std.f64.INFINITY
         let z = std.f64.NEG_INFINITY
-        for w in ws { if w.r.each is .Some(e) { for i in 0..w.r.n { if e.nums[i] == k.to_f64() && !std.f64.is_nan(w.x[i]) { a = std.f64.min(a, w.x[i]); z = std.f64.max(z, w.x[i] + (if w.r.mark == .Cell { step_of(w.r.x, w.x) } else { 0.0 })) } } } }
+        for w in ws { if w.x.len() < w.r.n { continue }; if w.r.each is .Some(e) { for i in 0..w.r.n { if e.nums[i] == k.to_f64() && !std.f64.is_nan(w.x[i]) { a = std.f64.min(a, w.x[i]); z = std.f64.max(z, w.x[i] + (if w.r.mark == .Cell || w.r.mark == .Bar || w.r.mark == .Box { step_of(w.r.x, w.x) } else { 0.0 })) } } } }
         if k == p { lo = a }
         if z > a { long = std.f64.max(long, z - a) }
     }
-    (lo, lo + std.f64.max(long, 1.0))
+    if !std.f64.is_finite(lo) { lo = 0.0 }
+    (lo, lo + (if long > 0.0 { long } else { DAY }))
 }
 
 /// True when panels cover stretches of time that hardly overlap, such as one per year.
@@ -307,6 +323,11 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         let every: u64 = if most + 6.0 <= slot { 1 } else { if numeric { std.f64.ceil((most + 8.0) / slot).to_u64() } else { if slot < 24.0 { std.f64.ceil(30.0 / slot).to_u64() } else { 1 } } }
         for i in 0..names.len() {
             if !last_row || i % every != 0 { continue }
+            if every == 1 && !numeric && slot >= 30.0 {
+                let ls = under(names, slot)[i].clone()
+                for k in 0..ls.len() { o.text(p.x.pos(names[i].at), b.y + b.h + 12.0 + k.to_f64() * 12.0, ls[k], "middle", "tick", "", "") }
+                if ls.len() > 0 { continue }
+            }
             let t = if every == 1 || !numeric { cut(names[i].text, slot * every.to_f64() - 4.0, "tick") } else { names[i].text.clone() }
             o.text(p.x.pos(names[i].at), b.y + b.h + 12.0, t, "middle", "tick", "", "")
         }
@@ -317,6 +338,15 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         if !w.up && p.x.kind == .Amount && p.x.zero { let x = p.x.pos(0.0); o.path("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}", Look { c: "axis", sw: 1.0 }) }
         break
     }
+}
+
+/// Names under a row of columns, on two lines where one is too narrow. Only text folds; numbers and dates are skipped instead.
+priv fn under(names: [Tick], slot: f64) -> Vec<Vec<str>> {
+    [if width_of(t.text, "tick") + 6.0 <= slot { [t.text.clone()] } else { fold_in(t.text, slot - 5.0, 2, "tick") } for t in names]
+}
+priv fn folds(ax: Axis, slot: f64) -> bool {
+    if ax.kind != .Band || ax.like.ordered || slot < 30.0 || (ax.same && slot < 44.0) { return false }
+    under(ax.ticks(0.0), slot).any({ l => l.len() > 1 })
 }
 
 /// Items of a layer that belong in this panel.
@@ -436,7 +466,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     if swarms(w, f) {
         let on_x = p.x.kind == .Band && p.y.kind != .Band
         let lanes: Map<u64, Vec<u64>> = Map.new()
-        for i in idx { let key = if on_x { w.x[i].to_bits() } else { if p.y.kind == .Band { w.y[i].to_bits() } else { 0 } }; lanes.push_entry(key, i) }
+        for i in idx { let key = if on_x { if w.x.len() > i { w.x[i].to_bits() } else { 0 } } else { if p.y.kind == .Band && w.y.len() > i { w.y[i].to_bits() } else { 0 } }; lanes.push_entry(key, i) }
         let half = if on_x { p.x.slot() / 2.0 } else { if p.y.kind == .Band { p.y.slot() / 2.0 } else { b.h / 2.0 } } - 3.0
         for l in lanes.values_view() {
             let r = std.f64.min(base, 4.5)
@@ -463,7 +493,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     // A mark on top of bars of the same colour would vanish into them.
     let on_bars = w.r.color.is_none() && w.r.focus.len() == 0 && ws.any({ q => q.r.mark == .Bar && q.r.at != w.r.at && q.r.color.is_none() })
     let tell_all = w.r.label.is_some()
-    let odd = if !tell_all && !mini && !is_map(f) && w.r.single && p.level < 0.0 && n > 12.0 && p.x.kind == .Amount && p.y.kind == .Amount && ws.len() < 3 { outliers(xs, ys, idx) } else { [] }
+    let odd = if !tell_all && !ws.any({ q => q.r.at != w.r.at && q.r.label.is_some() }) && !mini && !is_map(f) && w.r.single && p.level < 0.0 && n > 12.0 && p.x.kind == .Amount && p.y.kind == .Amount && ws.len() < 3 { outliers(xs, ys, idx) } else { [] }
     for i in order_by {
         if !std.f64.is_finite(xs[i]) || !std.f64.is_finite(ys[i]) || rs[i] <= 0.0 { continue }
         let tip = o.tell(d, w.r, i)
@@ -482,7 +512,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
                 o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], (if picked { 1e6 } else { 0.0 }) + r * 10.0 + far_out(xs[i], ys[i], b))
             }
         } else {
-            if odd.contains(i) { let t = tell(d, w.r, i).0; if t != "" { o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], far_out(xs[i], ys[i], b)) } }
+            if odd.contains(i) { let t = tell(d, w.r, i).0; if t != "" && !(if w.r.color is .Some(k) { say(k, k.nums[i]) == t } else { false }) { o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], far_out(xs[i], ys[i], b)) } }
         }
     }
     // Names inside big dots go over the small dots lying on them.
@@ -546,13 +576,15 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         if w.r.y is .Some(v) { if w.r.x is .Some(x) { let a = l[0]; let z = l[l.len() - 1]; ends_txt.push((say(x, x.nums[a]), say(v, v.nums[a]))); ends_txt.push((say(x, x.nums[z]), say(v, v.nums[z]))) } }
         let tip = o.tip(if names[k] == "" { p.y.title.clone() } else { names[k].clone() }, ends_txt)
         o.path(path, Look { c: c.clone(), id: "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}", tip, sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if back && crowded { 0.55 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } })
-        if l.len() <= 14 && w.runs <= 12 && !mini && !back && !w.r.smooth {
+        let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => say(q, q.nums[i]) != names[k] }) } else { false }
+        if (l.len() <= 14 || along) && w.runs <= 12 && !mini && !back && !w.r.smooth {
             for i in l {
                 let x = p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 })
                 let y = p.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })
                 if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
                 let t = o.tell(d, w.r, i)
                 o.dot(x, y, 4.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip: t })
+                if along { if w.r.label is .Some(q) { let far = if i == l[0] || i == l[l.len() - 1] { 100.0 } else { 0.0 }; let box = place.Rect { x: x - 4.0, y: y - 4.0, w: 8.0, h: 8.0 }; o.solid.push(box); o.offer(box, "urldURLD", cut(say(q, q.nums[i]), 120.0, "label"), "label", w.r.ids[i], 50.0 + far) } }
             }
         }
     }
@@ -694,7 +726,8 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         if std.f64.is_finite(x) && x >= b.x - 1.0 && x <= b.x + b.w + 1.0 {
             o.path("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}", Look { c: c.clone(), sw: 1.5, dash: true })
             let t = if name == "" { if w.r.x is .Some(v) { say(v, v.nums[i]) } else { "" } } else { name.clone() }
-            o.offer(place.Rect { x, y: b.y, w: 0.0, h: 14.0 }, "rl", t, "strong", "", 1e8)
+            // Beside small pictures the name stands once, inside the first.
+            if p.level <= 0.0 { o.offer(place.Rect { x, y: b.y, w: 0.0, h: 14.0 }, if x + width_of(t, "strong") + 8.0 > b.x + b.w { "lr" } else { "rl" }, t, "strong", "", 1e8) }
         }
         if std.f64.is_finite(y) && y >= b.y - 1.0 && y <= b.y + b.h + 1.0 {
             o.path("M${px(b.x)} ${px(y)}H${px(b.x + b.w)}", Look { c: c.clone(), sw: 1.5, dash: true })
@@ -835,4 +868,48 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
         parts.push("[${px(p.x.pos(x))},${quoted(say(v, x))},[${std.text.join(rows.to_owned(), ",")}]]")
     }
     o.cross = "{\"x0\":${px(p.box.x)},\"x1\":${px(p.box.x + p.box.w)},\"y0\":${px(p.box.y)},\"y1\":${px(p.box.y + p.box.h)},\"stops\":[${std.text.join(parts, ",")}]}"
+}
+
+/// Tells the page which columns this panel's axes stand for, so that a dragged range can become a filter.
+priv fn cuts(p: Panel, mut o: Out) {
+    let sides: Vec<str> = []
+    for side in [("x", true), ("y", false)] {
+        let ax = if side.1 { p.x.view() } else { p.y.view() }
+        let col = ax.like.col.clone()
+        if col == "" || ax.log || ax.kind == .Nothing || !(std.f64.is_finite(ax.lo) && std.f64.is_finite(ax.hi)) { continue }
+        if ax.kind == .Band {
+            if ax.levels.len() > 200 { continue }
+            let list = std.text.join(["[${px(ax.pos(i.to_f64()))},${quoted(ax.levels[i])}]" for i in 0..ax.levels.len()], ",")
+            sides.push("\"${side.0}\":{\"col\":${quoted(col)},\"names\":[$list]}")
+        } else { sides.push("\"${side.0}\":{\"col\":${quoted(col)},\"time\":${ax.kind == .Time},\"a\":${px(ax.a)},\"b\":${px(ax.b)},\"lo\":${ax.lo},\"hi\":${ax.hi}}") }
+    }
+    let b = p.box
+    sides.push("\"box\":[${px(b.x)},${px(b.y)},${px(b.x + b.w)},${px(b.y + b.h)}]")
+    o.cuts.push("{${std.text.join(sides, ",")}}")
+}
+
+/// True when the panels show different measures, so one scale for all would flatten most of them.
+priv fn own_scale(ws: [Drawn], ax: Axis) -> bool {
+    if ax.kind != .Amount { return false }
+    ws.any({ w => if w.r.each is .Some(e) { w.r.free || (e.title == "" && ax.title == "") } else { false } })
+}
+/// The axis one panel would have if it stood alone.
+priv fn panel_axis(ws: [Drawn], ax: Axis, p: u64, side_x: bool) -> Axis {
+    let q = ax.clone()
+    let all: Vec<f64> = []
+    let zero = false
+    for w in ws {
+        let a = if side_x { w.x.view_of() } else { w.y.view_of() }
+        let b = if side_x { w.x2.view_of() } else { w.y2.view_of() }
+        if (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x && w.r.x2.is_none() && w.r.y2.is_none() { zero = true }
+        let e: Vec<f64> = if w.r.each is .Some(v) { v.nums.clone() } else { [] }
+        for i in 0..w.r.n {
+            if e.len() > 0 && e[i] != p.to_f64() { continue }
+            if i < a.len { all.push(a[i]) }
+            if i < b.len { all.push(b[i]) }
+        }
+    }
+    let real: Vec<f64> = [v for v in all if std.f64.is_finite(v)]
+    if real.len() > 0 { q.fit(real, zero, false, zero) }
+    q
 }

@@ -3,7 +3,8 @@ namespace core
 
 /// One view, laid out for one width. `made` marks an alternative Splat suggests that the agent didn't write.
 /// `steps` is empty for a still picture. Otherwise the page plays them in order, and `scene` is the first.
-pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool, pub steps: Vec<Step> = [] }
+/// `way` names how a view shows its data when the views after it, marked `made`, show the same thing other ways.
+pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool, pub steps: Vec<Step> = [], pub way: str = "" }
 /// `say` is the caption. `at` is what the clock shows when the step is one moment of many.
 pub struct Step { pub say: str, pub at: str, pub scene: str }
 /// `check` is the text the agent reads. `ok` is false when the picture would mislead or a line couldn't be used; `views` still holds what could be drawn.
@@ -102,7 +103,7 @@ priv fn sheet(d: data.Data, c: Cast, w: f64, mut pal: Palette) -> Drew {
     o.h = h + 4.0
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
     o.settle(page)
-    if o.hidden > 0 { add(mut s.look, "${o.hidden} names hidden for lack of room (hover shows them)") }
+    if o.hidden > 0 { add(mut s.look, if o.hidden == 1 { "1 name hidden for lack of room (hover shows it)" } else { "${o.hidden} names hidden for lack of room (hover shows them)" }) }
     let sub = if c.own_words { s.first.clone() } else { c.sub.clone() }
     s.facts.reverse()
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
@@ -119,10 +120,18 @@ priv fn tell_all(mut check: str, s: Said) {
     if s.look.len() > 0 { check.push("Look: ${std.text.join(s.look, "; ")}.\n") }
 }
 
+/// Goes over everything a step will show, so that `pal.hold` covers it.
+priv fn look_over(d: data.Data, c: Cast, clock: [Moment], w: f64, mut pal: Palette) {
+    let base = Cast { layers: stopped(d, c.layers), title: "", sub: "", own_words: false, rows: [] }
+    if clock.len() < 2 { let _ = sheet(d, base, w, mut pal); return }
+    for m in clock { base.rows = m.rows.clone(); let _ = sheet(d, base, w, mut pal) }
+}
+priv fn settled(mut pal: Palette) { if pal.hold is .Some(h) { let q = h.clone(); q.looking = false; pal.hold = .Some(move q) } }
+
 /// Draws one step; a layer with `play=` makes it run through every moment.
 priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film: Film) {
     let clock = try { moments(d, c.layers)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
-    let base = Cast { layers: stopped(c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [] }
+    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [] }
     if clock.len() < 2 {
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
@@ -135,24 +144,25 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
         return
     }
     // Everything at once first, so names get their colours by the whole story and not by its first moment.
+    let held = std.mem.replace(mut pal.hold, Option.None)
     let _ = sheet(d, base, w, mut pal)
-    pal.hold = .Some(Hold.new())
+    let own = held.is_none()
+    pal.hold = if own { .Some(Hold.new()) } else { held }
     base.own_words = false
-    for m in clock { base.rows = m.rows.clone(); let _ = sheet(d, base, w, mut pal) }
-    if pal.hold is .Some(h) { let q = h.clone(); q.looking = false; pal.hold = .Some(move q) }
+    if own { look_over(d, c, clock, w, mut pal); settled(mut pal) }
     film.check.push("Plays ${clock.len()} moments, ${clock[0].at} to ${clock[clock.len() - 1].at}, on the same scales.\n")
     for i in 0..clock.len() {
         base.rows = clock[i].rows.clone()
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
         if i == 0 || i == clock.len() - 1 {
-            film.check.push("${clock[i].at}: ${std.text.join(r.said.facts.slice(1, r.said.facts.len()), " ")}\n")
+            film.check.push("${clock[i].at}: ${std.text.join(r.said.facts.slice(std.num.min(1, r.said.facts.len()), r.said.facts.len()), " ")}\n")
             if i > 0 && r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
         }
         if i == 0 { for t in r.said.wrong { film.wrong.push(t.clone()) } }
         film.steps.push(Step { say: c.sub.clone(), at: clock[i].at.clone(), scene: r.scene.clone() })
     }
-    pal.hold = .None
+    if own { pal.hold = .None }
 }
 
 /// "406 cars as dots": what one layer put on the page.
@@ -172,25 +182,60 @@ priv fn shows(d: data.Data, r: Ready) -> str {
     if rows == n { "$n $one from $name$zones" } else { "$n $one from ${commas("$rows")} rows of $name$zones" }
 }
 
+/// Columns a filter tests.
+pub fn tested(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Two { op, a, b } => { if op == .And || op == .Or { tested(a.view(), mut out); tested(b.view(), mut out) } else { out.push(expr_name(a.view())) } }
+        .Not(a) => { tested(a.view(), mut out) }
+        _ => {}
+    }
+}
+
+/// Narrows every layer that has the columns `f` tests; the others stay whole.
+priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
+    let cols: Vec<str> = []
+    tested(f, mut cols)
+    let out: Vec<Layer> = layers.to_vec()
+    let near: Option<u64> = .None
+    for i in 0..out.len() {
+        let set = set_for(d, out[i], near)
+        if near.is_none() && out[i].mark != .Arrow { near = .Some(set) }
+        if out[i].mark == .Rule || out[i].mark == .Text || !cols.all({ c => reach(d, set, c).is_some() }) { continue }
+        let g = both(out[i].filter, f)
+        out[i].filter = .Some(move g)
+    }
+    out
+}
+
 /// Draws every view in `spec` for a page `w` pixels wide. An empty spec describes the data and draws a first picture.
-pub fn draw(d: data.Data, spec: str, w: f64) -> Answer {
+/// `only` is a filter over the whole drawing, for a person who is looking at one part.
+pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
     if spec.trim() == "" {
         let ideas = first_specs(d)
-        let a = draw_spec(d, std.text.join(ideas, "\n---\n"), w)
+        let a = draw_spec(d, std.text.join(ideas, "\n---\n"), w, only)
         let check = "OK\n${data.describe(d)}"
         for n in d.notes { check.push("Note: $n\n") }
         if ideas.len() > 0 { check.push("Shown as a start:\n${std.text.join(ideas, "\n---\n")}\n") }
         return Answer { ok: true, check, views: a.views }
     }
-    draw_spec(d, spec, w)
+    draw_spec(d, spec, w, only)
 }
 
-priv fn draw_spec(d: data.Data, spec: str, w: f64) -> Answer {
+/// A scene longer than this is drawn one way only, so the page stays quick to open.
+priv const MOST_SCENE: u64 = 300_000
+
+priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
     let wrong: Vec<str> = []
     let sets: Vec<str> = [s.name.clone() for s in d.sets]
     let names: Vec<str> = []
     for s in d.sets { for c in s.cols { names.push(c.name.clone()) } }
     let sheets = parse(spec, sets, names, mut wrong)
+    if filter_of(only) is .Some(f) {
+        for i in 0..sheets.len() {
+            sheets[i].layers = narrowed(d, sheets[i].layers, f)
+            for k in 0..sheets[i].shots.len() { if sheets[i].shots[k].fresh { sheets[i].shots[k].layers = narrowed(d, sheets[i].shots[k].layers, f) } }
+        }
+    }
     let pal = Palette { known: Map.new() }
     let views: Vec<View> = []
     let check = ""
@@ -198,13 +243,20 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64) -> Answer {
     for sh in sheets {
         k += 1
         let film = Film { steps: [], check: "", title: "", wrong: [] }
-        if sh.layers.len() > 0 {
-            shoot(d, Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [] }, 0, w, mut pal, mut film)
-        }
-        let scripts = steps_of(sh)
-        for i in 0..scripts.len() {
-            let cap = sh.shots[i].caption
-            shoot(d, Cast { title: sh.title.clone(), sub: cap.clone(), own_words: cap == "", layers: scripts[i].clone(), rows: [] }, film.steps.len(), w, mut pal, mut film)
+        let parts = shown_parts(sh)
+        let i: u64 = 0
+        while i < parts.len() {
+            // Steps that change one picture share its scales; a fresh picture starts its own.
+            let e = i + 1
+            while e < parts.len() && !parts[e].fresh { e += 1 }
+            if e - i > 1 {
+                pal.hold = .Some(Hold.new())
+                for k in i..e { loosen(mut pal, parts[k].free); let clock = try { moments(d, parts[k].cast.layers)? } catch { Fault.Say { .. } => [] }; look_over(d, parts[k].cast, clock, w, mut pal) }
+                settled(mut pal)
+            }
+            for k in i..e { loosen(mut pal, parts[k].free); shoot(d, parts[k].cast, film.steps.len(), w, mut pal, mut film) }
+            pal.hold = .None
+            i = e
         }
         for t in film.wrong { if !wrong.contains(t) { wrong.push(t.clone()) } }
         if film.steps.len() == 0 { continue }
@@ -212,9 +264,49 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64) -> Answer {
         if sheets.len() > 1 { check.push("[$name]\n") }
         check.push(film.check)
         let first = film.steps[0].scene.clone()
-        views.push(View { name, spec: sh.text.clone(), scene: first, made: false, steps: if film.steps.len() > 1 { film.steps.clone() } else { [] } })
+        let calm = film.steps.len() == 1 && film.wrong.len() == 0 && first.len() < MOST_SCENE
+        let others = if calm { ways(d, sh.layers) } else { [] }
+        let more: Vec<View> = []
+        for i in 1..others.len() {
+            let alt = Film { steps: [], check: "", title: "", wrong: [] }
+            shoot(d, Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && sh.title == "", layers: others[i].layers.clone(), rows: [] }, 0, w, mut pal, mut alt)
+            if alt.wrong.len() > 0 || alt.steps.len() != 1 { continue }
+            more.push(View { name: name.clone(), spec: "", scene: alt.steps[0].scene.clone(), made: true, way: others[i].name.clone() })
+        }
+        views.push(View { name, spec: sh.text.clone(), scene: first, made: false, steps: if film.steps.len() > 1 { film.steps.clone() } else { [] }, way: if more.len() > 0 { others[0].name.clone() } else { "" } })
+        for v in more { views.push(v.clone()) }
     }
     let ok = wrong.len() == 0
     let head = if ok { "OK\n" } else { "WRONG\n${std.text.join(wrong, "\n")}\n" }
     Answer { ok, check: "$head$check", views }
+}
+
+/// One part of a view: a picture with its caption. A fresh one doesn't share scales with the one before it.
+priv struct Part { priv cast: Cast, priv fresh: bool, priv free: Vec<str> }
+priv fn loosen(mut pal: Palette, free: [str]) { if pal.hold is .Some(h) { let q = h.clone(); q.free = free.to_vec(); pal.hold = .Some(move q) } }
+
+/// The picture and its steps in the order they are shown. The picture itself is left out when it is only what the steps start from:
+/// it has no caption, nothing in it plays, and the first step changes it.
+priv fn shown_parts(sh: Sheet) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let still = !sh.layers.any({ l => l.has(.Play) })
+    if sh.layers.len() > 0 && !(still && sh.sub == "" && sh.shots.len() > 0 && !sh.shots[0].fresh && sh.shots[0].caption != "") {
+        out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [] }, fresh: true, free: [] })
+    }
+    let scripts = steps_of(sh)
+    let base = sh.layers.clone()
+    for i in 0..scripts.len() {
+        let shot = sh.shots[i]
+        let fresh = shot.fresh || base.len() == 0
+        if fresh { base = shot.layers.clone() }
+        let free: Vec<str> = []
+        // Testing a column the picture was free in is a closer look; testing it anew is the next stage of the same table.
+        if shot.change is .Some(c) { if c.filter is .Some(f) { tested(f, mut free) } }
+        let had: Vec<str> = []
+        for l in base { if l.filter is .Some(f) { tested(f, mut had) } }
+        free.retain({ c => !had.any({ q => lower(q) == lower(c) }) })
+        let cap = shot.caption.clone()
+        out.push(Part { cast: Cast { title: sh.title.clone(), sub: cap.clone(), own_words: cap == "", layers: scripts[i].clone(), rows: [] }, fresh: fresh || out.len() == 0, free })
+    }
+    out
 }

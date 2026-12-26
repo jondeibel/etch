@@ -2,22 +2,44 @@
 namespace core
 
 /// What must stay still while frames change: scales, sizes and colours. Filled by looking at every frame first, then obeyed.
-pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub tints: Map<str, Span> }
+/// `free` names the columns a step looks closer at, whose axes may change. `x_names` and `y_names` are the slots of a table that fills up.
+pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub x_title: str = "", pub y_title: str = "", pub x_names: Vec<str> = [], pub y_names: Vec<str> = [], pub free: Vec<str> = [], pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub tints: Map<str, Span> }
 @derive(Copy) pub struct Span { pub lo: f64, pub hi: f64 }
 
 pub fn Hold.new() -> Hold { Hold { looking: true, x: no_span(), y: no_span(), tints: Map.new() } }
 priv fn no_span() -> Span { Span { lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY } }
 pub fn Span.wider(s: Span, lo: f64, hi: f64) -> Span { Span { lo: std.f64.min(s.lo, lo), hi: std.f64.max(s.hi, hi) } }
 
+/// False when this axis shows something else than the held one, or the step looks closer at it.
+priv fn Hold.covers(mut h: Hold, ax: Axis, side_x: bool) -> bool {
+    if h.free.any({ c => lower(c) == lower(ax.like.col) }) { return false }
+    let had = if side_x { h.x_title.clone() } else { h.y_title.clone() }
+    if had == "" && h.looking { if side_x { h.x_title = ax.title.clone() } else { h.y_title = ax.title.clone() }; return true }
+    had == ax.title
+}
+
 /// Notes the range of an axis while looking, or puts the noted one in its place.
 pub fn hold_axis(mut ax: Axis, mut h: Hold, side_x: bool) {
-    if ax.kind != .Amount && ax.kind != .Time { return }
+    if (ax.kind != .Amount && ax.kind != .Time) || !h.covers(ax, side_x) { return }
     if h.looking {
         if side_x { h.x = h.x.wider(ax.lo, ax.hi) } else { h.y = h.y.wider(ax.lo, ax.hi) }
         return
     }
     let s = if side_x { h.x } else { h.y }
     if s.lo < s.hi { ax.lo = s.lo; ax.hi = s.hi }
+}
+
+/// A table keeps the slots of every step, so cells appear in place instead of pushing the others about.
+pub fn hold_names(mut ax: Axis, mut h: Hold, side_x: bool) {
+    if ax.kind != .Band || !h.covers(ax, side_x) { return }
+    let all = if side_x { h.x_names.clone() } else { h.y_names.clone() }
+    if h.looking {
+        for l in ax.levels { if !all.contains(l) { all.push(l.clone()) } }
+        if all.all({ l => is_number(l) }) { all.sort_by({ a, b => order(std.num.parse_f64(a) ?? 0.0, std.num.parse_f64(b) ?? 0.0) }) }
+        if side_x { h.x_names = move all } else { h.y_names = move all }
+        return
+    }
+    if all.len() > 0 { ax.levels = all.clone(); ax.like.levels = move all }
 }
 
 /// One moment of a picture that plays: what the clock says and the rows each layer shows then.
@@ -71,8 +93,14 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
 }
 
 /// The same layers without their clock, marked so that things keep their identity by name from frame to frame.
-pub fn stopped(layers: [Layer]) -> Vec<Layer> {
+/// Each keeps the set it was read with: without `play=` the other columns alone could point to another one.
+pub fn stopped(d: data.Data, layers: [Layer]) -> Vec<Layer> {
     let out: Vec<Layer> = layers.to_vec()
-    for i in 0..out.len() { if out[i].has(.Play) { out[i].live = true; out[i].chans.retain({ c => c.key != .Play }) } }
+    let near: Option<u64> = .None
+    for i in 0..out.len() {
+        let set: Option<u64> = .Some(set_for(d, out[i], near))
+        if near.is_none() && out[i].mark != .Arrow { near = set }
+        if out[i].has(.Play) { out[i].live = true; out[i].set = set; out[i].chans.retain({ c => c.key != .Play }) }
+    }
     out
 }

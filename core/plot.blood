@@ -65,6 +65,7 @@ priv fn axis_of(rs: [Ready], side_x: bool) -> Axis {
         let .Some(k) = v else { continue }
         if k.base != "" && ax.like.base == k.base && ax.title != k.title { ax.title = k.base.clone(); ax.like.title = k.base.clone() }
         if ax.kind == .Nothing || (ax.title == "" && k.title != "") { ax.like = Vals { nums: [], ..k.to_owned() }; ax.title = k.title.clone() }
+        if r.far(side_x) is .Some(z) { if k.base == "" && z.title != "" && z.title != k.title && ax.title == k.title && k.kind == .Num && !k.title.contains(" to ") { ax.title = "${k.title} to ${soft(z.title)}" } }
         if k.kind == .Time { ax.kind = .Time } else { if ax.kind == .Nothing { ax.kind = .Amount } }
         if k.log { ax.log = true }
         if is_name(k) { band = true }
@@ -106,6 +107,22 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     let n = ax.levels.len()
     let asked = rs.any({ r => r.sorted && r.mark != .Line })
     if ax.like.ordered && !asked { return }
+    // Bars from a start to an end read best in the order they begin.
+    if !asked {
+        for r in rs {
+            if r.mark != .Bar || !r.single || r.far(!side_x).is_none() { continue }
+            let .Some(m) = r.on(!side_x) else { continue }
+            if m.base != "" || m.title.contains(" minus ") || m.title.starts_with("Running total") { continue }
+            let at = onto(ax, if side_x { r.x.clone() } else { r.y.clone() })
+            let first: Vec<f64> = Vec.filled(n, std.f64.INFINITY)
+            for i in 0..at.len() { if !std.f64.is_nan(at[i]) && m.nums[i] < first[at[i].to_u64()] { first[at[i].to_u64()] = m.nums[i] } }
+            let idx: Vec<u64> = Vec.from_fn(n, { i => i })
+            idx.sort_by({ a, b => order(first[a], first[b]) })
+            let names: Vec<str> = [ax.levels[i].clone() for i in idx]
+            ax.levels = names
+            return
+        }
+    }
     let sum: Vec<f64> = Vec.filled(n, 0.0)
     let lists: Vec<Vec<f64>> = Vec.from_fn(n, { _ => Vec.new<f64>() })
     let words: Vec<str> = Vec.filled(n, "")
@@ -180,7 +197,7 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     let out: Vec<(str, str)> = []
     let set = d.sets[r.set]
     let row = r.row[i].to_u64()
-    if r.label is .Some(l) { title = say(l, l.nums[i]).replace("\n", ", ") }
+    if r.label is .Some(l) { if l.kind != .Num { title = say(l, l.nums[i]).replace("\n", ", ") } }
     if title == "" && r.single { let k = name_col(set); if k < set.cols.len() && set.cols[k].kind == .Text { title = cell(set.cols[k], row) } }
     if title == "" { if r.by is .Some(b) { title = say(b, b.nums[i]) } }
     if title == "" { if r.x is .Some(x) { if x.kind != .Num { title = say(x, x.nums[i]) } } }
@@ -242,16 +259,29 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
             add(mut s.guess, "turned sideways so the names read straight")
         }
     }
+    for side_x in [true, false] {
+        let dated = rs.any({ r => if r.on(side_x) is .Some(v) { v.kind == .Time } else { false } })
+        for r in rs { if r.on(side_x) is .Some(v) { if dated && v.kind == .Num && v.nums.len() > 0 { add(mut s.wrong, "line ${r.at}: ${v.title} is a number, but ${if side_x { "x" } else { "y" }} shows dates here; draw it in its own view (`---`)") } } }
+    }
     let ax = axis_of(rs, true)
     let ay = axis_of(rs, false)
     rank_levels(mut ax, rs, true, mut s)
     rank_levels(mut ay, rs, false, mut s)
+    if pal.hold is .Some(h) { if rs.all({ r => r.mark == .Cell || r.mark == .Text }) {
+        let q = h.clone()
+        hold_names(mut ax, mut q, true)
+        hold_names(mut ay, mut q, false)
+        pal.hold = .Some(move q)
+    } }
+    // Dots with neither colour nor name under dots that have one are the crowd behind them.
+    let marked = rs.any({ r => r.mark == .Dot && (r.color.is_some() || r.label.is_some()) })
+    let back: Vec<u64> = if !marked { [] } else { [r.at for r in rs if r.mark == .Dot && r.color.is_none() && r.label.is_none() && r.size.is_none() && r.focus.len() == 0 && r.x2.is_none() && r.n > 12] }
     let out: Vec<Drawn> = []
     for r in move rs {
         let up = if r.mark == .Bar || r.mark == .Area { grows_up(r) } else { true }
         let measure: Option<Vals> = if up { r.y.clone() } else { r.x.clone() }
         let weight: Vec<f64> = if measure is .Some(m) { if m.kind == .Num { m.nums.clone() } else { [] } } else { [] }
-        let paint = pal.paint(d, r, weight, mut s)
+        let paint = if back.contains(r.at) { one_paint("other") } else { pal.paint(d, r, weight, mut s) }
         let runs_v = series_of(r, false)
         let run = in_paint_order(r, paint, runs_v)
         let runs: u64 = 0
@@ -400,7 +430,7 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
         let along = (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x
         if along && w.r.x2.is_none() && w.r.y2.is_none() { zero = true }
         let wide = if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }
-        if !along && (w.r.mark == .Bar || w.r.mark == .Cell) && wide > 0.0 {
+        if !along && (w.r.mark == .Bar || w.r.mark == .Cell || w.r.mark == .Box) && wide > 0.0 {
             let (lo, hi) = range_of(a)
             let left = if w.r.on(side_x) is .Some(v) { v.step > 0.0 || (v.kind == .Time) } else { false }
             all.push(if left { lo } else { lo - wide / 2.0 })
@@ -411,7 +441,7 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     maps = t.contains("longitude") || t.contains("latitude") || t == "lon" || t == "lat" || t == "lng"
     if fill && zero { ax.lo = 0.0; ax.hi = 100.0; ax.zero = true; return }
     let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
-    ax.fit(all, zero, maps || (binned && !zero), !binned || zero)
+    ax.fit(all, zero, maps || (binned && !zero), !maps && (!binned || zero))
     if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad }
     if maps { let pad = (ax.hi - ax.lo) * 0.03; ax.lo -= pad; ax.hi += pad }
 }

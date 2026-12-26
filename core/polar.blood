@@ -23,6 +23,9 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
         for r in rs { if r.mark == .Bar { h += pie(d, r, place.Rect { x: at.x, y: at.y + h, w: at.w, h: at.h }, mini, mut o, mut s, mut pal) } }
         return h
     }
+    for r in rs {
+        if r.x.is_none() || r.y.is_none() { add(mut s.wrong, "line ${r.at}: a round ${if r.mark == .Line { "line" } else { "picture" }} needs both `x=` (around) and `y=` (outwards)"); return 0.0 }
+    }
     let (ws, f) = draws(d, move rs, 4000.0, mut o, mut s, mut pal)
     let side = if at.h > 0.0 { std.f64.min(at.w, at.h) } else { std.f64.clamp(at.w * 0.62, 240.0, 420.0) }
     let cx = at.x + at.w / 2.0
@@ -178,7 +181,27 @@ pub fn sunburst(d: data.Data, w: Drawn, at: place.Rect, mut o: Out, mut s: Said)
     let cy = at.y + side / 2.0
     burst(d, w, size, idx, 0, 0.0, std.f64.TAU, total, place.Rect { x: cx, y: cy, w: r0, h: ring }, "", mut o)
     o.text(cx, cy, if w.r.size is .Some(z) { brief(z, total) } else { number(total) }, "middle", "head", "", "")
-    side
+    side / 2.0 + lowest(w, size, idx, 0, 0.0, std.f64.TAU, r0, ring) + 8.0
+}
+
+/// How far down the rings come, so an outer ring that is mostly empty leaves no hole under the picture.
+priv fn lowest(w: Drawn, size: [f64], idx: [u64], depth: u64, a0: f64, a1: f64, r0: f64, ring: f64) -> f64 {
+    let bottom = depth >= w.r.ins.len()
+    let r1 = r0 + (depth + 1).to_f64() * ring
+    let groups: Vec<Pile2> = if bottom { [Pile2 { name: "", idx: [i], sum: size[i] } for i in idx] } else { split_by(w.r.ins[depth], idx, size) }
+    groups.sort_by({ a, b => order(b.sum, a.sum) })
+    let sum: f64 = 0.0
+    for g in groups { sum += g.sum }
+    let a = a0
+    let low: f64 = 0.0
+    for g in groups {
+        let part = (a1 - a0) * g.sum / std.f64.max(sum, 1e-12)
+        let down = if a < std.f64.PI && a + part > std.f64.PI { 1.0 } else { std.f64.max(-std.f64.cos(a), -std.f64.cos(a + part)) }
+        low = std.f64.max(low, down * r1)
+        if !(bottom || g.loose) { low = std.f64.max(low, lowest(w, size, g.idx, depth + 1, a, a + part, r0, ring)) }
+        a += part
+    }
+    low
 }
 
 priv fn burst(d: data.Data, w: Drawn, size: [f64], idx: [u64], depth: u64, a0: f64, a1: f64, total: f64, c: place.Rect, trail: str, mut o: Out) {
@@ -206,7 +229,7 @@ priv fn burst(d: data.Data, w: Drawn, size: [f64], idx: [u64], depth: u64, a0: f
         let across = std.f64.min(c.h / std.f64.max(std.f64.abs(std.f64.sin(mid)), 0.01), arc / std.f64.max(std.f64.abs(std.f64.cos(mid)), 0.01))
         let tall = std.f64.min(c.h / std.f64.max(std.f64.abs(std.f64.cos(mid)), 0.01), arc / std.f64.max(std.f64.abs(std.f64.sin(mid)), 0.01))
         let t = cut(name, across - 6.0, "inside")
-        if tall > 14.0 && across > 20.0 && (t == name || t.len() > 7) { o.text(c.x + std.f64.sin(mid) * rm, c.y - std.f64.cos(mid) * rm, t, "middle", "inside", id, color) } else { o.hidden += 1 }
+        if tall > 14.0 && across > 20.0 && (t == name || t.len() > 9) { o.text(c.x + std.f64.sin(mid) * rm, c.y - std.f64.cos(mid) * rm, t, "middle", "inside", id, color) } else { o.hidden += 1 }
         if !last { burst(d, w, size, g.idx, depth + 1, a, a + part, total, c, "$trail/${g.name}", mut o) }
         a += part
     }

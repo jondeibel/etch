@@ -20,6 +20,8 @@ pub struct Vals {
     pub counted: bool = false
     /// The title before an average, a quartile or a trend was named in it.
     pub base: str = ""
+    /// The column these values are, when a filter on it would mean the same as cutting the axis.
+    pub col: str = ""
 }
 
 pub fn numbers(move nums: Vec<f64>, title: str) -> Vals { Vals { kind: .Num, nums, levels: [], title: title.clone() } }
@@ -335,7 +337,7 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let grain = if c.kind == .Time { grain_of(nums) } else { Grain.Day }
     let unit = unit_of(c.name)
     let w = lower(c.name)
-    let adds = c.kind == .Num && unit != .Percent && !(w.contains("rate") || w.contains("ratio") || w.contains("score") || w.contains("temp") || w.contains("avg") || w.contains("year") || w.contains("latitude") || w.contains("longitude"))
+    let adds = c.kind == .Num && unit != .Percent && !(w.contains("rate") || w.contains("ratio") || w.contains("score") || w.contains("temp") || w.contains("avg") || w.contains("average") || w.contains("mean") || w.contains("median") || w.contains("price") || w.contains("percent") || w.contains("pct") || w.contains("speed") || w.contains("expect") || w.contains("index") || w.contains("density") || w.contains("latency") || w.contains("year") || w.contains("latitude") || w.contains("longitude"))
     .Some(Vals { kind: c.kind, nums, levels: [], title: pretty(c.name), unit, grain, adds })
 }
 
@@ -535,7 +537,7 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
         .Num(x) => numbers(Vec.filled(n, x), "")
         .When(x) => Vals { kind: .Time, nums: Vec.filled(n, x), levels: [], adds: false }
         .Quote(s) => {
-            if column(d, sc, s) is .Some(v) { return pick(move v, g) }
+            if s.trim() == s { if column(d, sc, s) is .Some(v) { return pick(move v, g) } }
             Vals { kind: .Text, nums: Vec.filled(n, 0.0), levels: [s.clone()], adds: false }
         }
         .Name(s) => {
@@ -544,6 +546,7 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
                 return pick(move v, g)
             }
             if column(d, sc, s) is .Some(v) { return pick(move v, g) }
+            if one_of(lower(s), ["null", "none", "nan", "missing"]) { return numbers(Vec.filled(n, std.f64.NAN), "") }
             fail missing(d, sc, s)
         }
         .Not(a) => {
@@ -573,6 +576,18 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     let y = if math { eval(d, sc, b, g, run)? } else { side(d, sc, b, g, run)? }
     let n = x.nums.len()
     if math {
+        if op == .Add && (x.kind == .Text || y.kind == .Text) {
+            let t = from_texts(Vec.from_fn(n, { i => if std.f64.is_nan(x.nums[i]) || std.f64.is_nan(y.nums[i]) { "" } else { "${say(x, x.nums[i])}${say(y, y.nums[i])}" } }), if x.title != "" { x.title } else { y.title })
+            return t
+        }
+        if g is .Some(gs) {
+            if has_agg(a) != has_agg(b) && gs.first.len() > 1 && gs.first.len() == sc.items.row.len() {
+                let one = if has_agg(a) { a } else { b }
+                let own: Vec<str> = []
+                names_in(if has_agg(a) { b } else { a }, mut own)
+                if one is .Call { f, args } { if args.len() > 0 && own.len() > 0 { fail .Say { text: "every spot here is a single row, so `$f(${expr_name(args[0])})` is just that row's value; for change since the start write `change(${expr_name(args[0])})`" } } }
+            }
+        }
         if x.kind == .Text || y.kind == .Text { fail .Say { text: "can't do arithmetic on text (${if x.kind == .Text { x.title } else { y.title }})" } }
         let nums: Vec<f64> = Vec.from_fn(n, { i =>
             match op { .Add => x.nums[i] + y.nums[i], .Sub => x.nums[i] - y.nums[i], .Mul => x.nums[i] * y.nums[i], _ => if y.nums[i] == 0.0 { std.f64.NAN } else { x.nums[i] / y.nums[i] } }
@@ -744,3 +759,6 @@ pub fn is_code(v: Vals) -> bool {
     for w in ["group", "cluster", "class", "type", "category", "community", "module", "kind", "code", "team"] { if t.contains(w) { return n <= 40 } }
     n <= 3 || (n <= 6 && t.ends_with("year"))
 }
+
+/// Largest first, with missing values last.
+pub fn falling(a: f64, b: f64) -> std.Ordering { if std.f64.is_nan(a) || std.f64.is_nan(b) { order(a, b) } else { order(b, a) } }
