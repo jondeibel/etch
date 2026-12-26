@@ -640,7 +640,14 @@ function fit(h) {
   top.stage.style.width = w + 'px'
   if (slides) follow()
   top.stage.style.height = shownHeight * scale + 'px'
+  edges()
 }
+function edges() {
+  const p = top.pane, on = p.classList.contains('slides')
+  p.classList.toggle('before', on && p.scrollLeft > 4)
+  p.classList.toggle('after', on && p.scrollLeft < p.scrollWidth - p.clientWidth - 4)
+}
+top.pane.addEventListener('scroll', edges, { passive: true })
 
 /** While a wide sequence plays, the newest message stays on the screen. */
 function follow() {

@@ -53,7 +53,15 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
                 add(mut s.guess, "one picture under the other, since they have no axis in common (`---` between them makes tabs)")
                 for q in own { used += plot(d, q.clone(), place.Rect { x: at.x, y: at.y + used, w: at.w, h: 0.0 }, mini, .None, mut o, mut s, mut pal) + 26.0 }
                 used -= 26.0
-            } else { used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal) }
+            } else {
+                for side_x in [true, false] {
+                    let day: Option<str> = .None
+                    let sum: Option<str> = .None
+                    for r in flat { if r.mark != .Arrow { if r.on(side_x) is .Some(v) { if v.kind == .Time { day = .Some(v.title.clone()) }; if v.kind == .Num && v.unit != .Year && distinct(v) > 0 { sum = .Some(v.title.clone()) } } } }
+                    if day is .Some(p) { if sum is .Some(q) { add(mut s.wrong, "`${if side_x { "x" } else { "y" }}` is a date on one line${if p == "" { "" } else { " ($p)" }} and a number on another${if q == "" { "" } else { " ($q)" }}; put `---` between them") } }
+                }
+                used += plot(d, move flat, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, .None, mut o, mut s, mut pal)
+            }
         }
     }
     if round.len() > 0 {
@@ -91,11 +99,17 @@ priv fn by_axes(flat: [Ready]) -> Vec<Vec<Ready>> {
     if flat.any({ r => r.mark == .Rule || r.mark == .Text || r.mark == .Arrow || r.each.is_some() || r.x.is_none() || r.y.is_none() || r.fields > 1 }) { return out }
     for r in flat {
         let at = out.len()
-        for k in 0..out.len() { if !strange(out[k][0].x, r.x) || !strange(out[k][0].y, r.y) { at = k; break } }
+        for k in 0..out.len() { let q = out[k][0]; if (!strange(q.x, r.x) || !strange(q.y, r.y)) && !clash(q.x, r.x) && !clash(q.y, r.y) { at = k; break } }
         if at == out.len() { out.push([]) }
         out[at].push(r.clone())
     }
     out
+}
+
+/// Dates and plain numbers on what would be one axis.
+priv fn clash(a: Option<Vals>, b: Option<Vals>) -> bool {
+    let (Option.Some(p), Option.Some(q)) = (a.clone(), b.clone()) else { return false }
+    p.kind == .Time && q.kind == .Num && q.unit != .Year || q.kind == .Time && p.kind == .Num && p.unit != .Year
 }
 
 /// Names on one side and amounts on the other, or names of different things.
