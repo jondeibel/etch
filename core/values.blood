@@ -521,6 +521,8 @@ pub fn soft(s: str) -> str {
         if out[i] < 65 || out[i] > 90 || (i > 0 && out[i - 1] != 32 && out[i - 1] != 40) { continue }
         let j = i + 1
         while j < out.len() && out[j] >= 97 && out[j] <= 122 { j += 1 }
+        // "Jan 2025" is a name wherever it stands.
+        if j + 1 < out.len() && out[j] == 32 && out[j + 1] >= 48 && out[j + 1] <= 57 && data.moment("${std.text.from_utf8_lossy(out[i..j].clone())} 2025").is_some() { continue }
         if j > i + 1 && (j == out.len() || out[j] == 32 || out[j] == 41) { out[i] = out[i] + 32 }
     }
     std.text.from_utf8_lossy(out)
@@ -600,6 +602,26 @@ priv fn answer_of(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run:
     side(d, sc, e, g, run)?
 }
 
+/// Whether `e*100` is a percentage: one number per another, less one or not, or a number from 0 to 1.
+priv fn is_ratio(e: Expr, v: Vals) -> bool {
+    match e {
+        .Two { op, a, b } => op == .Div || (op == .Sub && b.view() is .Num(k) && k == 1.0 && is_ratio(a.view(), v))
+        .Name(_) => v.unit == .Plain && v.nums.any({ x => x > 0.0 && x < 1.0 }) && v.nums.all({ x => std.f64.is_nan(x) || std.f64.abs(x) <= 1.0 })
+        _ => false
+    }
+}
+
+/// "Actual per plan" times a hundred, in the words people use for it.
+priv fn percent_title(e: Expr, t: str) -> str {
+    let .Two { op, a: _, b: _ } = e else { return t.clone() }
+    if !t.contains(" per ") { return t.clone() }
+    let cut = t.find(" per ") ?? 0
+    let of = t[cut + 5..t.len()].clone()
+    let first = t[0..cut].clone()
+    if first.ends_with(" minus $of") { return "${first[0..first.len() - of.len() - 7]} compared with $of" }
+    if op == .Sub { "$first compared with $of" } else { "$first as a share of $of" }
+}
+
 priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let math = op == .Add || op == .Sub || op == .Mul || op == .Div
     let x = if math { eval(d, sc, a, g, run)? } else {
@@ -639,6 +661,10 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             if op == .Div { base.unit = if x.unit == y.unit { .Plain } else { x.unit }; base.adds = false }
         }
         if x.title == "" && op == .Sub { base.unit = y.unit }
+        if op == .Mul {
+            if b is .Num(k) { if k == 100.0 && is_ratio(a, x) { base.unit = .Percent; base.adds = false; base.title = percent_title(a, x.title) } }
+            if a is .Num(k) { if k == 100.0 && is_ratio(b, y) { base.unit = .Percent; base.adds = false; base.title = percent_title(b, y.title) } }
+        }
         if x.kind == .Time && y.kind == .Time && op == .Sub { base.kind = .Num; base.nums = [v / DAY for v in base.nums]; base.title = "Days" } else { if x.kind == .Time || y.kind == .Time { base.kind = .Time } }
         return base
     }

@@ -126,7 +126,8 @@ priv fn eval_chan(d: data.Data, sc: Scope, c: Chan, g: Option<view Groups>, run:
     }
     let v = parts[0].clone()
     v.nums = Vec.from_fn(n, { i => parts[which[i]].nums[i] })
-    v.title = if parts.all({ p => p.title.starts_with("Total ") }) { "Total" } else { if parts.all({ p => p.title.starts_with("Average ") }) { "Average" } else { "" } }
+    if parts.any({ p => p.unit != v.unit }) { v.unit = .Plain }
+    v.title = if parts.all({ p => p.title.starts_with("Total ") }) { "" } else { if parts.all({ p => p.title.starts_with("Average ") }) { "Average" } else { "" } }
     v
 }
 
@@ -292,7 +293,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
             if c.key == .X && v.kind == .Text && v.title == "" && v.levels.len() > 2 && v.levels.all({ t => data.moment(t).is_some() }) {
                 let at: Vec<f64> = [data.moment(t) ?? std.f64.NAN for t in v.levels]
-                v = Vals { kind: .Time, nums: [if std.f64.is_nan(q) { q } else { at[q.to_u64()] } for q in v.nums], levels: [], title: "Month", adds: false }
+                let nums: Vec<f64> = [if std.f64.is_nan(q) { q } else { at[q.to_u64()] } for q in v.nums]
+                let grain = grain_of(nums)
+                v = Vals { kind: .Time, nums, levels: [], title: if grain == .Month { "Month" } else { "" }, grain, adds: false }
             }
             let far: Option<Vals> = if c.to is .Some(t) { .Some(eval(d, sc, t, g, run)?) } else { .None }
             match c.key {
@@ -322,6 +325,10 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 }
             }
         }
+    }
+    // Bars split by name need to say which is which; lines carry their names at the end.
+    if (r.mark == .Bar || r.mark == .Area) && r.color.is_none() && r.each.is_none() {
+        if r.by is .Some(b) { let k = distinct(b); if k > 1 && k <= 8 { r.color = .Some(b.clone()) } }
     }
     // "cum(v)-v..cum(v)" is read by its far end: the running total, not the total minus the change.
     for side_x in [true, false] {

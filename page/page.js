@@ -34,7 +34,7 @@ const SLOTS = {
 const RAMP = ['#cce3fd', '#b6d5f8', '#9dc8f7', '#84b9f3', '#6aabf1', '#519ced', '#338ced', '#257de0', '#2370cd', '#1b64be', '#1757ac', '#0f4a96', '#0e3d7e']
 const POLES = {
   light: { low: ['#efefef', '#84b9f3', '#2370cd'], high: ['#efefef', '#f39f9c', '#d03a3c'] },
-  dark: { low: ['#383838', '#2a64a8', '#6aabf1'], high: ['#383838', '#a5403f', '#f08582'] },
+  dark: { low: ['#383838', '#2a64a8', '#4b95e8'], high: ['#383838', '#a5403f', '#e2615f'] },
 }
 const FIXED = { light: { other: '#a0a0a0', good: '#0aac23', bad: '#dc3c3d' }, dark: { other: '#727272', good: '#0aac23', bad: '#dc3c3d' } }
 
@@ -291,7 +291,7 @@ function prepare(scene) {
       p.g = 'text'
       p.tw = textWidth(it.t, it.s)
       p.dx = it.a === 'end' ? -p.tw : it.a === 'middle' ? -p.tw / 2 : 0
-      p.b = [it.x + p.dx, it.y - 10, it.x + p.dx + p.tw, it.y + 3]
+      p.b = it.up ? [it.x - 7, it.y - 4 - p.tw / 2, it.x + 7, it.y - 4 + p.tw / 2] : [it.x + p.dx, it.y - 10, it.x + p.dx + p.tw, it.y + 3]
     } else {
       p.g = it.k === 'area' ? 'area' : 'path'
       p.p = parse(it.d)
@@ -428,7 +428,7 @@ const make = p => dress({ p, geo: null, rgb: null, o: 1 })
 function dress(n) {
   const p = n.p, it = p.it
   if (p.g === 'text') {
-    n.e = svg('text', FONT[it.s] ? it.s : 'label')
+    n.e = svg('text', (FONT[it.s] ? it.s : 'label') + (it.up ? ' up' : ''))
     n.e.textContent = it.t
   } else {
     n.e = svg('path', p.g === 'shape' ? 'shape' : p.crisp ? 'crisp' : '')

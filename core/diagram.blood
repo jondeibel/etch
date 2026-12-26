@@ -242,8 +242,11 @@ priv fn pack(d: data.Data, w: Drawn, kids: [Layer], at: place.Rect, mini: bool, 
 /// Writes a name, and the value under it, inside a box. False when not even the name fits.
 priv fn box_words(b: place.Rect, name: str, value: str, id: str, on: str, mut o: Out) -> bool {
     let room = b.w - 10.0
-    if b.h < 15.0 || room < 18.0 { return false }
+    let long = width_of(name, "inside")
+    let upright = b.w >= 16.0 && b.h >= long + 14.0
+    if b.h < 15.0 || (room < 18.0 && !upright) { return false }
     let lines = fold(name, room, if b.h > 44.0 { 3 } else { if b.h > 34.0 { 2 } else { 1 } })
+    if upright && (room < 18.0 || lines.len() == 0 || !lines.all({ t => name.contains(t) })) { o.upright(b.x + std.f64.min(b.w / 2.0, 13.0), b.y + 7.0 + long / 2.0, name, "inside", id, on); return true }
     if lines.len() == 0 { return false }
     let y = b.y + 11.0
     for t in lines { o.text(b.x + 6.0, y, t, "start", "inside", id, on); y += 14.0 }
@@ -401,12 +404,13 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     for f in frames {
         let b = moved(f.at, dx, dy)
         o.rect(b, Look { c: "frame", r: 10.0 })
-        o.text(b.x + 10.0, b.y + 13.0, cut(f.name, b.w - 16.0, "strong"), "start", "strong", "", "")
         o.solid.push(place.Rect { x: b.x, y: b.y, w: b.w, h: 20.0 })
     }
     let boxes: Vec<place.Rect> = [moved(b, dx, dy) for b in laid.boxes]
     for b in boxes { o.solid.push(b) }
-    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal)
+    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal, "axis", [moved(f.at, dx, dy) for f in frames])
+    // After the links, so a name stays readable where a link passes.
+    for f in frames { let b = moved(f.at, dx, dy); o.text(b.x + 10.0, b.y + 13.0, cut(f.name, b.w - 16.0, "strong"), "start", "strong", "", "") }
     let inner: Vec<place.Rect> = []
     for i in 0..n {
         let b = boxes[i]
@@ -644,7 +648,7 @@ priv fn points(p: str) -> Vec<place.Pt> {
 }
 
 /// Draws arrows along ready paths, each with its label near the middle.
-priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "axis") {
+priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "axis", zones: Vec<place.Rect> = []) {
     let paints: Vec<Paint> = []
     let most: Vec<f64> = []
     for a in arrows {
@@ -660,6 +664,8 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
     let outs: Vec<u64> = Vec.filled(nodes.n, 0)
     let ins: Vec<u64> = Vec.filled(nodes.n, 0)
     for j in joins { outs[j.a] += 1; ins[j.b] += 1 }
+    // Points along every link, to see which ones a label would cover.
+    let runs: Vec<Vec<place.Pt>> = if joins.len() <= 60 && arrows.any({ a => a.label.is_some() }) { [Vec.from_fn(25, { i => part_way(p, i.to_f64() / 24.0) }) for p in paths] } else { [] }
     for k in 0..joins.len() {
         let j = joins[k]
         let a = arrows[j.from]
@@ -673,14 +679,24 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
             if t == "" || t == "missing" { continue }
             // Links that fan out are furthest apart near where they end, and the other way round.
             let first = if outs[j.a] > ins[j.b] { 0.66 } else { if ins[j.b] > outs[j.a] { 0.34 } else { 0.5 } }
-            let tag = Tag { text: cut(t, 150.0, "note"), style: "note", id: id.clone(), rank: 50.0, spots: [], align: [] }
+            // Best is a spot on the link itself that no other link runs through; right beside it comes next.
+            let tag = Tag { text: cut(t, 230.0, "note"), style: "note", id: id.clone(), rank: 50.0, spots: [], align: [] }
             let tw = width_of(tag.text, "note")
-            let tries: Vec<f64> = [first, 0.5, first * 0.5 + 0.35, 1.0 - first, 0.8, 0.2]
+            let tries: Vec<f64> = if zones.len() > 0 { [first, 0.5, 0.4, 0.32, 0.6, 0.7, 0.2, 0.8] } else { [first, 0.5, first * 0.5 + 0.35, 1.0 - first, 0.8, 0.2] }
+            let found: Vec<(f64, place.Rect)> = []
             for f in tries {
                 let q = part_way(paths[k], f)
                 if !std.f64.is_finite(q.x + q.y) { continue }
-                for side in [0.0f64, 1.0, -1.0] { tag.spots.push(place.Rect { x: q.x - tw / 2.0 + side * (tw / 2.0 + 5.0), y: q.y - 7.5, w: tw, h: 15.0 }); tag.align.push("middle") }
+                for side in [0.0f64, 1.0, -1.0] {
+                    let r = place.Rect { x: q.x - tw / 2.0 + side * (tw / 2.0 + 5.0), y: q.y - 7.5, w: tw, h: 15.0 }
+                    let cost = found.len().to_f64()
+                    for z in zones { for edge in [z.y, z.y + z.h] { if edge > r.y - 1.0 && edge < r.y + r.h + 1.0 { cost += 8.0 } } }
+                    for m in 0..runs.len() { if m != k { let over: f64 = 0.0; for z in runs[m] { if z.x > r.x - 3.0 && z.x < r.x + r.w + 3.0 && z.y > r.y && z.y < r.y + r.h { over = 1.0 } }; cost += over * 12.0 } }
+                    found.push((cost, r))
+                }
             }
+            found.sort_by({ a, b => order(a.0, b.0) })
+            for z in found { tag.spots.push(z.1); tag.align.push("middle") }
             if tag.spots.len() > 0 { o.tags.push(move tag) }
         }
     }
@@ -733,7 +749,9 @@ priv fn flame(d: data.Data, w: Drawn, parent: [u64], z: Vals, at: place.Rect, mu
         let worth = "$name  ${brief(z, total[i])}"
         let room = b.w - 12.0
         let t = if width_of(worth, "inside") <= room { worth } else { name }
-        if room > 24.0 { o.text(b.x + 6.0, b.y + b.h / 2.0, cut(t, room, "inside"), "start", "inside", id, c) }
+        let short = cut(t, room, "inside")
+        // Two letters and a dot say nothing; hovering names it.
+        if room > 24.0 && (short == t || short.len() >= 7) { o.text(b.x + 6.0, b.y + b.h / 2.0, short, "start", "inside", id, c) }
     }
     (deep + 1).to_f64() * (tall + 2.0) + 2.0
 }

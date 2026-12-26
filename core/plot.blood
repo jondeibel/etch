@@ -63,17 +63,21 @@ priv fn axis_of(rs: [Ready], side_x: bool) -> Axis {
     let band = false
     let named = false
     let all_ordered = true
+    let span = false
+    let point = ""
     for r in rs {
         let v = r.on(side_x)
         let .Some(k) = v else { continue }
         if k.base != "" && ax.like.base == k.base && ax.title != k.title { ax.title = k.base.clone(); ax.like.title = k.base.clone() }
         if ax.kind == .Nothing || (ax.title == "" && k.title != "") { ax.like = Vals { nums: [], ..k.to_owned() }; ax.title = k.title.clone() }
         if ax.title != k.title { for t in ["Share of ", "Total ", "Average ", "Median "] { if ax.title.starts_with(t) && k.title.starts_with(t) { ax.title = t.split(" ")[0].clone() } } }
-        if r.far(side_x) is .Some(z) { if k.base == "" && z.title != "" && z.title != k.title && ax.title == k.title && k.kind == .Num && !k.title.contains(" to ") { ax.title = "${k.title} to ${soft(z.title)}" } }
+        if r.far(side_x) is .Some(z) { if k.base == "" && z.title != "" && z.title != k.title && ax.title == k.title && k.kind == .Num && !k.title.contains(" to ") { ax.title = "${k.title} to ${soft(z.title)}"; span = true } } else { if point == "" && k.kind == .Num { point = k.title.clone() } }
         if k.kind == .Time { ax.kind = .Time } else { if ax.kind == .Nothing { ax.kind = .Amount } }
         if k.log { ax.log = true }
         if is_name(k) { band = true }
     }
+    // A rate drawn on its range from low to high: the scale shows the rate.
+    if span && point != "" { ax.title = point }
     if !band { return ax }
     ax.kind = .Band
     ax.log = false
@@ -86,7 +90,9 @@ priv fn axis_of(rs: [Ready], side_x: bool) -> Axis {
         let used: Vec<bool> = Vec.filled(w.levels.len(), false)
         for n in w.nums { if !std.f64.is_nan(n) { used[n.to_u64()] = true } }
         let keep_gaps = w.ordered && w.levels.len() <= 12 && k.kind == .Text
-        for i in 0..w.levels.len() { if used[i] || keep_gaps { at.ensure(w.levels[i].clone(), 0) } }
+        // Hours and days of the month with nothing in them keep their place between the first and the last.
+        let ends: Vec<u64> = if w.ordered && k.kind == .Text && one_of(k.title, ["Hour", "Day of the month"]) { [i for i in 0..used.len() if used[i]] } else { [] }
+        for i in 0..w.levels.len() { if used[i] || keep_gaps || (ends.len() > 0 && i > ends[0] && i < ends[ends.len() - 1]) { at.ensure(w.levels[i].clone(), 0) } }
         named = named || is_name(k)
     }
     ax.levels = at.keys()
@@ -111,8 +117,10 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     let n = ax.levels.len()
     let asked = rs.any({ r => r.sorted && r.mark != .Line })
     if ax.like.ordered && !asked { return }
+    // A range with its own middle value is ordered by that value, largest first.
+    let middle = !asked && rs.any({ r => r.mark == .Dot && r.single && (if r.on(!side_x) is .Some(m) { m.kind == .Num } else { false }) }) && rs.any({ r => r.mark == .Bar && r.far(!side_x).is_some() })
     // Bars from a start to an end read best in the order they begin.
-    if !asked {
+    if !asked && !middle {
         for r in rs {
             if r.mark != .Bar || !r.single || r.far(!side_x).is_none() { continue }
             let .Some(m) = r.on(!side_x) else { continue }
@@ -136,6 +144,7 @@ priv fn rank_levels(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     for r in rs {
         if done { break }
         if asked && !r.sorted { continue }
+        if middle && r.mark != .Dot { continue }
         let own = r.on(side_x)
         let other = r.on(!side_x)
         let .Some(o) = own else { continue }
@@ -298,7 +307,7 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
     pal.quiet = []
     // Many lines under one written name are the backdrop of the line written next to them.
     for r in rs { if r.color is .Some(c) { if r.mark == .Line && written(c) { if r.by is .Some(b) { if distinct(b) > 3 && rs.any({ q => q.mark == .Line && q.at != r.at && q.by.is_none() }) { pal.quiet.push(c.levels[0].clone()) } } } } }
-    for r in rs { if r.color is .Some(c) { if written(c) { if !pal.fixed.contains(c.levels[0]) && !pal.quiet.contains(c.levels[0]) { pal.fixed.push(c.levels[0].clone()) } } else { if is_name(c) { pal.taken = std.num.max(pal.taken, std.num.min(c.levels.len(), 8)) } } } }
+    for r in rs { if r.color is .Some(c) { if written(c) && r.mark == .Bar && (r.x2.is_some() || r.y2.is_some()) && rs.any({ q => q.at < r.at && q.mark == .Bar && (q.x2.is_some() || q.y2.is_some()) && (if q.color is .Some(k) { !written(k) } else { false }) }) { pal.dark.push(c.levels[0].clone()); continue }; if written(c) { if !pal.fixed.contains(c.levels[0]) && !pal.quiet.contains(c.levels[0]) { pal.fixed.push(c.levels[0].clone()) } } else { if is_name(c) { pal.taken = std.num.max(pal.taken, std.num.min(c.levels.len(), 8)) } } } }
     let out: Vec<Drawn> = []
     for r in move rs {
         let up = if r.mark == .Bar || r.mark == .Area { grows_up(r) } else { true }
@@ -314,7 +323,7 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         let adds = if measure is .Some(m) { m.adds || m.counted } else { false }
         let shared = same_place(r, up, run)
         let stack = solid && shared && (r.pile == .Stack || r.pile == .Fill || r.pile == .Center || (r.pile == .Auto && adds))
-        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)" } else { "bars side by side, since ${soft(if measure is .Some(m) { m.title } else { "" })} can't be added up" }) }
+        if solid && r.pile == .Auto && shared && runs > 1 && r.mark == .Bar { add(mut s.guess, if adds { "bars stacked, since ${soft(paint.title)} adds up (`group` puts them side by side)" } else { "bars side by side, since ${if measure is .Some(m) { if m.title == "" { "these numbers" } else { soft(m.title) } } else { "these numbers" }} can't be added up" }) }
         let w = Drawn { x: onto(ax, r.x), x2: onto(ax, r.x2), y: onto(ay, r.y), y2: onto(ay, r.y2), r, paint, up, run, runs, apart: solid && shared && !stack && r.mark == .Bar && runs > 1, piled: stack }
         if solid { let mode = w.r.pile; let each: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }; pile(mut w, mode, each) }
         out.push(move w)
@@ -485,12 +494,14 @@ priv fn step_of(v: Option<Vals>, at: [f64]) -> f64 {
 
 /// Colours stay with their names across every layer and view that uses them.
 /// `fixed` are the names written on the lines themselves, as in `color="average"`, each with a colour of its own after the first `taken`.
-pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [] }
+pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [], pub dark: Vec<str> = [] }
 
 pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
     let .Some(c) = r.color else { return one_paint(if r.mark == .Rule || r.mark == .Text { "ink" } else { if r.mark == .Arrow { "axis" } else { if r.smooth { "ink" } else { "s1" } } }) }
     if written(c) {
         if p.quiet.contains(c.levels[0]) { return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: ["other"] } }
+        // The part of a task that is done, over tasks that already have colours of their own.
+        if p.dark.contains(c.levels[0]) { return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: ["ink"] } }
         let k = p.taken + view_index(p.fixed, c.levels[0])
         return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: [if k < 8 { "s${k + 1}" } else { "other" }] }
     }
@@ -503,7 +514,7 @@ pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut 
             if v.levels.all({ l => view_index(old.names, l) < old.names.len() }) { return old }
         }
     }
-    let every = full_levels(d, r.set, c.title)
+    let every = full_levels(d, r.set, c.title, r.mark == .Arrow)
     let made = paint_of(v, weight, every, r.mark == .Line && v.levels.len() <= 8 && !as_name && false)
     if made.folded > 0 { add(mut s.guess, "colours for the 7 largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
     if p.hold is .Some(h) {
@@ -518,14 +529,15 @@ pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut 
 }
 
 /// Every value of a text column in the whole set, most common first, so a filter never repaints.
-priv fn full_levels(d: data.Data, set: u64, title: str) -> Vec<str> {
+priv fn full_levels(d: data.Data, set: u64, title: str, as_met: bool = false) -> Vec<str> {
     for c in d.sets[set].cols {
         if c.kind != .Text || pretty(c.name) != title { continue }
         let count: Map<str, u64> = Map.new()
         for t in c.texts { if t != "" { let k = count.lookup(t) ?? 0; count.insert(t.clone(), k + 1) } }
         if count.len() > 400 { return [] }
         let all = count.entries()
-        all.sort_by({ a, b => b.1.cmp(a.1) })
+        // Calls and steps keep the order they happen in.
+        if !as_met { all.sort_by({ a, b => b.1.cmp(a.1) }) }
         return [e.0.clone() for e in all]
     }
     []

@@ -21,7 +21,6 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if is_place(x.title) { add(mut s.facts, "${number(r.n.to_f64())} places."); return }
     if r.sorted && r.mark == .Line { path_fact(d, r, x, y, mut s); return }
     if r.mark == .Bar && r.each.is_none() && lean_fact(r, mut s) { return }
-    if x.title == "" || y.title == "" { return }
     let sweeps = r.mark == .Line || r.mark == .Area
     if r.mark == .Area && r.color.is_some() && r.each.is_none() && r.pile != .Fill && y.kind == .Num && (y.adds || y.counted) && x.kind == .Time { whole_bars(r, y, x, mut s) }
     if x.kind == .Time && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
@@ -164,8 +163,8 @@ priv fn own_name(d: data.Data, set: u64) -> Option<u64> {
 /// The item's own words: its name, else every channel that tells it apart.
 priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
     let parts: Vec<str> = []
-    if r.label is .Some(l) { if l.kind != .Num && (!r.single || l.title != skip) { let t = say(l, l.nums[i]).replace("\n", ", "); if t != "missing" && t != "" { return t } } }
-    if r.single && d.sets[r.set].link.is_none() {
+    if r.label is .Some(l) { if l.kind != .Num && (!r.single || l.title != skip) { let t = say(l, l.nums[i]).replace("\n", ", "); if t != "missing" && t != "" && !is_number(t.replace("%", "")) { return t } } }
+    if r.single && r.fields == 1 && d.sets[r.set].link.is_none() {
         if own_name(d, r.set) is .Some(k) {
             let c = d.sets[r.set].cols[k]
             return if c.kind == .Time { let ms = c.nums[r.row[i].to_u64()]; say_time(ms, if floor_to(ms, .Day) == ms { .Day } else { .Minute }) } else { cell(c, r.row[i].to_u64()) }
@@ -184,7 +183,7 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
 
 priv fn who_one(mut parts: Vec<str>, v: Option<Vals>, i: u64, skip: str) {
     let .Some(k) = v else { return }
-    if k.title == skip || std.f64.is_nan(k.nums[i]) || (k.kind == .Num && k.step == 0.0 && !even_steps(k)) { return }
+    if (k.title == skip && (skip != "" || k.kind == .Num)) || std.f64.is_nan(k.nums[i]) || (k.kind == .Num && k.step == 0.0 && !even_steps(k)) { return }
     let t = say(k, k.nums[i])
     if is_number(t) && k.title != "" && !lower(k.title).ends_with("year") { t = "${soft(k.title)} $t" }
     if !parts.contains(t) { parts.push(t) }
@@ -225,7 +224,8 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     for i in idx { sum += v.nums[i] }
     let top = idx[0]
     let low = idx[idx.len() - 1]
-    let adds = (v.adds || v.counted) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
+    // The same people can be in several columns, so only columns stacked on purpose are added up.
+    let adds = (v.adds || v.counted) && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
     let name = if v.title == "" { "Value" } else { v.title.clone() }
     // Under `top` a share is of everything, not of the few that are shown.
     let all = if adds { std.f64.max(r.whole ?? sum, sum) } else { sum }
@@ -263,14 +263,14 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     if binned && v.counted && !tied { s.lead("$first is the most common, with ${say(v, v.nums[top])} of ${say(v, all)}"); return }
     // An average or a median has to be named: "USA is highest at 106" would leave open what was measured.
     let worded = if v.base != "" && !adds && !tied && !lower(name).starts_with("highest") && !lower(name).starts_with("lowest") { "$first has the highest ${soft(name)}, ${say(v, v.nums[top])}" } else { lead }
-    s.lead(if tied { worded } else { if adds { "$worded$mid" } else { if lows == 1 { "$worded; $last has the lowest, ${say(v, v.nums[low])}" } else { worded } } })
+    s.lead(if tied { worded } else { if adds { "$worded$mid" } else { if lows == 1 { "$worded; $last ${if sized { "is smallest at" } else { "has the lowest," }} ${say(v, v.nums[low])}" } else { worded } } })
 }
 
 priv fn spread_fact(v: Vals, mut s: Said) {
     let xs: Vec<f64> = [x for x in v.nums if std.f64.is_finite(x)]
     if xs.len() == 0 { return }
     xs.sort_by({ a, b => order(a, b) })
-    add(mut s.facts, "${v.title}: half lie between ${say(v, quantile(xs, 0.25))} and ${say(v, quantile(xs, 0.75))}, middle ${say(v, quantile(xs, 0.5))}, full range ${say(v, xs[0])} to ${say(v, xs[xs.len() - 1])}.")
+    add(mut s.facts, "${if v.title == "" { "Values" } else { v.title.clone() }}: half lie between ${say(v, quantile(xs, 0.25))} and ${say(v, quantile(xs, 0.75))}, middle ${say(v, quantile(xs, 0.5))}, full range ${say(v, xs[0])} to ${say(v, xs[xs.len() - 1])}.")
     s.lead("Half lie between ${say(v, quantile(xs, 0.25))} and ${say(v, quantile(xs, 0.75))}, with ${say(v, quantile(xs, 0.5))} in the middle")
 }
 
@@ -311,7 +311,7 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     list.sort_by({ a, b => order(y.nums[b.1], y.nums[a.1]) })
     let dated = x.kind == .Time || lower(x.title).ends_with("year")
     let at = if dated { "in" } else { "at" }
-    let named: Vec<str> = [if m > 1 { run_name(d, r, e.0, x.title) } else { y.title.clone() } for e in list]
+    let named: Vec<str> = [if m > 1 { run_name(d, r, e.0, x.title) } else { if y.title == "" { "Value" } else { y.title.clone() } } for e in list]
     let told: u64 = if list.len() <= 7 { list.len() } else { 4 }
     for k in 0..told {
         let e = list[k]

@@ -29,7 +29,7 @@ priv fn is_map(f: Frame) -> bool {
 priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
     let h: f64 = 24.0
     for w in ws {
-        if w.r.mark == .Bar && w.apart { h = std.f64.max(h, w.runs.to_f64() * 13.0 + 10.0) }
+        if w.r.mark == .Bar && w.apart { h = std.f64.max(h, w.runs.to_f64() * (if few_apart(w, f) { 18.0 } else { 13.0 }) + 10.0) }
         if w.r.mark == .Bar && !w.apart { h = std.f64.max(h, if w.lanes > 1 { w.lanes.to_f64() * 13.0 + 10.0 } else { 28.0 }) }
         if swarms(w, f) { h = std.f64.max(h, 52.0) }
         if w.r.mark == .Cell && f.x.kind == .Band { h = std.f64.clamp(plot_w / std.f64.max(f.x.levels.len().to_f64(), 1.0), if f.x.same { 8.0 } else { 16.0 }, 32.0); if f.x.same { return h } }
@@ -284,11 +284,14 @@ priv fn panels_across(room: f64, least: f64, count: u64) -> u64 {
     most
 }
 
+/// Bars side by side under each name, few enough to give each its number.
+priv fn few_apart(w: Drawn, f: Frame) -> bool { w.apart && !w.up && w.runs <= 4 && w.runs * f.y.levels.len() <= 24 }
+
 /// True when every bar can carry its own number, which beats a scale and grid lines.
 priv fn values_on_bars(ws: [Drawn], f: Frame, panels: u64, room: f64) -> bool {
     if ws.len() != 1 { return false }
     let w = ws[0]
-    if w.r.mark != .Bar || w.r.x2.is_some() || w.r.y2.is_some() || w.apart || w.r.pile == .Mirror { return false }
+    if w.r.mark != .Bar || w.r.x2.is_some() || w.r.y2.is_some() || (w.apart && !few_apart(w, f)) || w.r.pile == .Mirror { return false }
     if w.runs > 1 && w.piled { return false }
     let band = if w.up { f.x.view() } else { f.y.view() }
     if band.kind != .Band || band.levels.len() > (if w.up { 14 } else { 30 }) || panels > 6 { return false }
@@ -487,7 +490,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
         let round = if ranged { "all" } else { if w.piled && w.runs > 1 { "" } else { if w.up { if g1 <= g0 { "top" } else { "bottom" } } else { if g1 >= g0 { "right" } else { "left" } } } }
         let c = hue(w, i)
         let tip = o.tell(d, w.r, i)
-        o.rect(rect, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: std.f64.min(4.0, thick / 3.0), round })
+        o.rect(rect, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: std.f64.min(4.0, thick / 3.0), round, o: if outer.is_some() && c == "ink" { 0.55 } else { 1.0 } })
         o.solid.push(rect)
         keep_spot(mut o, w.r, i, rect)
         let lab = if w.r.label is .Some(l) { say(l, l.nums[i]) } else { "" }
@@ -509,6 +512,12 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, mut
 priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mini: bool, mut o: Out) {
     let b = p.box
     let n = std.f64.max(idx.len().to_f64(), w.crowd)
+    if w.r.each is .Some(e) {
+        // Every small picture gets the dots of the fullest one.
+        let count: Vec<f64> = Vec.filled(std.num.max(e.levels.len(), 1), 0.0)
+        for x in e.nums { if x >= 0.0 && x < count.len().to_f64() { count[x.to_u64()] += 1.0 } }
+        for c in count { n = std.f64.max(n, c) }
+    }
     let base = if mini { 2.5 } else { if n <= 60.0 { 5.5 } else { if n <= 250.0 { 4.5 } else { if n <= 900.0 { 3.5 } else { 2.5 } } } }
     let most: f64 = 0.0
     if w.r.size is .Some(z) { most = std.f64.max(range_of(z.nums).1, 0.0) }
@@ -554,6 +563,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     // A mark on top of bars of the same colour would vanish into them.
     let on_bars = w.r.color.is_none() && w.r.focus.len() == 0 && ws.any({ q => q.r.mark == .Bar && q.r.at != w.r.at && q.r.color.is_none() })
     let tell_all = w.r.label.is_some()
+    let ranges = ws.any({ q => q.r.mark == .Bar && (q.r.x2.is_some() || q.r.y2.is_some()) })
     let odd = if !tell_all && !ws.any({ q => q.r.at != w.r.at && q.r.label.is_some() }) && !mini && !is_map(f) && w.r.single && p.level < 0.0 && n > 12.0 && p.x.kind == .Amount && p.y.kind == .Amount && ws.len() < 3 { outliers(xs, ys, idx) } else { [] }
     // The biggest dots of a crowd keep their names whatever is around them.
     let sure: Vec<u64> = if w.r.size.is_some() && tell_all && !w.r.live && !mini && idx.len() > 40 { [order_by[k] for k in 0u64..std.num.min(order_by.len(), 10)] } else { [] }
@@ -566,6 +576,9 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         let box = place.Rect { x: xs[i] - r, y: ys[i] - r, w: r * 2.0, h: r * 2.0 }
         if n <= 1500.0 { o.solid.push(box) }
         keep_spot(mut o, w.r, i, box)
+        // The name of a dot on a range goes past the end of the range.
+        let beside = box.clone()
+        if ranges && tell_all { for q in o.solid { if q.w > box.w && q.x <= xs[i] && q.x + q.w >= xs[i] && q.y <= ys[i] && q.y + q.h >= ys[i] { beside = q.clone(); break } } }
         let picked = w.r.focus.len() > i && w.r.focus[i] == 1.0
         if w.r.label is .Some(l) {
             if w.r.focus.len() > 0 && !picked { continue }
@@ -573,7 +586,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
             if t == "" || t == "missing" { continue }
             if r < least && !picked { continue }
             if r > 14.0 && width_of(t, "inside") < r * 2.0 - 4.0 { names.push((xs[i], ys[i], t, i)) } else {
-                o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], (if picked { 1e6 } else { 0.0 }) + r * 10.0 + far_out(xs[i], ys[i], b))
+                o.offer(beside, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], (if picked { 1e6 } else { 0.0 }) + r * 10.0 + far_out(xs[i], ys[i], b))
             }
         } else {
             if odd.contains(i) { let t = tell(d, w.r, i).0; if t != "" && !(if w.r.color is .Some(k) { say(k, k.nums[i]) == t } else { false }) { o.offer(box, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], far_out(xs[i], ys[i], b)) } }
