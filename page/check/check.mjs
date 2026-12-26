@@ -248,6 +248,30 @@ test('ways: another way to see one picture sits beside its title, not among the 
   await t.wait(40); await quiet(t)
   is(await t.eval(`document.querySelector('.ways').hidden`), true, 'no ways for the other tab')
 })
+const LOOKED = (() => {
+  const p = fixture('files')
+  for (const l of [p.wide, p.narrow]) {
+    Object.assign(l[0].scene, { style: { colors: ['#e9c46a', '#264653'], paper: ['#fff1e5', '#24201c'], font: 'mono', title: 'serif', wear: { hatch: 1 } }, wears: [{ sketch: 1, round: 0 }] })
+    l[0].scene.items.filter(i => i.k === 'rect').slice(0, 5).forEach(i => { i.wr = 1 })
+    Object.assign(l[1].scene, { style: { paper: ['#0e1020'], ink: ['#444444'], wear: { outline: 1, glow: 1, thick: 4 } } })
+  }
+  return p
+})()
+const SURFACE = `getComputedStyle(document.documentElement).getPropertyValue('--surface')`
+test('looks: each view wears its own, a move between them settles, and the theme picks the paper', LOOKED, async t => {
+  is(await t.eval(SURFACE), 'rgb(255,241,229)', 'light paper')
+  ok(await t.eval(`document.querySelectorAll('.main .edged[fill^="url(#hatch"]').length`) > 20, 'nothing is hatched')
+  ok(await t.eval(`[...document.querySelectorAll('.main .edged')].every(e=>{const u=/#(hatch\\d+)/.exec(e.getAttribute('fill'));return !u||document.getElementById(u[1])})`), 'a pattern is missing')
+  ok((await t.eval(`getComputedStyle(document.querySelector('.stage text')).fontFamily`)).includes('mono'), 'the letters')
+  await t.eval(`document.querySelectorAll('[role=tab]')[1].click()`)
+  await t.wait(60); await quiet(t)
+  is(await t.eval(SURFACE), 'rgb(14,16,32)', 'the paper of the second view')
+  is(await t.eval(`document.querySelectorAll('.main .edged[fill="none"]').length`), 20, 'hollow marks')
+  ok(await t.eval(`(()=>{const l=c=>{const v=c.match(/[\\d.]+/g).slice(0,3).map(x=>{x/=255;return x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4});return 0.2126*v[0]+0.7152*v[1]+0.0722*v[2]},s=getComputedStyle(document.documentElement),a=l(s.getPropertyValue('--soft')),b=l(s.getPropertyValue('--surface'));return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)})()`) >= 4.4, 'dark ink on dark paper stays too dark to read')
+  await t.eval(`document.querySelectorAll('[role=tab]')[0].click()`)
+  await t.wait(60); await quiet(t); await t.theme(true)
+  await t.until(`${SURFACE}==='rgb(36,32,28)'`, 'dark paper')
+})
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 
 let failed = 0

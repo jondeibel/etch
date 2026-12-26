@@ -603,9 +603,16 @@ priv fn step_of(v: Option<Vals>, at: [f64]) -> f64 {
 
 /// Colours stay with their names across every layer and view that uses them.
 /// `fixed` are the names written on the lines themselves, as in `color="average"`, each with a colour of its own after the first `taken`.
-pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [], pub dark: Vec<str> = [], pub story: bool = false }
+pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [], pub dark: Vec<str> = [], pub story: bool = false, pub style: Style = Style.new() }
 
 pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
+    let made = p.usual(d, r, weight, mut s)
+    p.style.tinted(mut made)
+    made
+}
+
+priv fn Palette.usual(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
+    if r.color.is_none() && r.wear.tint != "" { return one_paint(r.wear.tint) }
     let .Some(c) = r.color else { return one_paint(if r.mark == .Rule || r.mark == .Text { "ink" } else { if r.mark == .Arrow { "link" } else { if r.smooth { "ink" } else { "s1" } } }) }
     if written(c) {
         if p.quiet.contains(c.levels[0]) { return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: ["other"] } }
@@ -624,8 +631,8 @@ pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut 
         }
     }
     let every = full_levels(d, r.set, c.title, r.mark == .Arrow)
-    let made = paint_of(v, weight, every, r.fields > 1 && c.title == "" && r.mark != .Bar && r.mark != .Cell && !v.levels.all({ l => natural_rank(l).is_some() }))
-    if made.folded > 0 { add(mut s.guess, "colours for the 7 largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
+    let made = paint_of(v, weight, every, r.fields > 1 && c.title == "" && r.mark != .Bar && r.mark != .Cell && !v.levels.all({ l => natural_rank(l).is_some() }), p.style.colors.len())
+    if made.folded > 0 { add(mut s.guess, "colours for the ${made.names.len() - made.folded} largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
     if p.hold is .Some(h) {
         if made.job == .Amount || made.job == .Side {
             if h.looking { let was = h.tints.lookup(key) ?? Span { lo: made.lo, hi: made.hi }; let now = was.wider(made.lo, made.hi); let q = h.clone(); q.tints.insert(key.clone(), now); p.hold = .Some(move q) } else {

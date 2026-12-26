@@ -434,6 +434,8 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
     o.h = h + 4.0
+    o.style = pal.style.json()
+    alike_tints(pal.style, o.legend, mut s)
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
     o.settle(page)
     if o.hidden > 0 { add(mut s.look, if o.hidden == 1 { "1 name hidden for lack of room (hover shows it)" } else { "${o.hidden} names hidden for lack of room (hover shows them)" }) }
@@ -568,9 +570,11 @@ priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
 /// Draws every view in `spec` for a page `w` pixels wide. An empty spec describes the data and draws a first picture.
 /// `only` is a filter over the whole drawing, for a person who is looking at one part.
 pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
-    if spec.trim() == "" {
+    // Only a look and nothing to draw: the first picture in that look.
+    let bare = spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") })
+    if bare {
         let ideas = first_specs(d)
-        let a = draw_spec(d, std.text.join(ideas, "\n---\n"), w, only)
+        let a = draw_spec(d, "${spec.trim()}\n${std.text.join(ideas, "\n---\n")}", w, only)
         let check = "OK\n${data.describe(d)}"
         for n in d.notes { check.push("Note: $n\n") }
         if ideas.len() > 0 { check.push("Shown as a start:\n${std.text.join(ideas, "\n---\n")}\n") }
@@ -682,6 +686,7 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
         let film = Film { steps: [], check: "", title: "", wrong: [] }
         let parts = same_bins(d, shown_parts(sh))
         pal.story = parts.len() > 1
+        pal.style = sh.style.clone()
         let i: u64 = 0
         while i < parts.len() {
             // Steps that change one picture share its scales; a fresh picture starts its own.

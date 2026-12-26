@@ -1,0 +1,86 @@
+/// What a `style` line and look words mean, and what the agent is told about its colours.
+namespace core
+
+priv fn styled(spec: str) -> (Vec<Sheet>, Vec<str>) {
+    let wrong: Vec<str> = []
+    let out = parse(spec, ["sales"], ["city", "price", "day"], mut wrong)
+    (out, wrong)
+}
+
+test "a style line holds for its view and the ones after it" {
+    let (s, wrong) = styled("line x=day y=price\n---\nstyle font=serif paper=#FFF1E5\nbar y=city x=price\n---\nstyle round=8\ndot x=day y=price")
+    assert wrong.len() == 0
+    assert s.len() == 3
+    assert s[0].style.json() == ""
+    assert s[1].style.json() == "{\"paper\":[\"#fff1e5\"],\"font\":\"serif\"}"
+    assert s[2].style.font == "serif" && s[2].style.wear.round == 8.0
+    // The page draws one view again from its own text, so the look has to be in it.
+    assert s[2].text.contains("style font=serif") && s[2].text.contains("style round=8")
+}
+
+test "colours come as names, hex or a list, and names from the data get their own" {
+    let (s, wrong) = styled("style colors=teal,#f06 tomato Berlin=navy \"New York\"=#abc ramp=viridis\nbar y=city x=price")
+    assert wrong.len() == 0
+    assert s[0].style.colors == ["#00a088", "#ff0066", "#ff6347"]
+    assert s[0].style.names.len() == 2
+    assert s[0].style.names[1].0 == "New York" && s[0].style.names[1].1 == "#aabbcc"
+    assert s[0].style.ramp.len() == 5
+}
+
+test "a ready look can be changed word by word" {
+    let (s, wrong) = styled("style night font=mono sketch\nbar y=city x=price")
+    assert wrong.len() == 0
+    assert s[0].style.font == "mono"
+    assert s[0].style.paper == ["#0e1020"]
+    assert s[0].style.wear.words == ["glow", "sketch"]
+}
+
+test "one mark wears a look of its own" {
+    let (s, wrong) = styled("bar y=city x=price hatch round=6 color=crimson\nline x=day y=price dash thick=4 opacity=40% color=#0af\ndot x=day y=price color=city")
+    assert wrong.len() == 0
+    let l = s[0].layers.clone()
+    assert l[0].wear.words == ["hatch"] && l[0].wear.round == 6.0 && l[0].wear.tint == "#dc143c"
+    assert !l[0].has(.Color)
+    assert l[1].wear.json() == "{\"dash\":1,\"thick\":4,\"fade\":0.40}"
+    assert l[1].wear.tint == "#00aaff"
+    assert l[2].wear.tint == "" && l[2].has(.Color)
+}
+
+test "a remark still ends a line, and a def can hold a look" {
+    let (s, wrong) = styled("def house = style colors=#123456,#abcdef font=slab   # our colours\nhouse\nbar y=city x=price # fade")
+    assert wrong.len() == 0
+    assert s[0].style.colors == ["#123456", "#abcdef"]
+    assert s[0].style.font == "slab"
+}
+
+test "a wrong look says what there is" {
+    let (_, a) = styled("style nihgt\nbar y=city x=price")
+    assert a.len() == 1 && a[0].contains("`night`")
+    let (_, b) = styled("style colors=12\nbar y=city x=price")
+    assert b.len() == 1 && b[0].contains("no colour")
+    let (_, c) = styled("bar y=city x=price round=big")
+    assert c.len() == 1 && c[0].contains("takes a number")
+}
+
+test "the colours of every ready look can be told apart" {
+    let bad = ""
+    for name in LOOKS.split(" ") {
+        if name == "mono" { continue }
+        let (s, wrong) = styled("style $name\nbar y=city x=price")
+        assert wrong.len() == 0
+        let c = s[0].style.colors.clone()
+        for i in 0..c.len() { for j in i + 1..c.len() {
+            let (all, some) = seen_apart(c[i], c[j])
+            if all < 11.0 || some < 5.0 { bad.push("$name: ${c[i]} ${c[j]} ${fixed(all, 1)} ${fixed(some, 1)}; ") }
+        } }
+    }
+    assert bad == ""
+}
+
+test "colours that look alike are pointed out" {
+    let st = Style.new()
+    st.colors = ["#2a9d8f", "#2a9d90"]
+    let s = Said.new()
+    alike_tints(st, [("s1", "Berlin"), ("s2", "Munich")], mut s)
+    assert s.look.len() == 1 && s.look[0].contains("Berlin") && s.look[0].contains("hard to tell apart")
+}

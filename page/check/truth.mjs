@@ -209,7 +209,7 @@ const near = (said, v) => said && Math.abs(said.v - v) <= said.by * 1.02 + Math.
 const same = s => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const spoken = d => { const [y, m, n] = d.split('-'); return [d, `${MONTHS[m - 1]} ${+n}, ${y}`, `${MONTHS[m - 1]} ${+n}`] }
 
-function judge(p, scene) {
+function judge(p, scene, said = "") {
   const marks = scene.items.filter(i => i.tip != null && i.id && !i.id.startsWith('line/') && !i.id.startsWith('area/') && (i.k === 'rect' || i.k === 'dot' || i.k === 'path' || i.k === 'area'))
   const seen = new Map(), out = []
   for (const i of marks) { const t = scene.tips[i.tip]; if (t && !seen.has(i.id)) seen.set(i.id, [i, [t[0], ...t.slice(1).map(q => q[1])], t]) }
@@ -241,7 +241,7 @@ function judge(p, scene) {
   }
   // Long names turn standing bars on their side; what is as long as the value is then their width.
   const rects = pairs.filter(([, i]) => i.k === 'rect').map(([, i]) => i)
-  const turned = rects.length > 1 && (p.along === 'h' || p.ends === 'y') && rects.every(i => Math.abs(i.h - rects[0].h) < 0.2) && (rects.some(i => Math.abs(i.w - rects[0].w) > 0.2) || rects.every(i => Math.abs(i.x - rects[0].x) < 0.2))
+  const turned = rects.length > 1 && (p.along === 'h' || p.ends === 'y') && rects.every(i => Math.abs(i.h - rects[0].h) < 0.2) && (rects.some(i => Math.abs(i.w - rects[0].w) > 0.2) || rects.every(i => Math.abs(i.x - rects[0].x) < 0.2) || said.includes("turned sideways"))
   if (turned) p = { ...p, along: p.along && 'w', ends: p.ends && 'x' }
   const byPanel = !p.panels
   if (p.along && byPanel) straight(pairs.filter(([, i]) => i.k === 'rect').map(([v, i]) => [Math.abs(v[0]), i[p.along] < 1.6 ? Math.abs(v[0]) * 0 + i[p.along] : i[p.along], i.id]).filter(q => q[1] > 3), 'length', true)
@@ -276,7 +276,7 @@ async function worker() {
       if (said.includes('WRONG')) { if (p.rows > 1 && p.want.size && !/`mirror` puts/.test(said)) refused.set(p.spec.split(' ')[0] + said.replace(/[\d.]+/g, '').slice(12, 60), [p.spec, said.slice(0, 300)]); else empty++; continue }
       if (!pics) { if (p.rows < 2 || p.want.size < 1) empty++; else { const why = JSON.stringify(r.result?.content ?? r.error).slice(0, 220); refused.set(why.slice(20, 70), [p.spec, why]) } continue }
       marks += p.want.size
-      const wrong = judge(p, pics[0].scene)
+      const wrong = judge(p, pics[0].scene, said)
       if (wrong.length) { const kind = p.spec.split(' ')[0] + wrong[0].replace(/[\d.]+|"[^"]*"/g, '').slice(0, 24) + (p.spec.match(/[a-z]+\(/g) || []).join(''); if (!bad.has(kind) || bad.get(kind)[0].length > p.spec.length) bad.set(kind, [p.spec, wrong.length + ' off, first: ' + wrong[0], t.text]) }
     }
   }

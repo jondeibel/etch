@@ -38,6 +38,11 @@ pub struct Out {
     pub inset: f64 = 0.0
     /// Labels offered while this is on are drawn even when nothing is free, in the last of their spots.
     pub must: bool = false
+    /// The looks that single marks ask for, and which of them is worn right now, counted from 1.
+    pub wears: Vec<str> = []
+    pub worn: u64 = 0
+    /// The look of the whole picture, as JSON.
+    pub style: str = ""
     /// Shapes are cut to this while it is set, so nothing drawn in a panel can cover what is around it.
     pub limit: Option<place.Rect> = .None
 }
@@ -78,8 +83,19 @@ priv fn Out.open(mut o: Out, kind: str) {
     o.items.push("{\"k\":\"$kind\"")
 }
 
+/// From here on shapes wear this look, until the next call.
+pub fn Out.put_on(mut o: Out, w: Wear) {
+    let t = w.json()
+    o.worn = 0
+    if t == "" { return }
+    for i in 0..o.wears.len() { if o.wears[i] == t { o.worn = i + 1; return } }
+    o.wears.push(t)
+    o.worn = o.wears.len()
+}
+
 priv fn Out.look(mut o: Out, l: Look) {
     o.items.push(",\"c\":\"${l.c}\"")
+    if o.worn > 0 && !one_of(l.c, ["grid", "axis", "frame", "row", "card", "land", "surface"]) { o.items.push(",\"wr\":${o.worn}") }
     if l.id != "" { o.items.push(",\"id\":${quoted(l.id)}") }
     if l.tip > 0 { o.items.push(",\"tip\":${l.tip - 1}") }
     if l.o < 1.0 { o.items.push(",\"o\":${fixed(l.o, 2)}") }
@@ -238,6 +254,8 @@ pub fn Out.json(o: Out, title: str, sub: str) -> str {
     if o.cross != "" { s.push(",\"cross\":[${o.cross}]") }
     if o.cuts.len() > 0 { s.push(",\"cuts\":[${std.text.join(o.cuts, ",")}]") }
     if o.tint != "" && o.legend.len() > 0 { s.push(",\"tint\":${quoted(o.tint)}"); }
+    if o.style != "" { s.push(",\"style\":${o.style}") }
+    if o.wears.len() > 0 { s.push(",\"wears\":[${std.text.join(o.wears, ",")}]") }
     s.push(",\"items\":[${o.items}],\"tips\":[${o.tips}]}")
     s
 }

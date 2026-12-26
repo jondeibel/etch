@@ -14,8 +14,9 @@ priv fn log_like(xs: [f64]) -> bool {
 }
 
 /// `weight` decides who keeps a colour of its own when there are more than eight names.
-/// `apart` says the names are columns side by side, whose order means nothing.
-pub fn paint_of(v: Vals, weight: [f64], every: [str], apart: bool) -> Paint {
+/// `apart` says the names are columns side by side, whose order means nothing. `own` counts the colours the agent chose.
+pub fn paint_of(v: Vals, weight: [f64], every: [str], apart: bool, own: u64 = 0) -> Paint {
+    let room = std.num.max(own, 8)
     if v.kind == .Num || v.kind == .Time {
         let (lo, hi) = range_of(v.nums)
         // One loss among two hundred gains is no reason to paint every gain red.
@@ -37,14 +38,14 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], apart: bool) -> Paint {
         return Paint { job: .Step, title: v.title.clone(), names: w.levels.clone(), tokens: ["q${std.f64.round(25.0 + 70.0 * i.to_f64() / (n - 1).to_f64()).to_u64()}" for i in 0..n] }
     }
     if yes_no(w.levels) { return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens: [if says_yes(t) { "s1" } else { "other" } for t in w.levels] } }
-    if n <= 8 {
+    if n <= room {
         let rank: Vec<u64> = Vec.from_fn(n, { i => view_index(every, w.levels[i]) })
         let idx: Vec<u64> = Vec.from_fn(n, { i => i })
         if !w.ordered { idx.sort_by({ a, b => rank[a].cmp(rank[b]) }) }
-        let fits = !w.ordered && every.len() <= 8 && rank.all({ k => k < every.len() })
+        let fits = !w.ordered && every.len() <= room && rank.all({ k => k < every.len() })
         let tokens: Vec<str> = Vec.filled(n, "other")
-        for k in 0..n { tokens[idx[k]] = "s${(if fits && rank[idx[k]] < 8 { rank[idx[k]] } else { k }) + 1}" }
-        if !w.ordered { warned(mut tokens, w.levels); hushed(mut tokens, w.levels) }
+        for k in 0..n { tokens[idx[k]] = "s${(if fits && rank[idx[k]] < room { rank[idx[k]] } else { k }) + 1}" }
+        if !w.ordered { warned(mut tokens, w.levels, own > 1); hushed(mut tokens, w.levels) }
         return Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens }
     }
     let total: Vec<f64> = Vec.filled(n, 0.0)
@@ -52,8 +53,8 @@ pub fn paint_of(v: Vals, weight: [f64], every: [str], apart: bool) -> Paint {
     let idx: Vec<u64> = Vec.from_fn(n, { i => i })
     idx.sort_by({ a, b => order(total[b], total[a]) })
     let tokens: Vec<str> = Vec.filled(n, "other")
-    for k in 0u64..7 { tokens[idx[k]] = "s${k + 1}" }
-    Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens, folded: n - 7 }
+    for k in 0..room - 1 { tokens[idx[k]] = "s${k + 1}" }
+    Paint { job: .Which, title: v.title.clone(), names: w.levels.clone(), tokens, folded: n + 1 - room }
 }
 
 /// Place of `s` in the list, or past its end.
@@ -109,7 +110,7 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
                 if have.contains(p.names[i]) || !there { continue }
                 o.legend.push((p.tokens[i].clone(), if p.names[i] == "" { "Not given" } else { p.names[i].clone() }))
             }
-            if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { std.text.cmp(a.0, b.0) } }) }
+            if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { let (p, q) = (a.0.len(), b.0.len()); if p != q && a.0.starts_with("s") && b.0.starts_with("s") { p.cmp(q) } else { std.text.cmp(a.0, b.0) } } }) }
             // The grey marks are the ones without a value.
             if p.title != "" && p.names.len() > 1 && !p.tokens.contains("other") && v.nums.any({ x => std.f64.is_nan(x) }) && v.nums.any({ x => !std.f64.is_nan(x) }) {
                 let t = "No ${soft(p.title)}"
@@ -160,7 +161,7 @@ priv fn mood(t: str) -> i64 {
 }
 
 /// Red goes to what went wrong, wherever it stands in the list.
-priv fn warned(mut tokens: Vec<str>, names: [str]) {
+priv fn warned(mut tokens: Vec<str>, names: [str], own: bool) {
     let bad: Vec<u64> = [i for i in 0..names.len() if sounds_bad(names[i])]
     if bad.len() == 0 || bad.len() == names.len() || tokens.contains("other") { return }
     let k = bad[0]
@@ -169,7 +170,8 @@ priv fn warned(mut tokens: Vec<str>, names: [str]) {
     // The rest move up, so the first of them keeps the main colour.
     // Orange is too close to the red, so it waits until the others are used.
     let q: u64 = 1
-    for i in 0..tokens.len() { if i != k && q < 8 { tokens[i] = "s$q"; q += 1; if q == 2 && tokens.len() < 8 { q = 3 } } }
+    for i in 0..tokens.len() { if i != k && q < 8 { tokens[i] = "s$q"; q += 1; if q == 2 && tokens.len() < 8 && !own { q = 3 } } }
+    if own { return }
     // A warning beside an error is yellow, traded with whichever had it.
     if spot_of(names, ["warn", "warning", "warnings"]) is .Some(w) {
         if w != k && tokens.len() < 8 { for i in 0..tokens.len() { if tokens[i] == "s4" { tokens[i] = tokens[w].clone() } }; tokens[w] = "s4" }

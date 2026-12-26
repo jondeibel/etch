@@ -339,7 +339,7 @@ priv fn end_room(ws: [Drawn], f: Frame, w: f64) -> f64 {
     let room: f64 = 0.0
     for l in ws {
         if bands(l) { let t = band_ends(l); for q in t { room = std.f64.max(room, std.f64.min(width_of(q.name, "label"), 165.0) + 17.0) }; continue }
-        if l.r.mark != .Line || l.runs < 2 || l.runs > 40 { continue }
+        if l.r.mark != .Line || (l.runs < 2 && !called(l)) || l.runs > 40 { continue }
         for name in run_names(l) { room = std.f64.max(room, std.f64.min(width_of(name, "label"), 140.0) + 17.0) }
     }
     if room > w * 0.3 { 0.0 } else { room }
@@ -387,9 +387,18 @@ priv fn band_labels(w: Drawn, p: Panel, room: f64, mut o: Out) {
 }
 
 /// The name of each run: its colour, else what splits it.
+/// A single line whose label is one and the same name all along.
+priv fn called(w: Drawn) -> bool {
+    let .Some(l) = w.r.label else { return false }
+    if w.r.mark != .Line || w.runs != 1 || w.r.n < 2 || w.r.smooth || l.kind != .Text || shades_along(w.r) { return false }
+    let first = say_at(l, 0)
+    first != "" && first != "missing" && l.nums.all({ x => x == l.nums[0] })
+}
+
 priv fn run_names(w: Drawn) -> Vec<str> {
     let out: Vec<str> = Vec.filled(w.runs, "")
     if shades_along(w.r) { return out }
+    if called(w) { if w.r.label is .Some(l) { return [say_at(l, 0)] } }
     let v: Option<Vals> = if w.r.by is .Some(b) { .Some(b.clone()) } else { if w.r.color is .Some(c) { .Some(c.clone()) } else { .None } }
     let .Some(k) = v else { return out }
     for i in 0..w.r.n { let r = w.run[i].to_u64(); if out[r] == "" { out[r] = say_at(k, i) } }
@@ -546,6 +555,7 @@ priv fn keep_spot(mut o: Out, r: Ready, i: u64, at: place.Rect) {
 priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quiet: bool, mut o: Out, mut s: Said) {
     let idx = mine(w, p)
     o.limit = .Some(place.Rect { x: p.box.x - 16.0, y: p.box.y - 16.0, w: p.box.w + 32.0, h: p.box.h + 32.0 })
+    o.put_on(w.r.wear)
     match w.r.mark {
         .Bar => draw_bars(d, w, p, idx, quiet, ws.any({ q => q.r.mark == .Bar && q.r.at < w.r.at }), !ws.any({ q => q.r.at != w.r.at && q.r.mark != .Arrow }), mut o)
         .Dot => draw_dots(d, w, p, idx, ws, mini, mut o)
@@ -558,6 +568,7 @@ priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quie
         .Path => draw_shapes(d, w, p, idx, mut o)
     }
     o.limit = .None
+    o.worn = 0
 }
 
 priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, over: bool, alone: bool, mut o: Out) {
@@ -950,7 +961,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
 priv fn end_labels(ws: [Drawn], p: Panel, room: f64, mut o: Out) {
     for w in ws {
         if bands(w) { band_labels(w, p, room, mut o); continue }
-        if w.r.mark != .Line || w.runs < 2 { continue }
+        if w.r.mark != .Line || (w.runs < 2 && !called(w)) { continue }
         let names = run_names(w)
         let last: Vec<Option<u64>> = Vec.filled(w.runs, Option.None)
         for i in mine(w, p) {
@@ -1175,13 +1186,13 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
             let (hx, hy) = (p.half_x, p.half_y)
             let (lo, hi) = if flat { (std.f64.max(std.f64.min(x, x2) - hx, b.x), std.f64.min(std.f64.max(x, x2) + hx, b.x + b.w)) } else { (std.f64.max(std.f64.min(y, y2) - hy, b.y), std.f64.min(std.f64.max(y, y2) + hy, b.y + b.h)) }
             if !(hi > lo) || !seen.insert(Pair { a: lo.to_bits(), b: hi.to_bits() }) { continue }
-            o.rect(if flat { place.Rect { x: lo, y: b.y, w: hi - lo, h: b.h } } else { place.Rect { x: b.x, y: lo, w: b.w, h: hi - lo } }, Look { c: if w.r.color.is_some() { hue(w, i) } else { "ink" }, o: 0.09 })
+            o.rect(if flat { place.Rect { x: lo, y: b.y, w: hi - lo, h: b.h } } else { place.Rect { x: b.x, y: lo, w: b.w, h: hi - lo } }, Look { c: if w.r.color.is_some() || w.r.wear.tint != "" { hue(w, i) } else { "ink" }, o: 0.09 })
             let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
             if t != "" && p.level <= 0.0 { if flat { o.offer(place.Rect { x: lo, y: b.y, w: hi - lo, h: 14.0 }, "crl", t, "strong", "", 1e8) } else { o.offer(place.Rect { x: b.x + b.w - width_of(t, "strong") - 6.0, y: lo + 2.0, w: width_of(t, "strong"), h: 14.0 }, "c", t, "strong", "", 1e8) } }
             continue
         }
         if !seen.insert(Pair { a: std.f64.round(x * 10.0).to_bits() ^ x2.to_bits(), b: y.to_bits() ^ y2.to_bits() }) && !ranged { continue }
-        let c = if w.r.color.is_some() { hue(w, i) } else { "ink" }
+        let c = if w.r.color.is_some() || w.r.wear.tint != "" { hue(w, i) } else { "ink" }
         let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
         if ranged || (std.f64.is_finite(x) && std.f64.is_finite(y)) {
             if !std.f64.is_finite(x + x2 + y + y2) { continue }

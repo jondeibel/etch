@@ -50,11 +50,13 @@ pub struct Layer {
     pub marked: bool = true
     /// One frame of a picture that plays.
     pub live: bool = false
+    /// How the marks look: hatched, rounded, a colour of their own.
+    pub wear: Wear = Wear {}
 }
 
 /// One step of a story, written `> "caption" changes`. A fresh one starts from its own layers, any other from the picture before the steps.
 pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer> }
-pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [] }
+pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [], pub style: Style = Style.new() }
 
 pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
     for c in l.chans { if c.key == k { return .Some(c) } }
@@ -118,7 +120,17 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
     while i < n {
         let b = s.byte(i)
         if blank(b) { i += 1; continue }
-        if b == 35 { break }
+        if b == 35 {
+            // `#f4a261` is a colour where a value is expected; anywhere else the rest of the line is a remark.
+            let e = i + 1
+            while e < n && (digit(s.byte(e)) || (s.byte(e) >= 97 && s.byte(e) <= 102) || (s.byte(e) >= 65 && s.byte(e) <= 70)) { e += 1 }
+            let whole = (e - i == 4 || e - i == 7) && (e == n || !wordy(s.byte(e)))
+            let k = out.len()
+            if !whole || k == 0 || !(out[k - 1].t == .Sym && one_of(out[k - 1].s, ["=", ",", "("]) || out[k - 1].t == .Quote && out[k - 1].s.starts_with("#")) { break }
+            out.push(Tok { t: .Quote, s: s[i..e].clone(), n: 0.0, at: i })
+            i = e
+            continue
+        }
         let start = i
         if b == 34 || b == 39 || b == 96 {
             let end = std.text.find_byte_from(s, i + 1, { c => c == b })
@@ -581,7 +593,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "canvas", "sharp", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
@@ -628,10 +640,12 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             if key_of(w) is .Some(k) {
                 f.i += 2
                 let c = chan(mut f, k)?
+                if k == .Color && c.vals.len() == 1 && c.to.is_none() { if own_tint(c.vals[0], names) is .Some(hex) { l.wear.tint = hex; continue } }
                 if k != .In && l.has(k) { fail .Say { text: "`$w=` is given twice; list several values as `$w=a,b`" } }
                 l.chans.push(move c)
                 continue
             }
+            if wear_key(f.toks, mut f.i, mut l.wear)? { continue }
             if w == "top" { f.i += 2 } else {
                 let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
@@ -659,6 +673,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             marked = true
             continue
         }
+        let look = feel(w)
+        if look != "" && set_of(raw, sets).is_none() { if !l.wear.words.contains(look) { l.wear.words.push(look) }; continue }
         let hit = true
         match w {
             "pack" => { l.place = .Pack }
@@ -718,6 +734,21 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
 
 priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w }) }
 
+/// `color=crimson` or `color=#f06`, when no column goes by that name.
+priv fn own_tint(e: Expr, names: [str]) -> Option<str> {
+    match e {
+        .Name(n) => if one_name(lower(n), names) { .None } else { colour_of(n) }
+        .Quote(t) => if t.starts_with("#") { colour_of(t) } else { .None }
+        _ => .None
+    }
+}
+
+/// `style night font=serif`: a line about the look, not a layer of a set that happens to be called style.
+priv fn is_style(toks: [Tok], sets: [str]) -> bool {
+    if toks.len() < 2 || toks[0].t != .Word || lower(toks[0].s) != "style" || toks[1].t == .Sym { return false }
+    set_of("style", sets).is_none() || mark_of(lower(toks[1].s)).is_none()
+}
+
 pub fn set_of(w: str, sets: [str]) -> Option<u64> {
     let want = lower(w)
     for i in 0..sets.len() { if lower(sets[i]) == want { return .Some(i) } }
@@ -762,6 +793,9 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
     let no: u64 = 0
     let lines: Vec<str> = [l.clone() for l in text.replace(";; ", "\n").replace(";;", "\n").lines()]
     let (pieces, defs) = take_pieces(mut lines, odd, values, sets, mut wrong)
+    // A look holds for its own view and all after it, so each view's text starts with the lines that made it.
+    let style = Style.new()
+    let styled = ""
     for line in lines {
         no += 1
         let body = line.trim()
@@ -791,7 +825,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             close(mut now, mut shot, nest(std.mem.replace(mut flat, [])))
             let name = body.replace("-", " ").trim()
             if now.layers.len() > 0 || now.shots.len() > 0 || now.title != "" {
-                out.push(std.mem.replace(mut now, Sheet { name, title: "", sub: "", text: "", layers: [] }))
+                out.push(std.mem.replace(mut now, Sheet { name, title: "", sub: "", text: styled.clone(), layers: [], style: style.clone() }))
             } else { now.name = name }
             continue
         }
@@ -816,6 +850,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
         }
         try {
             for q in written_out(toks, pieces, [])? {
+                if is_style(q.toks, sets) { read_style(q.toks[1..q.toks.len()], mut style)?; now.style = style.clone(); styled.push("$line\n"); continue }
                 let feed = Feed { toks: q.toks.clone(), i: 0 }
                 let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
                 // Words at the end of a line are what the person should read first.
@@ -881,6 +916,11 @@ priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
         }
         if change.tops.len() > 0 { out[i].tops = change.tops.clone() }
         if change.pile != .Auto { out[i].pile = change.pile }
+        for w in change.wear.words { if !out[i].wear.words.contains(w) { out[i].wear.words.push(w.clone()) } }
+        if change.wear.tint != "" { out[i].wear.tint = change.wear.tint.clone(); out[i].chans.retain({ q => q.key != .Color }) }
+        if change.wear.round >= 0.0 { out[i].wear.round = change.wear.round }
+        if change.wear.thick > 0.0 { out[i].wear.thick = change.wear.thick }
+        if change.wear.fade > 0.0 { out[i].wear.fade = change.wear.fade }
         if i == lead {
             if change.place != .Free { out[i].place = change.place }
             if change.polar { out[i].polar = true }

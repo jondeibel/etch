@@ -1,0 +1,219 @@
+/// The look of a picture: `style paper=#fff1e5 font=serif colors=teal,tomato`, and of one mark: `bar … hatch round=8`.
+namespace core
+
+/// How marks are drawn. The page puts the look of one mark on top of the look of the whole picture.
+/// `tint` is a colour of its own; a negative or zero number means nothing was asked.
+pub struct Wear { pub words: Vec<str> = [], pub round: f64 = -1.0, pub thick: f64 = 0.0, pub fade: f64 = 0.0, pub tint: str = "" }
+
+/// Colours are `#rrggbb`. Of two papers or inks the second is for dark mode; `names` gives single names their colour.
+pub struct Style { pub colors: Vec<str> = [], pub names: Vec<(str, str)> = [], pub ramp: Vec<str> = [], pub poles: Vec<str> = [], pub paper: Vec<str> = [], pub ink: Vec<str> = [], pub font: str = "", pub title: str = "", pub plain: bool = false, pub wear: Wear }
+
+pub fn Style.new() -> Style { Style { wear: Wear {} } }
+
+/// A few looks ready to use. Each is written in the same words an agent can write, so any part can be changed after it.
+priv fn preset(name: str) -> str {
+    match name {
+        "news" => "paper=#fff1e5,#24201c ink=#33302e,#f3e9df font=serif title=serif colors=#0d7680,#990f3d,#c8963e,#593380,#6b8e4e,#8c5a3c round=0"
+        "night" => "paper=#0e1020 ink=#e9ebff colors=#4de1ff,#ff5fa8,#ffd166,#7ef0a8,#a78bfa,#ff8f5a ramp=#1a2150,#2f6fd0,#4de1ff,#effcff poles=#4de1ff,#20233f,#ff5fa8 glow"
+        "blueprint" => "paper=#17407a ink=#eaf3ff font=mono title=mono colors=#ffffff,#8fd3ff,#ffd98a,#ffab91,#b6f7cd,#d0aed8 ramp=#1f4f93,#5f9fe0,#ffffff outline round=0"
+        "chalk" => "paper=#26352f ink=#f3f0e6 font=hand title=hand colors=#fee990,#fc9c8d,#8cc8c0,#aadf87,#f5b7e6,#ffffff ramp=#31473f,#8fbf9f,#f6e58d sketch"
+        "notebook" => "paper=#fffdf3,#22211c ink=#2b2f3a,#efece0 font=hand title=hand colors=#2d52d3,#e2574c,#2e9e6b,#e8a317,#8a56c9 sketch hatch"
+        "terminal" => "paper=#07110b ink=#b8f5c5 font=mono title=mono colors=#3dfc8b,#ffd75e,#5ed3ff,#ff6e6e,#ce95fb ramp=#0c2616,#1f8a4c,#3dfc8b,#e6ffee glow round=0"
+        "pastel" => "colors=#6b98c5,#eb93a8,#ffcf73,#8fd6b8,#b394ea round=12"
+        "poster" => "paper=#ffcf33 ink=#17130a title=heavy colors=#17130a,#e4312b,#1d5fbf,#ffffff,#0f8a5f round=0 thick=4"
+        "mono" => "colors=#1f1f1f,#8a8a8a,#c4c4c4,#565656 ramp=#ededed,#141414 round=0"
+        _ => ""
+    }
+}
+priv const LOOKS: str = "news night blueprint chalk notebook terminal pastel poster mono"
+priv const FEELS: str = "outline soft hatch glow sketch dash"
+
+/// The one name each look word goes by, or nothing for any other word.
+pub fn feel(w: str) -> str {
+    match w {
+        "outline" | "outlined" | "hollow" => "outline"
+        "soft" | "translucent" => "soft"
+        "hatch" | "hatched" => "hatch"
+        "glow" | "neon" => "glow"
+        "sketch" | "sketchy" | "handdrawn" => "sketch"
+        "dash" | "dashed" => "dash"
+        _ => ""
+    }
+}
+
+/// Reads `round=8`, `thick=4`, `opacity=0.4`, with `i` on the first of the three. False when it is something else.
+pub fn wear_key(toks: [Tok], mut i: u64, mut w: Wear) -> bool fails { Fault } {
+    let key = lower(toks[i].s)
+    let what: u64 = match key { "round" | "radius" | "corners" => 1, "thick" | "thickness" | "stroke" => 2, "opacity" | "fade" | "alpha" => 3, _ => 0 }
+    if what == 0 { return false }
+    if i + 2 >= toks.len() || toks[i + 2].t != .Num { fail .Say { text: "`$key=` takes a number, such as `${match what { 1 => "round=8", 2 => "thick=4", _ => "opacity=0.4" }}`" } }
+    let n = toks[i + 2].n
+    match what {
+        1 => { w.round = std.f64.clamp(n, 0.0, 99.0) }
+        2 => { w.thick = std.f64.clamp(n, 0.5, 40.0) }
+        _ => { w.fade = std.f64.clamp(if n > 1.0 { n / 100.0 } else { n }, 0.05, 1.0) }
+    }
+    i += 3
+    true
+}
+
+/// The colours after a `key=`, with commas or spaces between them.
+priv fn colours(toks: [Tok], mut i: u64, key: str) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    while i < toks.len() {
+        if toks[i].t == .Sym && toks[i].s == "," { i += 1; continue }
+        if i + 1 < toks.len() && toks[i + 1].t == .Sym && toks[i + 1].s == "=" { break }
+        let .Some(c) = colour_of(toks[i].s) else {
+            if out.len() > 0 && (toks[i].t != .Sym) && (toks[i - 1].t != .Sym) { break }
+            fail .Say { text: "`${toks[i].s}` after `$key=` is no colour; write names or hex, such as `$key=teal,#f4a261`" }
+        }
+        out.push(move c)
+        i += 1
+    }
+    if out.len() == 0 { fail .Say { text: "`$key=` needs a colour, such as `$key=teal` or `$key=#2a9d8f`" } }
+    out
+}
+
+/// Lays one `style …` line over the look so far.
+pub fn read_style(toks: [Tok], mut st: Style) fails { Fault } {
+    let i: u64 = 0
+    while i < toks.len() {
+        if toks[i].t == .Sym && toks[i].s == "," { i += 1; continue }
+        let raw = toks[i].s.clone()
+        let w = lower(raw)
+        let set = i + 1 < toks.len() && toks[i + 1].t == .Sym && toks[i + 1].s == "="
+        if !set {
+            i += 1
+            if feel(w) != "" { let f = feel(w); if !st.wear.words.contains(f) { st.wear.words.push(f) }; continue }
+            if w == "plain" { st.plain = true; continue }
+            if preset(w) != "" { read_style(lex(preset(w), [], [])?, mut st)?; continue }
+            fail .Say { text: "no look called `$raw`. ${nearest(w, [t.clone() for t in "$LOOKS $FEELS plain".split(" ")])}Ready looks: $LOOKS. Words: $FEELS plain. Keys: colors ramp poles paper ink font title round thick opacity, or NAME=colour" }
+        }
+        if toks[i].t == .Word {
+            if wear_key(toks, mut i, mut st.wear)? { continue }
+            if w == "font" || w == "title" {
+                if i + 2 >= toks.len() || toks[i + 2].t == .Sym { fail .Say { text: "`$w=` takes serif, sans, mono, narrow, slab, heavy, hand or a font's name in quotes" } }
+                let f = std.text.from_utf8_lossy([b for b in std.bytes.of_str(toks[i + 2].s) if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 32 || b == 45 || b >= 128])
+                if w == "font" { st.font = f } else { st.title = f }
+                i += 3
+                continue
+            }
+            let key = match w { "colors" | "colours" | "color" | "palette" => "colors", "ramp" | "scale" => "ramp", "poles" => "poles", "paper" | "background" | "bg" => "paper", "ink" | "text" => "ink", _ => "" }
+            if key != "" {
+                i += 2
+                if key == "ramp" && i < toks.len() { if known_ramp(lower(toks[i].s)) is .Some(r) { st.ramp = r; i += 1; continue } }
+                let list = colours(toks, mut i, w)?
+                match key { "colors" => { list.truncate(12); st.colors = list }, "ramp" => { st.ramp = list }, "poles" => { st.poles = list }, "paper" => { st.paper = list }, _ => { st.ink = list } }
+                continue
+            }
+        }
+        // Anything else is a name from the data and its colour.
+        if i + 2 < toks.len() { if colour_of(toks[i + 2].s) is .Some(c) { st.names.retain({ q => lower(q.0) != w }); st.names.push((raw, c)); i += 3; continue } }
+        fail .Say { text: "`$raw=` needs a colour, as in `$raw=teal`; the keys are colors ramp poles paper ink font title round thick opacity" }
+    }
+}
+
+priv fn known_ramp(w: str) -> Option<Vec<str>> {
+    match w {
+        "viridis" => .Some(["#440154", "#3b528b", "#21918c", "#5ec962", "#fde725"])
+        "magma" => .Some(["#1d1147", "#51127c", "#b73779", "#fc8961", "#fcfdbf"])
+        "heat" => .Some(["#fff3c4", "#fdbb4f", "#ee6c2b", "#c0281f", "#6b0d18"])
+        _ => .None
+    }
+}
+
+priv fn six_hex(s: str) -> bool { s.len() == 6 && std.bytes.of_str(s).all({ b => b >= 48 && b <= 57 || b >= 97 && b <= 102 }) }
+
+/// `#f06`, `#ff0066` or a colour's name, as `#rrggbb`. Everyday names give the tones Splat uses itself rather than the raw ones.
+pub fn colour_of(t: str) -> Option<str> {
+    let s = lower(t)
+    if s.starts_with("#") {
+        let h = s[1..s.len()].clone()
+        if h.len() == 3 { h = "${h[0..1]}${h[0..1]}${h[1..2]}${h[1..2]}${h[2..3]}${h[2..3]}" }
+        return if six_hex(h) { .Some("#$h") } else { .None }
+    }
+    if s.len() < 3 || !std.bytes.of_str(s).all({ b => b >= 97 && b <= 122 }) { return .None }
+    let list: Vec<str> = [w.clone() for w in COLOURS.split(" ")]
+    for k in 0..list.len() / 2 { if list[k * 2] == s { return .Some("#${list[k * 2 + 1]}") } }
+    .None
+}
+
+priv const COLOURS: str = "blue 257de0 orange f47230 teal 00a088 yellow f2a600 pink ee7fac green 008a17 purple 6a4ce2 red dc3c3d gray 8c8c8c grey 8c8c8c black 111111 white ffffff cream fbf5e6 aliceblue f0f8ff antiquewhite faebd7 aqua 00bcd4 aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 blanchedalmond ffebcd blueviolet 8a2be2 brown 8b4a2b burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00bcd4 darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold e6b400 goldenrod daa520 greenyellow adff2f honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgray d3d3d3 lightgreen 90ee90 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightsteelblue b0c4de lightyellow ffffe0 lime 84cc16 limegreen 32cd32 linen faf0e6 magenta d6249f maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 1f3a68 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f plum dda0dd powderblue b0e0e6 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet a855f7 wheat f5deb3 whitesmoke f5f5f5 yellowgreen 9acd32"
+
+/// What the page needs to know, as JSON, or nothing for the usual look.
+pub fn Style.json(st: Style) -> str {
+    let out: Vec<str> = []
+    for (k, l) in [("colors", st.colors.clone()), ("ramp", st.ramp.clone()), ("poles", st.poles.clone()), ("paper", st.paper.clone()), ("ink", st.ink.clone())] {
+        if l.len() > 0 { out.push("\"$k\":[${std.text.join([quoted(c) for c in l], ",")}]") }
+    }
+    if st.font != "" { out.push("\"font\":${quoted(st.font)}") }
+    if st.title != "" { out.push("\"title\":${quoted(st.title)}") }
+    if st.plain { out.push("\"plain\":1") }
+    let w = st.wear.json()
+    if w != "" { out.push("\"wear\":$w") }
+    if out.len() == 0 { "" } else { "{${std.text.join(out, ",")}}" }
+}
+
+pub fn Wear.json(w: Wear) -> str {
+    let out: Vec<str> = ["\"$k\":1" for k in w.words]
+    if w.round >= 0.0 { out.push("\"round\":${px(w.round)}") }
+    if w.thick > 0.0 { out.push("\"thick\":${px(w.thick)}") }
+    if w.fade > 0.0 { out.push("\"fade\":${fixed(w.fade, 2)}") }
+    if out.len() == 0 { "" } else { "{${std.text.join(out, ",")}}" }
+}
+
+/// Gives the names that were handed a colour that colour.
+pub fn Style.tinted(st: Style, mut p: Paint) {
+    if p.job != .Which && p.job != .Step { return }
+    for q in st.names { for i in 0..p.names.len() { if i < p.tokens.len() && lower(p.names[i]) == lower(q.0) { p.tokens[i] = q.1.clone() } } }
+}
+
+// ---- Whether two colours can be told apart
+
+priv fn hex_pair(s: str, at: u64) -> f64 {
+    let v: f64 = 0.0
+    for k in at..at + 2 { let b = s.byte(k); v = v * 16.0 + (if b >= 97 { b - 87 } else { b - 48 }).to_f64() }
+    v / 255.0
+}
+/// Red, green and blue as amounts of light.
+priv fn light_of(hex: str) -> [f64; 3] { [glow_of(hex_pair(hex, 1)), glow_of(hex_pair(hex, 3)), glow_of(hex_pair(hex, 5))] }
+priv fn glow_of(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) } }
+priv fn root3(x: f64) -> f64 { std.f64.pow(std.f64.max(x, 0.0), 1.0 / 3.0) }
+/// OKLab, where equal steps look equal.
+priv fn lab_of(c: [f64; 3]) -> [f64; 3] {
+    let l = root3(0.4122214708 * c[0] + 0.5363325363 * c[1] + 0.0514459929 * c[2])
+    let m = root3(0.2119034982 * c[0] + 0.6806995451 * c[1] + 0.1073969566 * c[2])
+    let s = root3(0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2])
+    [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s]
+}
+priv fn mixed_by(c: [f64; 3], m: [f64; 9]) -> [f64; 3] {
+    [m[0] * c[0] + m[1] * c[1] + m[2] * c[2], m[3] * c[0] + m[4] * c[1] + m[5] * c[2], m[6] * c[0] + m[7] * c[1] + m[8] * c[2]]
+}
+priv fn apart_by(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let (p, q) = (lab_of(a), lab_of(b))
+    100.0 * std.f64.sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]))
+}
+/// How far apart two colours look, to everyone and to people with red-green colour blindness (Machado's matrices).
+pub fn seen_apart(a: str, b: str) -> (f64, f64) {
+    let (p, q) = (light_of(a), light_of(b))
+    let green: [f64; 9] = [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.01182, 0.04294, 0.968881]
+    let red: [f64; 9] = [0.152286, 1.052583, -0.204868, 0.114503, 0.786281, 0.099216, -0.003882, -0.048116, 1.051998]
+    (apart_by(p, q), std.f64.min(apart_by(mixed_by(p, green), mixed_by(q, green)), apart_by(mixed_by(p, red), mixed_by(q, red))))
+}
+
+/// Names in the legend whose own colours are hard to tell apart.
+pub fn alike_tints(st: Style, legend: [(str, str)], mut s: Said) {
+    let used: Vec<(str, str)> = []
+    for l in legend {
+        if l.0.starts_with("#") { used.push((l.0.clone(), l.1.clone())); continue }
+        if !l.0.starts_with("s") { continue }
+        let k = std.num.parse_f64(l.0[1..l.0.len()]) ?? 0.0
+        if k >= 1.0 && k.to_u64() <= st.colors.len() { used.push((st.colors[k.to_u64() - 1].clone(), l.1.clone())) }
+    }
+    for i in 0..used.len() { for j in i + 1..used.len() {
+        let (all, some) = seen_apart(used[i].0, used[j].0)
+        if all >= 11.0 && some >= 5.0 { continue }
+        add(mut s.look, "the colours of ${used[i].1} (${used[i].0}) and ${used[j].1} (${used[j].0}) are hard to tell apart${if all >= 11.0 { " for colour-blind readers" } else { "" }}")
+        return
+    } }
+}
