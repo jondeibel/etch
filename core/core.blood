@@ -303,7 +303,9 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     }
     drop_unlinked(d, c.layers, mut rs, mut s)
     let rail = rs.any({ r => r.rail })
-    if !rail && c.rows.len() == 0 { for r in mut rs { mark_loops(d, mut r, mut s) } }
+    let held = false
+    for r in rs { if r.mark == .Box || r.mark == .Dot { for q in rs { if held_ties(d, r, q, mut s) { held = true } } } }
+    if !rail && !held && c.rows.len() == 0 { for r in mut rs { mark_loops(d, mut r, mut s) } }
     // A path through time makes no claim about how its two sides move together.
     let path = rs.any({ r => r.sorted && r.mark == .Line })
     for r in rs { if rail && r.mark == .Arrow { steps(d, r, mut s) } }
@@ -311,7 +313,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     // A few dots on top of lines point something out; how they lean means nothing.
     let lined = rs.any({ r => r.mark == .Line && !r.smooth })
     let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
-    for r in rs { if !(rail && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } } }
+    for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } } }
     apart_by_unit(mut rs, mut s)
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
     let shown: Vec<str> = []
@@ -472,15 +474,65 @@ priv fn inside_boxes(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
     out
 }
 
+/// `box web` or `box layers` alone: a network means its links, so the one set that links these boxes is drawn too.
+priv fn with_links(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
+    let out = layers.clone()
+    if layers.len() != 1 { return out }
+    let l = layers[0].clone()
+    if (l.mark != .Box && l.mark != .Dot) || (l.place != .Web && l.place != .Layers) || l.rail || l.has(.X) || l.has(.Y) || l.has(.From) || l.has(.To) { return out }
+    let set = set_for(d, l, .None)
+    let ties: Vec<u64> = []
+    for s in 0..d.sets.len() { if d.sets[s].link is .Some(k) { if k.of == .Some(set) && s != set { ties.push(s) } } }
+    if ties.len() == 1 { out.push(Layer { at: l.at, depth: 0, set: .Some(ties[0]), mark: .Arrow, chans: [], kids: [] }) }
+    out
+}
+
+/// Values in the data that aren't plain words and that the spec names, such as `in-progress`.
+priv fn odd_values(d: data.Data, spec: str) -> Vec<str> {
+    let low = lower(spec)
+    let out: Vec<str> = []
+    if !low.contains("where") && !low.contains("focus") { return out }
+    let spots: Vec<u64> = []
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b != 61 && b != 44 && b != 126 { continue }
+        let k = i + 1
+        while k < low.len() && low.byte(k) == 32 { k += 1 }
+        if k < low.len() { spots.push(k) }
+    }
+    if spots.len() == 0 { return out }
+    for s in d.sets { for c in s.cols {
+        if c.kind != .Text { continue }
+        for t in c.texts {
+            if t.len() < 2 || t.len() > 80 { continue }
+            for p in spots {
+                if p + t.len() > low.len() || !same_text(low, p, t) { continue }
+                let name = lower(t)
+                if name.len() == t.len() && !plain_word(name) && !out.contains(name) { out.push(name) }
+                break
+            }
+        }
+    } }
+    out
+}
+priv fn same_text(low: str, p: u64, t: str) -> bool {
+    for i in 0..t.len() { let a = t.byte(i); if (if a >= 65 && a <= 90 { a + 32 } else { a }) != low.byte(p + i) { return false } }
+    true
+}
+priv fn plain_word(t: str) -> bool {
+    for i in 0..t.len() { let b = t.byte(i); if !((b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b >= 128) { return false } }
+    true
+}
+
 priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
     let wrong: Vec<str> = []
     let sets: Vec<str> = [s.name.clone() for s in d.sets]
     let names: Vec<str> = []
     for s in d.sets { for c in s.cols { names.push(c.name.clone()) } }
-    let sheets = parse(spec, sets, names, mut wrong)
+    let sheets = parse(spec, sets, names, mut wrong, odd_values(d, spec))
     for i in 0..sheets.len() {
-        sheets[i].layers = inside_boxes(d, sheets[i].layers)
-        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = inside_boxes(d, sheets[i].shots[k].layers) }
+        sheets[i].layers = with_links(d, inside_boxes(d, sheets[i].layers))
+        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = with_links(d, inside_boxes(d, sheets[i].shots[k].layers)) }
     }
     if filter_of(only) is .Some(f) {
         for i in 0..sheets.len() {

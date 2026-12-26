@@ -702,6 +702,41 @@ priv fn together(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     add(mut s.facts, "Medians of ${soft(x.title)} and ${soft(y.title)}: ${std.text.join(out, "; ")}.")
 }
 
+/// What the one thing in focus is linked to. True when that was told, so the rest of the links needn't be.
+pub fn held_ties(d: data.Data, nodes: Ready, r: Ready, mut s: Said) -> bool {
+    if !nodes.single || nodes.focus.len() == 0 || nodes.focus.count({ q => q == 1.0 }) != 1 || r.mark != .Arrow || r.rail { return false }
+    let .Some(k) = d.sets[r.set].link else { return false }
+    if k.of != .Some(nodes.set) { return false }
+    let .Some(e) = ends_of(d, r.set) else { return false }
+    let me: u64 = 0
+    for i in 0..nodes.n { if nodes.focus[i] == 1.0 { me = nodes.row[i].to_u64() } }
+    let far = d.sets[nodes.set]
+    let into: Vec<str> = []
+    let out: Vec<str> = []
+    for i in r.row {
+        let (a, b) = (e.0[i.to_u64()], e.1[i.to_u64()])
+        if a == NONE || b == NONE || a == b { continue }
+        if b.to_u64() == me { add(mut into, cell(far.cols[name_col(far)], a.to_u64())) }
+        if a.to_u64() == me { add(mut out, cell(far.cols[name_col(far)], b.to_u64())) }
+    }
+    let name = cell(far.cols[name_col(far)], me)
+    let t = if into.len() + out.len() == 0 { "Nothing links to or from $name" } else {
+        if nodes.place == .Web { for q in out { add(mut into, q.clone()) }; "$name is linked to ${into.len()} ${if into.len() == 1 { "other" } else { "others" }}: ${some_names(into)}" } else {
+            let a = if into.len() < 3 { "${some_names(into)} ${if into.len() == 1 { "links" } else { "link" }} to $name" } else { "${into.len()} link to $name (${some_names(into)})" }
+            let b = if out.len() < 3 { "links to ${some_names(out)}" } else { "links to ${out.len()} (${some_names(out)})" }
+            if out.len() == 0 { a } else { if into.len() == 0 { "$name $b" } else { "$a, which $b" } }
+        }
+    }
+    add(mut s.facts, "$t.")
+    s.lead(t)
+    true
+}
+priv fn some_names(q: Vec<str>) -> str {
+    if q.len() > 4 { return "${std.text.join(q.slice(0, 3), ", ")} and ${q.len() - 3} more" }
+    if q.len() < 2 { return std.text.join(q, "") }
+    "${std.text.join(q.slice(0, q.len() - 1), ", ")} and ${q[q.len() - 1]}"
+}
+
 /// Who the links gather around.
 priv fn hub(d: data.Data, r: Ready, mut s: Said) {
     if r.n < 6 { return }

@@ -226,3 +226,24 @@ test "dates and plain numbers never share an axis" {
     assert reply(t, "dot x=v y=k ;; dot x=at y=k").check.contains("no axis in common")
     assert !reply(t, "dot x=v y=k ;; cell x=at each=k").ok
 }
+
+const NET: str = "{\"parts\":[{\"name\":\"@a/web-app\"},{\"name\":\"@a/core\"},{\"name\":\"@a/log\"},{\"name\":\"@a/db\"}],\"uses\":[{\"from\":\"@a/web-app\",\"to\":\"@a/core\"},{\"from\":\"@a/core\",\"to\":\"@a/log\"},{\"from\":\"@a/core\",\"to\":\"@a/db\"}]}"
+
+test "boxes placed as a network bring their links, and focus tells what one of them is linked to" {
+    let d = try { data.read(NET, "net")? } catch { _ => { assert false; return } }
+    let a = draw(d, "box web", 728.0)
+    assert a.ok && a.check.contains("3 arrows from uses")
+    let b = draw(d, "box layers focus=core", 728.0)
+    assert b.ok && b.check.contains("@a/web-app links to @a/core, which links to @a/log and @a/db.")
+    // The name as written, its dash and all.
+    let c = draw(d, "box layers focus=@a/web-app", 728.0)
+    assert c.ok && c.check.contains("@a/web-app links to @a/core.")
+}
+
+test "values with dashes, slashes and spaces need no quotes in a filter" {
+    let d = try { data.read("task,state,hours\nLogin page,in-progress,5\nSearch,done,3\nBilling,to-do,8\nDocs,web/ui,1\n", "work")? } catch { _ => { assert false; return } }
+    let a = draw(d, "bar y=task x=hours where state=in-progress,to-do and hours>5", 728.0)
+    assert a.ok && a.check.contains("drew 1 bar")
+    assert draw(d, "bar y=task x=hours where state=web/ui", 728.0).check.contains("Docs 1")
+    assert draw(d, "bar y=task x=hours focus=Login page", 728.0).ok
+}

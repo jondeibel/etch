@@ -506,7 +506,7 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     for i in 0..n {
         let b = boxes[i]
         let tip = o.tell(d, w.r, i)
-        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "card" }
+        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { near_hue(w, joins, i) } else { "card" }
         if dots {
             o.dot(b.x + 7.0, b.y + 7.0, 6.0, Look { c: if c == "card" { "s1" } else { c }, id: w.r.ids[i].clone(), tip })
             o.offer(b, "rdul", names[i], "label", w.r.ids[i], 100.0)
@@ -761,6 +761,26 @@ priv fn clear_of(p: Paint, boxes: Paint, c: Vals) -> Paint {
     out
 }
 
+/// The colour of one item among links: what the thing in focus is linked to keeps its colour, the rest is greyed.
+priv fn near_hue(w: Drawn, joins: [Join], i: u64) -> str {
+    if w.r.focus.len() > i && w.r.focus[i] != 1.0 {
+        if w.r.color is .Some(c) { if joins.any({ j => (j.a == i && w.r.focus[j.b] == 1.0) || (j.b == i && w.r.focus[j.a] == 1.0) }) { return w.paint.of(c, i) } }
+        // Plain boxes: what it is linked to stands out, the rest stays quiet.
+        if w.r.color.is_none() && w.r.mark == .Box && joins.len() > 0 && !joins.any({ j => (j.a == i && w.r.focus[j.b] == 1.0) || (j.b == i && w.r.focus[j.a] == 1.0) }) { return "card" }
+    }
+    hue(w, i)
+}
+
+/// The colour of a link that touches the thing in focus; "" for the other links, and nothing when no thing is in focus.
+priv fn lit(nodes: Ready, j: Join, inks: Option<Paint>) -> Option<str> {
+    if nodes.focus.len() == 0 { return .None }
+    for k in [j.a, j.b] { if nodes.focus[k] == 1.0 {
+        if inks is .Some(p) { if nodes.color is .Some(c) { return .Some(p.of(c, k)) } }
+        return .Some("s1")
+    } }
+    .Some("")
+}
+
 /// Draws arrows along ready paths, each with its label near the middle.
 priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "link", zones: Vec<place.Rect> = []) {
     let paints: Vec<Paint> = []
@@ -789,9 +809,11 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
         let a = arrows[j.from]
         let c = if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { plain.clone() }
         let sw = if a.size is .Some(z) { std.f64.clamp(z.nums[j.item] / most[j.from] * 5.5, 0.8, 5.5) } else { 1.4 }
+        let faint = false
+        if lit(nodes, j, inks) is .Some(t) { if t == "" { faint = true } else { if a.color.is_none() { c = t } } }
         let tip = o.link_tip(d, a, j, nodes)
         let id = a.ids[j.item].clone()
-        o.path(paths[k], Look { c, sw, arrow: true, id: id.clone(), tip, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]", o: if busy { 0.6 } else { 1.0 } })
+        o.path(paths[k], Look { c, sw, arrow: true, id: id.clone(), tip, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]", o: if faint { 0.45 } else { if busy { 0.6 } else { 1.0 } } })
         if a.label is .Some(l) {
             let t = say_at(l, j.item).replace("\n", ", ")
             if t == "" || t == "missing" { continue }
@@ -1056,7 +1078,7 @@ priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Re
     let brief_names = short_paths(w.r, Vec.from_fn(n, { i => name_of(d, w.r, i) }))
     for i in 0..n {
         let tip = o.tell(d, w.r, i)
-        o.dot(pts[i].x, pts[i].y, r[i], Look { c: hue(w, i), id: w.r.ids[i].clone(), tip })
+        o.dot(pts[i].x, pts[i].y, r[i], Look { c: near_hue(w, joins, i), id: w.r.ids[i].clone(), tip })
         o.must = named.contains(i)
         o.offer(boxes[i], if named.contains(i) { "rludULDRc" } else { "rlud" }, cut(brief_names[i].replace("\n", ", "), 140.0, "label"), "label", w.r.ids[i], (if w.r.focus.len() > i && w.r.focus[i] == 1.0 { 1e6 } else { 0.0 }) + deg[i] + r[i])
         o.must = false
@@ -1077,13 +1099,18 @@ priv fn straight_links(d: data.Data, arrows: [Ready], joins: [Join], pts: [place
     }
     let paints: Vec<Paint> = [pal.paint(d, a, [], mut s) for a in arrows]
     let busy = std.f64.clamp(1.0 - joins.len().to_f64() / 700.0, 0.35, 1.0)
+    let hush = Said.new()
+    let inks: Option<Paint> = if nodes.color.is_some() && nodes.focus.len() > 0 { .Some(pal.paint(d, nodes, [], mut hush)) } else { .None }
     for k in 0..joins.len() {
         let j = joins[k]
         let a = arrows[j.from]
         let most = if a.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 }
         let sw = if a.size is .Some(z) { std.f64.clamp(z.nums[j.item] / most * 6.0, 0.6, 6.0) } else { 1.1 }
         let tip = o.link_tip(d, a, j, nodes)
-        o.path(paths[k], Look { c: if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "link" }, sw, id: a.ids[j.item].clone(), tip, o: busy, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]" })
+        let c = if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "link" }
+        let o_ = busy
+        if lit(nodes, j, inks) is .Some(t) { if t == "" { o_ = busy * 0.4 } else { o_ = 0.8; if a.color.is_none() { c = t } } }
+        o.path(paths[k], Look { c, sw, id: a.ids[j.item].clone(), tip, o: o_, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]" })
     }
 }
 
