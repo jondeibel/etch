@@ -135,7 +135,109 @@ priv fn reach(d: data.Data, set: u64, name: str) -> Option<Reach> {
         if find_col(d.sets[at], tail) is .Some(c) { return .Some(Reach { set: at, col: c, rows: .Some(move rows) }) }
         if w == own || "${w}s" == own { return .Some(Reach { set: at, col: name_col(d.sets[at]), rows: .Some(move rows) }) }
     }
+    if d.sets.len() < 2 { return .None }
+    // Nothing of its own: a related table may have it, found by the key both share.
+    let from = set
+    let mine: Vec<u32> = Vec.from_fn(d.sets[set].rows, { i => i.to_u32() })
+    for _ in 0u64..8 {
+        if d.sets[from].link.is_none() { if joined(d, from, name, 2) is .Some(r) {
+            let far = r.rows ?? []
+            let through: Vec<u32> = [if k.to_u64() < far.len() { far[k.to_u64()] } else { NONE } for k in mine]
+            return .Some(Reach { set: r.set, col: r.col, rows: .Some(through) })
+        } }
+        let .Some(up) = d.sets[from].up else { break }
+        mine = [if k.to_u64() < up.row.len() { up.row[k.to_u64()] } else { NONE } for k in mine]
+        from = up.set
+    }
     .None
+}
+
+/// "users" and "categories" as one of them.
+priv fn single_word(t: str) -> str {
+    let w = squash(t)
+    if w.ends_with("ies") && w.len() > 4 { return "${w[0..w.len() - 3]}y" }
+    if w.ends_with("sses") { return w[0..w.len() - 2].clone() }
+    if w.ends_with("s") && !w.ends_with("ss") && w.len() > 2 { return w[0..w.len() - 1].clone() }
+    w
+}
+
+/// The columns by which a row of `set` names a row of `of`: `user_id` and `id`, a column both have, or words that are all names there.
+pub fn shared_key(d: data.Data, set: u64, of: u64) -> Option<(u64, u64)> {
+    if set == of || d.sets[of].link.is_some() || d.sets[of].rows == 0 { return .None }
+    let one = single_word(d.sets[of].name)
+    for i in 0..d.sets[of].cols.len() {
+        if !one_of(squash(d.sets[of].cols[i].name), ["id", "key", "code", "${one}id"]) { continue }
+        for c in 0..d.sets[set].cols.len() {
+            let w = squash(d.sets[set].cols[c].name)
+            if (w == one || w == "${one}id" || w == "${one}key" || w == "${one}code") && names_rows(d, set, c, of, i, 1) { return .Some((c, i)) }
+        }
+    }
+    for c in 0..d.sets[set].cols.len() {
+        let w = squash(d.sets[set].cols[c].name)
+        if one_of(w, ["id", "key", "index", "row"]) { continue }
+        for i in 0..d.sets[of].cols.len() { if squash(d.sets[of].cols[i].name) == w && names_rows(d, set, c, of, i, 2) { return .Some((c, i)) } }
+    }
+    for c in 0..d.sets[set].cols.len() {
+        if d.sets[set].cols[c].kind != .Text { continue }
+        for i in 0..d.sets[of].cols.len() { if d.sets[of].cols[i].kind == .Text && names_rows(d, set, c, of, i, 1) && matched(d, set, c, of, i) { return .Some((c, i)) } }
+    }
+    .None
+}
+
+/// Whether column `key` tells the rows of `of` apart and some rows of `set` are found by it.
+priv fn names_rows(d: data.Data, set: u64, col: u64, of: u64, key: u64, least: u64) -> bool {
+    let far = d.sets[of].cols[key]
+    let seen: Set<str> = Set.new()
+    for i in 0..d.sets[of].rows { let t = cell(far, i); if t != "" && !seen.insert(t) { return false } }
+    let hit: Set<str> = Set.new()
+    for i in 0..d.sets[set].rows { let t = cell(d.sets[set].cols[col], i); if seen.contains(t) { hit.insert(t); if hit.len() >= least { return true } } }
+    false
+}
+
+/// Whether every name in the column is a row of the other table.
+priv fn matched(d: data.Data, set: u64, col: u64, of: u64, key: u64) -> bool {
+    let seen: Set<str> = Set.new()
+    for i in 0..d.sets[of].rows { seen.insert(cell(d.sets[of].cols[key], i)) }
+    for i in 0..d.sets[set].rows { let t = cell(d.sets[set].cols[col], i); if t != "" && !seen.contains(t) { return false } }
+    true
+}
+
+priv fn joined(d: data.Data, set: u64, name: str, hops: u64) -> Option<Reach> {
+    let head = if (try std.text.find(name, ".")) is .Ok(dot) { squash(name[0..dot]) } else { "" }
+    let tail = if (try std.text.find(name, ".")) is .Ok(dot) { name[dot + 1..name.len()].clone() } else { name.clone() }
+    let found: Option<Reach> = .None
+    for of in 0..d.sets.len() {
+        if of == set { continue }
+        let called = head != "" && (squash(d.sets[of].name) == head || single_word(d.sets[of].name) == head)
+        let .Some(c) = find_col(d.sets[of], if called { tail } else { name }) else { continue }
+        let .Some(k) = shared_key(d, set, of) else { continue }
+        let r = Reach { set: of, col: c, rows: .Some(match_rows(d, set, k.0, of, k.1)) }
+        if called { return .Some(r) }
+        // Two tables with such a column: only a name like `users.name` says which.
+        if found.is_some() { return .None }
+        found = .Some(r)
+    }
+    if found is .Some(r) { return .Some(r) }
+    if hops == 0 { return .None }
+    for of in 0..d.sets.len() {
+        let .Some(k) = shared_key(d, set, of) else { continue }
+        let .Some(r) = joined(d, of, name, hops - 1) else { continue }
+        if r.set == set { continue }
+        let near = match_rows(d, set, k.0, of, k.1)
+        let far = r.rows ?? []
+        return .Some(Reach { set: r.set, col: r.col, rows: .Some([if q.to_u64() < far.len() { far[q.to_u64()] } else { NONE } for q in near]) })
+    }
+    .None
+}
+
+/// How the tables of a drawing were brought together, such as "user_id of orders found in users".
+pub fn join_told(d: data.Data, set: u64, name: str) -> str {
+    let .Some(r) = reach(d, set, name) else { return "" }
+    if r.set == set || d.sets[set].link.is_some() || r.rows.is_none() { return "" }
+    let .Some(k) = shared_key(d, set, r.set) else { return "" }
+    let rows = r.rows ?? []
+    let lost = rows.count({ q => q == NONE })
+    "`${d.sets[set].cols[k.0].name}` of ${d.sets[set].name} matched to `${d.sets[r.set].cols[k.1].name}` of ${d.sets[r.set].name}${if lost > 0 { ", which $lost of ${rows.len()} rows aren't in" } else { "" }}"
 }
 
 /// The column that best names a row.
@@ -498,6 +600,9 @@ priv fn end_ids(d: data.Data, sc: Scope, name: str) -> Vec<str> {
 
 priv fn missing(d: data.Data, sc: Scope, name: str) -> Fault {
     for q in d.sets { if lower(q.name) == lower(name) && q.name != d.sets[sc.set].name { return .Say { text: "`$name` is a set of its own${if q.link.is_some() { ", of links: write `$name arrow` on its own line" } else { "; start the line with it: `$name MARK …`" }}" } } }
+    let both: Vec<str> = []
+    for q in 0..d.sets.len() { if q != sc.set { if find_col(d.sets[q], name).is_some() { if shared_key(d, sc.set, q).is_some() { both.push("`${d.sets[q].name}.$name`") } } } }
+    if both.len() > 1 { return .Say { text: "`$name` is in several tables; write ${std.text.join(both, " or ")}" } }
     let names = reachable(d, sc.set)
     let shown = if names.len() > 24 { "${std.text.join(names.slice(0, 24), ", ")} and ${names.len() - 24} more" } else { std.text.join(names, ", ") }
     .Say { text: "`${d.sets[sc.set].name}` has no `$name`. ${nearest(name, names)}It has: $shown" }

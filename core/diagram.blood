@@ -396,7 +396,19 @@ priv fn pack_in(w: Drawn, size: [f64], levels: [Vals], idx: [u64], depth: u64, a
         return
     }
     let groups = split_by(levels[depth], idx, size)
-    let got = place.treemap([g.sum for g in groups], at, if depth == 0 { 6.0 } else { 3.0 })
+    let gap = if depth == 0 { 6.0 } else { 3.0 }
+    let want: Vec<f64> = [g.sum for g in groups]
+    let got = place.treemap(want, at, gap)
+    // The names of groups take room, more of it from a small group, so groups grow until every box inside has its true share.
+    for _ in 0u64..8 {
+        let room: Vec<f64> = Vec.from_fn(groups.len(), { k => let b = got[k]; std.f64.max(b.w * (b.h - (if !groups[k].loose && b.w > 44.0 && b.h > 40.0 { 17.0 } else { 0.0 })), 1.0) })
+        let have: f64 = 0.0
+        let sum: f64 = 0.0
+        for k in 0..groups.len() { have += room[k]; sum += groups[k].sum }
+        if sum <= 0.0 { break }
+        for k in 0..groups.len() { want[k] *= std.f64.clamp(groups[k].sum / sum / (room[k] / have), 0.6, 1.6) }
+        got = place.treemap(want, at, gap)
+    }
     for k in 0..groups.len() {
         let g = groups[k]
         let b = got[k]
@@ -794,10 +806,7 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
         most.push(if a.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 })
         if a.color is .Some(c) { o.key(paints[paints.len() - 1], c, present(c)) }
     }
-    let missing: u64 = 0
-    for a in arrows { missing += a.n - blank_ends(d, a) }
-    missing -= std.num.min(joins.len(), missing)
-    if missing > 0 { add(mut s.look, if missing == 1 { "1 link points at something that isn't shown" } else { "$missing links point at things that aren't shown" }) }
+    lost_links(d, arrows, joins, mut s)
     let busy = joins.len() > 80
     let outs: Vec<u64> = Vec.filled(nodes.n, 0)
     let ins: Vec<u64> = Vec.filled(nodes.n, 0)
@@ -842,8 +851,23 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
     }
 }
 
+/// Links that can't be drawn are counted, never dropped in silence.
+priv fn lost_links(d: data.Data, arrows: [Ready], joins: [Join], mut s: Said) {
+    let missing: u64 = 0
+    let blank: u64 = 0
+    for a in arrows {
+        let k = blank_ends(d, a)
+        missing += a.n - k
+        // The top of a chart of parents has none, as it should.
+        if d.sets[a.set].link is .Some(l) { if l.of != .Some(a.set) { blank += k } }
+    }
+    missing -= std.num.min(joins.len(), missing)
+    if missing > 0 { add(mut s.look, if missing == 1 { "1 link points at something that isn't shown" } else { "$missing links point at things that aren't shown" }) }
+    if blank > 0 { add(mut s.look, "$blank ${if blank == 1 { "row has" } else { "rows have" }} nothing at one end, so no arrow is drawn for ${if blank == 1 { "it" } else { "them" }}") }
+}
+
 /// Links with nothing written at one end, as the first row of a chart of parents has.
-priv fn blank_ends(d: data.Data, a: Ready) -> u64 {
+pub fn blank_ends(d: data.Data, a: Ready) -> u64 {
     if a.from.is_some() || a.to.is_some() { return 0 }
     let .Some(k) = d.sets[a.set].link else { return 0 }
     let n: u64 = 0
@@ -1088,13 +1112,33 @@ priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Re
 }
 
 priv fn straight_links(d: data.Data, arrows: [Ready], joins: [Join], pts: [place.Pt], r: [f64], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette) {
+    lost_links(d, arrows, joins, mut s)
     let paths: Vec<str> = []
+    // Several links between the same two bend apart, so each can be seen.
+    let pairs: Map<(u64, u64), u64> = Map.new()
+    for j in joins { let k = (std.num.min(j.a, j.b), std.num.max(j.a, j.b)); pairs.insert(k, (pairs.lookup(k) ?? 0) + 1) }
+    let nth: Map<(u64, u64), u64> = Map.new()
     for j in joins {
         let a = pts[j.a]
         let b = pts[j.b]
+        let pair = (std.num.min(j.a, j.b), std.num.max(j.a, j.b))
+        let k = nth.lookup(pair) ?? 0
+        nth.insert(pair, k + 1)
+        if j.a == j.b {
+            let (q, up) = (r[j.a], r[j.a] + 16.0 + k.to_f64() * 6.0)
+            paths.push("M${px(a.x - q * 0.6)} ${px(a.y - q * 0.8)}C${px(a.x - up)} ${px(a.y - up * 1.6)} ${px(a.x + up)} ${px(a.y - up * 1.6)} ${px(a.x + q * 0.6)} ${px(a.y - q * 0.8)}")
+            continue
+        }
         let len = std.f64.max(std.f64.hypot(b.x - a.x, b.y - a.y), 0.01)
         let ux = (b.x - a.x) / len
         let uy = (b.y - a.y) / len
+        let many = pairs.lookup(pair) ?? 1
+        if many > 1 && len >= r[j.a] + r[j.b] {
+            let bend = (k.to_f64() - (many - 1).to_f64() / 2.0) * std.f64.min(28.0, len * 0.3) * (if j.a < j.b { 1.0 } else { -1.0 })
+            let (nx, ny) = (-uy * bend, ux * bend)
+            paths.push("M${px(a.x + ux * r[j.a])} ${px(a.y + uy * r[j.a])}C${px(a.x + ux * len * 0.33 + nx * 1.33)} ${px(a.y + uy * len * 0.33 + ny * 1.33)} ${px(a.x + ux * len * 0.67 + nx * 1.33)} ${px(a.y + uy * len * 0.67 + ny * 1.33)} ${px(b.x - ux * r[j.b])} ${px(b.y - uy * r[j.b])}")
+            continue
+        }
         paths.push(if len < r[j.a] + r[j.b] { "" } else { "M${px(a.x + ux * r[j.a])} ${px(a.y + uy * r[j.a])}L${px(b.x - ux * r[j.b])} ${px(b.y - uy * r[j.b])}" })
     }
     let paints: Vec<Paint> = [pal.paint(d, a, [], mut s) for a in arrows]
@@ -1111,6 +1155,19 @@ priv fn straight_links(d: data.Data, arrows: [Ready], joins: [Join], pts: [place
         let o_ = busy
         if lit(nodes, j, inks) is .Some(t) { if t == "" { o_ = busy * 0.4 } else { o_ = 0.8; if a.color.is_none() { c = t } } }
         o.path(paths[k], Look { c, sw, id: a.ids[j.item].clone(), tip, o: o_, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]" })
+        if a.label is .Some(l) { if joins.len() <= 60 && paths[k] != "" {
+            let t = say_at(l, j.item).replace("\n", ", ")
+            if t == "" || t == "missing" { continue }
+            let tag = Tag { text: cut(t, 160.0, "note"), style: "note", id: a.ids[j.item].clone(), rank: 2.0, spots: [], align: [] }
+            let tw = width_of(tag.text, "note")
+            for f in [0.5f64, 0.4, 0.6, 0.3, 0.7] {
+                let q = part_way(paths[k], f)
+                if !std.f64.is_finite(q.x + q.y) { continue }
+                tag.spots.push(place.Rect { x: q.x - tw / 2.0, y: q.y - 7.5, w: tw, h: 15.0 })
+                tag.align.push("middle")
+            }
+            if tag.spots.len() > 0 { o.tags.push(move tag) }
+        } }
     }
 }
 

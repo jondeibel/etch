@@ -452,6 +452,12 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         } }
     }
     pre_agg(d, sc, mut l, mut say_to)?
+    if d.sets.len() > 1 && d.sets[set].link.is_none() {
+        let used: Vec<str> = []
+        for c in l.chans { for v in c.vals { names_in(v, mut used) }; if c.to is .Some(t) { names_in(t, mut used) } }
+        if l.filter is .Some(f) { names_in(f, mut used) }
+        for n in used { let t = join_told(d, set, n); if t != "" && !say_to.guess.contains(t) { add(mut say_to.guess, t) } }
+    }
     let whole: Option<f64> = .None
     if l.tops.len() > 0 { whole = total_of(d, sc, l)?; keep_top(d, mut sc, l, mut say_to)? }
     // Names that are only numbers in disguise, such as A017, are put in the order they were picked by.
@@ -597,6 +603,12 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if x.kind == .Num && y.kind == .Num && y.as_is && y.step == 0.0 && x.unit != .Year && (y.unit == .Year || x.base != "") && distinct(y) <= 40 { r.y = .Some(as_levels(y)) }
     } } }
     name_blanks(mut r)
+    if r.pile == .Mirror { for v in [r.x.clone(), r.y.clone()] { if v is .Some(k) { if k.kind == .Num && k.nums.any({ q => q < 0.0 }) { fail .Say { text: "`mirror` puts one side left and the other right, so it needs amounts above zero; ${soft(k.title)} goes down to ${say(k, range_of(k.nums).0)}. Leave `mirror` out to see both signs" } } } } }
+    // Nothing on earth lies past 90 degrees north or 180 east.
+    if r.mark == .Dot && l.place == .Map { if r.x is .Some(x) { if r.y is .Some(y) { if x.kind == .Num && y.kind == .Num {
+        let off = Vec.from_fn(n, { i => std.f64.abs(x.nums[i]) > 180.0 || std.f64.abs(y.nums[i]) > 90.0 })
+        if off.any({ q => q }) { r.x = .Some(Vals { nums: Vec.from_fn(n, { i => if off[i] { std.f64.NAN } else { x.nums[i] } }), ..x.clone() }); r.y = .Some(Vals { nums: Vec.from_fn(n, { i => if off[i] { std.f64.NAN } else { y.nums[i] } }), ..y.clone() }) }
+    } } } }
     for side_x in [true, false] { if r.on(side_x) is .Some(v) { if v.log {
         // Nothing at or below zero has a place on a log scale.
         let k = v.nums.count({ q => q <= 0.0 })
@@ -627,7 +639,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     r
 }
 
-/// Rows without a name still hold amounts, so the bar or cell they add up to is called "(blank)".
+/// Rows without a name still hold amounts, so the bar or cell they add up to is called "Not given".
 priv fn name_blanks(mut r: Ready) {
     if (r.mark != .Bar && r.mark != .Cell && r.mark != .Area) || r.x2.is_some() || r.y2.is_some() { return }
     let amount: Vec<f64> = if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { c.nums.clone() } else { [] } } else { [] } } else {
@@ -649,7 +661,7 @@ priv fn with_blank(v: Option<Vals>, amount: [f64]) -> Option<Vals> {
     if !hit { return .Some(k.clone()) }
     let w = k.clone()
     w.nums = nums
-    w.levels.push("(blank)")
+    w.levels.push("Not given")
     .Some(w)
 }
 

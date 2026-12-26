@@ -267,7 +267,7 @@ test "unrelated layers stand one under the other, each with its own title, and r
 
 test "blank names, codes, zones and zeros on a log scale don't vanish or turn into something else" {
     let a = answer_to("region,amount\nNorth,10\n,30\nSouth,5\n", "bar y=region x=sum(amount)")
-    assert a.check.contains("(blank) is highest at 30") && a.views[0].scene.contains("(blank)")
+    assert a.check.contains("Not given is highest at 30") && a.views[0].scene.contains("Not given")
     let b = answer_to("year,sales\n2021,10\n2022,20\n2023,30\n", "bar y=year x=sum(sales)")
     assert b.check.contains("2023 is highest at 30")
     let c = answer_to("name,v\na,0\nb,-50\nc,\nd,100\n", "bar y=name x=log(v)")
@@ -285,4 +285,23 @@ test "counts of different things and links per box aren't added up, ties and mid
     assert answer_to("n,v\na,10\nb,8\nc,7\n", "bar y=n x=rank(v)").check.contains("a is first, then b")
     assert answer_to("task,start,end\nnight,23:00,01:00\nday,09:00,12:00\n", "bar y=task x=end-start").check.contains("night is lowest at 2:00")
     assert answer_to("q,a,n\nQ1,Yes,45\nQ1,No,45\nQ2,Yes,60\nQ2,No,30\n", "bar y=q x=sum(n) color=a fill").check.contains("Q2, Yes is highest at 66.7%")
+}
+
+test "a column of a related table is found by the key both share" {
+    let t = "{\"users\":[{\"id\":1,\"name\":\"Ana\",\"team_id\":1},{\"id\":2,\"name\":\"Bo\",\"team_id\":2}],\"teams\":[{\"id\":1,\"team\":\"Red\"},{\"id\":2,\"team\":\"Blue\"}],\"orders\":[{\"id\":10,\"user_id\":1,\"total\":5},{\"id\":11,\"user_id\":2,\"total\":7},{\"id\":12,\"user_id\":1,\"total\":9}]}"
+    let a = answer_to(t, "bar y=users.name x=sum(total)")
+    assert a.ok && a.check.contains("Ana is highest at 14") && a.check.contains("`user_id` of orders matched to `id` of users")
+    // Two steps away: an order's user, and that user's team.
+    assert answer_to(t, "bar y=team x=sum(total)").check.contains("Red is highest at 14")
+    assert answer_to(t, "bar y=name x=sum(total) where team=Blue").check.contains("Bo 7")
+}
+
+test "a line that plays keeps its scale, signs stack apart, and links that can't be drawn are told" {
+    let a = answer_to("year,v\n2000,10\n2001,20\n2002,15\n", "line x=year y=v play=year")
+    assert a.ok && !a.views[0].scene.contains("\"1,800\"") && !a.views[0].scene.contains("\"1800\"")
+    assert !answer_to("m,k,v\nx,a,10\nx,b,-5\n", "bar y=m x=v color=k mirror").ok
+    let c = answer_to("from,to\nA,B\nA,A\nC,\n", "arrow web")
+    assert c.check.contains("drew 2 arrows") && c.check.contains("nothing at one end")
+    let p = answer_to("name,lon,lat\nLondon,-0.1,51.5\nBad,200,95\nHalf,10,\nQuito,-78.5,-0.2\n", "dot map x=lon y=lat label=name")
+    assert p.check.contains("2 places") && p.check.contains("2 of 4 have no place") && p.views[0].scene.contains("\"land\"")
 }

@@ -970,6 +970,8 @@ priv fn draw_areas(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
     }
     let base: Vec<f64> = Vec.filled(m, 0.0)
     if w.r.pile == .Center && w.piled { for j in 0..m { let t: f64 = 0.0; for k in 0..w.runs { let v = high[k * m + j]; if !std.f64.is_nan(v) { t += v } }; base[j] = -t / 2.0 } }
+    // What is below zero stacks downwards from it, apart from what is above.
+    let under: Vec<f64> = Vec.filled(m, 0.0)
     let names = run_names(w)
     for k in 0..w.runs {
         let .Some(i) = one[k] else { continue }
@@ -980,14 +982,15 @@ priv fn draw_areas(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         for j in 0..m {
             let v = high[k * m + j]
             if std.f64.is_nan(v) && !w.piled { continue }
-            let lo = if w.piled { base[j] } else { 0.0 }
+            let below = w.piled && v < 0.0 && w.r.pile != .Center
+            let lo = if w.piled { if below { under[j] } else { base[j] } } else { 0.0 }
             let hi = lo + (if std.f64.is_nan(v) { 0.0 } else { v })
             let a = if w.up { "${px(p.x.pos(spots[j]))} ${px(p.y.pos(hi))}" } else { "${px(p.x.pos(hi))} ${px(p.y.pos(spots[j]))}" }
             let z = if w.up { "${px(p.x.pos(spots[j]))} ${px(p.y.pos(lo))}" } else { "${px(p.x.pos(lo))} ${px(p.y.pos(spots[j]))}" }
             up.push(if up == "" { "M" } else { "L" })
             up.push(a)
             back.push(move z)
-            if w.piled { base[j] = hi }
+            if w.piled { if below { under[j] = hi } else { base[j] = hi } }
         }
         line = up.clone()
         for j in 0..back.len() { up.push("L"); up.push(back[back.len() - 1 - j]) }
