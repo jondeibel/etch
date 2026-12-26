@@ -103,3 +103,17 @@ Look: 61 names hidden because they don't fit.
 ```
 
 `WRONG` replaces `OK` when the picture would mislead or a line couldn't be used, naming the line, the word and the nearest valid one, and listing the real sets and columns.
+
+`WRONG` answers still carry every view that could be drawn.
+
+## Core API
+
+`core.draw(data, spec, width) -> Answer { ok, check, views }`, each view `{ name, spec, scene, made }`. `made: true` marks an alternative Splat suggests; the page offers those as quiet one-click choices beside the agent's own tabs. The app calls `draw` twice, for 720 and 360 wide, and embeds both.
+
+## T3 Code page rules (read from the installed app)
+
+- Tool needs `_meta.ui.resourceUri` starting `ui://`; the resource is `text/html;profile=mcp-app`, at most 5,242,880 bytes.
+- T3 reads the resource after each tool call finishes and keeps that HTML for the thread, so the server puts the picture it just drew inside the page. Keep the last few draws keyed by their arguments: calls can be parallel.
+- The host sends `ui/notifications/tool-input {arguments}`, `ui/notifications/tool-result`, `ui/notifications/host-context-changed`. The page sends `ui/initialize`, then `ui/notifications/initialized`, `ui/notifications/size-changed {width,height}`, and may use `tools/call`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `ui/download-file`. Page to host messages: 256 KB at most.
+- Theme arrives in `hostContext.theme` and `hostContext.styles.variables` (`--color-background-primary`, `--color-text-primary`, ...).
+- Page policy: inline script and style only, images from `data:` and `blob:`, no network, no WebAssembly.
