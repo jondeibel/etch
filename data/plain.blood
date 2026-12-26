@@ -1,7 +1,7 @@
 /// Text that is neither a table nor JSON but has a shape of its own: logs, YAML, TOML, XML, markdown tables, arrows between names, columns lined up with spaces. Each is told again as JSON for the usual reader.
 namespace data
 
-priv enum Form { Table, Marked, Arrows, Log, Access, Git, Yaml, Toml, Xml, Spaced, Words }
+priv enum Form { Table, Marked, Arrows, Log, Access, Git, Mermaid, Yaml, Toml, Xml, Spaced, Words }
 
 priv const LEVELS: [str; 14] = ["trace", "debug", "info", "notice", "warn", "warning", "error", "err", "fatal", "critical", "crit", "panic", "severe", "verbose"]
 priv const TIPS: [str; 12] = ["-->>", "->>", "-.->", "==>", "-->", "--x", "--)", "---", "->", "=>", "→", "--o"]
@@ -21,6 +21,7 @@ priv fn restated(text: str, mut notes: Vec<str>) -> Option<str> {
         .Log => logs(all, mut notes)
         .Access => access(all)
         .Git => commits(all)
+        .Mermaid => mermaid(all)
         .Yaml => yaml(all)
         .Toml => toml(all)
         .Spaced => {
@@ -38,7 +39,7 @@ priv fn restated(text: str, mut notes: Vec<str>) -> Option<str> {
 /// Lines with something on them.
 priv fn lines_of(text: str) -> Vec<str> {
     let out: Vec<str> = []
-    for l in text.split("\n") { let t = l.trim_end(); if t != "" { out.push(t.clone()) } }
+    for l in text.split("\n") { let t = l.trim_end(); if t != "" && !t.starts_with("```") { out.push(t.clone()) } }
     out
 }
 
@@ -50,6 +51,7 @@ priv fn kind_of(ls: Vec<str>) -> Form {
     if first.starts_with("<") && ls.any({ l => l.contains("</") || l.contains("/>") }) { return .Xml }
     for i in 1..n { if is_ruler(ls[i]) && ls[i - 1].contains("|") { return .Marked } }
     let head = first_word(first, 0)
+    if is_mermaid(head) { return .Mermaid }
     if among(["graph", "flowchart", "digraph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2"], head) || first.starts_with("strict digraph") { return .Arrows }
     if ls.count({ l => l.contains("[") && access_row(l).is_some() }) * 10 >= n * 6 { return .Access }
     // The indented rest of an error says nothing about the kind of file.
@@ -712,7 +714,8 @@ priv fn arrows(text: str, all: [str]) -> Option<str> {
             if dot || t.ends_with("]") { if spot(t, "label=") is .Some(k) { let raw = t[k + 6..t.len()].clone(); label = without(raw, ']'); if label.starts_with("\"") { let open = label[1..label.len()].clone(); label = open[0..spot(open, "\"") ?? open.len()].clone() } } }
             let body = t.clone()
             if dot { if spot(t, " [") is .Some(k) { body = t[0..k].clone() } }
-            if !dot && body.len() > first.0 { if spot(body[first.0..body.len()], ": ") is .Some(k) { label = body[first.0 + k + 2..body.len()].trim().clone(); body = body[0..first.0 + k].clone() } }
+            // A colon in a flowchart belongs to the words in a box: `C[Reject: no cover]`.
+            if !dot && !head.starts_with("flowchart") && !head.starts_with("graph") && body.len() > first.0 { if spot(body[first.0..body.len()], ": ") is .Some(k) { label = body[first.0 + k + 2..body.len()].trim().clone(); body = body[0..first.0 + k].clone() } }
             let at: u64 = 0
             let before: Vec<u64> = []
             let says = label.clone()

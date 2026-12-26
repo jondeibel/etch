@@ -10,6 +10,9 @@ export function halves() {
   const js = read('page.js'), css = read('page.css')
   if (/<\/script/i.test(js) || /<\/style/i.test(css)) throw new Error('A closing tag inside the page would end it early.')
   new Function(js) // Throws on a script the browser couldn't read, before it is put into the program.
+  // A second function with the same name silently replaces the first.
+  const named = [...js.matchAll(/^(?:async )?function (\w+)/gm)].map(m => m[1]), twice = named.find((n, i) => named.indexOf(n) !== i)
+  if (twice) throw new Error(`page.js has two functions named ${twice}.`)
   return put(put(read('page.html'), '/*page.css*/', css), '/*page.js*/', js).split('/*picture*/')
 }
 export const pageWith = picture => halves().join(JSON.stringify(picture).replace(/</g, '\\u003c'))

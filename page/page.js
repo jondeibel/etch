@@ -638,19 +638,29 @@ function fit(h) {
     l.setAttribute('width', w); l.setAttribute('height', shownHeight * scale)
   }
   top.stage.style.width = w + 'px'
-  if (slides) follow()
+
   top.stage.style.height = shownHeight * scale + 'px'
-  edges()
+  if (slides) follow()
+  fades()
 }
-function edges() {
+function fades() {
   const p = top.pane, on = p.classList.contains('slides')
   p.classList.toggle('before', on && p.scrollLeft > 4)
   p.classList.toggle('after', on && p.scrollLeft < p.scrollWidth - p.clientWidth - 4)
 }
-top.pane.addEventListener('scroll', edges, { passive: true })
+top.pane.addEventListener('scroll', fades, { passive: true })
 
+/** The one box in colour among plain ones is what the picture is about, so a wide picture opens there. */
+function find() {
+  if (now.found) return
+  now.found = true
+  const boxes = (now.scene.items || []).filter(it => it.k === 'rect' && it.id !== undefined), lit = boxes.filter(it => /^s\d/.test(it.c || ''))
+  if (lit.length !== 1 || boxes.length < 4) return
+  top.pane.scrollLeft = (lit[0].x + lit[0].w / 2) * scale - top.pane.clientWidth / 2
+}
 /** While a wide sequence plays, the newest message stays on the screen. */
 function follow() {
+  find()
   const list = beat > 0 && now.scene.items ? now.scene.items.filter(it => it.arrow && it.ends && (it.o ?? 1) === 1) : []
   const it = list[list.length - 1], xs = it && [...it.d.matchAll(/[ML](-?[\d.]+)|H(-?[\d.]+)/g)].map(m => +(m[1] ?? m[2]))
   const pane = top.pane, room = pane.clientWidth

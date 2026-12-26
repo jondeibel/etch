@@ -90,6 +90,7 @@ test('lines: a click near a line keeps that line', 'lines', async (t, p) => {
 })
 test('layers: hovering lights what is linked, a click follows the whole flow', 'layers', async (t, p) => {
   const scene = p.wide[0].scene, q = await spot(t, ...middle(find(scene, 'parts:cart')))
+  ok(await t.eval(`[...document.querySelectorAll('.stage text')].some(e => e.getAttribute('stroke'))`), 'labels have a halo')
   await t.move(...q)
   await t.until(FADE + '<0.5')
   is(await t.eval(LITTEXT), ['Cart', 'Gateway', 'Orders', 'Payments', 'Stock'], 'next to it')

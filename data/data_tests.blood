@@ -406,6 +406,12 @@ test "diagrams written as arrows are links between named things" {
     }
 }
 
+test "a colon inside a flowchart's box stays in the box" {
+    let d = read("flowchart LR\n  B{Active?} -- no --> C[Reject: no cover]\n", "f")?
+    let said = describe(d)
+    assert said.contains("Reject: no cover") && said.contains("no")
+}
+
 test "yaml, toml and xml keep their lists and their names" {
     let y = read("services:\n  api:\n    image: node\n    ports: [80, 81]\n    depends_on: [db, cache]\n  db:\n    image: postgres\n  cache:\n    image: redis\n", "e.yaml")?
     assert describe(y).contains("postgres") && y.sets.any({ s => s.rows == 3 })
@@ -446,4 +452,15 @@ test "logs keep who asked and what caused an error, and git logs keep their file
     assert e.sets[0].rows == 3 && cell_text(e.sets[0].cols[find(e.sets[0], "cause") ?? 99], 0) == "lock timeout"
     let g = read("commit 975f666a2897a897f2b8943b009427ebc6ee9809\nAuthor: Kim Lee <k@x.dev>\nDate:   Fri Sep 25 14:00:00 2026 +0000\n\n    add retry\n\n api/a.py | 19 ++\n db/b.sql | 3 +-\n 2 files changed\n\ncommit 9f7e1fba6c73f09f6b31dab7fe0ce091f7ed7b32\nAuthor: Kim Lee <k@x.dev>\nDate:   Sat Sep 26 14:00:00 2026 +0000\n\n    tidy\n", "log")?
     assert g.sets[0].rows == 2 && g.sets.any({ s => s.name == "files" && s.rows == 2 })
+}
+
+test "mermaid's tables, classes, schedules and pies" {
+    let e = read("erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  CUSTOMER {\n    string name\n    string email\n  }\n  ORDER {\n    int id\n  }\n", "e")?
+    assert e.sets.any({ s => s.name == "tables" && s.rows == 2 }) && e.sets.any({ s => s.name == "columns" && s.rows == 3 }) && e.sets.any({ s => s.name == "links" && s.rows == 1 && s.link is .Some(_) })
+    let g = read("```mermaid\ngantt\n  dateFormat YYYY-MM-DD\n  section Build\n  Design :a1, 2026-01-05, 10d\n  Code :after a1, 2w\n```\n", "g")?
+    assert describe(g).contains("start 2026-01-05..2026-01-15; end 2026-01-15..2026-01-29")
+    let c = read("classDiagram\n  Animal <|-- Duck\n  Animal : +int age\n", "c")?
+    assert describe(c).contains("from Text 1: Duck; to Text 1: Animal")
+    let p = read("pie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85.9\n", "p")?
+    assert describe(p).contains("85.9..386")
 }

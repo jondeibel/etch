@@ -64,9 +64,9 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
         let b = s.cols[times[1]]
         let fits = true
         for i in 0..s.rows { if i < a.nums.len() && i < b.nums.len() && a.nums[i] > b.nums[i] { fits = false } }
-        if fits { if named is .Some(i) { out.push("${own}bar y=${tick(s.cols[i].name)} x=${tick(a.name)}..${tick(b.name)}${if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { "" }}"); time = .None; if out.len() > 1 { out.swap(0, out.len() - 1) } } }
+        if fits { if named is .Some(i) { out.push("${own}bar y=${tick(s.cols[i].name)} x=${tick(a.name)}..${tick(b.name)}${if group is .Some(g) { if g != i { " color=${tick(s.cols[g].name)}" } else { "" } } else { "" }}"); if out.len() > 1 { out.swap(0, out.len() - 1) }; if group == .Some(i) { return out }; time = .None } }
     }
-    if schema(d, k) is .Some(t) { out.push(t) }
+    if schema(d, k) is .Some(t) { if t.contains(" arrow") { return [t.clone()] }; out.push(t) }
     if nest == "" && s.rows <= 200 { if one_measure(s, named, time, own) is .Some(t) { out.push(t.clone()); if named.is_none() { time = .None }; if t.ends_with(" center") || t.contains("field") || t.contains("cell ") { return out } } }
     if s.rows <= 60 { if log_of(s, group, own) is .Some(t) { out.push(t); return out } }
     if time is .Some(t) {
@@ -138,6 +138,12 @@ priv fn titled(s: data.Set) -> str {
     ""
 }
 
+/// The set of links between the rows of set `k`, written as arrows.
+priv fn tied(d: data.Data, k: u64) -> str {
+    for s in d.sets { if s.link is .Some(l) { if l.of == .Some(k) && s.rows > 0 { return "\n${tick(s.name)} arrow" } } }
+    ""
+}
+
 /// Tables with their columns inside, as every description of a database has them.
 priv fn schema(d: data.Data, k: u64) -> Option<str> {
     let s = d.sets[k]
@@ -146,7 +152,7 @@ priv fn schema(d: data.Data, k: u64) -> Option<str> {
     let (Option.Some(own), Option.Some(kind)) = (find_col(s, "name"), find_col(s, "type")) else { return .None }
     if p.rows < 2 || p.rows > 40 || s.rows < p.rows || find_col(p, "name").is_none() || s.cols[own].kind != .Text || s.cols[kind].kind != .Text { return .None }
     let refers = find_col(s, "references") ?? s.cols.len()
-    let links = if refers < s.cols.len() && s.cols[refers].kind == .Text { "\n${tick(s.name)} arrow to=references" } else { "" }
+    let links = if refers < s.cols.len() && s.cols[refers].kind == .Text { "\n${tick(s.name)} arrow to=references" } else { tied(d, u.set) }
     .Some("${tick(p.name)} box layers label=name\n${tick(s.name)} text y=name label=type$links")
 }
 

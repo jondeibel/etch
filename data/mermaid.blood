@@ -1,0 +1,152 @@
+/// The Mermaid diagrams that aren't plain arrows: entities, classes, plans and pies. Each is told again as JSON for the usual reader.
+namespace data
+
+priv fn is_mermaid(head: str) -> bool { among(["erDiagram", "classDiagram", "classDiagram-v2", "gantt", "pie"], head) }
+
+priv fn mermaid(ls: [str]) -> Option<str> {
+    match first_word(ls[0].trim(), 0) {
+        "erDiagram" => things(ls, true)
+        "gantt" => gantt_rows(ls)
+        "pie" => slices(ls)
+        _ => things(ls, false)
+    }
+}
+
+/// One box of an entity or class diagram and what is written inside it.
+priv struct Thing { priv name: str, priv rows: Vec<str> }
+priv fn thing_at(mut all: Vec<Thing>, raw: str) -> u64 {
+    let name = peeled(raw.trim(), "\"`", "\"`~")
+    for i in 0..all.len() { if all[i].name == name { return i } }
+    all.push(Thing { name, rows: [] })
+    all.len() - 1
+}
+
+/// The sign that joins two names, such as `||--o{` or `<|--`: where it starts and how long it is.
+priv fn joint(t: str) -> Option<(u64, u64)> {
+    let k: u64 = 0
+    while k < t.len() {
+        let w = first_word(t, k)
+        if (w.contains("--") || w.contains("..")) && std.bytes.of_str(w).all({ c => c == '-' || c == '.' || c == '|' || c == '{' || c == '}' || c == 'o' || c == '<' || c == '>' || c == '*' || c == '(' || c == ')' }) { return .Some((k, w.len())) }
+        k += w.len()
+        while k < t.len() && t.byte(k) <= 32 { k += 1 }
+    }
+    .None
+}
+
+priv fn things(ls: [str], tables: bool) -> Option<str> {
+    let all: Vec<Thing> = []
+    let links: Vec<str> = []
+    let open: Option<u64> = .None
+    for i in 1..ls.len() {
+        let t = ls[i].trim().clone()
+        if t.starts_with("%%") || among(["direction", "note", "style", "classDef", "click", "link", "callback", "namespace", "title", "cssClass"], first_word(t, 0)) { continue }
+        if t == "}" { open = .None; continue }
+        if open is .Some(k) { if row_of(t, tables) is .Some(r) { all[k].rows.push(r) }; continue }
+        if joint(t) is .Some(j) {
+            let sign = t[j.0..j.0 + j.1].clone()
+            let rest = t[j.0 + j.1..t.len()].trim().clone()
+            let said = ""
+            if spot(rest, ":") is .Some(c) { said = peeled(rest[c + 1..rest.len()].trim(), "\"", "\""); rest = rest[0..c].trim().clone() }
+            // `Order "1" *-- "many" Line`: the counts stand between the names and the sign.
+            let left = t[0..j.0].trim().clone()
+            if spot(left, " \"") is .Some(c) { left = left[0..c].clone() }
+            if rest.starts_with("\"") { if spot(rest, "\" ") is .Some(c) { rest = rest[c + 2..rest.len()].clone() } }
+            let a = thing_at(mut all, left)
+            let b = thing_at(mut all, rest)
+            // `Animal <|-- Duck`: the duck is the one that points.
+            let back = !tables && (sign.starts_with("<") || sign.starts_with("*") || sign.starts_with("o"))
+            if said == "" && !tables { said = if sign.contains("<|") || sign.contains("|>") { if sign.contains("..") { "implements" } else { "extends" } } else { if sign.contains("*") || sign.contains("o") { "part of" } else { "" } } }
+            let (from, to) = if back { (all[b].name.clone(), all[a].name.clone()) } else { (all[a].name.clone(), all[b].name.clone()) }
+            links.push("{\"from\":${js(from)},\"to\":${js(to)}${if said != "" { ",\"label\":${js(said)}" } else { "" }}${if tables { ",\"kind\":${js(feet(sign))}" } else { "" }}}")
+            continue
+        }
+        let w = if t.starts_with("class ") { t[6..t.len()].trim().clone() } else { t.clone() }
+        if w.ends_with("{") { open = .Some(thing_at(mut all, w[0..w.len() - 1])); continue }
+        if !tables { if spot(w, " : ") is .Some(c) { let k = thing_at(mut all, w[0..c]); if row_of(w[c + 3..w.len()].trim(), false) is .Some(r) { all[k].rows.push(r) }; continue } }
+        if !w.contains(" ") { let _ = thing_at(mut all, w) }
+    }
+    if all.len() == 0 { return .None }
+    let own = if tables { "columns" } else { "members" }
+    let boxes: Vec<str> = ["{\"name\":${js(q.name)}${if q.rows.len() > 0 { ",\"$own\":[${std.text.join(q.rows, ",")}]" } else { "" }}}" for q in all]
+    .Some("{\"${if tables { "tables" } else { "classes" }}\":[${std.text.join(boxes, ",")}]${if links.len() > 0 { ",\"links\":[${std.text.join(links, ",")}]" } else { "" }}}")
+}
+
+/// `string email PK "how we reach them"` as a column, `+swim()` as a member.
+priv fn row_of(t: str, table: bool) -> Option<str> {
+    if t == "" || t.starts_with("<<") { return .None }
+    if !table { return .Some("{\"name\":${js(peeled(t, "+-#~ ", " "))}}") }
+    let w: Vec<str> = [q.clone() for q in t.split(" ") if q != ""]
+    if w.len() < 2 { return .Some("{\"name\":${js(t)}}") }
+    let key = peeled(w[if w.len() > 2 { 2 } else { 1 }], "", ",")
+    .Some("{\"name\":${js(w[1])},\"type\":${js(w[0])}${if w.len() > 2 && among(["PK", "FK", "UK"], key) { ",\"key\":${js(key)}" } else { "" }}}")
+}
+
+/// What the crow's feet at both ends say.
+priv fn feet(sign: str) -> str {
+    let mid = spot(sign, "--") ?? (spot(sign, "..") ?? 0)
+    let a = sign[0..mid]
+    let b = sign[mid..sign.len()]
+    "${if a.contains("}") { "many" } else { "one" }} to ${if b.contains("{") { "many" } else { "one" }}"
+}
+
+priv struct Task { priv id: str, priv name: str, priv part: str, priv state: str, priv from: f64, priv to: f64 }
+
+priv fn iso(ms: f64) -> str {
+    let c = std.time.civil_from_days((ms / DAY_MS).floor().to_i64())
+    let (m, d) = (c.month.to_u64(), c.day.to_u64())
+    "${c.year}-${if m < 10 { "0" } else { "" }}$m-${if d < 10 { "0" } else { "" }}$d"
+}
+
+priv fn parted(t: str, at: str) -> Vec<str> { [b.clone() for b in t.split(at)] }
+
+/// `10d`, `2w`, `36h` in milliseconds.
+priv fn long(t: str) -> Option<f64> {
+    if t.len() < 2 { return .None }
+    let n = std.num.parse_f64(t[0..t.len() - 1]) ?? return .None
+    match t[t.len() - 1..t.len()] { "d" => .Some(n * DAY_MS), "w" => .Some(n * 7.0 * DAY_MS), "h" => .Some(n * DAY_MS / 24.0), _ => .None }
+}
+
+priv fn gantt_rows(ls: [str]) -> Option<str> {
+    let all: Vec<Task> = []
+    let part = ""
+    for i in 1..ls.len() {
+        let t = ls[i].trim().clone()
+        let w = first_word(t, 0)
+        if w == "section" { part = t[7..t.len()].trim().clone(); continue }
+        if t.starts_with("%%") || among(["title", "dateFormat", "axisFormat", "tickInterval", "excludes", "includes", "todayMarker", "weekday", "click"], w) { continue }
+        let .Some(c) = spot(t, ":") else { continue }
+        let q = Task { id: "", name: t[0..c].trim().clone(), part: part.clone(), state: "", from: std.f64.NAN, to: std.f64.NAN }
+        let tail = t[c + 1..t.len()].clone()
+        let bits = parted(tail, ",")
+        for raw in bits {
+            let p = raw.trim().clone()
+            if among(["done", "active", "crit", "milestone"], p) { q.state = if p == "crit" { "critical" } else { p.clone() }; continue }
+            if p.starts_with("after ") {
+                let after = p[6..p.len()].clone()
+                let ids = parted(after, " ")
+                for id in ids { for o in all { if o.id == id && !(o.to <= q.from) { q.from = o.to } } }
+                continue
+            }
+            if moment(p) is .Some(ms) { if std.f64.is_nan(q.from) { q.from = ms } else { q.to = ms }; continue }
+            if long(p) is .Some(ms) { if std.f64.is_nan(q.from) && all.len() > 0 { q.from = all[all.len() - 1].to }; q.to = q.from + ms; continue }
+            q.id = p
+        }
+        if std.f64.is_finite(q.from) && std.f64.is_finite(q.to) { all.push(q) }
+    }
+    if all.len() == 0 { return .None }
+    let states = all.any({ q => q.state != "" })
+    let rows: Vec<str> = ["{\"task\":${js(q.name)}${if q.part != "" { ",\"section\":${js(q.part)}" } else { "" }},\"start\":\"${iso(q.from)}\",\"end\":\"${iso(q.to)}\"${if states { ",\"state\":${js(if q.state == "" { "planned" } else { q.state })}" } else { "" }}}" for q in all]
+    .Some("{\"tasks\":[${std.text.join(rows, ",")}]}")
+}
+
+priv fn slices(ls: [str]) -> Option<str> {
+    let rows: Vec<str> = []
+    for l in ls {
+        let t = l.trim()
+        if !t.starts_with("\"") { continue }
+        let .Some(c) = spot(t, "\" :") else { continue }
+        let n = std.num.parse_f64(t[c + 3..t.len()].trim()) ?? continue
+        rows.push("{\"name\":${js(t[1..c])},\"value\":$n}")
+    }
+    if rows.len() == 0 { .None } else { .Some("[${std.text.join(rows, ",")}]") }
+}
