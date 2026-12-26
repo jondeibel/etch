@@ -64,6 +64,8 @@ pub struct Layer {
     pub moving: bool = false
     /// From which side a picture with heights is seen, in quarter turns.
     pub side: u64 = 0
+    /// The line has a wall under it, down to the ground.
+    pub curtain: bool = false
     pub teach: Option<Teach> = .None
 }
 
@@ -789,7 +791,9 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
     // What tells lines apart or plays keeps its whole steps.
     for i in 0..l.runs.len() {
         let name = lower(l.runs[i].name)
-        if !l.chans.any({ c => (c.key == .Color || c.key == .By || c.key == .Each || c.key == .Play || c.key == .Label || c.key == .Focus) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } }) || l.mark == .Cell { l.runs[i] = smooth_run(l.mark, l.runs[i]) }
+        // Where the line itself goes along it, a colour that follows it shades the line.
+        let along = l.mark == .Line && l.chans.any({ c => (c.key == .X || c.key == .Y) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } }) && !l.chans.any({ c => (c.key == .By || c.key == .Each || c.key == .Play || c.key == .Label || c.key == .Focus) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } })
+        if along || !l.chans.any({ c => (c.key == .Color || c.key == .By || c.key == .Each || c.key == .Play || c.key == .Label || c.key == .Focus) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } }) || l.mark == .Cell || l.mark == .Arrow { l.runs[i] = smooth_run(l.mark, l.runs[i]) }
     }
     if loose { l.marked = marked; return l }
     // `where year=2005` by itself holds for the whole view.
@@ -807,6 +811,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         for c in mut l.chans { if (c.key == .Dx || c.key == .Dy) && c.vals.len() == 1 { c.vals = [Expr.Num(0.0), c.vals[0].clone()] } }
     }
     if l.moving && l.mark != .Arrow { fail .Say { text: "`moving` is for `arrow`: it lets things travel along the links; to run through time use `play=`" } }
+    if l.mark == .Area && l.has(.Z) && l.has(.X) && l.has(.Y) { l.mark = .Line; l.curtain = true }
     // What stands on two axes is a block, whichever name it goes by.
     if l.mark == .Bar && l.has(.Z) && l.has(.X) && l.has(.Y) { l.mark = .Cell }
     l
@@ -832,7 +837,7 @@ priv fn smooth_run(m: Mark, f: Field) -> Field {
     let Some(to) = q.to.clone() else { return q }
     let (Some(a), Some(b)) = (plain_num(q.vals[0]), plain_num(to)) else { return q }
     let wide = std.f64.abs(b - a)
-    if m == .Cell || m == .Arrow { q.step = .Some(.Num(wide / (if m == .Cell { 48.0 } else { 16.0 }))) } else { if wide <= 60.0 { q.step = .Some(.Num(wide / 240.0)) } }
+    if m == .Cell || m == .Arrow { q.step = .Some(.Num(wide / (if m == .Cell { 48.0 } else { 16.0 }))) } else { if wide <= 60.0 { q.step = .Some(.Num(wide / std.f64.max(240.0, std.f64.ceil(wide * 20.0)))) } }
     q
 }
 

@@ -32,6 +32,7 @@ pub struct Ready {
     /// How high each mark stands.
     pub z: Option<Vals> = .None
     pub side: u64 = 0
+    pub curtain: bool = false
     pub pointed: bool = false
     pub label: Option<Vals> = .None
     pub by: Option<Vals> = .None
@@ -528,7 +529,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let g: Option<view Groups> = if grouped { .Some(gs) } else { .None }
     if grouped { sc.of = gs.of.clone() }
     let n = if grouped { gs.first.len() } else { sc.items.row.len() }
-    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, side: l.side, pointed: l.pointed, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
+    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, side: l.side, curtain: l.curtain, pointed: l.pointed, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
     if n > 0 && (l.chans.any({ c => counts_off(d, set, c) }) || outline.any({ c => counts_off(d, set, c) })) { sc.vars = counted_off(d, sc, l, g, n)? }
     r.canvas = freely
     if grouped { r.row = [sc.items.row[i.to_u64()] for i in gs.first]; for i in gs.of { r.count[i.to_u64()] += 1 } } else { r.row = sc.items.row.clone(); r.count = Vec.filled(n, 1) }
@@ -621,6 +622,12 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
         }
     }
+    // Lines with heights are ridges, one behind the other, or one curve through space in the order of the rows.
+    if r.mark == .Line && r.z.is_some() { if r.y is .Some(y) {
+        let rows_of_them = distinct(y)
+        let ridges = y.kind == .Text || (rows_of_them <= 60 && rows_of_them * 3 <= n)
+        if ridges { if r.by.is_none() { r.by = .Some(as_levels(y)) } } else { if !r.sorted && (if r.x is .Some(x) { x.kind == .Num } else { false }) { plain_order = true } }
+    } }
     // Bars split by name need to say which is which; lines carry their names at the end.
     if (r.mark == .Bar || r.mark == .Area) && r.color.is_none() && r.each.is_none() {
         if r.by is .Some(b) { let k = distinct(b); if k > 1 && k <= 8 { r.color = .Some(b.clone()) } }
@@ -852,9 +859,9 @@ priv fn shares_name(l: Layer, color: Chan) -> bool {
 
 /// One line whose colour follows a second number, such as a climb coloured by heart rate.
 pub fn shades_along(r: Ready) -> bool {
-    if r.mark != .Line || r.by.is_some() || r.each.is_some() || r.fields > 1 || r.n < 8 { return false }
+    if r.mark != .Line || (r.by.is_some() && r.z.is_none()) || r.each.is_some() || r.fields > 1 || r.n < 8 { return false }
     let (Option.Some(c), Option.Some(x)) = (r.color.clone(), r.x.clone()) else { return false }
-    c.kind == .Num && x.kind != .Text && distinct(x) == r.n && distinct(c) > 3
+    c.kind == .Num && (x.kind != .Text || r.z.is_some()) && (r.z.is_some() || distinct(x) == r.n) && distinct(c) > 3
 }
 
 pub fn series_of(r: Ready, panels: bool) -> Vec<u32> {

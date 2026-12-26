@@ -12,6 +12,8 @@ pub struct Shape {
     pub ribbon: bool = false
     /// The measures the shapes are made from, to be told in words.
     pub told: Vec<Vals> = []
+    /// What a field of arrows follows, when it is made up and no column says it.
+    pub follows: str = ""
     /// Cells of `grid`: which one each shape is in, and their names.
     pub cell: Vec<u64> = []
     pub cells: Vec<str> = []
@@ -257,6 +259,14 @@ priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view
     // `color=if(k<fertility,"yes","no")` shows a number too, by how many are coloured.
     if l.chan(.Color) is .Some(c) { for v in c.vals { if names_of_things(v) { measures_in(d, sc.set, v, mut made) } } }
     for e in made { if shape.told.len() < 6 { shape.told.push(eval(d, sc, e, g, run)?) } }
+    if l.pointed && made.len() == 0 {
+        let long = numbers(Vec.from_fn(n, { i => let (a, b) = (shape.xs[i * all + all - 1], shape.ys[i * all + all - 1]); std.f64.sqrt(a * a + b * b) }), "Arrow length")
+        long.adds = false
+        shape.told.push(move long)
+        let sides_txt: Vec<str> = []
+        for k in [Key.Dx, Key.Dy] { for c in outline { if c.key == k { sides_txt.push(formula(c.vals[c.vals.len() - 1], 0)) } } }
+        shape.follows = std.text.join(sides_txt, ", ")
+    }
     let free = shape.spot && r.x.is_none() && r.y.is_none() && l.place != .Map
     if !shape.spot || free {
         shape.spot = false
@@ -498,15 +508,24 @@ priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, 
 }
 
 /// What the formulas show, in words, since nobody can read it off an axis.
+/// Copies made by `k=1..5` all say the same about the thing they are copies of, so one of them speaks for all.
+priv fn said_once(d: data.Data, r: Ready, v: Vals) -> Vals {
+    if !d.sets[r.set].cols.any({ c => c.run }) || r.pointed { return v.clone() }
+    let seen: Set<str> = Set.new()
+    let one = v.clone()
+    for i in 0..r.n { if !std.f64.is_nan(v.nums[i]) && !seen.insert("${who(d, r, i, v.title)}|${v.nums[i]}") { one.nums[i] = std.f64.NAN } }
+    one
+}
+
 priv fn shape_facts(d: data.Data, r: Ready, mut s: Said) {
     let .Some(q) = r.shape else { return }
     if q.per > 0 {
         // A shape with neither width nor height is a speck.
         let flat: u64 = 0
         for i in 0..r.n { let (a, b) = range_of(q.xs[i * q.per..(i + 1) * q.per]); let (u, v) = range_of(q.ys[i * q.per..(i + 1) * q.per]); if a == b && u == v && std.f64.is_finite(a) && std.f64.is_finite(u) { flat += 1 } }
-        if flat > 0 { add(mut s.look, "$flat of ${r.n} shapes have no size: their formulas don't change with `t`") }
+        if flat > 0 && !r.pointed { add(mut s.look, "$flat of ${r.n} shapes have no size: their formulas don't change with `t`") }
     }
-    for k in 0..std.num.min(q.told.len(), 3) { if q.told[k].unit != .Year && distinct(q.told[k]) > 1 { rank_fact(d, r, q.told[k], mut s) } }
+    for k in 0..std.num.min(q.told.len(), 3) { if q.told[k].unit != .Year && distinct(q.told[k]) > 1 { rank_fact(d, r, said_once(d, r, q.told[k]), mut s) } }
     let gone: u64 = 0
     for i in 0..r.n { let there: u64 = 0; for k in i * q.per..(i + 1) * q.per { if std.f64.is_finite(q.xs[k]) && std.f64.is_finite(q.ys[k]) { there += 1 } }; if there < 2 { gone += 1 } }
     if gone == r.n { add(mut s.wrong, "line ${r.at}: none of the shapes has a place to go: every point of their formulas comes out blank"); return }

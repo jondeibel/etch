@@ -82,7 +82,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let own_x = count > 1 && own_ranges(ws, frame, count)
     let free_x = count > 1 && !tracks && !canvas && own_scale(ws, frame.x)
     let free_y = count > 1 && !canvas && own_scale(ws, frame.y)
-    let ends = if mini || count > 1 { 0.0 } else { end_room(ws, frame, at.w) }
+    let ends = if mini || count > 1 || o.lifting { 0.0 } else { end_room(ws, frame, at.w) }
 
     let y_ticks = frame.y.clone()
     y_ticks.set(0.0, 200.0)
@@ -165,7 +165,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     if flags.len() > 0 { let low: f64 = 0.0; for f in flags { low = std.f64.max(low, f.at.y + f.at.h) }; head = low - at.y + 6.0 }
     if foot > 0.0 && folds(frame.x, pw / std.num.max(frame.x.levels.len(), 1).to_f64()) { foot += 12.0 }
     let ph = if at.h > 0.0 { at.h - head - foot } else {
-        if named { row_height(ws, frame, pw) * frame.y.levels.len().to_f64() } else {
+        if named { std.f64.max(row_height(ws, frame, pw) * frame.y.levels.len().to_f64(), if o.lifting && ws.any({ w => w.r.mark == .Line }) { pw * 0.5 } else { 0.0 }) } else {
             if frame.y.kind == .Nothing { if frame.x.kind == .Nothing { 60.0 } else { if ws.any({ w => w.r.place == .Swarm }) { 150.0 } else { 60.0 } } } else {
                 if canvas {
                     let (across, up) = (std.f64.max(frame.x.hi - frame.x.lo, 1e-12), std.f64.max(frame.y.hi - frame.y.lo, 1e-12))
@@ -218,7 +218,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             o.items = "${o.items[0..mark]}${if mark == 0 && links.starts_with(",") { links[1..links.len()].clone() } else { links.clone() }}${if mark == 0 && links != "" && above != "" { "," } else { "" }}$above"
         }
         if ends > 0.0 { end_labels(ws, pan, ends, mut o) }
-        if !mini && (count == 1 || (count <= 12 && !own_x)) { crosshair(ws, pan, mut o) }
+        if !mini && !o.lifting && (count == 1 || (count <= 12 && !own_x)) { crosshair(ws, pan, mut o) }
         if !mini && !map0 { cuts(pan, mut o) }
     }
     let used = head + rows.to_f64() * ph_all + (rows - 1).to_f64() * row_gap + foot
@@ -751,6 +751,9 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     // Dots in a small drawing shrink with it.
     if w.r.canvas { r_max = std.f64.min(r_max, std.f64.max(b.w / 45.0, 2.5)) }
     let rs: Vec<f64> = Vec.from_fn(w.r.n, { i => dot_size(w.r.size, i, most, r_max, base) })
+    // `size=2` is no measure but how large the agent wants the dots.
+    let same_size = if w.r.size is .Some(z) { z.title == "" && w.r.n > 1 && z.nums[0] > 0.0 && z.nums.all({ x => x == z.nums[0] }) } else { false }
+    if same_size { if w.r.size is .Some(z) { rs = Vec.filled(w.r.n, std.f64.clamp(z.nums[0], 0.6, 40.0)) } }
     // Dots down a list of names leave the room beside them to the links.
     let linked = ws.any({ q => q.r.mark == .Arrow })
     let xs: Vec<f64> = Vec.from_fn(w.r.n, { i => if w.x.len() > 0 { p.x.pos(w.x[i]) } else { if linked { b.x + 6.0 } else { b.x + b.w / 2.0 } } })
@@ -758,7 +761,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     if linked && p.x.kind == .Band && w.y.len() == 0 { base = std.f64.min(base, p.x.slot() * 0.4) }
     let ys: Vec<f64> = Vec.from_fn(w.r.n, { i => if w.y.len() > 0 { p.y.pos(w.y[i]) } else { b.y + b.h / 2.0 } })
     // Bubbles piled on each other can't be told apart, so a crowd gets smaller ones. Pictures compared by size keep theirs.
-    if w.r.size.is_some() && w.most <= 0.0 && w.r.each.is_none() && !w.r.live && w.r.n <= 400 {
+    if w.r.size.is_some() && !same_size && w.most <= 0.0 && w.r.each.is_none() && !w.r.live && w.r.n <= 400 {
         for _ in 0u64..8 {
             if r_max <= 11.0 { break }
             let hits: u64 = 0
@@ -895,6 +898,31 @@ priv fn not_yet(name: str) -> bool {
     false
 }
 
+/// A line with heights is kept in short pieces, so that what passes behind can be drawn first. A ridge is one piece for each colour.
+priv fn wires(w: Drawn, z: Vals, p: Panel, l: [u64], name: str, mut o: Out) {
+    let (a, b) = (l[0], l[l.len() - 1])
+    let ends_txt: Vec<(str, str)> = []
+    if w.r.x is .Some(x) { ends_txt.push((say_at(x, a), say_at(z, a))); ends_txt.push((say_at(x, b), say_at(z, b))) }
+    let tip = o.tip(if name == "" { z.title.clone() } else { name.clone() }, ends_txt)
+    let most = if w.r.curtain { l.len() } else { std.num.max(l.len() / 250, 12) }
+    let j: u64 = 0
+    while j + 1 < l.len() {
+        let c = hue(w, l[j])
+        let (part, hs): (str, Vec<f64>) = ("", [])
+        let e = j
+        for q in j..l.len() {
+            let (x, y, h) = (p.x.pos(w.x[l[q]]), p.y.pos(w.y[l[q]]), z.nums[l[q]])
+            if !std.f64.is_finite(x) || !std.f64.is_finite(y) || !std.f64.is_finite(h) { break }
+            part.push("${if hs.len() == 0 { "M" } else { "L" }}${px(x)} ${px(y)}")
+            hs.push(h)
+            e = q
+            if hs.len() > 1 && (hs.len() > most || hue(w, l[q]) != c) { break }
+        }
+        if hs.len() > 1 { o.bits.push(Bit { kind: "wire", at: place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, d: part, hs, style: if w.r.curtain { "wall" } else { "" }, look: Look { c, id: "line/${w.r.set}/$name", tip, sw: if l.len() > 400 { 1.4 } else { 2.0 } }, wear: o.worn }) }
+        j = std.num.max(e, j + 1)
+    }
+}
+
 priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut o: Out) {
     let lists: Vec<Vec<u64>> = Vec.from_fn(w.runs, { _ => Vec.new<u64>() })
     for i in idx { lists[w.run[i].to_u64()].push(i) }
@@ -906,6 +934,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         let l = lists[k].clone()
         if l.len() == 0 { continue }
         if w.r.sort is .Some(v) { l.sort_by({ a, b => order(v.nums[a], v.nums[b]) }) } else { if w.x.len() > 0 { l.sort_by({ a, b => order(w.x[a], w.x[b]) }) } }
+        if w.r.z is .Some(z) { if o.lifting { wires(w, z, p, l, names[k], mut o); continue } }
         let path = ""
         let shades: Vec<(str, str)> = []
         let pen = false

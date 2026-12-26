@@ -10,7 +10,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     troubled(d, r, mut s)
     if r.mark == .Arrow { hub(d, r, mut s); strongest(d, r, mut s); return }
     if r.smooth || r.rail { return }
-    if r.z is .Some(z) { if (if r.color is .Some(c) { c.title != z.title } else { true }) { rank_fact(d, r, z, mut s) } }
+    if r.z is .Some(z) { if r.mark == .Line { rank_fact(d, r, z, mut s); return }; if (if r.color is .Some(c) { c.title != z.title } else { true }) { rank_fact(d, r, z, mut s) } }
     if r.mark == .Path { shape_facts(d, r, mut s); return }
     if r.canvas { for v in [r.size.clone(), r.color.clone()] { if v is .Some(k) { if k.kind == .Num { rank_fact(d, r, k, mut s); return } } }; return }
     if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s); return } } }
@@ -22,6 +22,8 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     }
     if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s) } }; return }
     if r.x2.is_some() && x.kind == .Time { stretch(d, r, x, mut s); return }
+    // Parts laid out by hand, such as the windows of a tower, have no ranges worth naming.
+    if r.x2.is_some() && r.y2.is_some() && d.sets[r.set].cols.any({ c => c.run }) { return }
     if r.y2 is .Some(far) { span_fact(d, r, y, far, mut s); return }
     if r.x2 is .Some(far) { span_fact(d, r, x, far, mut s); return }
     if is_place(x.title) {
@@ -353,7 +355,7 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
             return if c.kind == .Time { let ms = c.nums[r.row[i].to_u64()]; say_time(ms, if floor_to(ms, .Day) == ms { .Day } else { .Minute }) } else { cell(c, r.row[i].to_u64()) }
         }
     }
-    if r.mark == .Path && r.single { let t = name_of(d, r, i); if t != "" { return t } }
+    if r.mark == .Path && r.single && !(r.label.is_none() && only_counted(d.sets[r.set])) { let t = name_of(d, r, i); if t != "" { return t } }
     for v in r.ins { if !std.f64.is_nan(v.nums[i]) { parts.push(v.levels[v.nums[i].to_u64()].clone()) } }
     if r.on(true) is .Some(x) { if r.on(false) is .Some(y) { if from_first(x.title, y.title) is .Some(k) { let a = if k { x } else { y }; let b = if k { y } else { x }; return "${say_at(a, i)} to ${say_at(b, i)}" } } }
     who_one(mut parts, r.x, i, skip)
@@ -364,6 +366,9 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
     if parts.len() == 0 { return "row ${r.row[i] + 1}" }
     std.text.join(parts, ", ")
 }
+
+/// Rows that are named by nothing but a number that counts off.
+priv fn only_counted(s: data.Set) -> bool { let k = name_col(s); k < s.cols.len() && s.cols[k].run }
 
 priv fn who_one(mut parts: Vec<str>, v: Option<Vals>, i: u64, skip: str) {
     let .Some(k) = v else { return }
@@ -468,6 +473,7 @@ priv fn parts_of_whole(v: Vals, along: Vals) -> Vals {
 }
 
 priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
+    if v.made { return }
     let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
     if v.title.starts_with("Rank by ") && idx.len() > 1 {
         idx.sort_by({ a, b => order(v.nums[a], v.nums[b]) })
@@ -933,6 +939,7 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let set = pretty(unnumbered(if vague && file != "" && file != "data" { d.name } else { d.sets[r.set].name }))
     for v in [r.color.clone(), r.size.clone(), r.x.clone(), r.y.clone()] { if v is .Some(c) { if c.pairs { return "${pretty(d.sets[r.set].name)} by ${soft(c.title)}" } } }
     if r.rail || is_log(r) { return set }
+    if r.shape is .Some(q) { if q.follows != "" { return "Field (${q.follows})" } }
     if r.canvas || (if r.shape is .Some(q) { !q.spot } else { false }) {
         // What a drawing shows is what its formulas are made from.
         let of: Vec<str> = []

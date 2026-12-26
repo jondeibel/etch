@@ -2,7 +2,7 @@
 namespace core
 
 /// Something drawn while the picture is still flat, kept until it is known where everything stands.
-pub struct Bit { pub kind: str, pub at: place.Rect, pub d: str = "", pub t: str = "", pub a: str = "", pub style: str = "", pub on: str = "", pub look: Look, pub wear: u64 = 0 }
+pub struct Bit { pub kind: str, pub at: place.Rect, pub d: str = "", pub t: str = "", pub a: str = "", pub style: str = "", pub on: str = "", pub look: Look, pub wear: u64 = 0, pub hs: Vec<f64> = [] }
 
 /// Where the ground lies on the page. The view goes around in quarter `turn`s: at 0 the lower left corner of the flat picture is the nearest,
 /// then the lower right one and so on. `over` turns the picture over first, so that what was at its top is in front.
@@ -150,7 +150,7 @@ pub fn lay_down(mut o: Out, z: Heights, w: f64, mut held: f64) -> f64 {
     for b in bits {
         if b.kind == "rect" || b.kind == "dot" { rx = rx.wider(b.at.x, b.at.x + b.at.w); ry = ry.wider(b.at.y, b.at.y + b.at.h) }
         // The lines of a plot show how far its ground reaches.
-        if b.kind == "area" || (z.walls && b.kind == "path" && (b.look.c == "grid" || b.look.c == "axis")) { for g in rings_of(b.d) { for p in g { rx = rx.wider(p.0, p.0); ry = ry.wider(p.1, p.1) } } }
+        if b.kind == "area" || b.kind == "wire" || (z.walls && b.kind == "path" && (b.look.c == "grid" || b.look.c == "axis")) { for g in rings_of(b.d) { for p in g { rx = rx.wider(p.0, p.0); ry = ry.wider(p.1, p.1) } } }
     }
     if rx.lo > rx.hi || ry.lo > ry.hi { return 0.0 }
     let (wide, deep) = if z.turn % 2 == 1 { (ry.hi - ry.lo, rx.hi - rx.lo) } else { (rx.hi - rx.lo, ry.hi - ry.lo) }
@@ -160,7 +160,9 @@ pub fn lay_down(mut o: Out, z: Heights, w: f64, mut held: f64) -> f64 {
     for b in bits { if b.kind == "rect" && z.of.lookup(b.look.id).is_some() { marks += 1 } }
     // Many small cells side by side are one surface, which has no foot to stand on.
     let sheet = z.walls && marks > 400
-    let base = if sheet { lo } else { std.f64.min(lo, 0.0) }
+    // Blocks and walls stand on zero. Dots and curves only have a place, so far from zero they start a little below the lowest.
+    let grounded = bits.any({ b => (b.kind == "rect" || b.kind == "area" || (b.kind == "wire" && b.style == "wall")) && (b.kind == "wire" || z.of.lookup(b.look.id).is_some()) })
+    let base = if sheet { lo } else { if !grounded && lo > 0.0 && hi - lo < hi * 0.6 { lo - (hi - lo) * 0.08 } else { std.f64.min(lo, 0.0) } }
     let most = std.f64.max(std.f64.max(hi, held) - base, 1e-12)
     held = std.f64.max(hi, held)
     let steps: Vec<f64> = if z.walls { round_steps(base, base + most) } else { [] }
@@ -203,7 +205,7 @@ pub fn lay_down(mut o: Out, z: Heights, w: f64, mut held: f64) -> f64 {
     if z.walls { o.area(corners([q.on(0.0, 0.0, 0.0), q.on(wide, 0.0, 0.0), q.on(wide, deep, 0.0), q.on(0.0, deep, 0.0)]), Look { c: "frame" }) }
     // The ground first: whatever has no height of its own.
     for b in bits {
-        if b.kind == "text" || z.of.lookup(b.look.id).is_some() { continue }
+        if b.kind == "text" || b.kind == "wire" || z.of.lookup(b.look.id).is_some() { continue }
         o.worn = b.wear
         match b.kind {
             "rect" => {
@@ -224,8 +226,9 @@ pub fn lay_down(mut o: Out, z: Heights, w: f64, mut held: f64) -> f64 {
             o.text(c.0 + 6.0, c.1, brief(z.like, t), "start", "tick", "", "")
         }
     }
+    string_up(bits, q, base, scale, mut o)
     let after: Vec<u64> = Vec.filled(ts.len(), 0)
-    if sheet { cloth(bits, ts, q, mut o) } else { let line = far_first(ts, z.land); for k in 0..line.len() { after[line[k]] = k; stand(bits[ts[line[k]].bit], ts[line[k]], q, mut o) } }
+    if sheet { cloth(bits, ts, q, mut o) } else { let line = far_first(ts, z.land); for k in 0..line.len() { after[line[k]] = k; stand(bits[ts[line[k]].bit], ts[line[k]], q, ts.len() > 150, mut o) } }
 
     let low = write_names(bits, ts, after, q, z, sheet, rx, ry, mut o)
     std.f64.max(q.oy, low) + 8.0
@@ -234,13 +237,13 @@ pub fn lay_down(mut o: Out, z: Heights, w: f64, mut held: f64) -> f64 {
 priv fn sided(l: Look, sh: u64) -> Look { Look { c: l.c.clone(), id: l.id.clone(), tip: l.tip, sh } }
 priv fn spot_in(xs: [f64], x: f64) -> u64 { for i in 0..xs.len() { if std.f64.abs(xs[i] - x) < 0.05 { return i } }; 0 }
 
-/// One box or outline with the sides that can be seen, darker than its top.
-priv fn stand(b: Bit, t: Tower, q: Iso, mut o: Out) {
+/// One box or outline with the sides that can be seen, darker than its top. In a `crowd` the dots have no stems.
+priv fn stand(b: Bit, t: Tower, q: Iso, crowd: bool, mut o: Out) {
     o.worn = b.wear
     if b.kind == "dot" {
         let (foot, head) = (q.on((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0, 0.0), q.on((t.u0 + t.u1) / 2.0, (t.v0 + t.v1) / 2.0, t.h))
         o.dot(head.0, head.1, b.at.w / 2.0, b.look)
-        if t.h > b.at.w / 2.0 + 0.5 { o.path("M${px(foot.0)} ${px(foot.1)}L${px(head.0)} ${px(head.1 + b.at.w / 2.0 + 0.5)}", Look { c: b.look.c.clone(), id: b.look.id.clone(), sw: 1.2, o: 0.55 }) }
+        if t.h > b.at.w / 2.0 + 0.5 && !crowd { o.path("M${px(foot.0)} ${px(foot.1)}L${px(head.0)} ${px(head.1 + b.at.w / 2.0 + 0.5)}", Look { c: b.look.c.clone(), id: b.look.id.clone(), sw: 1.2, o: 0.55 }) }
         o.worn = 0
         return
     }
@@ -264,6 +267,34 @@ priv fn stand(b: Bit, t: Tower, q: Iso, mut o: Out) {
         o.area(corners([q.on(t.u0, t.v0, 0.0), q.on(t.u1, t.v0, 0.0), q.on(t.u1, t.v0, t.h), q.on(t.u0, t.v0, t.h)]), sided(b.look, 36))
     }
     o.area(corners([q.on(t.u0, t.v0, t.h), q.on(t.u1, t.v0, t.h), q.on(t.u1, t.v1, t.h), q.on(t.u0, t.v1, t.h)]), Look { sw: 0.5, ..sided(b.look, 0) })
+    o.worn = 0
+}
+
+/// Lines through space, the furthest first, with a shadow under a curve and a wall under a ridge.
+priv fn string_up(bits: [Bit], q: Iso, base: f64, scale: f64, mut o: Out) {
+    let strings: Vec<(u64, f64)> = []
+    for i in 0..bits.len() {
+        if bits[i].kind != "wire" { continue }
+        let far: f64 = 0.0
+        let pts = rings_of(bits[i].d)
+        for p in pts[0] { let g = q.ground(p.0, p.1); far += g.0 + g.1 }
+        strings.push((i, far / pts[0].len().to_f64()))
+        if bits[i].style != "wall" { o.path(led(bits[i].d, q, 0.0), Look { c: "axis", sw: 1.0, o: 0.3 }) }
+    }
+    strings.sort_by({ a, b => order(b.1, a.1) })
+    for g in strings {
+        let b = bits[g.0]
+        let pts = rings_of(b.d)
+        let line = ""
+        for k in 0..pts[0].len() { let p = q.at(pts[0][k].0, pts[0][k].1, (b.hs[k] - base) * scale); line.push("${if k == 0 { "M" } else { "L" }}${px(p.0)} ${px(p.1)}") }
+        o.worn = b.wear
+        if b.style == "wall" {
+            let foot = ""
+            for k in 0..pts[0].len() { let c = pts[0][pts[0].len() - 1 - k]; let p = q.at(c.0, c.1, 0.0); foot.push("L${px(p.0)} ${px(p.1)}") }
+            o.area("$line${foot}Z", if strings.len() > 40 { Look { sw: 0.3, ..b.look.clone() } } else { Look { o: 0.86, ..b.look.clone() } })
+            o.path(line, Look { c: b.look.c.clone(), id: b.look.id.clone(), tip: b.look.tip, sw: 1.6, sh: 30 })
+        } else { o.path(line, b.look) }
+    }
     o.worn = 0
 }
 
@@ -312,6 +343,7 @@ priv fn write_names(bits: [Bit], ts: [Tower], after: [u64], q: Iso, z: Heights, 
             for k in 0..ts.len() { if bits[ts[k].bit].look.id == b.look.id { ranked.push((i, k)); break } }
             continue
         }
+        if b.hs.len() > 0 { hidden += 1; continue }
         if z.walls && b.style != "axis" {
             let wide = width_of(b.t, b.style)
             let below = b.at.y > ry.hi
