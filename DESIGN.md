@@ -1,0 +1,105 @@
+# Splat
+
+An agent points at any data and writes a few short lines. Splat answers in one call with an interactive picture for the person and a text check for the agent. The language has no chart types, only pieces that combine.
+
+What it is judged on, in this order: correct, easy to understand, beautiful, wall time from question to picture, tokens.
+
+## Parts
+
+| Folder | Package | Owns |
+|---|---|---|
+| `data/` | `data` | Any CSV or JSON in, typed sets out |
+| `place/` | `place` | Pure layout maths: treemap, layers, web, tree, ring, label fitting |
+| `core/` | `core` | The language, scales, the engine, readability rules, the check, scene JSON |
+| `app/` | `app` | Command line and MCP server |
+| `page/` | (JS) | Draws a scene, hover, follow, view switching |
+| `gallery/` | | Test data, specs, expected facts |
+
+`data`, `place` and `core` do no I/O (`caps: []`). Everything is native: T3 Code's page rules block WebAssembly, so the page asks the server for new views and carries its first scenes inside itself.
+
+## Data (`namespace data`)
+
+```blood
+@derive(Copy, Eq, Show) pub enum Kind { Num, Time, Text, Flag }
+/// One column. `nums` holds numbers, times as ms since 1970 UTC, flags as 0/1; NaN is missing. `texts` holds the original text for Text and Time, and is empty for Num and Flag.
+pub struct Col { pub name: str, pub kind: Kind, pub nums: Vec<f64>, pub texts: Vec<str> }
+/// One kind of thing. `up` is the set each row sits inside, with that row's number per row.
+pub struct Set { pub name: str, pub rows: u64, pub cols: Vec<Col>, pub up: Option<Up>, pub link: Option<Link> }
+pub struct Up { pub set: u64, pub row: Vec<u32> }
+/// Present when rows connect things. `from`/`to` are column numbers in this set; `of` is the set whose rows they name, if there is one, and `key` its column.
+pub struct Link { pub from: u64, pub to: u64, pub of: Option<u64>, pub key: u64 }
+pub struct Data { pub sets: Vec<Set>, pub notes: Vec<str> }
+pub enum Bad { Unreadable { at: u64, why: str }, Empty }
+pub fn read(text: str, name: str) -> Data fails { Bad }
+```
+
+`read` accepts, without being told which: CSV, TSV, semicolon CSV, JSON of any shape, and one JSON value per line. Nothing has to be reshaped first.
+
+- List of records: one set. Records missing keys are fine. Nested objects become dotted columns (`team.region`).
+- List inside a record: its own set named after the key, with `up`. Child rows can use ancestors' columns.
+- Object whose values are all objects or all lists or all numbers with many keys: a lookup. One row per key, key column `key`.
+- Object holding several lists: one set per list (`nodes`, `links`).
+- List of plain values: column `value` plus `at` (position). List of lists of numbers: a grid with `row`, `col`, `value`; if the first inner list is all text it is a header.
+- Recursive records (`children` holding the same shape): one set of all of them, column `parent` (row's parent name) and `depth`.
+- Columnar JSON (`{"a":[..],"b":[..]}` of equal length): one set.
+- List of names that match another set's key, or the same set's: a link set named after the key with `from` and `to`.
+- A set with columns `source`/`target`, `from`/`to`, `src`/`dst`, `caller`/`callee`, `parent`/`child`: `link` is filled. Numeric ends are row numbers when the other set has no such key.
+- Kinds: Num if every present value is a number (allows `1,234`, `$5`, `12%`, blank, `NA`, `null`, `-`). Time for ISO dates and times, `2020-03`, `1/31/2020`, `Jan 5 2020`, `Jan 2020`, and epoch ms or seconds in columns named like time. A whole number column named `year` stays Num. Identifier-like digits with leading zeros stay Text.
+- `notes` says in plain words what was guessed and what was wrong ("3 of 406 values in Horsepower are missing").
+
+## Language
+
+One line is one layer: `[set] mark key=value word ... [where ...] [top N by ...]`, words in any order. The set name can be left out when only one fits.
+
+```
+"Networking is a third of the code"
+packages box pack=lines in=group color=group label=name
+```
+
+- **Marks:** `dot bar line area box cell arrow text rule`
+- **Where:** `x= y=` a value; `in=` inside frames (repeat to nest); `each=` one small picture per value; words `pack= layers web tree ring grid polar`; `stack` (default for bars and areas), `group`, `fill`, `mirror`
+- **Look:** `color= size= label= sort= focus= `
+- **Values:** a column, a path (`team.region`), `count() sum() avg() median() min() max()`, `share() cum() rank()`, `bin()`, `year() quarter() month() week() weekday() day() hour()`, `log()`, arithmetic, `"text"`. An aggregate groups by the other plain values on the line.
+- **Filter:** `where price>100 and region=EU`, `top 10 by lines`
+- **Reference and notes:** `rule y=50 "target"`, `text x=2020-03 "lockdown"`
+- **Nesting:** an indented line is drawn inside every item of the line above it, with the rows that belong to that item.
+- **Link sets** draw with `arrow`. Ends attach to the layer that shows those things; without one, Splat makes the set `ends` itself. `rail` gives each thing a line to hang calls on (sequence diagrams).
+- A line in quotes is the title. `---` starts another view of the same data; views become tabs.
+
+Rules that come from how agents fail with these languages (arXiv 2610.01873): every channel is a named key with one meaning everywhere; Splat owns all spacing; every guess is reported; anything unknown or unsupported is an error that names the nearest valid thing, never a silent drop or a lookalike.
+
+## Readability rules, enforced in code
+
+Position and length before area and colour. One axis per direction, never two scales. Bars start at zero; lines may not, and then the check says so. Natural orders (weekdays, months, sizes, numbers in text) are kept; other categories sort by value. Text runs horizontally: long names flip the picture instead of rotating.
+Colour: slots 1 to 8 in fixed order, follows the thing and never its rank; more than 8 groups folds the smallest into "Other"; one series uses one colour; magnitude is one hue; a scale with meaning on both sides of zero is blue/red around grey. `focus=` colours one thing and greys the rest.
+Labels: direct labels first, legend only when they don't fit. A label is drawn only if it fits and touches nothing; the endpoint, the extremes and the outliers get theirs first. A number on every point never happens.
+Marks: bars at most 24 px thick with a 4 px round data end, 2 px lines, dots of at least 8 px with a 2 px ring, 2 px gaps between fills, hairline grid behind.
+Diagrams: few crossings first, then few bends; no line through a box; arrows end at the edge of the box.
+
+## Scene JSON (core to page)
+
+```json
+{"title":"","sub":"","w":720,"h":400,
+ "legend":[{"c":"s1","t":"Networking"}], "ramp":{"c":"seq","lo":"0","hi":"900","t":"lines"},
+ "items":[
+  {"k":"rect","x":0,"y":0,"w":10,"h":10,"r":4,"c":"s1","id":"packages:3","tip":0,"round":"top"},
+  {"k":"dot","x":0,"y":0,"r":5,"c":"s2","id":"packages:4","tip":1},
+  {"k":"path","d":"M0 0L9 9","c":"s1","sw":2,"id":"calls:2","arrow":1,"ends":["parts:0","parts:3"]},
+  {"k":"area","d":"...","c":"s1"},
+  {"k":"text","x":0,"y":0,"t":"kv","a":"start","s":"label","id":"packages:3"}],
+ "tips":[["bsqlite",["lines","105,840"],["group","Databases"]]],
+ "cross":{"x0":40,"x1":700,"y0":10,"y1":360,"stops":[[40,"Jan 2020",[["s1","Tonight","14"]]]]}}
+```
+
+Colours: `s1`..`s8`, `other`, `ink`, `soft`, `grid`, `axis`, `frame`, `card`, `good`, `bad`, and `q0`..`q100` (one hue, light to dark), `d-100`..`d100` (blue, grey, red). Text styles `s`: `label strong tick axis head inside note`. `id` is the same for the same row in every view, so marks move between views. Items paint in order. `o` is opacity, `dash` 1 is dashed.
+
+## The check (text the agent reads)
+
+```
+OK 118 packages, boxes sized by lines, in 10 groups.
+Facts: total 816,779. Largest bsqlite 105,840 (13%). Smallest icons 40.
+Guessed: color slots 1-8 for the largest groups, 2 folded into Other.
+Look: 61 names hidden because they don't fit.
+```
+
+`WRONG` replaces `OK` when the picture would mislead or a line couldn't be used, naming the line, the word and the nearest valid one, and listing the real sets and columns.
