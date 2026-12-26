@@ -196,7 +196,7 @@ priv fn date_like(s: str) -> Option<f64> {
 pub enum Fault { Say { text: str } }
 
 /// Reads tokens left to right.
-priv struct Feed { priv toks: Vec<Tok>, priv i: u64 }
+priv struct Feed { priv toks: Vec<Tok>, priv i: u64, priv alone: bool = false }
 priv fn Feed.done(f: Feed) -> bool { f.i >= f.toks.len() }
 priv fn Feed.is_sym(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Sym && f.toks[f.i].s == s }
 priv fn Feed.is_word(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == s }
@@ -252,11 +252,15 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
             }
             f.i += 1
             let args: Vec<Expr> = []
+            // In `if(sex=1,Men,Women)` the commas part the three pieces; a list of values needs brackets there.
+            let was = f.alone
+            f.alone = name == "if"
             while !f.eat(")") {
                 if f.done() { fail .Say { text: "`$s(` is never closed" } }
                 args.push(any_of(mut f)?)
                 f.eat(",")
             }
+            f.alone = was
             .Call { f: name, args }
         }
         .Sym => {
@@ -324,7 +328,7 @@ priv fn compare(mut f: Feed) -> Expr fails { Fault } {
     if !list {
         let all = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }
         // `region=EU,US`: another value follows unless the comma leads to the next `key=`.
-        while (o == .Eq || o == .Ne || o == .Has) && f.is_sym(",") && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t != .Sym && !(f.i + 2 < f.toks.len() && one_of(f.toks[f.i + 2].s, ["=", "!=", "<", ">", "<=", ">="])) {
+        while !f.alone && (o == .Eq || o == .Ne || o == .Has) && f.is_sym(",") && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t != .Sym && !(f.i + 2 < f.toks.len() && one_of(f.toks[f.i + 2].s, ["=", "!=", "<", ">", "<=", ">="])) {
             f.i += 1
             all = .Two { op: join, a: Box.new(move all), b: Box.new(Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }) }
         }
@@ -510,6 +514,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
             let cut = Top { n: std.num.max(f.toks[f.i].n, 1.0).to_u64(), of: .None, by: .None }
             f.i += 1
+            if f.i + 1 < f.toks.len() && f.toks[f.i].t == .Quote && lower(f.toks[f.i + 1].s) == "by" { cut.of = .Some(.Name(f.toks[f.i].s.clone())); f.i += 1 }
             if !f.done() && f.toks[f.i].t == .Word && !f.is_word("by") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") {
                 let s = lower(f.toks[f.i].s)
                 if one_name(s, names) || (mark_of(s).is_none() && !words().contains(s) && set_of(s, sets).is_none()) { cut.of = .Some(plus(mut f)?) }

@@ -610,7 +610,7 @@ function keyed(list) {
   for (const n of list) {
     const it = n.p.it
     let k
-    if (n.p.who !== undefined) k = (n.p.g === 'text' ? 'text ' + it.t : n.p.g === 'path' ? 'path' : 'fill') + '\n' + n.p.who
+    if (n.p.who !== undefined) k = (n.p.g === 'text' ? 'text ' + it.t : n.p.g === 'path' ? 'path' + (it.part ?? '') : 'fill') + '\n' + n.p.who
     else k = JSON.stringify([it.k, it.t, it.s, it.x, it.y, it.w, it.h, it.d, it.c])
     const seen = count.get(k) || 0
     count.set(k, seen + 1)
@@ -1611,9 +1611,32 @@ function go(i) {
   beat = 0
   draw('move')
 }
+/** In a told story each step keeps what was there quiet and what it adds in full colour. A line that got longer is cut where it was. */
+function quieten(steps) {
+  for (let k = steps.length - 1; k > 0; k--) {
+    const was = new Map(), list = steps[k].scene.items || [], out = []
+    if (steps[k].at || list.some(it => it.c === 'other')) continue
+    for (const it of steps[k - 1].scene.items || []) if (it.id !== undefined) was.set(it.k + it.id, it)
+    let fresh = 0, stale = 0
+    for (const it of list) {
+      const before = it.id === undefined ? null : was.get(it.k + it.id)
+      const quiet = it.k === 'text' ? 0.6 : 0.35
+      if (it.id === undefined) out.push(it)
+      else if (!before) { fresh += it.k !== 'text'; out.push(it) }
+      else if (it.k === 'path' && !it.ends && it.d !== before.d && it.d.startsWith(before.d)) {
+        const end = before.d.match(/(-?[\d.]+)[ ,]+(-?[\d.]+)$/)
+        if (!end) { out.push(it); continue }
+        fresh++
+        out.push({ ...it, d: before.d, o: (it.o ?? 1) * quiet }, { ...it, d: `M${end[1]} ${end[2]}${it.d.slice(before.d.length)}`, part: k })
+      } else { stale += it.k !== 'text'; out.push({ ...it, o: (it.o ?? 1) * quiet }) }
+    }
+    if (fresh && stale + fresh > 1 && stale) steps[k].scene.items = out
+  }
+}
 // An outline used by several scenes is sent once, and items name it by number.
 function whole(p) {
   if (p.paths) for (const v of [...(p.wide || []), ...(p.narrow || [])]) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (typeof it.d === 'number') it.d = p.paths[it.d]
+  for (const v of [...(p.wide || []), ...(p.narrow || [])]) if (v.steps) quieten(v.steps)
   return p
 }
 function load(p, how) {

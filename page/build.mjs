@@ -9,6 +9,7 @@ const put = (into, mark, text) => into.split(mark).join(text)
 export function halves() {
   const js = read('page.js'), css = read('page.css')
   if (/<\/script/i.test(js) || /<\/style/i.test(css)) throw new Error('A closing tag inside the page would end it early.')
+  new Function(js) // Throws on a script the browser couldn't read, before it is put into the program.
   return put(put(read('page.html'), '/*page.css*/', css), '/*page.js*/', js).split('/*picture*/')
 }
 export const pageWith = picture => halves().join(JSON.stringify(picture).replace(/</g, '\\u003c'))
