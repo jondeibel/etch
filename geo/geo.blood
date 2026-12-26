@@ -1,0 +1,170 @@
+/// Finds places by name and turns their outlines into paths on the page.
+namespace geo
+
+/// A country, or a state when `of` names its country. `rings` is still packed.
+pub struct Shape { pub of: str, pub name: str, pub also: Vec<str>, pub lon: f64, pub lat: f64, pub rings: str }
+
+/// How the round earth becomes flat. `Flat` keeps longitude and latitude on straight axes.
+@derive(Copy, Eq, Show) pub enum Way { Flat, World, States }
+@derive(Copy) pub struct Lens { pub way: Way, pub sx: f64, pub sy: f64, pub dx: f64, pub dy: f64 }
+
+pub fn shapes() -> Vec<Shape> {
+    let out: Vec<Shape> = []
+    for line in SHAPES.split("\n") {
+        let p = line.split("|")
+        if p.len() < 5 { continue }
+        let at = steps(p[3])
+        out.push(Shape { of: p[0].clone(), name: p[1].clone(), also: [t.clone() for t in p[2].split(";") if t != ""], lon: at[0] / GRID, lat: at[1] / GRID, rings: p[4].clone() })
+    }
+    out
+}
+
+priv const GRID: f64 = 20.0
+priv const DEG: f64 = 0.017453292519943295
+
+priv fn digit(b: u8) -> i64 {
+    if b >= 97 { return b.to_i64() - 71 }
+    if b >= 65 && b <= 90 { return b.to_i64() - 65 }
+    if b >= 48 && b <= 57 { return b.to_i64() + 4 }
+    if b == 45 { 62 } else { 63 }
+}
+
+/// Unpacks numbers written five bits at a time, each sign in the lowest bit.
+priv fn steps(s: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let v: i64 = 0
+    let shift: i64 = 1
+    for i in 0..s.len() {
+        let d = digit(s.byte(i))
+        v += (d % 32) * shift
+        if d >= 32 { shift *= 32; continue }
+        out.push((if v % 2 == 1 { -(v + 1) / 2 } else { v / 2 }).to_f64())
+        v = 0
+        shift = 1
+    }
+    out
+}
+
+/// The outlines in degrees, longitude before latitude, the largest first.
+pub fn Shape.outline(s: Shape) -> Vec<Vec<place.Pt>> {
+    let out: Vec<Vec<place.Pt>> = []
+    for t in s.rings.split(" ") {
+        let n = steps(t)
+        let x: f64 = 0.0
+        let y: f64 = 0.0
+        let ring: Vec<place.Pt> = Vec.with_capacity(n.len() / 2)
+        for k in 0..n.len() / 2 { x += n[k * 2]; y += n[k * 2 + 1]; ring.push(place.Pt { x: x / GRID, y: y / GRID }) }
+        out.push(move ring)
+    }
+    out
+}
+
+/// Equal areas all round: a cone for the United States with Alaska and Hawaii tucked under it, a rounded sheet for the world.
+priv fn bare(way: Way, lon: f64, lat: f64) -> place.Pt {
+    match way {
+        .Flat => place.Pt { x: lon, y: -lat }
+        .World => {
+            let t = std.f64.asin(0.8660254037844386 * std.f64.sin(lat * DEG))
+            let q = t * t
+            let k = q * q * q
+            let x = lon * DEG * std.f64.cos(t) / (0.8660254037844386 * (1.340264 - 0.243318 * q + k * (0.006251 + 0.034164 * q)))
+            place.Pt { x, y: -t * (1.340264 - 0.081106 * q + k * (0.000893 + 0.003796 * q)) }
+        }
+        .States => {
+            if lat > 50.0 && lon < -129.0 || lon > 170.0 {
+                let p = cone(if lon > 0.0 { lon - 360.0 } else { lon }, lat, 55.0, 65.0, -154.0, 50.0)
+                return place.Pt { x: p.x * 0.35 - 0.307, y: p.y * 0.35 + 0.201 }
+            }
+            if lat < 23.5 && lon < -154.0 { let p = cone(lon, lat, 8.0, 18.0, -157.0, 13.0); return place.Pt { x: p.x - 0.205, y: p.y + 0.35 } }
+            cone(lon, lat, 29.5, 45.5, -96.0, 37.5)
+        }
+    }
+}
+
+priv fn cone(lon: f64, lat: f64, a: f64, b: f64, mid: f64, base: f64) -> place.Pt {
+    let n = (std.f64.sin(a * DEG) + std.f64.sin(b * DEG)) / 2.0
+    let c = std.f64.cos(a * DEG) * std.f64.cos(a * DEG) + 2.0 * n * std.f64.sin(a * DEG)
+    let r = std.f64.sqrt(c - 2.0 * n * std.f64.sin(lat * DEG)) / n
+    let r0 = std.f64.sqrt(c - 2.0 * n * std.f64.sin(base * DEG)) / n
+    let t = n * (lon - mid) * DEG
+    place.Pt { x: r * std.f64.sin(t), y: r * std.f64.cos(t) - r0 }
+}
+
+pub fn Lens.to(l: Lens, lon: f64, lat: f64) -> place.Pt {
+    let p = bare(l.way, lon, lat)
+    place.Pt { x: l.dx + p.x * l.sx, y: l.dy + p.y * l.sy }
+}
+
+/// A lens that fits these outlines into `w` pixels, and the height they then need, at most `most`.
+pub fn fit(way: Way, all: [Vec<place.Pt>], at: place.Rect, most: f64) -> (Lens, f64) {
+    let x0 = std.f64.INFINITY
+    let y0 = std.f64.INFINITY
+    let x1 = std.f64.NEG_INFINITY
+    let y1 = std.f64.NEG_INFINITY
+    let lat0: f64 = 90.0
+    let lat1: f64 = -90.0
+    for ring in all { for q in ring {
+        let p = bare(way, q.x, q.y)
+        x0 = std.f64.min(x0, p.x); x1 = std.f64.max(x1, p.x)
+        y0 = std.f64.min(y0, p.y); y1 = std.f64.max(y1, p.y)
+        lat0 = std.f64.min(lat0, q.y); lat1 = std.f64.max(lat1, q.y)
+    } }
+    if !(x1 > x0 && y1 > y0) { return (Lens { way, sx: 1.0, sy: 1.0, dx: at.x, dy: at.y }, 10.0) }
+    // Near the poles a degree of longitude is short, so a flat map is squeezed sideways to match its middle.
+    let squeeze = if way == .Flat { std.f64.max(std.f64.cos((lat0 + lat1) / 2.0 * DEG), 0.2) } else { 1.0 }
+    let k = std.f64.min(at.w / ((x1 - x0) * squeeze), most / (y1 - y0))
+    let h = (y1 - y0) * k
+    let left = (at.w - (x1 - x0) * squeeze * k) / 2.0
+    (Lens { way, sx: k * squeeze, sy: k, dx: at.x + left - x0 * k * squeeze, dy: at.y - y0 * k }, h)
+}
+
+/// The outlines as one path inside `box`, with no more detail than `grain` pixels shows. Neighbours round the same way, so they still meet.
+pub fn Shape.path(s: Shape, l: Lens, box: place.Rect, grain: f64) -> str {
+    let d = ""
+    for ring in s.outline() {
+        let pts: Vec<place.Pt> = []
+        let inside = true
+        for q in ring {
+            let p = l.to(q.x, q.y)
+            let r = place.Pt { x: std.f64.round(p.x / grain) * grain, y: std.f64.round(p.y / grain) * grain }
+            if pts.len() > 0 { let e = pts[pts.len() - 1]; if e.x == r.x && e.y == r.y { continue } }
+            if r.x < box.x || r.x > box.x + box.w || r.y < box.y || r.y > box.y + box.h { inside = false }
+            pts.push(r)
+        }
+        if !inside { pts = clip(pts, box) }
+        if pts.len() < 3 { continue }
+        for i in 0..pts.len() { d.push(if i == 0 { "M" } else { "L" }); d.push(short(pts[i].x)); d.push(" "); d.push(short(pts[i].y)) }
+        d.push("Z")
+    }
+    d
+}
+
+priv fn short(x: f64) -> str {
+    let r = std.f64.round(x * 10.0)
+    let a = std.f64.abs(r).to_u64()
+    let sign = if r < 0.0 { "-" } else { "" }
+    if a % 10 == 0 { "$sign${a / 10}" } else { "$sign${a / 10}.${a % 10}" }
+}
+
+/// Cuts a ring at the four sides of a box, one after the other.
+priv fn clip(move ring: Vec<place.Pt>, b: place.Rect) -> Vec<place.Pt> {
+    let now = ring
+    for side in 0u64..4 {
+        if now.len() == 0 { return now }
+        let next: Vec<place.Pt> = []
+        for i in 0..now.len() {
+            let a = now[if i == 0 { now.len() - 1 } else { i - 1 }]
+            let c = now[i]
+            let da = depth(a, b, side)
+            let dc = depth(c, b, side)
+            if (da >= 0.0) != (dc >= 0.0) { let t = da / (da - dc); next.push(place.Pt { x: a.x + (c.x - a.x) * t, y: a.y + (c.y - a.y) * t }) }
+            if dc >= 0.0 { next.push(c) }
+        }
+        now = next
+    }
+    now
+}
+
+priv fn depth(p: place.Pt, b: place.Rect, side: u64) -> f64 {
+    match side { 0 => p.x - b.x, 1 => b.x + b.w - p.x, 2 => p.y - b.y, _ => b.y + b.h - p.y }
+}

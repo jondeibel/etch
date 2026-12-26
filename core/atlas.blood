@@ -1,0 +1,193 @@
+/// Maps: land behind anything drawn by longitude and latitude, and `map`, which puts rows on the countries or states they name.
+namespace core
+
+/// Land under a plot of longitude and latitude, with borders, and with states once the view is close.
+pub fn land_under(p: Panel, mut o: Out) {
+    if p.x.log || p.y.log || p.x.kind != .Amount || p.y.kind != .Amount { return }
+    let (lo, hi) = (std.f64.min(p.x.lo, p.x.hi), std.f64.max(p.x.lo, p.x.hi))
+    let (south, north) = (std.f64.min(p.y.lo, p.y.hi), std.f64.max(p.y.lo, p.y.hi))
+    if lo < -190.0 || hi > 190.0 || south < -95.0 || north > 95.0 || hi - lo < 0.5 { return }
+    let sx = (p.x.pos(hi) - p.x.pos(lo)) / (hi - lo)
+    let sy = (p.y.pos(south) - p.y.pos(north)) / (north - south)
+    let l = geo.Lens { way: .Flat, sx, sy, dx: p.x.pos(0.0), dy: p.y.pos(0.0) }
+    let near = hi - lo <= 75.0
+    let grain = if near { 0.5 } else { 1.0 }
+    let all = geo.shapes()
+    let split: Set<str> = Set.new()
+    if near { for s in all { if s.of != "" { split.insert(s.of.clone()) } } }
+    let d = ""
+    for s in all {
+        if s.of != "" && !near { continue }
+        if s.of == "" && split.contains(s.name) { continue }
+        if s.of == "" && split.len() > 0 && s.also.any({ t => split.contains(t) }) { continue }
+        d.push(s.path(l, p.box, grain))
+    }
+    o.area(d, Look { c: "land", sw: 0.8 })
+}
+
+/// Names as people type them, without spaces, dots, dashes or capitals.
+priv fn loose(s: str) -> str { squash(s.trim()).replace(",", "").replace("'", "").replace("’", "") }
+
+/// Which outline each item names, and the country whose states they are ("" for countries).
+priv fn find_places(d: data.Data, r: Ready, all: [geo.Shape]) -> (Vec<Option<u64>>, str) {
+    let world: Map<str, u64> = Map.new()
+    let parts: Map<str, Map<str, u64>> = Map.new()
+    for i in 0..all.len() {
+        let names: Vec<str> = [loose(all[i].name)]
+        for t in all[i].also { names.push(loose(t)) }
+        for t in names {
+            if all[i].of == "" { world.ensure(t.clone(), i) } else {
+                let own = parts.lookup(all[i].of) ?? Map.new()
+                own.ensure(t.clone(), i)
+                parts.insert(all[i].of.clone(), own)
+            }
+        }
+    }
+    let best: Vec<Option<u64>> = Vec.filled(r.n, Option.None)
+    let of = ""
+    let score: u64 = 0
+    // Its own name first, then any other column that names places, such as a country code.
+    let tries: Vec<Vec<str>> = [Vec.from_fn(r.n, { i => name_of(d, r, i) })]
+    if r.single { for c in d.sets[r.set].cols { if c.kind == .Text { tries.push(Vec.from_fn(r.n, { i => cell(c, r.row[i].to_u64()) })) } } }
+    for names in tries {
+        let keys: Vec<str> = [loose(t) for t in names]
+        let hit: Vec<Option<u64>> = [world.lookup(k) for k in keys]
+        let n = hit.count({ h => h.is_some() })
+        if n > score { score = n; best = hit; of = "" }
+        for q in 0..parts.len() {
+            let own = parts.values_view()[q]
+            let hit2: Vec<Option<u64>> = [own.lookup(k) for k in keys]
+            let m = hit2.count({ h => h.is_some() })
+            if m > score { score = m; best = hit2; of = parts.keys_view()[q].clone() }
+        }
+        if score * 10 >= r.n * 7 { break }
+    }
+    (best, of)
+}
+
+pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let all = geo.shapes()
+    let (hits_at, of) = find_places(d, w.r, all)
+    let known = hits_at.count({ h => h.is_some() })
+    if known == 0 { add(mut s.wrong, "line ${w.r.at}: `map` needs names of countries or of states, as in `label=country`; for longitude and latitude use `dot x=lon y=lat`"); return 0.0 }
+    let lost: Vec<str> = [name_of(d, w.r, i) for i in 0..w.r.n if hits_at[i].is_none()]
+    if lost.len() > 0 { let few: Vec<str> = [lost[i].clone() for i in 0..std.num.min(lost.len(), 6)]; add(mut s.look, "${lost.len()} of ${w.r.n} aren't on the map: ${std.text.join(few, ", ")}${if lost.len() > 6 { " and more" } else { "" }}") }
+    let taken: Map<u64, u64> = Map.new()
+    let twice: u64 = 0
+    for h in hits_at { if h is .Some(k) { if taken.get_cloned(k).is_some() { twice += 1 }; taken.ensure(k, 0) } }
+    if twice > 0 && w.r.mark != .Dot { add(mut s.look, "$twice rows share a place with another and only the last one shows; sum them up, as in `color=sum(v)`, or filter to one year") }
+    // The backdrop: the whole world, the states of one country, or the part of the world the names are in.
+    let back: Vec<u64> = [i for i in 0..all.len() if all[i].of == of && all[i].name != "Antarctica"]
+    let way: geo.Way = if of == "" { .World } else { if of == "United States of America" { .States } else { .Flat } }
+    let frame: Vec<Vec<place.Pt>> = []
+    if of == "" {
+        let lon0: f64 = 180.0
+        let lon1: f64 = -180.0
+        for h in hits_at { if h is .Some(k) { lon0 = std.f64.min(lon0, all[k].lon); lon1 = std.f64.max(lon1, all[k].lon) } }
+        if lon1 - lon0 < 80.0 { way = .Flat; for h in hits_at { if h is .Some(k) { let q = all[k].outline(); if q.len() > 0 { frame.push(q[0].clone()) } } } }
+    }
+    if frame.len() == 0 { for i in back { for ring in all[i].outline() { if (spans(ring) > 2.0 || way != .World) && (way != .Flat || ring.all({ q => q.x < 179.0 })) { frame.push(ring.clone()) } } } }
+    let (lens, h) = geo.fit(way, frame, place.Rect { x: at.x, y: at.y + 2.0, w: at.w, h: 0.0 }, if at.h > 0.0 { at.h } else { 520.0 })
+    let box = place.Rect { x: at.x, y: at.y, w: at.w, h: h + 4.0 }
+    let grain = if way == .World { 1.0 } else { 0.5 }
+    let ground = ""
+    for i in back { if w.r.mark == .Dot || taken.get_cloned(i).is_none() { ground.push(all[i].path(lens, box, grain)) } }
+    o.area(ground, Look { c: "land", sw: 0.8 })
+    let most: f64 = 1e-9
+    if w.r.size is .Some(z) { most = std.f64.max(range_of(z.nums).1, 1e-9) }
+    let r_max = std.f64.clamp(at.w / 26.0, 8.0, 26.0)
+    let seq: Vec<u64> = Vec.from_fn(w.r.n, { i => i })
+    if w.r.mark == .Dot { if w.r.size is .Some(z) { seq.sort_by({ a, b => order(z.nums[b], z.nums[a]) }) } }
+    for i in seq {
+        let .Some(k) = hits_at[i] else { continue }
+        let c = lens.to(all[k].lon, all[k].lat)
+        let name = name_of(d, w.r, i)
+        let id = w.r.ids[i].clone()
+        let tip = o.tell(d, w.r, i)
+        if w.r.mark == .Dot {
+            let r = dot_size(w.r.size, i, most, r_max, 5.0)
+            if r <= 0.0 { continue }
+            let b = place.Rect { x: c.x - r, y: c.y - r, w: r * 2.0, h: r * 2.0 }
+            o.dot(c.x, c.y, r, Look { c: hue(w, i), id: id.clone(), tip, o: 0.8 })
+            o.solid.push(b)
+            keep_spot(mut o, w.r, i, b)
+            if !mini && w.r.label.is_some() { o.offer(b, "rlud", name, "label", id, r) }
+            continue
+        }
+        let path = all[k].path(lens, box, grain)
+        // Links and their names have to stay readable on top of the places they join.
+        let linked = joins.len() > 0
+        o.area(path, Look { c: hue(w, i), id: id.clone(), tip, sw: 0.8, o: if linked && w.r.color.is_none() { 0.35 } else { 1.0 } })
+        keep_spot(mut o, w.r, i, place.Rect { x: c.x - 4.0, y: c.y - 4.0, w: 8.0, h: 8.0 })
+        if mini || w.r.label.is_none() { continue }
+        if linked { o.offer(place.Rect { x: c.x - 4.0, y: c.y - 4.0, w: 8.0, h: 8.0 }, "rlud", name, "label", id, 9.0); continue }
+        // A name goes on its place only where the place is wide enough for it.
+        let spot = c
+        let wide: f64 = 0.0
+        for dy in [0.0f64, 7.0, -7.0, 14.0, -14.0, 24.0, -24.0] { let q = place.Pt { x: c.x, y: c.y + dy }; let k2 = width_across(path, q); if k2 > wide + 12.0 { wide = k2; spot = q } }
+        let short_name = if of == "United States of America" && all[k].also.len() > 0 { all[k].also[0].clone() } else { name.clone() }
+        let t = if width_of(name, "note") + 6.0 < wide { name } else { short_name }
+        if width_of(t, "note") + 4.0 < wide { o.text(spot.x, spot.y, t, "middle", "note", id, hue(w, i)) }
+    }
+    if joins.len() > 0 {
+        let spots: Vec<place.Rect> = Vec.from_fn(w.r.n, { i => if o.spots.get_cloned_str(w.r.ids[i]) is .Some(b) { b } else { place.Rect { x: -99.0, y: -99.0, w: 0.0, h: 0.0 } } })
+        let good: Vec<Join> = [j.clone() for j in joins if spots[j.a].w > 0.0 && spots[j.b].w > 0.0]
+        let paths: Vec<str> = [bow(spots[j.a], spots[j.b]) for j in good]
+        draw_links(d, arrows, good, paths, spots, w.r, mut o, mut s, mut pal, "s1")
+    }
+    h + 6.0
+}
+
+/// How far a path reaches sideways, left and right of a point, along the line through it.
+priv fn width_across(path: str, c: place.Pt) -> f64 {
+    let left = std.f64.NEG_INFINITY
+    let right = std.f64.INFINITY
+    for ring in path.split("M") {
+        if ring == "" { continue }
+        let pts = points(ring)
+        for i in 0..pts.len() {
+            let a = pts[i]
+            let b = pts[if i + 1 == pts.len() { 0 } else { i + 1 }]
+            if (a.y > c.y) == (b.y > c.y) { continue }
+            let x = a.x + (c.y - a.y) / (b.y - a.y) * (b.x - a.x)
+            if x <= c.x { left = std.f64.max(left, x) } else { right = std.f64.min(right, x) }
+        }
+    }
+    if std.f64.is_finite(left) && std.f64.is_finite(right) { std.f64.min(c.x - left, right - c.x) * 2.0 } else { 0.0 }
+}
+
+/// A gentle arc from the edge of one spot to the edge of another.
+priv fn bow(a: place.Rect, b: place.Rect) -> str {
+    let ax = a.x + a.w / 2.0
+    let ay = a.y + a.h / 2.0
+    let bx = b.x + b.w / 2.0
+    let by = b.y + b.h / 2.0
+    let mx = (ax + bx) / 2.0 + (by - ay) * 0.16
+    let my = (ay + by) / 2.0 - std.f64.abs(bx - ax) * 0.16
+    let far = std.f64.max(std.f64.hypot(bx - mx, by - my), 1.0)
+    let r = b.w / 2.0 + 2.0
+    "M${px(ax)} ${px(ay)}Q${px(mx)} ${px(my)} ${px(bx - (bx - mx) / far * r)} ${px(by - (by - my) / far * r)}"
+}
+
+/// Degrees a ring reaches; specks far out at sea shouldn't decide how big a map is.
+priv fn spans(ring: [place.Pt]) -> f64 {
+    let lo = std.f64.INFINITY
+    let hi = std.f64.NEG_INFINITY
+    for q in ring { lo = std.f64.min(lo, q.x); hi = std.f64.max(hi, q.x) }
+    hi - lo
+}
+
+/// True when nearly all of these names are countries, or states of one country.
+pub fn on_the_map(names: [str]) -> bool {
+    if names.len() < 5 || names.len() > 260 { return false }
+    let want: Map<str, u64> = Map.new()
+    for t in names { want.ensure(loose(t), 0) }
+    let found: Map<str, Set<u64>> = Map.new()
+    for s in geo.shapes() {
+        let own = found.lookup(s.of) ?? Set.new()
+        if want.index_of_opt(loose(s.name)) is .Some(k) { own.insert(k) }
+        for t in s.also { if want.index_of_opt(loose(t)) is .Some(k) { own.insert(k) } }
+        found.insert(s.of.clone(), own)
+    }
+    found.values_view().any({ q => q.len() * 10 >= names.len() * 8 })
+}

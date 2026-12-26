@@ -33,9 +33,15 @@ pub fn pack(wide: [core.View], narrow: [core.View], data: str, spec: str, room: 
     for step in 0u64..3 {
         let out = std.bytes.Bytes.new()
         out.push_str("{\"wide\":")
-        push_views(mut out, wide, step == 0)
+        let lines = Outlines.new()
+        push_views(mut out, mut lines, wide, step == 0)
         out.push_str(",\"narrow\":")
-        if step < 2 { push_views(mut out, narrow, step == 0) } else { out.push_str("[]") }
+        if step < 2 { push_views(mut out, mut lines, narrow, step == 0) } else { out.push_str("[]") }
+        if lines.list.len() > 0 {
+            out.push_str(",\"paths\":[")
+            for i in 0..lines.list.len() { out.push_str(if i > 0 { ",\"${lines.list[i]}\"" } else { "\"${lines.list[i]}\"" }) }
+            out.push_str("]")
+        }
         push_ask(mut out, data, spec)
         if out.len() <= room { return (out.into_str_lossy(), true) }
     }
@@ -53,7 +59,7 @@ priv fn push_ask(mut out: std.bytes.Bytes, data: str, spec: str) {
     out.push_str("}")
 }
 
-priv fn push_views(mut out: std.bytes.Bytes, views: [core.View], made: bool) {
+priv fn push_views(mut out: std.bytes.Bytes, mut lines: Outlines, views: [core.View], made: bool) {
     out.push_str("[")
     let first = true
     for v in views {
@@ -77,13 +83,13 @@ priv fn push_views(mut out: std.bytes.Bytes, views: [core.View], made: bool) {
                 out.push_str(",\"at\":")
                 std.json.push_str(mut out, q.at)
                 out.push_str(",\"scene\":")
-                out.push_str(q.scene.replace("\n", " "))
+                out.push_str(lines.share(q.scene.replace("\n", " ")))
                 out.push_str("}")
             }
             out.push_str("]}")
             continue
         }
-        out.push_str(if v.scene == "" { "{}" } else { v.scene.replace("\n", " ") })
+        out.push_str(if v.scene == "" { "{}" } else { lines.share(v.scene.replace("\n", " ")) })
         out.push_str("}")
     }
     out.push_str("]")

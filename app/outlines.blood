@@ -1,0 +1,35 @@
+/// Outlines used by several scenes of one picture, written once. A playing map draws the same countries in every frame.
+namespace app
+
+priv const LONG_OUTLINE: u64 = 60
+priv const OUTLINE_KEY: str = ",\"d\":\""
+
+pub struct Outlines { pub at: Map<str, u64>, pub list: Vec<str> }
+
+pub fn Outlines.new() -> Outlines { Outlines { at: Map.new(), list: [] } }
+
+/// `scene` with every long outline replaced by its number in `list`. A quote inside a JSON string is escaped, so the key can't come from the data.
+pub fn Outlines.share(mut o: Outlines, scene: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(scene.len())
+    let from = 0u64
+    while (try std.text.find(scene[from..], OUTLINE_KEY)) is .Ok(k) {
+        let start = from + k + OUTLINE_KEY.len()
+        let size = if (try std.text.find(scene[start..], "\"")) is .Ok(q) { q } else { 0 }
+        if size < LONG_OUTLINE {
+            out.push_str(scene[from..start])
+            from = start
+            continue
+        }
+        let d = scene[start..start + size].clone()
+        let n = o.list.len()
+        if o.at.lookup(d) is .Some(i) { n = i } else {
+            o.at.insert(d.clone(), n)
+            o.list.push(d)
+        }
+        out.push_str(scene[from..from + k])
+        out.push_str(",\"d\":$n")
+        from = start + size + 1
+    }
+    out.push_str(scene[from..])
+    out.into_str_lossy()
+}

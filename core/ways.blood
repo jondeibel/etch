@@ -99,8 +99,11 @@ priv fn bar_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
     let amount = if wide { r.x.clone() } else { r.y.clone() }
     let names = if wide { r.y.clone() } else { r.x.clone() }
     let (Option.Some(a), Option.Some(n)) = (amount.clone(), names) else { return }
-    if a.kind != .Num || !a.adds || !all_above(amount, 0.0) { return }
+    if a.kind != .Num { return }
     let (ak, nk): (Key, Key) = if wide { (.X, .Y) } else { (.Y, .X) }
+    let single = n.kind == .Text && !n.ordered && distinct(n) == r.n && !l.has(.Focus) && !l.has(.By)
+    let map: Option<Layer> = if single && !l.has(.Color) && on_the_map(n.levels) { let q = put(put(put(put(l, .Color, copy_of(l, ak)), .Label, copy_of(l, nk)), .X, .None), .Y, .None); q.mark = .Cell; q.place = .Map; .Some(q) } else { .None }
+    if !a.adds || !all_above(amount, 0.0) { if map is .Some(q) { way(mut out, "Bars", l.clone()); way(mut out, "Map", q.clone()) }; return }
     if k >= 2 && r.n > distinct(n) {
         if l.pile == .Fill { way(mut out, "Share", l.clone()) }
         if l.pile == .Group { way(mut out, "Side by side", l.clone()) }
@@ -114,6 +117,7 @@ priv fn bar_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
     let many = distinct(n)
     if many < 2 || many != r.n { return }
     way(mut out, "Bars", l.clone())
+    if map is .Some(q) { way(mut out, "Map", q.clone()) }
     if many <= 6 {
         let q = put(put(put(l, .Color, copy_of(l, nk)), .Y, copy_of(l, ak)), .X, .None)
         q.place = .Ring
@@ -138,6 +142,16 @@ priv fn dot_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
 }
 
 priv fn cell_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
+    if l.place == .Map {
+        let (Option.Some(c), Option.Some(n)) = (r.color.clone(), r.label.clone()) else { return }
+        if c.kind != .Num || n.kind != .Text || r.n > 60 || distinct(n) != r.n || !all_above(r.color, 0.0) { return }
+        way(mut out, "Map", l.clone())
+        let q = put(put(put(put(l, .Y, copy_of(l, .Label)), .X, copy_of(l, .Color)), .Label, .None), .Color, .None)
+        q.mark = .Bar
+        q.place = .Free
+        way(mut out, "Bars", q)
+        return
+    }
     let (Option.Some(x), Option.Some(y), Option.Some(c)) = (r.x.clone(), r.y.clone(), r.color.clone()) else { return }
     if c.kind != .Num || r.x2.is_some() || r.y2.is_some() { return }
     let rows = distinct(y)

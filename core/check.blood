@@ -5,7 +5,7 @@ namespace core
 /// The first thing worth saying about the whole picture also becomes its line under the title.
 pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.n == 0 || r.mark == .Rule || r.mark == .Text { return }
-    if r.mark == .Arrow { hub(d, r, mut s); return }
+    if r.mark == .Arrow { hub(d, r, mut s); strongest(d, r, mut s); return }
     if r.smooth || r.rail { return }
     if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s); return } } }
     let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else {
@@ -109,7 +109,7 @@ pub fn steps(d: data.Data, r: Ready, mut s: Said) {
 
 priv fn is_place(title: str) -> bool { let t = lower(title); t.starts_with("longitude") || t == "lon" || t == "lng" }
 
-priv fn Said.lead(mut s: Said, t: str) { if s.first == "" { s.first = t.clone() } }
+priv fn Said.lead(mut s: Said, t: str) { if s.first == "" { s.first = short_numbers(t) } }
 
 /// The column whose text tells every row apart, if there is one.
 priv fn own_name(d: data.Data, set: u64) -> Option<u64> {
@@ -379,6 +379,39 @@ priv fn hub(d: data.Data, r: Ready, mut s: Said) {
     s.lead(t)
 }
 
+/// The biggest link, when links carry a number.
+priv fn strongest(d: data.Data, r: Ready, mut s: Said) {
+    let .Some(v) = (if r.size.is_some() { r.size.clone() } else { r.label.clone() }) else { return }
+    if v.kind != .Num || r.n < 3 { return }
+    let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
+    if idx.len() < 3 { return }
+    idx.sort_by({ a, b => order(v.nums[b], v.nums[a]) })
+    if v.nums[idx[0]] == v.nums[idx[1]] { return }
+    let ends = ends_of(d, r.set)
+    let named: Vec<str> = []
+    for i in idx[0..2] {
+        let a = link_end(d, r, i, ends, true)
+        let b = link_end(d, r, i, ends, false)
+        if a == "" || b == "" { return }
+        named.push("$a to $b")
+    }
+    let t = "${named[0]} is the largest at ${say(v, v.nums[idx[0]])}, then ${named[1]} ${say(v, v.nums[idx[1]])}"
+    add(mut s.facts, "$t.")
+    s.lead(t)
+}
+
+priv fn link_end(d: data.Data, r: Ready, i: u64, ends: Option<(Vec<u32>, Vec<u32>)>, first: bool) -> str {
+    let own: Option<Vals> = if first { r.from.clone() } else { r.to.clone() }
+    if own is .Some(v) { return say(v, v.nums[i]) }
+    let .Some(k) = d.sets[r.set].link else { return "" }
+    let j = r.row[i].to_u64()
+    if ends is .Some(e) { if k.of is .Some(of) {
+        let to = if first { e.0[j] } else { e.1[j] }
+        return if to == NONE { "" } else { cell(d.sets[of].cols[name_col(d.sets[of])], to.to_u64()).replace("\n", ", ") }
+    } }
+    cell(d.sets[r.set].cols[if first { k.from } else { k.to }], j)
+}
+
 /// A plain title when the agent gave none: what is shown, against or by what.
 pub fn plain_title(d: data.Data, r: Ready) -> str {
     // "Nodes" or "data" says nothing, so the file's own name stands in.
@@ -387,6 +420,11 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let file = lower(d.name)
     let set = pretty(if vague && file != "" && file != "data" { d.name } else { d.sets[r.set].name })
     if r.rail { return set }
+    if r.place == .Map {
+        let of = if r.color is .Some(c) { if c.kind == .Num { c.title.clone() } else { if r.size is .Some(z) { z.title.clone() } else { set.clone() } } } else { if r.size is .Some(z) { z.title.clone() } else { set.clone() } }
+        let where_: Vec<Vals> = if r.label is .Some(l) { [l.clone()] } else { [] }
+        return with_by(d, r, of, where_, "")
+    }
     if r.on(true).is_none() {
         if r.on(false).is_none() {
             if r.size is .Some(z) { return "$set by ${soft(z.title)}" }
@@ -463,3 +501,19 @@ priv fn picked_fact(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
         s.lead(t)
     }
 }
+
+/// Numbers of a million or more shortened for the line people read: 1,304,887,562 as 1.3B. The reply keeps them whole.
+priv fn short_numbers(t: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < t.len() {
+        let j = i
+        while j < t.len() && (is_digit(t.byte(j)) || (j > i && t.byte(j) == 44 && j + 3 < t.len() && is_digit(t.byte(j + 1)) && is_digit(t.byte(j + 2)) && is_digit(t.byte(j + 3)))) { j += 1 }
+        if j == i { let k = i + 1; while k < t.len() && t.byte(k) >= 128 && t.byte(k) < 192 { k += 1 }; out.push(t[i..k]); i = k; continue }
+        let word = t[i..j].clone()
+        if word.split(",").len() >= 3 { let v = std.num.parse_f64(word.replace(",", "")) ?? 0.0; out.push(compact(v)) } else { out.push(word) }
+        i = j
+    }
+    out
+}
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }

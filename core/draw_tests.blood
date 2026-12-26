@@ -41,6 +41,52 @@ test "lines with one point each are refused with what to write instead" {
     assert a.check.contains("x=A..B")
 }
 
+priv fn answer_to(text: str, spec: str) -> Answer {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(text, "given")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    draw(d, spec, 720.0)
+}
+
+priv const PLACES: str = "country,v\nFrance,3\nJapan,9\nBrazil,5\nKenya,2\nAtlantis,1\n"
+
+test "a map finds countries and names what it can't find" {
+    let a = answer_to(PLACES, "cell map color=v label=country")
+    assert a.ok
+    assert a.check.contains("Japan is highest at 9")
+    assert a.check.contains("1 of 5 aren't on the map: Atlantis")
+    assert !answer("cell map color=2021 label=name").ok
+}
+
+test "bars of countries offer a map" {
+    let a = answer_to(PLACES.replace("Atlantis", "India"), "bar y=country x=v")
+    assert a.views.any({ v => v.way == "Map" })
+    assert !answer("bar y=name x=2021").views.any({ v => v.way == "Map" })
+}
+
+test "links on a map name the biggest one" {
+    let a = answer_to("[{\"from\":\"France\",\"to\":\"Japan\",\"v\":3},{\"from\":\"Brazil\",\"to\":\"France\",\"v\":9},{\"from\":\"Kenya\",\"to\":\"India\",\"v\":5}]", "arrow map size=v")
+    assert a.ok
+    assert a.check.contains("Brazil to France is the largest at 9, then Kenya to India 5")
+}
+
+test "yes and no keep their meaning as colours" {
+    let a = answer_to("[{\"n\":\"a\",\"v\":1,\"won\":true},{\"n\":\"b\",\"v\":2,\"won\":false}]", "bar y=n x=v color=won")
+    assert a.ok
+    assert a.views[0].scene.contains("Not won")
+}
+
+test "a box holds a list of its own fields" {
+    let a = answer_to("{\"tables\":[{\"name\":\"users\",\"fields\":[{\"name\":\"id\",\"type\":\"int\"},{\"name\":\"mail\",\"type\":\"text\"}]}]}", "tables box layers label=name\n  fields text y=name label=type")
+    assert a.ok
+    assert a.views[0].scene.contains("mail") && a.views[0].scene.contains("int")
+}
+
+test "dots over a thousandfold range get a log scale unless zero is asked for" {
+    let text = "n,v\na,0.01\nb,0.02\nc,0.05\nd,0.1\ne,0.3\nf,0.6\ng,1\nh,2\ni,5\nj,20\nk,50\nl,900\n"
+    assert answer_to(text, "dot y=n x=v").check.contains("a log scale")
+    assert !answer_to(text, "dot y=n x=0+v").check.contains("a log scale")
+}
+
 /// The server draws for every agent, so a crash would take all of them down.
 test "odd specs over odd data never crash" {
     let marks: Vec<str> = ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule"]
