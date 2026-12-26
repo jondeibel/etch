@@ -968,16 +968,20 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
     let stops: Map<u64, Vec<str>> = Map.new()
     let like: Option<Vals> = .None
     let total: u64 = 0
+    let plus = false
+    // A trend drawn over dots leaves the pointer to the dots, which are the data.
+    let dots = ws.any({ w => w.r.mark == .Dot })
     for w in ws {
-        if (w.r.mark != .Line && w.r.mark != .Area) || !w.up || w.runs > 12 || w.r.sorted { continue }
+        if (w.r.mark != .Line && w.r.mark != .Area) || !w.up || w.runs > 12 || w.r.sorted || (dots && w.r.smooth) { continue }
         let names = run_names(w)
         let (Option.Some(x), Option.Some(y)) = (w.r.on(true), w.r.on(false)) else { continue }
         like = .Some(x.to_owned())
+        if in_degrees(y.to_owned()) { plus = true }
         for i in 0..w.r.n {
             if std.f64.is_nan(w.x[i]) || std.f64.is_nan(y.nums[i]) { continue }
             let k = w.run[i].to_u64()
             total += 1
-            stops.push_entry(w.x[i].to_bits(), "[\"${hue(w, i)}\",${quoted(if names[k] == "" { y.title } else { names[k] })},${quoted(say(y, y.nums[i]))}]")
+            stops.push_entry(w.x[i].to_bits(), "[\"${hue(w, i)}\",${quoted(if names[k] == "" { y.title } else { names[k] })},${quoted(say(y, y.nums[i]))}${if w.r.mark == .Line && w.y.len() > i { ",${px(p.y.pos(w.y[i]))}" } else { "" }}]")
         }
     }
     let .Some(v) = like else { return }
@@ -987,10 +991,10 @@ priv fn crosshair(ws: [Drawn], p: Panel, mut o: Out) {
     let parts: Vec<str> = []
     for x in xs {
         let .Some(rows) = stops.get_view(x.to_bits()) else { continue }
-        parts.push("[${px(p.x.pos(x))},${quoted(say(v, x))},[${std.text.join(rows.to_owned(), ",")}]]")
+        parts.push("[${px(p.x.pos(x))},${quoted(if v.kind == .Num && v.unit == .Plain { "${v.title} ${say(v, x)}" } else { say(v, x) }.trim())},[${std.text.join(rows.to_owned(), ",")}]]")
     }
     if o.cross != "" { o.cross.push(",") }
-    o.cross.push("{\"x0\":${px(p.box.x)},\"x1\":${px(p.box.x + p.box.w)},\"y0\":${px(p.box.y)},\"y1\":${px(p.box.y + p.box.h)},\"stops\":[${std.text.join(parts, ",")}]}")
+    o.cross.push("{\"x0\":${px(p.box.x)},\"x1\":${px(p.box.x + p.box.w)},\"y0\":${px(p.box.y)},\"y1\":${px(p.box.y + p.box.h)},${if plus { "\"plus\":true," } else { "" }}\"stops\":[${std.text.join(parts, ",")}]}")
 }
 
 /// Tells the page which columns this panel's axes stand for, so that a dragged range can become a filter.

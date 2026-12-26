@@ -1030,23 +1030,35 @@ function readTip(h) {
   const spot = free ? [(b[0] + b[2]) / 2, b[1], b[3]] : [h.x, h.y - 4, h.y + 12]
   placeTip(list, spot[0], spot[1], spot[2])
 }
+/** Pictures stacked over the same axis are read together: the one pointed at first, then the others. */
+function stackOf(cross) {
+  return [cross, ...now.cross.filter(c => c !== cross && Math.abs(c.x0 - cross.x0) < 1 && Math.abs(c.x1 - cross.x1) < 1)]
+}
+/** The same line name in two of them would be read as one line, so then only the one pointed at is listed. */
+const apart = lists => { const all = lists.flatMap(l => [...new Set(l)]); return new Set(all).size === all.length }
 function readCross({ cross, i, y }) {
-  const [x, name, vals] = cross.stops[i]
-  const line = svg('path', 'crisp')
-  line.setAttribute('d', `M${n2(x)} ${cross.y0}V${cross.y1}`)
-  line.setAttribute('stroke', css(tone('axis')))
-  crossline.append(line)
-  let rows = vals.map(([c, t, v]) => {
-    let at
-    for (const p of now.parts) if (p.g === 'path' && p.it.c === c && !p.it.dash && (at = yAt(p, x)) !== undefined && at >= cross.y0 - 1 && at <= cross.y1 + 1) break
-    return { c, t, v, at }
-  })
+  const [x, name] = cross.stops[i]
+  const read = c => {
+    const line = svg('path', 'crisp'), stop = c === cross ? cross.stops[i] : c.stops.find(s => s[1] === name && Math.abs(s[0] - x) < 1)
+    line.setAttribute('d', `M${n2(x)} ${c.y0}V${c.y1}`)
+    line.setAttribute('stroke', css(tone('axis')))
+    crossline.append(line)
+    return (stop ? stop[2] : []).map(([tint, t, v, high]) => {
+      let at = high
+      if (at !== undefined) return { c: tint, t, v, at }
+      for (const p of now.parts) if (p.g === 'path' && p.it.c === tint && !p.it.dash && (at = yAt(p, x)) !== undefined && at >= c.y0 - 1 && at <= c.y1 + 1) break
+      return { c: tint, t, v, at }
+    })
+  }
+  const lists = stackOf(cross).map(read)
+  let rows = lists.flat()
   for (const r of rows) if (r.at !== undefined) {
     const d = svg('circle')
     d.setAttribute('cx', x); d.setAttribute('cy', n2(r.at)); d.setAttribute('r', 4)
     d.setAttribute('fill', css(tone(r.c))); d.setAttribute('stroke', css(surface)); d.setAttribute('stroke-width', 2)
     crossline.append(d)
   }
+  if (!apart(lists.map(l => l.map(r => r.t)))) rows = lists[0]
   if (rows.every(r => r.at !== undefined)) rows.sort((a, b) => a.at - b.at)
   const gap = r => (r.at === undefined || y === undefined ? Infinity : Math.abs(r.at - y))
   const best = rows.reduce((a, r) => (gap(r) < gap(a) ? r : a), rows[0])
@@ -1094,11 +1106,11 @@ function amount(t) {
   return m[1] === '-' || m[1] === '−' ? -v : v
 }
 const signed = v => (v < 0 ? '−' : '+') + (Math.abs(v) >= 100 ? Math.round(Math.abs(v)).toLocaleString('en-US') : +Math.abs(v).toFixed(1))
-function change(a, b) {
+function change(a, b, plus) {
   const p = amount(a), q = amount(b)
   if (p === undefined || q === undefined) return ''
   if (/%\s*$/.test(a)) return signed(q - p) + ' points'
-  return p > 0 && q >= 0 ? signed((q - p) / p * 100) + '%' : ''
+  return p > 0 && q >= 0 && !plus ? signed((q - p) / p * 100) + '%' : signed(q - p)
 }
 function drawBand(b) {
   const p = svg('path', 'crisp')
@@ -1110,21 +1122,25 @@ function drawBand(b) {
 /** The stretch of a crosshair chart between two of its stops. */
 function readSpan(cross, i, j) {
   if (i > j) [i, j] = [j, i]
-  const part = cross.stops.slice(i, j + 1), lines = new Map()
-  for (const [, , vals] of part) for (const [c, t, v] of vals) { const l = lines.get(c + t); if (l) l.b = v; else lines.set(c + t, { c, t, a: v, b: v }) }
-  const rows = [...lines.values()].map(l => { const p = amount(l.a), q = amount(l.b); return { ...l, by: p > 0 ? (q - p) / p : q - p } }).sort((a, b) => b.by - a.by)
-  held = { cross, i, j, box: [part[0][0], cross.y0, part[part.length - 1][0], cross.y1] }
+  const part = cross.stops.slice(i, j + 1), [x0, x1] = [part[0][0], part[part.length - 1][0]]
+  const read = c => {
+    const lines = new Map()
+    for (const [x, , vals] of c.stops) if (x >= x0 - 0.5 && x <= x1 + 0.5) for (const [tint, t, v] of vals) { const l = lines.get(tint + t); if (l) l.b = v; else lines.set(tint + t, { c: tint, t, a: v, b: v, plus: c.plus }) }
+    return [...lines.values()].map(l => { const p = amount(l.a), q = amount(l.b); return { ...l, by: p > 0 ? (q - p) / p : q - p } }).sort((a, b) => b.by - a.by)
+  }
+  const all = stackOf(cross), lists = all.map(read), rows = apart(lists.map(l => l.map(r => r.t))) ? lists.flat() : lists[0]
+  held = { cross, i, j, box: [x0, Math.min(...all.map(c => c.y0)), x1, Math.max(...all.map(c => c.y1))] }
   drawBand(held.box)
   const grid = el('div', 'spans')
   for (const r of rows.slice(0, 12)) {
     const name = el('span', 'name', r.t)
     name.prepend(key(r.c))
-    grid.append(name, el('span', '', r.a), el('span', 'to', '→'), el('span', '', r.b), el('strong', '', change(r.a, r.b)))
+    grid.append(name, el('span', '', r.a), el('span', 'to', '→'), el('span', '', r.b), el('strong', '', change(r.a, r.b, r.plus)))
   }
   const list = [el('b', '', `${part[0][1]} to ${part[part.length - 1][1]}`), grid]
   if (rows.length > 12) list.push(el('p', '', `${rows.length - 12} more`))
   showHeld(list)
-  return [list[0].textContent, ...rows.map(r => `${r.t} ${r.a} to ${r.b}, ${change(r.a, r.b)}`)].join(', ')
+  return [list[0].textContent, ...rows.map(r => `${r.t} ${r.a} to ${r.b}, ${change(r.a, r.b, r.plus)}`)].join(', ')
 }
 function readGroup(box) {
   const s = now, ids = new Set()
@@ -1151,6 +1167,8 @@ function readGroup(box) {
   if (tints.size && legendTones.size > 1) for (const [c, n] of [...tints].sort((a, b) => b[1] - a[1])) { const dt = el('dt', '', legendTones.get(c).textContent); dt.prepend(key(c)); dl.append(dt, el('dd', '', n.toLocaleString('en-US'))) }
   let spread = 0
   fields.delete('Rows')
+  // The colours above already count these.
+  if (tints.size && legendTones.size > 1) { const said = new Set([...legendTones.values()].map(b => b.textContent.trim())); for (const [k, l] of fields) if (l.every(v => said.has(v[1]))) fields.delete(k) }
   const few = names.length <= 6 && names.every(Boolean) && new Set(names).size === names.length
   if (ids.size > 1) for (const [k, l] of fields) {
     if (l.length < ids.size * 0.6 || spread++ >= 4) continue
@@ -1463,7 +1481,7 @@ function fillMore() {
   b.setAttribute('aria-expanded', String(open))
   b.addEventListener('click', () => { open = !open; drawMore() })
   top.more.replaceChildren(b)
-  const hint = s && !stepsOf(view) && (s.cross.length ? 'Drag across to compare two moments' : s.pick.filter(p => p.it.k === 'dot').length > 12 ? 'Drag over marks to sum them up' : '')
+  const hint = s && !stepsOf(view) && (s.cross.length ? 'Drag across to compare two points' : s.pick.filter(p => p.it.k === 'dot').length > 12 ? 'Drag over marks to sum them up' : '')
   if (hint) top.more.append(el('span', 'hint', hint))
   if (!open) return
   const panel = el('div', 'panel')

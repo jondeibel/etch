@@ -194,7 +194,7 @@ test('touch: a tap keeps, a tap on empty clears', 'layers', async (t, p) => {
   const [x, y] = await spot(t, ...middle(find(p.narrow[0].scene, 'parts:gate')))
   const tap = async (x, y) => { await t.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] }); await t.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }) }
   await tap(x, y); await t.until(FADE + '<0.2')
-  ok((await t.eval(TIP)).includes('Gateway'), 'tooltip')
+  await t.until(TIP + `.includes('Gateway')`, 'tooltip')
   await tap(...await spot(t, 5, 95)); await t.until(FADE + '===1')
 }, { width: 390, touch: true })
 test('untrusted text stays text', (() => { const p = fixture('layers'); const bad = '<img src=x onerror=window.hacked=1></script><script>window.hacked=1</script>'; for (const v of [...p.wide, ...p.narrow]) { v.scene.title = bad; v.scene.items.find(i => i.k === 'text').t = bad; v.scene.tips[0][0] = bad } return p })(), async (t, p) => {
