@@ -538,6 +538,15 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 v = Vals { kind: .Time, nums, levels: [], title: if grain == .Month { "Month" } else { "" }, grain, adds: false }
             }
             let far: Option<Vals> = if c.to is .Some(t) { .Some(eval(d, sc, t, g, run)?) } else { .None }
+            if far is .Some(z) { if past_midnight(z, v) {
+                let day = day_long(z.unit)
+                let late = Vec.from_fn(z.nums.len(), { i => z.nums[i] < v.nums[i] })
+                let k = late.count({ q => q })
+                if k > 0 {
+                    far = .Some(Vals { nums: Vec.from_fn(z.nums.len(), { i => if late[i] { z.nums[i] + day } else { z.nums[i] } }), ..z.clone() })
+                    add(mut say_to.look, "$k ${if k == 1 { "row ends" } else { "rows end" }} before it starts, read as past midnight: 25:00 is 1:00 the next day")
+                }
+            } }
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
                 .Y => { r.y = .Some(v); r.y2 = far }
@@ -583,6 +592,19 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if side_x { if r.x is .Some(v) { if v.title.contains(" minus ") { r.x = .Some(Vals { title: t, ..v.clone() }) } } } else { if r.y is .Some(v) { if v.title.contains(" minus ") { r.y = .Some(Vals { title: t, ..v.clone() }) } } }
     }
     if plain_order { r.sorted = true; r.sort = .Some(numbers([k.to_f64() for k in r.row], "")) }
+    // `y=year x=sum(sales)`: the years name the bars, and the total is their length.
+    if r.mark == .Bar && r.x2.is_none() && r.y2.is_none() && !l.polar { if r.y is .Some(y) { if r.x is .Some(x) {
+        if x.kind == .Num && y.kind == .Num && y.as_is && y.step == 0.0 && x.unit != .Year && (y.unit == .Year || x.base != "") && distinct(y) <= 40 { r.y = .Some(as_levels(y)) }
+    } } }
+    name_blanks(mut r)
+    for side_x in [true, false] { if r.on(side_x) is .Some(v) { if v.log {
+        // Nothing at or below zero has a place on a log scale.
+        let k = v.nums.count({ q => q <= 0.0 })
+        if k == 0 { continue }
+        let w = Vals { adds: false, counted: false, nums: [if q <= 0.0 { std.f64.NAN } else { q } for q in v.nums], ..v.to_owned() }
+        if side_x { r.x = .Some(w) } else { r.y = .Some(w) }
+        add(mut say_to.look, "$k ${if k == 1 { "value" } else { "values" }} of zero or less can't be shown on a log scale")
+    } } }
     if l.chan(.Y) is .Some(c) { if c.vals[0] is .Call { f, .. } { r.smooth = f == "fit" || f == "smooth" } }
     if r.mark == .Bar && r.x2.is_none() && r.y2.is_none() {
         let logged = (if r.x is .Some(v) { v.log } else { false }) || (if r.y is .Some(v) { v.log } else { false })
@@ -603,6 +625,32 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         } } }
     }
     r
+}
+
+/// Rows without a name still hold amounts, so the bar or cell they add up to is called "(blank)".
+priv fn name_blanks(mut r: Ready) {
+    if (r.mark != .Bar && r.mark != .Cell && r.mark != .Area) || r.x2.is_some() || r.y2.is_some() { return }
+    let amount: Vec<f64> = if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { c.nums.clone() } else { [] } } else { [] } } else {
+        if r.x is .Some(x) { if x.kind == .Num { x.nums.clone() } else { if r.y is .Some(y) { if y.kind == .Num { y.nums.clone() } else { [] } } else { [] } } } else { if r.y is .Some(y) { if y.kind == .Num { y.nums.clone() } else { [] } } else { [] } }
+    }
+    if amount.len() != r.n { return }
+    r.x = with_blank(r.x.clone(), amount)
+    r.y = with_blank(r.y.clone(), amount)
+    if r.mark != .Cell { r.color = with_blank(r.color.clone(), amount) }
+    r.each = with_blank(r.each.clone(), amount)
+}
+
+priv fn with_blank(v: Option<Vals>, amount: [f64]) -> Option<Vals> {
+    let .Some(k) = v else { return .None }
+    if k.kind != .Text || k.nums.len() != amount.len() || k.levels.len() == 0 || !(k.as_is || k.title != "") { return .Some(k.clone()) }
+    let at = k.levels.len().to_f64()
+    let hit = false
+    let nums: Vec<f64> = Vec.from_fn(k.nums.len(), { i => if std.f64.is_nan(k.nums[i]) && std.f64.is_finite(amount[i]) && amount[i] != 0.0 { hit = true; at } else { k.nums[i] } })
+    if !hit { return .Some(k.clone()) }
+    let w = k.clone()
+    w.nums = nums
+    w.levels.push("(blank)")
+    .Some(w)
 }
 
 /// `focus=USA`: does item `i` carry that name in any of its text channels?
@@ -698,6 +746,8 @@ priv fn cut_top(d: data.Data, sc: Scope, l: Layer, t: Top, mut keep_row: Vec<boo
     let keep: Vec<bool> = Vec.filled(gs.first.len(), false)
     for k in 0..t.n { if !std.f64.is_nan(v.nums[idx[k]]) { keep[idx[k]] = true } }
     for i in 0..gs.of.len() { if !keep[gs.of[i].to_u64()] { keep_row[i] = false } }
+    let tied = if t.n > 0 { let edge = v.nums[idx[t.n - 1]]; [1u64 for k in t.n..idx.len() if v.nums[idx[k]] == edge].len() } else { 0 }
+    if tied > 0 { add(mut say_to.look, "$tied more ${if tied == 1 { "is" } else { "are" }} tied with the last one shown, at ${say(v, v.nums[idx[t.n - 1]])}") }
     add(mut say_to.look, "shows the top ${t.n} of ${gs.first.len()} ${if cat is .Some(c) { "values of ${soft(c.title)}" } else { "rows" }}${if t.by is .Some(e) { if e is .Two { op, a, b: _ } { if op == .Sub && a.view() is .Num(k) && k == 0.0 { ", lowest first," } else { "" } } else { "" } } else { "" }} by ${soft(v.title)}")
 }
 

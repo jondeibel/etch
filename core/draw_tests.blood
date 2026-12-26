@@ -264,3 +264,25 @@ test "unrelated layers stand one under the other, each with its own title, and r
     let b = answer_to("team,score,usd_per_seat\nRed,10,4\nBlue,20,6\n", "bar y=team x=usd_per_seat")
     assert b.ok && !b.check.contains("in all")
 }
+
+test "blank names, codes, zones and zeros on a log scale don't vanish or turn into something else" {
+    let a = answer_to("region,amount\nNorth,10\n,30\nSouth,5\n", "bar y=region x=sum(amount)")
+    assert a.check.contains("(blank) is highest at 30") && a.views[0].scene.contains("(blank)")
+    let b = answer_to("year,sales\n2021,10\n2022,20\n2023,30\n", "bar y=year x=sum(sales)")
+    assert b.check.contains("2023 is highest at 30")
+    let c = answer_to("name,v\na,0\nb,-50\nc,\nd,100\n", "bar y=name x=log(v)")
+    assert c.check.contains("drew 1 dot from 4 rows") && c.check.contains("2 values of zero or less")
+    assert answer_to("zip,count\n02134,5\n2134,7\n", "bar y=zip x=sum(count) where zip=02134").check.contains("02134 5")
+    let t = "when,v\n2024-04-02T00:15:00+02:00,1\n2024-04-02T12:00:00+02:00,2\n"
+    assert answer_to(t, "bar x=date(when) y=sum(v) where when=2024-04-02").check.contains("Apr 2, 2024 3")
+    assert answer_to("version,n\n1.10,5\n1.1,7\n1.9,3\n", "bar y=version x=sum(n)").check.contains("drew 3 bars")
+}
+
+test "counts of different things and links per box aren't added up, ties and midnight are told" {
+    assert !answer_to("r,p\nN,a\nN,f\nS,a\nS,f\n", "bar y=r x=unique(p)").check.contains("in all")
+    assert !answer_to("a -> b\nb -> c\n", "bar y=name x=degree()").check.contains("in all")
+    assert answer_to("n,v\na,10\nb,8\nc,8\nd,8\n", "bar y=n x=v top 2").check.contains("2 more are tied")
+    assert answer_to("n,v\na,10\nb,8\nc,7\n", "bar y=n x=rank(v)").check.contains("a is first, then b")
+    assert answer_to("task,start,end\nnight,23:00,01:00\nday,09:00,12:00\n", "bar y=task x=end-start").check.contains("night is lowest at 2:00")
+    assert answer_to("q,a,n\nQ1,Yes,45\nQ1,No,45\nQ2,Yes,60\nQ2,No,30\n", "bar y=q x=sum(n) color=a fill").check.contains("Q2, Yes is highest at 66.7%")
+}

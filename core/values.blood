@@ -605,7 +605,7 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
     let r = v.clone()
     r.nums = out
     r.log = false
-    if f == "share" || f == "change" { r.unit = .Percent; r.nums = [x * 100.0 for x in r.nums]; r.title = if f == "share" { if run.of != "" { if v.title.starts_with("Number of") { "Share of each ${soft(run.of)}" } else { "Share of ${soft(v.title)} within each ${soft(run.of)}" } } else { "Share of ${soft(v.title)}" } } else { "Change in ${soft(v.title)}" }; r.adds = f == "share" }
+    if f == "share" || f == "change" { r.unit = .Percent; r.nums = [x * 100.0 for x in r.nums]; r.title = if f == "share" { if run.of != "" { if v.title.starts_with("Number of") { "Share of each ${soft(run.of)}" } else { "Share of ${soft(v.title)} within each ${soft(run.of)}" } } else { "Share of ${soft(v.title)}" } } else { "Change in ${soft(v.title)} since the start" }; r.adds = f == "share" }
     if f == "rank" { r.unit = .Plain; r.title = "Rank by ${soft(v.title)}"; r.adds = false }
     if f == "cum" { let t = soft(v.title); r.title = "Running total of ${if t.starts_with("total ") { t[6..t.len()].clone() } else { t }}"; r.adds = false }
     if f == "norm" {
@@ -655,6 +655,17 @@ pub fn soft(s: str) -> str {
 }
 
 /// Whether clock times in a column of this name are times of the day, which add up to nothing.
+/// A clock from noon to midnight and round again, in the parts this unit counts.
+pub fn day_long(u: Unit) -> f64 { if u == .Short { 1440.0 } else { 86400.0 } }
+
+/// Whether these are the ends and starts of something on a clock without dates: 23:00 to 1:00 is two hours over midnight.
+pub fn past_midnight(end: Vals, start: Vals) -> bool {
+    if parts_of(end.unit) == 0 || end.unit != start.unit || end.nums.len() != start.nums.len() { return false }
+    let day = day_long(end.unit)
+    let ends = lower(end.title).split(" ").any({ t => one_of(t, ["end", "ended", "ends", "finish", "finished", "stop", "close", "closes", "wake", "woke", "up", "arrival", "arrives", "to", "until"]) })
+    ends && of_day(lower(start.title)) && end.nums.all({ q => std.f64.is_nan(q) || (q >= 0.0 && q < day) }) && start.nums.all({ q => std.f64.is_nan(q) || (q >= 0.0 && q < day) })
+}
+
 priv fn of_day(w: str) -> bool {
     w.replace("_", " ").replace("-", " ").split(" ").any({ t => one_of(t, ["time", "finish", "at", "bed", "bedtime", "wake", "woke", "up", "start", "started", "end", "ended", "open", "opens", "close", "closes", "arrival", "arrives", "departure", "departs", "sunrise", "sunset", "pace"]) })
 }
@@ -858,7 +869,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     if y.kind == .Text && (ranks || op == .Sub || op == .Eq || op == .Ne) { if b is .Quote(s) {
         if x.kind == .Time {
             if data.whole(s) is .Some(w) { y = Vals { kind: .Time, nums: Vec.filled(n, w.0), levels: [], adds: false } } else { if ranks || op == .Sub { fail .Say { text: "${soft(x.title)} holds dates, and \"$s\" isn't one; write it as 2026-03-20" } } }
-        } else { if x.kind == .Num && ranks && parts_of(x.unit) == 0 {
+        } else { if x.kind == .Num && (ranks || is_number(s.trim())) && op != .Sub && parts_of(x.unit) == 0 {
             let t = std.num.parse_f64(s.trim()) ?? std.f64.NAN; if std.f64.is_nan(t) { fail .Say { text: "${soft(x.title)} holds numbers, and \"$s\" isn't one" } }
             y = numbers(Vec.filled(n, t), "")
         } }
@@ -894,6 +905,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             match op { .Add => x.nums[i] * ax + y.nums[i] * ay, .Sub => x.nums[i] * ax - y.nums[i] * ay, .Mul => x.nums[i] * y.nums[i], _ => if y.nums[i] == 0.0 { std.f64.NAN } else { x.nums[i] / y.nums[i] } }
         })
         let base = if x.title == "" { y.clone() } else { x.clone() }
+        if op == .Sub && past_midnight(x, y) { let day = day_long(x.unit); nums = [if q < 0.0 { q + day } else { q } for q in nums] }
         base.nums = nums
         if x.title != "" && y.title != "" {
             let sign = match op { .Add => "plus", .Sub => "minus", .Mul => "times", _ => "per" }
@@ -1014,7 +1026,8 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
                 }
             } }
         }
-        let v = numbers([n[k.to_u64()] for k in sc.items.row], "Links")
+        // Every link has two ends, so these add up to twice the links.
+        let v = Vals { adds: false, ..numbers([n[k.to_u64()] for k in sc.items.row], "Links") }
         return pick(move v, g)
     }
     if f == "with" {

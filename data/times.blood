@@ -232,6 +232,39 @@ priv fn clock(b: [u8], at: u64) -> Option<f64> {
     if i == b.len { .Some(ms) } else { .None }
 }
 
+/// How far ahead of UTC a time with a zone was written, in ms: `…T00:15:00+02:00`, `… +0200` or `…Z`.
+priv fn zone_of(all: [u8]) -> Option<f64> {
+    let b = std.bytes.trim_ascii(all)
+    if b.len < 12 { return .None }
+    if b[b.len - 1] == 'Z' || b[b.len - 1] == 'z' { return .Some(0.0) }
+    let colon = b[b.len - 3] == ':'
+    let at = b.len - (if colon { 6 } else { 5 })
+    if b[at] != '+' && b[at] != '-' { return .None }
+    let (h, hn) = digits_at(b[0..at + 3], at + 1)
+    let (m, mn) = digits_at(b, b.len - 2)
+    let timed = false
+    for i in 0..at { if b[i] == ':' { timed = true } }
+    if hn != 2 || mn != 2 || !timed { return .None }
+    .Some((h * 60 + m).to_f64() * (if b[at] == '-' { -60_000.0 } else { 60_000.0 }))
+}
+
+/// Columns written in different zones can only be compared in one.
+priv fn one_zone(mut sets: Vec<Set>, mut notes: Vec<str>) {
+    let first: Option<f64> = .None
+    let mixed = false
+    for s in sets { for c in s.cols { if c.zoned { if first is .Some(z) { if z != c.zone { mixed = true } } else { first = .Some(c.zone) } } } }
+    if !mixed { return }
+    let names: Vec<str> = []
+    for s in mut sets { for c in mut s.cols { if c.zoned && c.zone != 0.0 {
+        let z = c.zone
+        for x in mut c.nums { x -= z }
+        c.zone = 0.0
+        names.push(c.name.clone())
+    } } }
+    if notes.any({ n => n.contains("shown in UTC") }) { return }
+    notes.push("Times are written in different time zones, so ${std.text.join(names, ", ")} ${if names.len() == 1 { "is" } else { "are" }} shown in UTC.")
+}
+
 /// Splits a column name into lower-case words: `createdAt`, `created_at` and `Created At` give the same two.
 priv fn words_of(name: str) -> Vec<str> {
     let out: Vec<str> = []

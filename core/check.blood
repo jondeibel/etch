@@ -40,7 +40,10 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if x.kind == .Num && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
     let sideways = r.mark == .Bar && !grows_up(r)
     if r.pile == .Auto || r.pile == .Group { if funnel(r) is .Some(list) { drop_fact(list, r, mut s); return } }
-    if (r.mark == .Bar || r.mark == .Area) && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
+    if (r.mark == .Bar || r.mark == .Area) && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) && r.pile != .Fill { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
+    let full = r.pile == .Fill && r.color.is_some() && r.each.is_none()
+    if full && y.kind == .Num && !sideways { let v = parts_of_whole(y, x); rank_fact(d, Ready { y: .Some(v.clone()), ..r.clone() }, v, mut s); return }
+    if full && x.kind == .Num && sideways { let v = parts_of_whole(x, y); rank_fact(d, Ready { x: .Some(v.clone()), ..r.clone() }, v, mut s); return }
     if y.kind == .Num && !sideways { rank_fact(d, r, y, mut s) } else { if x.kind == .Num { rank_fact(d, r, x, mut s) } }
 }
 
@@ -401,8 +404,22 @@ priv fn both_ways(r: Ready) -> Option<(Vals, Vals)> {
     .Some((x, y))
 }
 
+/// Each value as its part of the whole it stands in, for bars and bands that are all filled to 100%.
+priv fn parts_of_whole(v: Vals, along: Vals) -> Vals {
+    let sums: Map<u64, f64> = Map.new()
+    for i in 0..v.nums.len() { if std.f64.is_finite(v.nums[i]) { let k = along.nums[i].to_bits(); sums.insert(k, (sums.lookup(k) ?? 0.0) + v.nums[i]) } }
+    Vals { nums: Vec.from_fn(v.nums.len(), { i => let all = sums.lookup(along.nums[i].to_bits()) ?? 0.0; if all > 0.0 { v.nums[i] / all * 100.0 } else { std.f64.NAN } }), unit: .Percent, adds: false, counted: false, units: [], title: "Share of ${soft(v.title)}", ..v.clone() }
+}
+
 priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
+    if v.title.starts_with("Rank by ") && idx.len() > 1 {
+        idx.sort_by({ a, b => order(v.nums[a], v.nums[b]) })
+        let t = "${who(d, r, idx[0], v.title)} is first, then ${who(d, r, idx[1], v.title)}"
+        add(mut s.facts, "${v.title}: $t${if idx.len() > 2 { "; ${who(d, r, idx[idx.len() - 1], v.title)} is last of ${idx.len()}" } else { "" }}.")
+        s.lead(t)
+        return
+    }
     if both_ways(r) is .Some((a, b)) { idx = [i for i in idx if say_at(a, i) < say_at(b, i)] }
     if idx.len() == 0 { return }
     idx.sort_by({ a, b => order(v.nums[b], v.nums[a]) })
@@ -411,7 +428,8 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let top = idx[0]
     let low = idx[idx.len() - 1]
     // The same people can be in several columns, so only columns stacked on purpose are added up.
-    let adds = (v.adds || v.counted) && !v.pairs && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
+    // Different things counted in each group can be the same ones, so they don't add up.
+    let adds = (v.adds || (v.counted && !v.title.starts_with("Different "))) && !v.pairs && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
     let name = if v.title == "" { "Value" } else { v.title.clone() }
     // Under `top` a share is of everything, not of the few that are shown.
     let all = if adds { std.f64.max(r.whole ?? sum, sum) } else { sum }
@@ -420,7 +438,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     let first = who(d, r, top, v.title)
     if idx.len() == 1 { add(mut s.facts, "$head$first ${say_at(v, top)}."); return }
     // Times of day in the order of the rows are events, so they are first and last and never high or low.
-    if (parts_of(v.unit) > 0 || v.kind == .Time) && r.single && in_order(v.nums) {
+    if (parts_of(v.unit) > 0 || v.kind == .Time) && !v.title.contains(" minus ") && r.single && in_order(v.nums) {
         let end = who_in(d, r, top, v.title, first)
         add(mut s.facts, "$name: from ${say_at(v, low)}, ${who_in(d, r, low, v.title, end)}, to ${say_at(v, top)}, $end.")
         return

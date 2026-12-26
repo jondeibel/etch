@@ -210,6 +210,8 @@ priv fn as_nums(name: str, cells: Vec<Span>, r: Raw, comma: bool, mut notes: Vec
     let present: u64 = 0
     let pct: u64 = 0
     let point = false
+    // Version 1.10 comes after 1.9 and isn't 1.1.
+    if words_of(name).any({ w => w == "version" || w == "release" || w == "ver" }) && cells.any({ s => cell(r, s).contains(".") }) { return .None }
     for s in cells {
         let x = nan()
         if s.len != 0 {
@@ -433,7 +435,13 @@ priv fn as_times(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) -> Op
     } else { return .None }
     let texts = Vec.with_capacity<str>(cells.len())
     for i in 0..cells.len() { texts.push(if nums[i].is_nan() { "" } else { cell(r, cells[i]).to_owned() }) }
-    .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: move texts })
+    // A time reads as it was written, so half past midnight in Paris stays on that day.
+    let zones: Vec<f64> = []
+    for i in 0..cells.len() { if !nums[i].is_nan() { if zone_of(cell(r, cells[i])) is .Some(z) { if !zones.contains(z) { zones.push(z) } } } }
+    let zone = if zones.len() == 1 { zones[0] } else { 0.0 }
+    if zones.len() > 1 { notes.push("Times in $name are from ${zones.len()} time zones, so they are shown in UTC.") }
+    if zone != 0.0 { for x in mut nums { x += zone } }
+    .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: move texts, zoned: zones.len() > 0, zone })
 }
 
 /// The times, and whether any was written like 1/2/2020 where day and month could swap.

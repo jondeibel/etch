@@ -387,6 +387,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
     let shown: Vec<str> = []
     for r in rs { shown.push(shows(d, r)) }
+    let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
     o.h = h + 4.0
     let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
@@ -396,6 +397,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let sub = if c.own_words { s.first.clone() } else { if s.apart == c.sub { "" } else { c.sub.clone() } }
     s.facts.reverse()
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
+    if clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }
     s.facts.reverse()
     Drew { scene: o.json(title, sub), said: s, title }
 }
@@ -462,10 +464,12 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
 }
 
 /// "406 cars as dots": what one layer put on the page.
+priv fn has_spot(v: Option<Vals>, i: u64) -> bool { if v is .Some(k) { i >= k.nums.len() || !std.f64.is_nan(k.nums[i]) } else { true } }
+
 priv fn shows(d: data.Data, r: Ready) -> str {
     let name = soft(pretty(unnumbered(d.sets[r.set].name)))
     let marks = match r.mark { .Dot => "dots", .Bar => "bars", .Line => "lines", .Area => "areas", .Box => "boxes", .Cell => "cells", .Arrow => "arrows", .Text => "labels", .Rule => "rules" }
-    let n = if r.mark == .Line || r.mark == .Area { let m: u64 = 0; for k in series_of(r, true) { m = std.num.max(m, k.to_u64() + 1) }; m } else { r.n }
+    let n = if r.mark == .Line || r.mark == .Area { let m: u64 = 0; for k in series_of(r, true) { m = std.num.max(m, k.to_u64() + 1) }; m } else { if r.mark == .Dot || r.mark == .Bar { [1u64 for i in 0..r.n if has_spot(r.x, i) && has_spot(r.y, i)].len() } else { r.n } }
     let rows: u64 = 0
     for c in r.count { rows += c.to_u64() }
     if rows != n { rows = rows / r.fields }
