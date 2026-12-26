@@ -396,6 +396,7 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     let best: Option<(place.Laid, Vec<Card>, Vec<Frame2>)> = .None
     let fit_w = at.w
     let score_best = std.f64.INFINITY
+    let apart_won = false
     let lists: Vec<Option<Listing>> = if dots { [] } else { listings(d, w.r, kids, mut o, mut pal) ?? [] }
     let weigh = if w.r.size is .Some(z) { if z.kind == .Num && kids.len() == 0 && !dots { z.nums.clone() } else { [] } } else { [] }
     let most_of = std.f64.max(range_of(weigh).1, 1e-9)
@@ -420,11 +421,12 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
                     if way == 0 { woven(w.r.ins[0], sizes, edges, down, gap_a, along) } else { let (l, f) = clusters(w.r.ins[0], sizes, edges, down, gap_a, along); (move l, move f, 0) }
                 }
                 let over = std.f64.max(laid.w / fit_w, 1.0)
-                let score = (if over > 1.0 { over * 10.0 } else { 0.0 }) + laid.h / 520.0 + (if down { 0.0 } else { 0.15 }) + (150.0 - most) / 200.0 + laid.crossings.to_f64() * 0.02 + clash.to_f64() * 3.0 + way.to_f64() * 0.3
-                if score < score_best { score_best = score; best = .Some((move laid, cards.clone(), move frames)) }
+                let score = (if over > 1.25 { over * 10.0 } else { (over - 1.0) * 10.0 }) + laid.h / 520.0 + (if down { 0.0 } else { 0.15 }) + (150.0 - most) / 200.0 + laid.crossings.to_f64() * 0.02 + clash.to_f64() * 3.0 + way.to_f64() * 0.9
+                if score < score_best { score_best = score; apart_won = way == 1; best = .Some((move laid, cards.clone(), move frames)) }
             }
         }
-        if score_best < 9.0 { break }
+        // Groups laid out one by one always fit, but their links run round the outside; narrower boxes may let everything flow together.
+        if score_best < 9.0 && (!apart_won || n > 60) { break }
     }
     let .Some((laid, cards, frames)) = move best else { return 0.0 }
     if laid.w > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + laid.w); if laid.w > at.w * 1.35 { add(mut s.look, "the flow is ${fixed(laid.w / at.w, 1)} times wider than the page, so its text is small; filter it, group it with `in=`, or try `web`") } }
@@ -439,7 +441,7 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     }
     let boxes: Vec<place.Rect> = [moved(b, dx, dy) for b in laid.boxes]
     for b in boxes { o.solid.push(b) }
-    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal, "axis", [moved(f.at, dx, dy) for f in frames])
+    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal, "link", [moved(f.at, dx, dy) for f in frames])
     // After the links, so a name stays readable where a link passes.
     for f in frames { let b = moved(f.at, dx, dy); o.text(b.x + 10.0, b.y + 13.0, cut(f.name, b.w - 16.0, "strong"), "start", "strong", "", "") }
     let inner: Vec<place.Rect> = []
@@ -679,7 +681,7 @@ priv fn points(p: str) -> Vec<place.Pt> {
 }
 
 /// Draws arrows along ready paths, each with its label near the middle.
-priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "axis", zones: Vec<place.Rect> = []) {
+priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "link", zones: Vec<place.Rect> = []) {
     let paints: Vec<Paint> = []
     let most: Vec<f64> = []
     for a in arrows {
@@ -856,7 +858,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
         let b = moved(laid.boxes[i], dx, at.y)
         let path = if listed { let x1 = a.x + 12.0; let y2 = b.y + b.h / 2.0; "M${px(x1)} ${px(a.y + a.h)}V${px(y2 - 6.0)}Q${px(x1)} ${px(y2)} ${px(x1 + 6.0)} ${px(y2)}H${px(b.x)}" } else { if down { let x1 = a.x + a.w / 2.0; let y1 = a.y + a.h; let x2 = b.x + b.w / 2.0; let my = (y1 + b.y) / 2.0; "M${px(x1)} ${px(y1)}C${px(x1)} ${px(my)} ${px(x2)} ${px(my)} ${px(x2)} ${px(b.y)}" } else { let x1 = if boxed { a.x + a.w } else { a.x + a.w - 4.0 }; let y1 = a.y + a.h / 2.0; let y2 = b.y + b.h / 2.0; let mx = (x1 + b.x) / 2.0; "M${px(x1)} ${px(y1)}C${px(mx)} ${px(y1)} ${px(mx)} ${px(y2)} ${px(b.x)} ${px(y2)}" } }
         if told { stems[i] = path; continue }
-        o.path(path, Look { c: "axis", sw: 1.2, id: "up/${w.r.ids[i]}", ends: "[${quoted(w.r.ids[parent[i]])},${quoted(w.r.ids[i])}]" })
+        o.path(path, Look { c: "link", sw: 1.2, id: "up/${w.r.ids[i]}", ends: "[${quoted(w.r.ids[parent[i]])},${quoted(w.r.ids[i])}]" })
     }
     if told {
         let boxes: Vec<place.Rect> = [moved(b, dx, at.y) for b in laid.boxes]
@@ -988,7 +990,7 @@ priv fn straight_links(d: data.Data, arrows: [Ready], joins: [Join], pts: [place
         let most = if a.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 }
         let sw = if a.size is .Some(z) { std.f64.clamp(z.nums[j.item] / most * 6.0, 0.6, 6.0) } else { 1.1 }
         let tip = o.link_tip(d, a, j, nodes)
-        o.path(paths[k], Look { c: if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }, sw, id: a.ids[j.item].clone(), tip, o: busy, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]" })
+        o.path(paths[k], Look { c: if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { "link" }, sw, id: a.ids[j.item].clone(), tip, o: busy, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]" })
     }
 }
 
@@ -1026,7 +1028,7 @@ priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
         let far = std.f64.max(std.f64.hypot(b.x - mx, b.y - my), 1.0)
         let back = if pointed { r + 3.0 + sw } else { 0.0 }
         let e = place.Pt { x: b.x + (mx - b.x) / far * back, y: b.y + (my - b.y) / far * back }
-        o.path("M${px(a.x)} ${px(a.y)}Q${px(mx)} ${px(my)} ${px(e.x)} ${px(e.y)}", Look { arrow: pointed, c: if q.color is .Some(v) { paints[j.from].of(v, j.item) } else { "axis" }, sw, o: if joins.len() > 60 { 0.5 } else { 0.8 }, id: q.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
+        o.path("M${px(a.x)} ${px(a.y)}Q${px(mx)} ${px(my)} ${px(e.x)} ${px(e.y)}", Look { arrow: pointed, c: if q.color is .Some(v) { paints[j.from].of(v, j.item) } else { "link" }, sw, o: if joins.len() > 60 { 0.5 } else { 0.8 }, id: q.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
     }
     for i in 0..n {
         let tip = o.tell(d, w.r, i)

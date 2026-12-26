@@ -78,6 +78,8 @@ function findTone(c) {
     case 'soft': return soft
     case 'grid': return blend(surface, ink, dark ? 0.11 : 0.1)
     case 'axis': return blend(surface, ink, dark ? 0.22 : 0.26)
+    // Lines between things carry meaning, so they stand out more than an axis does.
+    case 'link': return blend(surface, ink, dark ? 0.38 : 0.4)
     case 'land': return blend(surface, ink, dark ? 0.13 : 0.085)
     case 'frame': return blend(surface, ink, dark ? 0.055 : 0.035)
     case 'row': case 'card': return blend(surface, dark ? ink : [255, 255, 255], dark ? 0.09 : 1)
@@ -261,7 +263,7 @@ function textWidth(t, s) {
   return wide2d.measureText(t).width
 }
 const isShape = it => it.k === 'rect' || it.k === 'dot'
-const plain = new Set(['grid', 'axis', 'frame', 'row'])
+const plain = new Set(['grid', 'axis', 'link', 'frame', 'row'])
 const who = it => it.id ?? (it.tip != null ? 'tip ' + it.tip : undefined)
 
 const ready = new WeakMap()
