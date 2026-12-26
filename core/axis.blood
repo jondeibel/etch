@@ -109,28 +109,34 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
             like.step = 0.0
             let places = places_of(step)
             let big = std.f64.max(std.f64.abs(x.lo), std.f64.abs(x.hi)) >= 10000.0
+            // One unit for the whole scale, with as many decimals as its steps need: 142.5K, never 143K for it.
+            let top = std.f64.max(std.f64.abs(x.lo), std.f64.abs(x.hi))
+            let (unit, mark): (f64, str) = if top >= 1e12 { (1.0, "") } else { if top >= 1e9 { (1e9, "B") } else { if top >= 1e6 { (1e6, "M") } else { (1e3, "K") } } }
             let k = std.f64.ceil(x.lo / step - 1e-6)
             while k * step <= x.hi + step * 1e-6 {
                 let v = k * step
                 let shown = if x.both { std.f64.abs(v) } else { v }
-                let t = if places == 0 || big { brief(like, shown) } else {
-                    let s = fixed(v, places)
-                    match like.unit { .Dollar => if v < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", .Plain => s }
+                let t = if big && mark != "" { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {
+                    let s = fixed(shown, places)
+                    match like.unit { .Dollar => if shown < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", .Plain => s }
+                }
                 }
                 out.push(Tick { at: v, text: t })
                 k += 1.0
             }
         }
-        .Time => { return time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0)) }
+        .Time => { return time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0), x.like.grain) }
     }
     out
 }
 
-priv fn time_ticks(lo: f64, hi: f64, want: f64) -> Vec<Tick> {
+/// Ticks are never finer than the dates themselves: monthly data gets months, not every other Monday.
+priv fn time_ticks(lo: f64, hi: f64, want: f64, grain: Grain) -> Vec<Tick> {
     let span = std.f64.max(hi - lo, 1.0)
     let steps: Vec<(Grain, i64, f64)> = [(.Second, 1, 1000.0), (.Second, 15, 15000.0), (.Minute, 1, 60000.0), (.Minute, 5, 300000.0), (.Minute, 15, 900000.0), (.Hour, 1, 3600000.0), (.Hour, 3, 10800000.0), (.Hour, 6, 21600000.0), (.Hour, 12, 43200000.0), (.Day, 1, 86400000.0), (.Day, 2, 172800000.0), (.Week, 1, 604800000.0), (.Week, 2, 1209600000.0), (.Month, 1, 2628000000.0), (.Month, 2, 5256000000.0), (.Month, 3, 7884000000.0), (.Month, 6, 15768000000.0), (.Year, 1, 31536000000.0), (.Year, 2, 63072000000.0), (.Year, 5, 157766400000.0), (.Year, 10, 315532800000.0), (.Year, 20, 631152000000.0), (.Year, 50, 1577836800000.0), (.Year, 100, 3155673600000.0)]
     let pick = steps.len() - 1
-    for i in 0..steps.len() { if span / steps[i].2 <= want { pick = i; break } }
+    let least: f64 = match grain { .Year => 31536000000.0, .Quarter => 7884000000.0, .Month => 2628000000.0, .Week => 604800000.0, .Day => 86400000.0, _ => 0.0 }
+    for i in 0..steps.len() { if span / steps[i].2 <= want && steps[i].2 >= least { pick = i; break } }
     let g = steps[pick].0
     let n = steps[pick].1
     let out: Vec<Tick> = []

@@ -151,7 +151,7 @@ pub fn pretty(name: str) -> str {
 
 priv fn unit_of(name: str) -> Unit {
     let w = lower(name)
-    if name.contains("$") || w.ends_with("usd") || w.contains("price") || w.contains("revenue") || w.contains("salary") || w.ends_with("cost") || w.contains("budget") || w.ends_with("gross") { return .Dollar }
+    if name.contains("$") || w.ends_with("usd") || w.contains("price") || w.contains("revenue") || w.contains("salary") || w.ends_with("cost") || w.starts_with("cost ") || w.starts_with("cost_") || w.contains("budget") || w.ends_with("gross") { return .Dollar }
     if name.contains("%") || w.ends_with("pct") || w.ends_with("percent") || w.contains("percentage") { return .Percent }
     .Plain
 }
@@ -337,7 +337,7 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let grain = if c.kind == .Time { grain_of(nums) } else { Grain.Day }
     let unit = unit_of(c.name)
     let w = lower(c.name)
-    let adds = c.kind == .Num && unit != .Percent && !(w.contains("rate") || w.contains("ratio") || w.contains("score") || w.contains("temp") || w.contains("avg") || w.contains("average") || w.contains("mean") || w.contains("median") || w.contains("price") || w.contains("percent") || w.contains("pct") || w.contains("speed") || w.contains("expect") || w.contains("index") || w.contains("density") || w.contains("latency") || w.contains("year") || w.contains("latitude") || w.contains("longitude"))
+    let adds = c.kind == .Num && unit != .Percent && additive(w)
     .Some(Vals { kind: c.kind, nums, levels: [], title: pretty(c.name), unit, grain, adds })
 }
 
@@ -513,7 +513,7 @@ priv fn bins(v: Vals, want: f64) -> Vals {
     let (lo, hi) = range_of(v.nums)
     if v.kind == .Time {
         let days = (hi - lo) / DAY
-        r.grain = if days > 3000.0 { .Year } else { if days > 120.0 { .Month } else { if days > 21.0 { .Week } else { if days > 2.0 { .Day } else { .Hour } } } }
+        r.grain = if days > 5000.0 { .Year } else { if days > 300.0 { .Month } else { if days > 70.0 { .Week } else { if days > 3.0 { .Day } else { .Hour } } } }
         r.nums = [floor_to(x, r.grain) for x in v.nums]
         return r
     }
@@ -762,3 +762,9 @@ pub fn is_code(v: Vals) -> bool {
 
 /// Largest first, with missing values last.
 pub fn falling(a: f64, b: f64) -> std.Ordering { if std.f64.is_nan(a) || std.f64.is_nan(b) { order(a, b) } else { order(b, a) } }
+
+/// Whether the total of a column with this name (in lower case) means anything: people add up, prices don't.
+pub fn additive(w: str) -> bool {
+    let no: Vec<str> = ["rate", "ratio", "score", "temp", "avg", "average", "mean", "median", "price", "percent", "pct", "speed", "expect", "index", "density", "latency", "year", "latitude", "longitude"]
+    !no.any({ t => w.contains(t) })
+}

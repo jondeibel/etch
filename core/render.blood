@@ -73,7 +73,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     if pal.hold is .Some(h) {
         if h.looking { let q = h.clone(); q.left = std.f64.max(q.left, left); pal.hold = .Some(move q) } else { left = std.f64.max(left, h.left) }
     }
-    let quiet = !mini && values_on_bars(ws, frame, count)
+    let quiet = !mini && values_on_bars(ws, frame, count, at.w)
     let measure_x = quiet && ws.any({ w => w.r.mark == .Bar && !w.up })
     // Around a centre line only thickness means anything, so there is no scale to read.
     let measure_y = (quiet && ws.any({ w => w.r.mark == .Bar && w.up })) || ws.any({ w => w.r.pile == .Center && w.up && w.piled })
@@ -108,9 +108,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let cols: u64 = 1
     if count > 1 {
         let least = if named { left + 120.0 } else { if at.w < 500.0 { 145.0 } else { 175.0 } }
-        let most = std.num.clamp(std.f64.floor((at.w + 18.0) / (least + 18.0)).to_u64(), 1, count)
-        cols = most
-        if own_x { cols = 1 } else { if count > most && most > 2 { if (most - 1 - (count - 1) % (most - 1)) < (most - 1 - (count - 1) % most) { cols = most - 1 } } }
+        cols = if own_x { 1 } else { panels_across(at.w, least, count) }
     }
     let gap = if count > 1 { 18.0 } else { 0.0 }
     let pw = if free_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
@@ -268,14 +266,30 @@ priv fn run_names(w: Drawn) -> Vec<str> {
     out
 }
 
+/// How many small pictures stand side by side. One less when that saves the last one from standing alone.
+priv fn panels_across(room: f64, least: f64, count: u64) -> u64 {
+    let most = std.num.clamp(std.f64.floor((room + 18.0) / (least + 18.0)).to_u64(), 1, count)
+    if count > most && most > 2 { if (most - 1 - (count - 1) % (most - 1)) < (most - 1 - (count - 1) % most) { return most - 1 } }
+    most
+}
+
 /// True when every bar can carry its own number, which beats a scale and grid lines.
-priv fn values_on_bars(ws: [Drawn], f: Frame, panels: u64) -> bool {
+priv fn values_on_bars(ws: [Drawn], f: Frame, panels: u64, room: f64) -> bool {
     if ws.len() != 1 { return false }
     let w = ws[0]
     if w.r.mark != .Bar || w.r.x2.is_some() || w.r.y2.is_some() || w.apart || w.r.pile == .Mirror { return false }
     if w.runs > 1 && w.piled { return false }
     let band = if w.up { f.x.view() } else { f.y.view() }
-    band.kind == .Band && band.levels.len() <= (if w.up { 14 } else { 30 }) && panels <= 6
+    if band.kind != .Band || band.levels.len() > (if w.up { 14 } else { 30 }) || panels > 6 { return false }
+    if !w.up || w.r.label.is_some() { return true }
+    // Columns too narrow for most of their numbers are read from a scale instead: a few numbers here and there look like a choice.
+    let least: f64 = if room < 500.0 { 145.0 } else { 175.0 }
+    let cols = panels_across(room, least, panels).to_f64()
+    let slot = (room - 18.0 * (cols - 1.0)) / cols / band.levels.len().to_f64()
+    let .Some(k) = w.r.y else { return true }
+    let wide: u64 = 0
+    for v in k.nums { if width_of(brief(k, v), "label") > slot + 2.0 { wide += 1 } }
+    wide * 5 <= k.nums.len()
 }
 priv fn Axis.view(a: Axis) -> view Axis { a }
 
@@ -287,7 +301,12 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         let names = p.y.ticks(0.0)
         let every = std.num.max(std.f64.ceil(13.0 / slot).to_u64(), 1)
         for i in 0..names.len() {
-            if first_col && i % every == 0 { o.text(b.x - 10.0, p.y.pos(names[i].at), cut(names[i].text, left - 8.0, "label"), "end", "label", "", "") }
+            let room = left - 10.0
+            if first_col && i % every == 0 {
+                let y = p.y.pos(names[i].at)
+                let two: Vec<str> = if slot >= 26.0 { fold_two(names[i].text, room, "label") } else { [names[i].text.clone()] }
+                if two.len() == 2 { o.text(b.x - 10.0, y - 6.5, two[0], "end", "label", "", ""); o.text(b.x - 10.0, y + 6.5, two[1], "end", "label", "", "") } else { o.text(b.x - 10.0, y, cut(names[i].text, room + 2.0, "label"), "end", "label", "", "") }
+            }
             let dots = ws.any({ w => w.r.mark == .Dot || w.r.mark == .Rule })
             if dots && slot < 60.0 && p.x.kind != .Nothing { grid.push("M${px(b.x)} ${px(p.y.pos(names[i].at))}H${px(b.x + b.w)}") }
         }

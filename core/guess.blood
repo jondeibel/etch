@@ -13,7 +13,15 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
                 if of == same_set(d, s.name) {
                     if n <= 60 { out.push("${d.sets[of].name} dot tree") }
                 } else { out.push("${d.sets[of].name} ${if n <= 40 { "box layers" } else { "dot web" }}$paint\n${s.name} arrow") }
-            } else { if s.rows <= 60 { out.push("${s.name} arrow") } }
+            } else {
+                let from = s.cols[l.from].name.clone()
+                let to = s.cols[l.to].name.clone()
+                if s.rows <= 60 { out.push("${s.name} arrow") } else {
+                    let by = [c.name.clone() for c in s.cols if c.kind == .Num && c.name != from && c.name != to]
+                    let size = if by.len() > 0 { "sum(${by[0]})" } else { "count()" }
+                    out.push("bar y=$to x=$size top 15 $to by $size\n---\nbar y=$from x=$size top 15 $from by $size")
+                }
+            }
         }
     }
     let at = main_set(d)
@@ -22,13 +30,15 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     let nest = ""
     for i in 0..s.cols.len() { if lower(s.cols[i].name) == "parent" { nest = s.cols[i].name.clone() } }
     let nums: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Num && measures(s.cols[i], s.rows)]
+    nums.sort_by({ a, b => order(worth(s.cols[a].name), worth(s.cols[b].name)) })
+    if nums.len() > 1 && lower(s.cols[nums[0]].name) == "x" { nums.swap(0, 1) }
     let named: Option<u64> = .None
     for i in 0..s.cols.len() { if named.is_none() && s.cols[i].kind == .Text && s.cols[i].name != nest && kinds_in(s.cols[i], 50) * 2 > std.num.min(s.rows, 80) { named = .Some(i) } }
     let time: Option<u64> = .None
     for i in 0..s.cols.len() { if time.is_none() && s.cols[i].kind == .Time { time = .Some(i) } }
     for i in 0..s.cols.len() { if time.is_none() && (s.cols[i].kind == .Time || (s.cols[i].kind == .Num && lower(s.cols[i].name) == "year" && kinds_in(s.cols[i], 4) > 3)) { time = .Some(i) } }
     let group = few_groups(s, 2, 12, 9999)
-    let own = "${s.name} "
+    let own = if d.sets.len() == 1 { "" } else { "${s.name} " }
     if nest != "" && nums.len() > 0 {
         let label = if named is .Some(i) { " label=${s.cols[i].name}" } else { "" }
         out.push("${own}box pack size=${s.cols[nums[0]].name} in=$nest$label")
@@ -36,13 +46,26 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     let (lon, lat) = ("", "")
     for c in s.cols { let n = lower(c.name); if one_of(n, ["longitude", "lon", "lng"]) { lon = c.name.clone() }; if one_of(n, ["latitude", "lat"]) { lat = c.name.clone() } }
     if lon != "" && lat != "" { out.push("${own}dot x=$lon y=$lat") }
+    let times: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Time]
+    if times.len() == 2 && named.is_some() && s.rows <= 60 {
+        let a = s.cols[times[0]]
+        let b = s.cols[times[1]]
+        let fits = true
+        for i in 0..s.rows { if i < a.nums.len() && i < b.nums.len() && a.nums[i] > b.nums[i] { fits = false } }
+        if fits { if named is .Some(i) { out.push("${own}bar y=${s.cols[i].name} x=${a.name}..${b.name}${if group is .Some(g) { " color=${s.cols[g].name}" } else { "" }}"); time = .None } }
+    }
     if time is .Some(t) {
         let by = if group is .Some(g) { " color=${s.cols[g].name}" } else { "" }
         // One reading per date stands as it is; several are averaged.
         if nums.len() > 0 {
             let y = s.cols[nums[0]].name
-            let several = kinds_in(s.cols[t], s.rows) * (if group is .Some(g) { kinds_in(s.cols[g], 40) } else { 1 }) < s.rows
-            out.push("${own}line x=${s.cols[t].name} y=${if several { "avg($y)" } else { y.clone() }}$by")
+            // Hundreds of moments make a hedge of spikes, so they are gathered into weeks, months or years.
+            if kinds_in(s.cols[t], 260) >= 260 && s.cols[t].kind == .Time && jumpy(s.cols[t], s.cols[nums[0]]) {
+                out.push("${own}line x=bin(${s.cols[t].name}) y=${if tallies(lower(y)) { "sum" } else { "avg" }}($y)$by")
+            } else {
+                let several = kinds_in(s.cols[t], s.rows) * (if group is .Some(g) { kinds_in(s.cols[g], 40) } else { 1 }) < s.rows
+                out.push("${own}line x=${s.cols[t].name} y=${if several { if tallies(lower(y)) { "sum($y)" } else { "avg($y)" } } else { y.clone() }}$by")
+            }
         } else { out.push("${own}bar x=month(${s.cols[t].name})") }
     }
     if s.rows <= 30 && named.is_some() && nums.len() > 0 && nest == "" {
@@ -107,4 +130,27 @@ priv fn measures(c: data.Col, rows: u64) -> bool {
     if one_of(n, ["id", "index", "key", "year", "at", "row", "col", "zip", "code", "depth", "latitude", "longitude", "lat", "lon", "lng", "from", "to", "source", "target", "parent", "month", "day", "week", "hour"]) || n.ends_with("_id") || n.ends_with(" id") { return false }
     // A handful of whole numbers over many rows is a code for a group, such as 1 and 2.
     kinds_in(c, 9) > (if rows > 40 { 8 } else { 1 })
+}
+
+/// Amounts that add up make the best first picture; numbers that only place a row, such as an age, come last.
+priv fn worth(name: str) -> f64 {
+    let n = lower(name)
+    if tallies(n) { 0.0 } else { if one_of(n, ["age", "sex", "rank", "level", "step", "order", "position"]) { 2.0 } else { 1.0 } }
+}
+priv fn tallies(n: str) -> bool {
+    let sure: Vec<str> = ["count", "people", "pop", "deaths", "births", "sales", "revenue", "amount", "quantity", "qty", "precip", "rainfall", "visits", "views", "orders", "bytes", "requests"]
+    additive(n) && sure.any({ t => n.contains(t) })
+}
+
+/// True when a number jumps up and down from one moment to the next, so a line through every reading would be a hedge of spikes.
+priv fn jumpy(t: data.Col, y: data.Col) -> bool {
+    let idx: Vec<u64> = [i for i in 0..std.num.min(t.nums.len(), y.nums.len()) if std.f64.is_finite(t.nums[i]) && std.f64.is_finite(y.nums[i])]
+    if idx.len() < 60 { return false }
+    idx.sort_by({ a, b => order(t.nums[a], t.nums[b]) })
+    let mean: f64 = 0.0
+    for i in idx { mean += y.nums[i] }
+    mean /= idx.len().to_f64()
+    let (gap, off): (f64, f64) = (0.0, 0.0)
+    for k in 1..idx.len() { gap += std.f64.abs(y.nums[idx[k]] - y.nums[idx[k - 1]]); off += std.f64.abs(y.nums[idx[k]] - mean) }
+    gap > off * 0.6
 }
