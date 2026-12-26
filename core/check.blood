@@ -11,7 +11,11 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.mark == .Arrow { hub(d, r, mut s); strongest(d, r, mut s); return }
     if r.smooth || r.rail { return }
     if r.z is .Some(z) { if r.mark == .Line { rank_fact(d, r, z, mut s); return }; if (if r.color is .Some(c) { c.title != z.title } else { true }) { rank_fact(d, r, z, mut s) } }
-    if r.mark == .Path { shape_facts(d, r, mut s); return }
+    if r.mark == .Path {
+        shape_facts(d, r, mut s)
+        if r.lap is .Some(v) { if distinct(v) > 1 && v.title != "" { rank_fact(d, r, Vals { nums: [std.f64.abs(q) for q in v.nums], ..v.clone() }, mut s) } }
+        return
+    }
     if r.canvas { for v in [r.size.clone(), r.color.clone()] { if v is .Some(k) { if k.kind == .Num { rank_fact(d, r, k, mut s); return } } }; return }
     if r.mark == .Cell || (r.mark == .Box && r.place == .Map) { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s); return } } }
     let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else {
@@ -28,6 +32,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.x2 is .Some(far) { span_fact(d, r, x, far, mut s); return }
     if is_place(x.title) {
         let there = [1u64 for i in 0..r.n if std.f64.is_finite(x.nums[i]) && std.f64.is_finite(y.nums[i])].len()
+        if r.size is .Some(z) { if r.moving && z.kind == .Num && distinct(z) > 1 { rank_fact(d, r, Vals { adds: false, ..z.clone() }, mut s) } }
         add(mut s.facts, "${number(there.to_f64())} places.")
         if there < r.n { add(mut s.look, "${r.n - there} of ${r.n} have no place on a map and aren't drawn") }
         return
@@ -355,7 +360,10 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
             return if c.kind == .Time { let ms = c.nums[r.row[i].to_u64()]; say_time(ms, if floor_to(ms, .Day) == ms { .Day } else { .Minute }) } else { cell(c, r.row[i].to_u64()) }
         }
     }
-    if r.mark == .Path && r.single && !(r.label.is_none() && only_counted(d.sets[r.set])) { let t = name_of(d, r, i); if t != "" { return t } }
+    let flows = if r.shape is .Some(q) { q.flow } else { false }
+    if r.mark == .Path && r.single && !(r.label.is_none() && only_counted(d.sets[r.set])) { let t = name_of(d, r, i); if t != "" && !(flows && is_number(t)) { return t } }
+    // Where a shape lies in a free drawing says nothing about it.
+    if r.mark == .Path && (if r.shape is .Some(q) { !q.spot && !flows } else { false }) { for v in [r.by.clone(), r.each.clone(), r.color.clone()] { who_one(mut parts, v, i, skip) }; if parts.len() > 0 { return std.text.join(parts, ", ") } }
     for v in r.ins { if !std.f64.is_nan(v.nums[i]) { parts.push(v.levels[v.nums[i].to_u64()].clone()) } }
     if r.on(true) is .Some(x) { if r.on(false) is .Some(y) { if from_first(x.title, y.title) is .Some(k) { let a = if k { x } else { y }; let b = if k { y } else { x }; return "${say_at(a, i)} to ${say_at(b, i)}" } } }
     who_one(mut parts, r.x, i, skip)
@@ -936,7 +944,7 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     let own = lower(d.sets[r.set].name)
     let vague = one_of(own, ["nodes", "links", "edges", "vertices", "data", "rows", "items", "values", "records", "results", "parts", "name"]) || r.rail || (r.mark == .Arrow)
     let file = lower(d.name)
-    let set = pretty(unnumbered(if vague && file != "" && file != "data" { d.name } else { d.sets[r.set].name }))
+    let set = pretty(unnumbered(if vague && file != "" && file != "data" { d.name } else { set_name(d, r.set) }))
     for v in [r.color.clone(), r.size.clone(), r.x.clone(), r.y.clone()] { if v is .Some(c) { if c.pairs { return "${pretty(d.sets[r.set].name)} by ${soft(c.title)}" } } }
     if r.rail || is_log(r) { return set }
     if r.shape is .Some(q) { if q.follows != "" { return "Field (${q.follows})" } }
@@ -1012,7 +1020,7 @@ priv fn one_of_many(set: str) -> str {
 }
 
 priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str {
-    let of = if of == "" { pretty(unnumbered(d.sets[r.set].name)) } else { of }
+    let of = if of == "" { pretty(unnumbered(set_name(d, r.set))) } else { of }
     let what = if of.starts_with("Number of ") { let t = of[10..of.len()].clone(); pretty(t) } else { of.clone() }
     let by: Vec<str> = []
     for v in along { let t = soft(v.title); by.push(if one_of(t, ["key", "name", "id", "ID"]) { one_of_many(d.sets[r.set].name) } else { t }) }
@@ -1031,6 +1039,8 @@ priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str
 /// Where a path through two numbers starts and ends.
 priv fn path_fact(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let .Some(q) = r.sort else { return }
+    // The order of the rows is no measure to go by.
+    if q.title == "" { return }
     if x.kind != .Num || y.kind != .Num || r.color.is_some() || r.by.is_some() || r.each.is_some() { return }
     let a = r.n
     let z = r.n

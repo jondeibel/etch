@@ -29,6 +29,39 @@ priv fn is_map(f: Frame) -> bool {
 }
 
 /// Height one slot of a sideways band needs.
+/// How far apart the ticks stand when each step of a grid of shapes is to have one, or 0 without such a grid.
+priv fn step_gap(ws: [Drawn], a: Axis, side_x: bool, least: f64) -> f64 {
+    for w in ws { if w.r.mark == .Path && (if w.r.shape is .Some(q) { q.spot } else { false }) || w.r.mark == .Text && w.r.n > 5 { if steps_along(w, a, side_x) is .Some(n) { let q = std.f64.abs(a.b - a.a); if n > 1.0 && q / (n - 1.0) >= least { return q / (n + 0.2) } } } }
+    0.0
+}
+
+/// Shapes on a grid of steps, such as years by months, stand as far apart one way as the other.
+priv fn grid_tall(ws: [Drawn], f: Frame, wide: f64, pads: (f64, f64, f64, f64)) -> Option<f64> {
+    if f.y.kind == .Band { return .None }
+    for w in ws {
+        if !(w.r.mark == .Path && (if w.r.shape is .Some(q) { q.spot } else { false })) && w.r.mark != .Text || w.r.n < 6 { continue }
+        let (Option.Some(across), Option.Some(up)) = (steps_along(w, f.x, true), steps_along(w, f.y, false)) else { continue }
+        let step = std.f64.max(wide - (if f.x.kind == .Band { 0.0 } else { pads.0 + pads.1 }), 20.0) / (if f.x.kind == .Band { across } else { std.f64.max(across - 1.0, 1.0) })
+        return .Some(std.f64.clamp(step * (up - 1.0) + pads.2 + pads.3, 80.0, 620.0))
+    }
+    .None
+}
+
+/// How many even steps an axis has when its spots stand on a grid, such as months or years.
+priv fn steps_along(w: Drawn, a: Axis, side_x: bool) -> Option<f64> {
+    if a.kind == .Band { return .Some(std.num.max(a.levels.len(), 1).to_f64()) }
+    let xs = if side_x { w.x.clone() } else { w.y.clone() }
+    xs.retain({ x => std.f64.is_finite(x) })
+    xs.sort_by({ p, q => order(p, q) })
+    xs.dedup()
+    if xs.len() < 2 || xs.len() > 60 { return .None }
+    let least = std.f64.INFINITY
+    for i in 1..xs.len() { least = std.f64.min(least, xs[i] - xs[i - 1]) }
+    let n = (xs[xs.len() - 1] - xs[0]) / least + 1.0
+    if n > 60.0 || n > xs.len().to_f64() * 2.0 { return .None }
+    .Some(n)
+}
+
 priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
     let h: f64 = 24.0
     for w in ws {
@@ -38,7 +71,7 @@ priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
         if w.r.mark == .Cell && f.x.kind == .Band { h = std.f64.clamp(plot_w / std.f64.max(f.x.levels.len().to_f64(), 1.0), if f.x.same { 8.0 } else { 16.0 }, 32.0); if f.x.same { return h } }
         if w.r.mark == .Cell && f.x.kind == .Time { h = std.f64.clamp(plot_w * step_of(w.r.x, w.x) / (f.x.hi - f.x.lo), 13.0, 26.0) }
         if w.r.mark == .Area { h = std.f64.max(h, 40.0) }
-        if w.r.mark == .Path { h = std.f64.max(h, std.f64.clamp(620.0 / f.y.levels.len().to_f64(), 34.0, 84.0)) }
+        if w.r.mark == .Path { let q = std.f64.clamp(620.0 / f.y.levels.len().to_f64(), 34.0, 84.0); h = std.f64.max(h, if steps_along(w, f.x, true) is .Some(n) { std.f64.clamp(plot_w / n, 30.0, q) } else { q }) }
         // Links between dots need room to go from row to row.
         if w.r.mark == .Arrow && w.r.x.is_none() && w.r.y.is_none() && f.y.levels.len() <= 10 { h = std.f64.max(h, 46.0) }
         if w.r.mark == .Arrow && f.x.kind == .Nothing { return std.f64.clamp(900.0 / f.y.levels.len().to_f64(), 14.0, 24.0) }
@@ -135,6 +168,20 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             } }
         }
     }
+    // Words at the end of a scale don't lie on its numbers.
+    if !mini && !map0 && (frame.y.kind == .Amount || frame.y.kind == .Time) && ws.any({ w => w.r.mark == .Text && w.y.len() > 1 && w.x.len() > 1 }) { pads.2 = std.f64.max(pads.2, 10.0); pads.3 = std.f64.max(pads.3, 10.0) }
+    if !mini && !map0 && count == 1 && (frame.x.kind == .Amount || frame.x.kind == .Time) {
+        for w in ws {
+            if w.r.mark != .Text || w.x.len() < 2 { continue }
+            let .Some(t) = w.r.label else { continue }
+            let (lo, hi) = range_of(w.x)
+            for i in 0..w.r.n {
+                let half = std.f64.min(width_of(say_at(t, i), "label") / 2.0, at.w * 0.12)
+                if w.x[i] == lo { pads.0 = std.f64.max(pads.0, half) }
+                if w.x[i] == hi { pads.1 = std.f64.max(pads.1, half) }
+            }
+        }
+    }
     // Dots at the very end of a scale stay whole, and so do the points a short line is drawn with.
     if !mini && !map0 && count == 1 && ends == 0.0 && ws.any({ w => w.r.mark == .Dot || (w.r.mark == .Line && w.r.n <= 40) || (w.r.mark == .Bar && w.x2.len() > 0) }) {
         let r: f64 = if ws.any({ w => w.r.mark == .Dot && w.r.size.is_some() }) { 14.0 } else { 6.0 }
@@ -174,7 +221,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
                 } else { if map {
                     let mid = (frame.y.lo + frame.y.hi) / 2.0 * std.f64.PI / 180.0
                     std.f64.clamp(pw * (frame.y.hi - frame.y.lo) / std.f64.max((frame.x.hi - frame.x.lo) * std.f64.cos(mid), 0.001), 160.0, 620.0)
-                } else { if tracks { 118.0 } else { if count > 1 { std.f64.clamp(pw * 0.72, 110.0, 190.0) } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } } } }
+                } else { if grid_tall(ws, frame, pw, pads) is .Some(q) { q } else { if tracks { 118.0 } else { if count > 1 { std.f64.clamp(pw * 0.72, 110.0, 190.0) } else { std.f64.clamp(at.w * 0.5, 220.0, 360.0) } } } } }
             }
         }
     }
@@ -226,7 +273,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     if !mini {
         for w in ws {
             if w.r.color is .Some(v) {
-                let named_ends = ends > 0.0 && (w.r.mark == .Line || bands(w))
+                let named_ends = ends > 0.0 && (w.r.mark == .Line && !shades_along(w.r) || bands(w))
                 if named_ends || w.r.mark == .Text { continue }
                 let same_axis = (if w.r.on(false) is .Some(y) { same_column(y, v) && frame.y.kind == .Band } else { false }) || (if w.r.on(true) is .Some(x) { same_column(x, v) && frame.x.kind == .Band } else { false }) || (if w.r.each is .Some(e) { same_column(e, v) } else { false })
                 let measured = v.title != "" && ((frame.y.kind == .Amount && frame.y.title == v.title) || (frame.x.kind == .Amount && frame.x.title == v.title))
@@ -341,6 +388,8 @@ priv fn end_room(ws: [Drawn], f: Frame, w: f64) -> f64 {
     let room: f64 = 0.0
     for l in ws {
         if bands(l) { let t = band_ends(l); for q in t { room = std.f64.max(room, std.f64.min(width_of(q.name, "label"), 165.0) + 17.0) }; continue }
+        // A name that travels needs room beside the outermost spot it comes to.
+        if l.r.mark == .Path && l.r.moving && l.r.lap.is_some() { if l.r.label is .Some(t) { for i in 0..l.r.n { room = std.f64.max(room, std.f64.min(width_of(say_at(t, i), "label"), 140.0) + 14.0) } }; continue }
         if l.r.mark != .Line || (l.runs < 2 && !called(l)) || l.runs > 40 { continue }
         for name in run_names(l) { room = std.f64.max(room, std.f64.min(width_of(name, "label"), 140.0) + 17.0) }
     }
@@ -399,7 +448,7 @@ priv fn called(w: Drawn) -> bool {
 
 priv fn run_names(w: Drawn) -> Vec<str> {
     let out: Vec<str> = Vec.filled(w.runs, "")
-    if shades_along(w.r) { return out }
+    if shades_along(w.r) && w.r.by.is_none() { return out }
     if called(w) { if w.r.label is .Some(l) { return [say_at(l, 0)] } }
     let v: Option<Vals> = if w.r.by is .Some(b) { .Some(b.clone()) } else { if w.r.color is .Some(c) { .Some(c.clone()) } else { .None } }
     let .Some(k) = v else { return out }
@@ -460,7 +509,9 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         }
     }
     if (p.y.kind == .Amount || p.y.kind == .Time) && !no_y {
-        for t in p.y.ticks(if b.h < 130.0 { 34.0 } else { 46.0 }) {
+        // Every row of shapes gets its own number.
+        let row = step_gap(ws, p.y, false, 14.0)
+        for t in p.y.ticks(if row > 0.0 { row } else { if b.h < 130.0 { 34.0 } else { 46.0 } }) {
             let y = p.y.pos(t.at)
             if y < b.y - 1.0 || y > b.y + b.h + 1.0 { continue }
             grid.push("M${px(b.x)} ${px(y)}H${px(b.x + b.w)}")
@@ -468,7 +519,8 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         }
     }
     if (p.x.kind == .Amount || p.x.kind == .Time) && !no_x {
-        let ts = p.x.ticks(if p.x.kind == .Time { if b.w < 320.0 { 48.0 } else { 62.0 } } else { 58.0 })
+        let col = step_gap(ws, p.x, true, 30.0)
+        let ts = p.x.ticks(if col > 0.0 && p.x.kind == .Amount { col } else { if p.x.kind == .Time { if b.w < 320.0 { 48.0 } else { 62.0 } } else { 58.0 } })
         let last: f64 = -1000.0
         for t in ts {
             let x = p.x.pos(t.at)
@@ -927,6 +979,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
     let lists: Vec<Vec<u64>> = Vec.from_fn(w.runs, { _ => Vec.new<u64>() })
     for i in idx { lists[w.run[i].to_u64()].push(i) }
     let crowded = w.runs > 8
+    let shaded = shades_along(w.r)
     let names = run_names(w)
     let turn: Vec<u64> = Vec.from_fn(w.runs, { k => w.runs - 1 - k })
     if w.r.focus.len() > 0 { turn.sort_by({ a, b => order(if lists[a].len() > 0 { w.r.focus[lists[a][0]] } else { 0.0 }, if lists[b].len() > 0 { w.r.focus[lists[b][0]] } else { 0.0 }) }) }
@@ -950,8 +1003,10 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
             path.push("${px(x)} ${px(y)}")
             pen = true
         }
+        let own = "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
+        let timed = false
+        if along_line(w.r, l, Vec.from_fn(if w.r.moving { l.len() } else { 0 }, { j => (p.x.pos(if w.x.len() > 0 { w.x[l[j]] } else { 0.0 }), p.y.pos(if w.y.len() > 0 { w.y[l[j]] } else { 0.0 })) }), o) is .Some(q) { timed = q.go != "" || q.secs != 0.0; o.rides.insert(own.clone(), move q) }
         let c = hue(w, l[0])
-        let shaded = shades_along(w.r)
         if shaded {
             // Stretches of one shade are one path; the line itself stays underneath for the pointer to find.
             c = "axis"
@@ -974,10 +1029,10 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         let ends_txt: Vec<(str, str)> = []
         if w.r.y is .Some(v) { if w.r.x is .Some(x) { let a = l[0]; let z = l[l.len() - 1]; ends_txt.push((say_at(x, a), say_at(v, a))); ends_txt.push((say_at(x, z), say_at(v, z))) } }
         let tip = o.tip(if names[k] == "" { p.y.title.clone() } else { names[k].clone() }, ends_txt)
-        o.path(path, Look { c: c.clone(), id: "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}", tip, dash: l.len() > 1 && not_yet(if names[k] == "" { p.y.title } else { names[k] }), sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if back && crowded { 0.55 } else { if w.r.focus.len() > 0 && !back { 1.0 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } } })
+        o.path(path, Look { c: c.clone(), id: own, tip, dash: l.len() > 1 && not_yet(if names[k] == "" { p.y.title } else { names[k] }), sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if timed && !shaded { 0.35 } else if back && crowded { 0.55 } else { if w.r.focus.len() > 0 && !back { 1.0 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } } })
         for q in shades { o.path(q.0, Look { c: q.1.clone(), sw: 3.5 }) }
         let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => say_at(q, i) != names[k] }) } else { false }
-        if (l.len() <= 14 || along) && w.runs <= 12 && !mini && !back && !w.r.smooth {
+        if (l.len() <= 14 || along) && w.runs <= 12 && !mini && !back && !w.r.smooth && (!timed || along) {
             for i in l {
                 let x = p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 })
                 let y = p.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })
@@ -1224,7 +1279,7 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
             if t != "" && p.level <= 0.0 { if flat { o.offer(place.Rect { x: lo, y: b.y, w: hi - lo, h: 14.0 }, "crl", t, "strong", "", 1e8) } else { o.offer(place.Rect { x: b.x + b.w - width_of(t, "strong") - 6.0, y: lo + 2.0, w: width_of(t, "strong"), h: 14.0 }, "c", t, "strong", "", 1e8) } }
             continue
         }
-        if !seen.insert(Pair { a: std.f64.round(x * 10.0).to_bits() ^ x2.to_bits(), b: y.to_bits() ^ y2.to_bits() }) && !ranged { continue }
+        if !ranged && !seen.insert(Pair { a: std.f64.round(x * 10.0).to_bits(), b: std.f64.round(y * 10.0).to_bits() }) { continue }
         let c = if w.r.color.is_some() || w.r.wear.tint != "" { hue(w, i) } else { "ink" }
         let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
         if ranged || (std.f64.is_finite(x) && std.f64.is_finite(y)) {

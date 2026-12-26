@@ -560,7 +560,13 @@ priv fn pick(move v: Vals, g: Option<view Groups>) -> Vals {
 /// A column's name for people. In pairs of a time and a number without names, the number is just the value.
 priv fn title_of(s: data.Set, k: u64) -> str {
     if s.cols[k].name == "column_2" && s.cols.count({ c => c.name.starts_with("column_") }) == 2 { return "Value" }
-    pretty(s.cols[k].name)
+    if s.cols[k].said != "" { s.cols[k].said.clone() } else { pretty(s.cols[k].name) }
+}
+
+/// The name of a set for people. One made under a letter or two goes by what it was made from.
+pub fn set_name(d: data.Data, set: u64) -> str {
+    let s = d.sets[set]
+    if s.said != "" { s.said.clone() } else { s.name.clone() }
 }
 
 priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
@@ -936,6 +942,85 @@ pub fn things(s: data.Set) -> str {
 /// How many things a sum adds up.
 priv fn added_up(e: Expr) -> u64 { match e { .Two { op, a, b } => if op == .Add { added_up(a.view()) + added_up(b.view()) } else { 1 }, _ => 1 } }
 
+/// The things that links go between, and where each row of `set` stands among them: a table made from them goes by the one it came from.
+priv fn net_of(d: data.Data, set: u64) -> (u64, Vec<u32>) {
+    let at = set
+    let row: Vec<u32> = Vec.from_fn(d.sets[set].rows, { i => i.to_u32() })
+    for _ in 0..8 {
+        if d.sets.any({ s => if s.link is .Some(k) { k.of == .Some(at) } else { false } }) || !d.sets[at].made { break }
+        let .Some(u) = d.sets[at].up else { break }
+        row = [if k == NONE || k.to_u64() >= u.row.len() { NONE } else { u.row[k.to_u64()] } for k in row]
+        at = u.set
+    }
+    (at, row)
+}
+
+/// What a thing's links say about it: how many it has, what comes in or goes out along them, or how many steps away it is.
+priv fn by_links(d: data.Data, sc: Scope, f: str, args: [Expr]) -> Vals fails { Fault } {
+    let (of, row) = net_of(d, sc.set)
+    let far = d.sets[of]
+    let ties: Vec<u64> = [s for s in 0..d.sets.len() if (if d.sets[s].link is .Some(k) { k.of == .Some(of) } else { false })]
+    if ties.len() == 0 && f != "degree" { fail .Say { text: "`$f()` goes by links, and nothing here links ${far.name}" } }
+    let n: Vec<f64> = Vec.filled(far.rows, 0.0)
+    let title = "Links"
+    if f == "hops" {
+        let near: Vec<Vec<u32>> = Vec.from_fn(far.rows, { _ => Vec.new<u32>() })
+        for s in ties { if ends_of(d, s) is .Some(e) { for i in 0..e.0.len() { if e.0[i] != NONE && e.1[i] != NONE { near[e.0[i].to_u64()].push(e.1[i]); near[e.1[i].to_u64()].push(e.0[i]) } } } }
+        n = Vec.filled(far.rows, std.f64.NAN)
+        let next: Vec<u32> = []
+        let starts: Vec<str> = []
+        for a in args {
+            let want = lower(expr_name(a))
+            let hit = false
+            for i in 0..far.rows { if !hit && far.cols.any({ c => c.kind == .Text && lower(cell(c, i)) == want }) { n[i] = 0.0; next.push(i.to_u32()); starts.push(expr_name(a)); hit = true } }
+            if !hit { let c = far.cols[name_col(far)]; fail .Say { text: "`hops()` counts steps from one of ${far.name}, and none is called `${expr_name(a)}`. ${nearest(expr_name(a), [cell(c, i) for i in 0..far.rows])}" } }
+        }
+        if starts.len() == 0 { fail .Say { text: "`hops()` needs the one to count from: `hops(\"NAME\")`" } }
+        let k: u64 = 0
+        while k < next.len() {
+            let i = next[k].to_u64()
+            k += 1
+            for q in near[i].clone() { if std.f64.is_nan(n[q.to_u64()]) { n[q.to_u64()] = n[i] + 1.0; next.push(q) } }
+        }
+        title = "Steps from ${std.text.join(starts, " or ")}"
+    } else {
+        let hit = args.len() == 0
+        for s in ties {
+            let long = d.sets[s].rows
+            let by: Vec<f64> = Vec.filled(long, 1.0)
+            if args.len() > 0 && f != "degree" {
+                let names: Vec<str> = []
+                link_names(args[0], mut names)
+                if !names.all({ q => reach(d, s, q).is_some() }) { continue }
+                let v = eval(d, Scope { set: s, items: Items { row: Vec.from_fn(long, { i => i.to_u32() }), fld: Vec.filled(long, 0) }, fields: [] }, args[0], .None, Run { part: [], ord: [] })?
+                if v.kind == .Text { fail .Say { text: "`$f()` adds up numbers, and ${v.title} is text" } }
+                by = v.nums.clone()
+                title = v.title.clone()
+                hit = true
+            }
+            if ends_of(d, s) is .Some(e) {
+                if f != "into" { for i in 0..e.0.len() { if e.0[i] != NONE && !std.f64.is_nan(by[i]) { n[e.0[i].to_u64()] += by[i] } } }
+                if f != "out" { for i in 0..e.1.len() { if e.1[i] != NONE && !std.f64.is_nan(by[i]) { n[e.1[i].to_u64()] += by[i] } } }
+            }
+        }
+        if !hit { let s = d.sets[ties[0]]; fail .Say { text: "`$f(${expr_name(args[0])})` adds up a column of the links, and `${s.name}` has: ${std.text.join([c.name.clone() for c in s.cols], ", ")}" } }
+        if f == "into" { title = "$title in" }
+        if f == "out" { title = "$title out" }
+    }
+    // Every link has two ends, so these add up to more than there is.
+    Vals { adds: false, ..numbers([if row[k.to_u64()] == NONE { std.f64.NAN } else { n[row[k.to_u64()].to_u64()] } for k in sc.items.row], title) }
+}
+
+priv fn link_names(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Name(s) => { out.push(s.clone()) }
+        .Call { args, .. } => { for a in args { link_names(a, mut out) } }
+        .Two { op: _, a, b } => { link_names(a.view(), mut out); link_names(b.view(), mut out) }
+        .Not(a) => { link_names(a.view(), mut out) }
+        _ => {}
+    }
+}
+
 /// Works out `e` for every item, or for every group when `g` is given.
 pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let n = if g is .Some(gs) { gs.first.len() } else { sc.items.row.len() }
@@ -991,7 +1076,7 @@ priv fn bare_end(t: str) -> str {
 /// A bare word that is no column means itself: `region=EU`.
 priv fn side(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     if e is .Name(s) {
-        if reach(d, sc.set, s).is_none() && lower(s) != "field" { return eval(d, sc, .Quote(s.clone()), g, run)? }
+        if reach(d, sc.set, s).is_none() && !one_of(lower(s), ["field", "pi", "tau"]) && !sc.vars.any({ v => v.0 == lower(s) }) { return eval(d, sc, .Quote(s.clone()), g, run)? }
     }
     eval(d, sc, e, g, run)?
 }
@@ -1031,7 +1116,7 @@ priv fn within(op: Op, p: f64, from: f64, past: f64) -> bool {
 priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let math = op == .Add || op == .Sub || op == .Mul || op == .Div
     let x = if math { eval(d, sc, a, g, run)? } else {
-        if a is .Name(s) { if op != .And && op != .Or && reach(d, sc.set, s).is_none() && lower(s) != "field" { fail missing(d, sc, s) } }
+        if a is .Name(s) { if op != .And && op != .Or && reach(d, sc.set, s).is_none() && !one_of(lower(s), ["field", "pi", "tau"]) && !sc.vars.any({ v => v.0 == lower(s) }) { fail missing(d, sc, s) } }
         eval(d, sc, a, g, run)?
     }
     if !math && (op == .Eq || op == .Ne) { if b is .Name(s) { if one_of(lower(s), ["null", "none", "missing", "empty", "nan"]) && reach(d, sc.set, s).is_none() && !x.levels.any({ t => lower(t) == lower(s) }) {
@@ -1137,8 +1222,9 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             // 48% divided by 100 is 0.48, and not 0.48%.
             let undone = op == .Div && k == 100.0 && x.unit == .Percent
             if undone { base.unit = .Plain }
-            if !undone && (std.f64.is_finite(k) && k != 0.0 && std.f64.abs(k) != 1.0 || op == .Sub && k == 1.0) { base.title = changed_by(was, op, k, x.title == "", pct) }
+            if !undone && (std.f64.is_finite(k) && k != 0.0 && std.f64.abs(k) != 1.0 || op == .Sub && k == 1.0 || op == .Div && k == 1.0 && x.title == "") { base.title = changed_by(was, op, k, x.title == "", pct) }
             if op == .Add || op == .Sub { base.adds = false }
+            if op == .Div && x.title == "" { base.adds = false; base.unit = .Plain }
         }
         return base
     }
@@ -1231,7 +1317,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
             r.adds = false
             return r
         } } }
-        r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", _ => v.title.clone() }
+        r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", "first" => if v.title == "" || v.kind != .Num || v.unit == .Year { v.title.clone() } else { "First ${soft(v.title)}" }, _ => v.title.clone() }
         return r
     }
     if f == "across" { return pick(across(d, sc, args)?, g) }
@@ -1239,20 +1325,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         let v = numbers([(k + 1).to_f64() for k in sc.items.row], "Step")
         return pick(move v, g)
     }
-    if f == "degree" {
-        let n: Vec<f64> = Vec.filled(d.sets[sc.set].rows, 0.0)
-        for s in 0..d.sets.len() {
-            if d.sets[s].link is .Some(k) { if k.of == .Some(sc.set) {
-                if ends_of(d, s) is .Some(e) {
-                    for x in e.0 { if x != NONE { n[x.to_u64()] += 1.0 } }
-                    for x in e.1 { if x != NONE { n[x.to_u64()] += 1.0 } }
-                }
-            } }
-        }
-        // Every link has two ends, so these add up to twice the links.
-        let v = Vals { adds: false, ..numbers([n[k.to_u64()] for k in sc.items.row], "Links") }
-        return pick(move v, g)
-    }
+    if f == "degree" || f == "into" || f == "out" || f == "hops" { return pick(by_links(d, sc, f, args)?, g) }
     if f == "with" {
         if args.len() != 2 { fail .Say { text: "`with` takes two columns: `with(product,customer)` is every other product of the same customer" } }
         if sc.items.mate.len() == 0 { fail .Say { text: "`with(…)` stands on its own, as in `cell x=product y=with(product,customer) color=count()`" } }
@@ -1461,7 +1534,7 @@ pub fn is_code(v: Vals) -> bool {
     if !v.nums.all({ x => std.f64.is_nan(x) || x == std.f64.floor(x) }) { return false }
     let n = distinct(v)
     let t = lower(v.title)
-    for w in ["group", "cluster", "class", "type", "category", "community", "module", "kind", "code", "team"] { if t.contains(w) { return n <= 40 } }
+    for w in ["group", "cluster", "class", "type", "category", "community", "module", "kind", "code", "team", "region", "segment"] { if t.contains(w) { return n <= 40 } }
     n <= 3 || (n <= 6 && t.ends_with("year"))
 }
 

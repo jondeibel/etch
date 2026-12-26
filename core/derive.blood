@@ -89,7 +89,7 @@ priv fn read_field(mut f: Feed, name: str) -> Field fails { Fault } {
 
 priv fn read_making(name: str, toks: Vec<Tok>, at: u64, d: data.Data, sets: [str]) -> Making fails { Fault } {
     let m = Making { at, name: name.clone(), source: .None, fields: [], filter: .None, tops: [], sort: .None, by: [] }
-    let f = Feed { toks: toks.clone(), i: 0 }
+    let f = Feed { toks: toks.clone(), i: 0, odd: odd_names(sets, all_names(d)) }
     if f.done() { fail .Say { text: "`set $name =` has nothing after it; write what it holds, as in `set big = sales where total>100` or `set days = day=1..30`" } }
     if f.toks[0].t != .Sym && f.toks[0].t != .Num && !at_field(f) { if set_of(f.toks[0].s, sets) is .Some(k) { let call = toks.len() > 1 && toks[1].t == .Sym && toks[1].s == "("; if !call { m.source = .Some(k); f.i = 1 } } }
     while !f.done() {
@@ -121,10 +121,15 @@ priv fn read_making(name: str, toks: Vec<Tok>, at: u64, d: data.Data, sets: [str
         if t == .Sym && raw != "(" && raw != "-" { fail .Say { text: "didn't expect `$raw`; a set is made of `name=value` pairs, `where`, `top` and `sort=`" } }
         // A value by itself is a column under its own name, and what the totals beside it are grouped by.
         let e = plus(mut f)?
-        let own = if e is .Call { f: g, args: _ } { if one_of(g, ["year", "quarter", "month", "week", "weekday", "day", "hour", "date"]) { g.clone() } else { expr_name(e) } } else { expr_name(e) }
-        m.fields.push(Field { name: own, vals: [move e], to: .None, step: .None })
+        m.fields.push(Field { name: col_name(e), vals: [move e], to: .None, step: .None })
     }
     m
+}
+
+/// What a value by itself is called as a column: `month(date)` is the month.
+priv fn col_name(e: Expr) -> str {
+    if e is .Call { f: g, args: _ } { if one_of(g, ["year", "quarter", "month", "week", "weekday", "day", "hour", "date"]) { return g.clone() } }
+    expr_name(e)
 }
 
 /// A worked-out column as one the data could have had.
@@ -133,6 +138,13 @@ priv fn col_of(v: Vals, name: str) -> data.Col {
     let unit = match v.unit { .Dollar => "$", .Percent => "%", _ => "" }
     if unit == "" && v.kind == .Num && v.title.ends_with(")") { if (try std.text.rfind(v.title, " (")) is .Ok(k) { let u = v.title[k + 2..v.title.len() - 1].clone(); if u.len() <= 6 { unit = u } } }
     data.Col { name: name.clone(), kind: v.kind, nums: v.nums.clone(), texts: [], clock: parts_of(v.unit), unit, flat: !v.adds, years: v.unit == .Year }
+}
+
+/// A column called `p` says what it holds in the words of its formula, "Highest price".
+priv fn told_col(v: Vals, name: str) -> data.Col {
+    let c = col_of(v, name)
+    if name.len() <= 2 && v.title.len() > 2 && !one_of(v.title, ["Place in order", "How many"]) { c.said = v.title.clone() }
+    c
 }
 
 /// Puts a column into a set, in place of one with that name.
@@ -147,11 +159,11 @@ priv fn rows_of(s: data.Set, idx: [u32]) -> data.Set {
     let twice = !idx.all({ k => seen.insert(k) })
     let cols: Vec<data.Col> = []
     for c in s.cols {
-        let one = data.Col { nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years, run: c.run }
+        let one = data.Col { nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years, said: c.said.clone(), run: c.run }
         cols.push(move one)
     }
     let up: Option<data.Up> = if s.up is .Some(u) { .Some(data.Up { set: u.set, row: [if k.to_u64() < u.row.len() { u.row[k.to_u64()] } else { NONE } for k in idx] }) } else { .None }
-    data.Set { name: s.name.clone(), rows: idx.len(), cols, up, link: s.link, made: s.made }
+    data.Set { name: s.name.clone(), rows: idx.len(), cols, up, link: s.link, made: s.made, said: s.said.clone() }
 }
 
 /// Whether all names in `e` that this table makes itself are there already.
@@ -179,19 +191,49 @@ priv fn counted(part: [u32], n: u64) -> Vec<(str, Vec<f64>)> {
     [("i", nth), ("n", all)]
 }
 
+/// The parts of a filter that all have to hold.
+priv fn each_test(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Two { op, a, b } => { if op == .And { each_test(a.view(), mut out); each_test(b.view(), mut out) } else { out.push(e.clone()) } }
+        _ => { out.push(e.clone()) }
+    }
+}
+
+/// Whether `e` goes by the place of a row among the others.
+priv fn by_place(d: data.Data, set: u64, e: Expr) -> bool {
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    names.any({ s => (lower(s) == "i" || lower(s) == "n") && find_col(d.sets[set], s).is_none() })
+}
+
+/// Drops the rows that fail those parts of the filter that can be told by now; places are counted once the rows are in order.
+priv fn sift(mut d: data.Data, mut t: Table, m: Making, last: bool) fails { Fault } {
+    let .Some(f) = t.filter.clone() else { return }
+    let all: Vec<Expr> = []
+    each_test(f, mut all)
+    let now: Option<Expr> = .None
+    let rest: Option<Expr> = .None
+    let placed = false
+    for e in all {
+        let place = by_place(d, t.set, e)
+        if (known_by(e, m.fields, t.have, t.own) || last) && !(place && t.sort.is_some()) { now = .Some(both(now, e)); placed = placed || place } else { rest = .Some(both(rest, e)) }
+    }
+    let .Some(q) = now else { return }
+    let g = meant(d, t.set, q)?
+    let part: Vec<u32> = if placed || has_agg(g) || has_own_window(g) { parted(d, t.set, m)? } else { [] }
+    let run = if has_agg(g) || has_own_window(g) { Run { part: part.clone(), ord: [], wide: true } } else { Run { part: [], ord: [] } }
+    let v = eval(d, scope_in(d, t.set, part), g, .None, run)?
+    let keep: Vec<u32> = [i.to_u32() for i in 0..v.nums.len() if v.nums[i] == 1.0 || (v.kind == .Num && v.nums[i] > 0.0)]
+    if keep.len() == 0 && v.nums.len() > 0 { fail .Say { text: "the filter keeps none of the ${v.nums.len()} rows${unmet(d, t.set, g)}" } }
+    let next = rows_of(d.sets[t.set], keep)
+    d.sets[t.set] = move next
+    t.filter = move rest
+}
+
 /// Filters, cuts and sorts as soon as the columns this needs are there.
 priv fn settle_rows(mut d: data.Data, mut t: Table, m: Making, last: bool) fails { Fault } {
-    if t.filter.clone() is .Some(f) { if known_by(f, m.fields, t.have, t.own) || last {
-        let g = meant(d, t.set, f)?
-        let run = if has_agg(g) || has_own_window(g) { Run { part: parted(d, t.set, m)?, ord: [], wide: true } } else { Run { part: [], ord: [] } }
-        let v = eval(d, scope_all(d, t.set), g, .None, run)?
-        let keep: Vec<u32> = [i.to_u32() for i in 0..v.nums.len() if v.nums[i] == 1.0 || (v.kind == .Num && v.nums[i] > 0.0)]
-        if keep.len() == 0 && v.nums.len() > 0 { fail .Say { text: "the filter keeps none of the ${v.nums.len()} rows${unmet(d, t.set, g)}" } }
-        let next = rows_of(d.sets[t.set], keep)
-        d.sets[t.set] = move next
-        t.filter = .None
-    } else { return } }
-    if t.tops.len() > 0 { if t.tops.all({ q => (if q.by is .Some(b) { known_by(b, m.fields, t.have, t.own) } else { true }) && (if q.of is .Some(b) { known_by(b, m.fields, t.have, t.own) } else { true }) }) || last {
+    sift(mut d, mut t, m, last)?
+    if t.tops.len() > 0 && (t.filter.is_none() || last) { if t.tops.all({ q => (if q.by is .Some(b) { known_by(b, m.fields, t.have, t.own) } else { true }) && (if q.of is .Some(b) { known_by(b, m.fields, t.have, t.own) } else { true }) }) || last {
         let sc = scope_all(d, t.set)
         let hush = Said.new()
         let l = Layer { at: m.at, depth: 0, chans: [], kids: [], tops: t.tops.clone() }
@@ -200,7 +242,7 @@ priv fn settle_rows(mut d: data.Data, mut t: Table, m: Making, last: bool) fails
         let next = rows_of(d.sets[t.set], sc.items.row)
         d.sets[t.set] = move next
         t.tops = []
-    } else { return } }
+    } }
     if t.sort.clone() is .Some(c) { if known_by(c.vals[0], m.fields, t.have, t.own) || last {
         let v = eval(d, scope_all(d, t.set), meant(d, t.set, c.vals[0])?, .None, Run { part: [], ord: [] })?
         let idx: Vec<u32> = Vec.from_fn(v.nums.len(), { i => i.to_u32() })
@@ -208,6 +250,7 @@ priv fn settle_rows(mut d: data.Data, mut t: Table, m: Making, last: bool) fails
         let next = rows_of(d.sets[t.set], idx)
         d.sets[t.set] = move next
         t.sort = .None
+        sift(mut d, mut t, m, last)?
     } }
 }
 
@@ -335,6 +378,7 @@ priv fn make_table(mut d: data.Data, given: Making) -> str fails { Fault } {
     let base: u64 = if from_data { set_for(d, probe, .None) } else { 0 }
     if from_data {
         let s = d.sets[base].clone()
+        s.said = if m.name.len() <= 2 { set_name(d, base) } else { "" }
         s.name = m.name.clone()
         s.made = true
         // What lies inside the rows of the old set can still be told apart by them.
@@ -361,6 +405,18 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     let plain = m.fields.any({ f => f.vals.len() > 1 || f.to.is_some() || !has_agg(opened_fields(f.vals[0], m.fields)) && !has_own_window(f.vals[0]) })
     let wide = totals && !plain && m.fields.any({ f => mixes(d, home, f.vals[0], m.fields, []) }) || totals && m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && mixes(d, home, f.vals[0], m.fields, keys) && !one_each(d, home, f.vals[0], m, keys) })
     let grouped = totals && !wide
+    // `by=country p=last(pop)` has a row for each country, with its name in it.
+    let more: Vec<Field> = []
+    if grouped { for e in m.by { let name = col_name(e); if !m.fields.any({ f => lower(f.name) == lower(name) }) && !by_later(d, home, e, m) { more.push(Field { name, vals: [e.clone()], to: .None, step: .None }) } } }
+    if more.len() > 0 {
+        let alone = !m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], m.fields)) })
+        let q = m.clone()
+        for f in m.fields { more.push(f.clone()) }
+        q.fields = move more
+        // Then the places count all groups, since each is one of its own.
+        if alone { q.by = [] }
+        return fill_table(mut d, home, q)?
+    }
     let nth: Vec<u64> = []
     let long: u64 = 0
     let late: Vec<str> = []
@@ -390,11 +446,12 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
         if same is .Some(k) {
             // The column itself, with its unit and dates as they were written.
             let c = d.sets[home].cols[k].clone()
+            c.said = if f.name.len() <= 2 && c.name.len() > 2 { title_of(d.sets[home], k) } else { "" }
             c.name = f.name.clone()
             put_col(mut d.sets[home], move c)
         } else {
             let e = meant(d, home, if wide { opened_fields(f.vals[0], m.fields) } else { f.vals[0].clone() })?
-            put_col(mut d.sets[home], col_of(answer_of(d, sc, e, .None, run)?, f.name))
+            put_col(mut d.sets[home], told_col(answer_of(d, sc, e, .None, run)?, f.name))
         }
         t.have.push(lower(f.name))
         i += 1
@@ -436,7 +493,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     for f in m.fields {
         if !late.contains(lower(f.name)) { if find_col(small, f.name) is .Some(k) { keep.push(small.cols[k].clone()) }; continue }
         let e = meant(d, home, opened_fields(f.vals[0], m.fields))?
-        keep.push(col_of(eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name))
+        keep.push(told_col(eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name))
     }
     small.cols = move keep
     small.up = .None

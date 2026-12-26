@@ -34,6 +34,9 @@ pub struct Ready {
     pub side: u64 = 0
     pub curtain: bool = false
     pub pointed: bool = false
+    pub moving: bool = false
+    /// How long going once along each mark takes, or when a line is at each of its points.
+    pub lap: Option<Vals> = .None
     pub label: Option<Vals> = .None
     pub by: Option<Vals> = .None
     pub sort: Option<Vals> = .None
@@ -73,7 +76,8 @@ pub struct Ready {
 priv fn names_in(e: Expr, mut out: Vec<str>) {
     match e {
         .Name(s) => { out.push(s.clone()) }
-        .Call { args, .. } => { for a in args { names_in(a, mut out) } }
+        // What these are given belongs to the links.
+        .Call { f, args } => { if !one_of(f, ["into", "out", "hops"]) { for a in args { names_in(a, mut out) } } }
         .Two { op, a, b } => { names_in(a.view(), mut out); if op == .Add || op == .Sub || op == .Mul || op == .Div || op == .And || op == .Or { names_in(b.view(), mut out) } }
         .Not(a) => { names_in(a.view(), mut out) }
         _ => {}
@@ -416,7 +420,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     // One start balance on eighteen rows is one line.
     // The same shape at the same spot is one shape, however many rows ask for it.
     let same = l.mark == .Path && !outline.any({ c => uses_rows(d, set, c) })
-    if (l.mark == .Rule || same) && sc.items.row.len() > 1 && !l.chans.any({ c => c.vals.len() > 1 || agg_chan(c) || window_chan(c) }) {
+    if (l.mark == .Rule || same) && sc.items.row.len() > 1 && !l.chans.any({ c => (c.vals.len() > 1 && uses_rows(d, set, c)) || agg_chan(c) || window_chan(c) }) {
         let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
         for c in l.chans { split(mut of, eval(d, sc, c.vals[0], .None, no_run)?); if c.to is .Some(t) { split(mut of, eval(d, sc, t, .None, no_run)?) } }
         let seen: Set<u32> = Set.new()
@@ -427,7 +431,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let plain_order = l.chans.any({ c => c.key == .Sort && c.vals[0] is .Name("none") })
     if plain_order { l.chans.retain({ c => c.key != .Sort }) }
     // A line in a drawing joins its rows in the order they come.
-    if freely && l.mark == .Line && !l.has(.Sort) { plain_order = true }
+    if (freely || winds_back(d, sc, l)?) && l.mark == .Line && !l.has(.Sort) { plain_order = true }
     let uses_field = names_field(l)
     for c in l.chans {
         if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || (c.key == .Color && !(uses_field && l.mark == .Cell)) || c.key == .Focus { continue }
@@ -529,7 +533,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let g: Option<view Groups> = if grouped { .Some(gs) } else { .None }
     if grouped { sc.of = gs.of.clone() }
     let n = if grouped { gs.first.len() } else { sc.items.row.len() }
-    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, side: l.side, curtain: l.curtain, pointed: l.pointed, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
+    let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, side: l.side, curtain: l.curtain, pointed: l.pointed, moving: l.moving, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
     if n > 0 && (l.chans.any({ c => counts_off(d, set, c) }) || outline.any({ c => counts_off(d, set, c) })) { sc.vars = counted_off(d, sc, l, g, n)? }
     r.canvas = freely
     if grouped { r.row = [sc.items.row[i.to_u64()] for i in gs.first]; for i in gs.of { r.count[i.to_u64()] += 1 } } else { r.row = sc.items.row.clone(); r.count = Vec.filled(n, 1) }
@@ -591,7 +595,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
                 .Y => { r.y = .Some(v); r.y2 = far }
-                .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c)) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
+                .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c) || (if c.vals[0] is .Call { f, args: _ } { f == "first" || f == "last" } else { false })) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
                 .Size => { r.size = .Some(v) }
                 .Z => { if v.kind != .Num { fail .Say { text: "`z=` is a height, and ${soft(v.title)} holds no numbers" } }; r.z = .Some(v) }
                 // The name already stands beside its bar, so the bar shows its number.
@@ -601,6 +605,11 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                 .In => { for e in c.vals { if e is .Name(name) { if !grouped && nest_in(d, set, name, r.row) is .Some(deep) { if r.label.is_none() && !l.has(.Label) && lower(name) != "parent" { r.label = file_names(d.sets[set], name, r.row) }; for v in deep { r.ins.push(v.clone()) }; continue } }; r.ins.push(as_levels(eval(d, sc, e, g, run)?)) } }
                 .From => { r.from = .Some(v) }
                 .To => { r.to = .Some(v) }
+                .Lap => {
+                    if v.kind == .Flag || v.kind == .Text || (v.kind == .Time && l.mark != .Line) { fail .Say { text: "`moving=` takes a number, how long going once around or along takes; on a `line` also the time each point was reached" } }
+                    v.adds = false
+                    r.lap = .Some(v)
+                }
                 .Play | .Dx | .Dy | .T | .Tip => {}
                 .Focus => {
                     let written_out = c.vals.all({ e => e is .Quote(_) })
@@ -628,6 +637,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         let ridges = y.kind == .Text || (rows_of_them <= 60 && rows_of_them * 3 <= n)
         if ridges { if r.by.is_none() { r.by = .Some(as_levels(y)) } } else { if !r.sorted && (if r.x is .Some(x) { x.kind == .Num } else { false }) { plain_order = true } }
     } }
+    // What goes by the clock passes its points in the order of time.
+    if by_clock(r) { if !r.sorted { r.sorted = true; r.sort = r.lap.clone() } }
     // Bars split by name need to say which is which; lines carry their names at the end.
     if (r.mark == .Bar || r.mark == .Area) && r.color.is_none() && r.each.is_none() {
         if r.by is .Some(b) { let k = distinct(b); if k > 1 && k <= 8 { r.color = .Some(b.clone()) } }
@@ -682,6 +693,32 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         } } }
     }
     r
+}
+
+/// Whether a line made from a run, such as `x=sin(3*k) y=sin(4*k)`, goes back and forth, so that it is a curve and not one value for each x.
+priv fn winds_back(d: data.Data, sc: Scope, l: Layer) -> bool fails { Fault } {
+    if l.mark != .Line || !d.sets[sc.set].cols.any({ c => c.run }) || l.chans.any({ c => agg_chan(c) || window_chan(c) }) { return false }
+    let .Some(cx) = l.chan(.X) else { return false }
+    if cx.vals.len() != 1 || cx.vals[0] is .Name(_) { return false }
+    let no_run = Run { part: [], ord: [] }
+    let part: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    for c in l.chans { if c.key == .By || c.key == .Color || c.key == .Each { for e in c.vals { let v = eval(d, sc, e, .None, no_run)?; if v.kind == .Text || c.key != .Color { split(mut part, v) } } } }
+    let v = eval(d, sc, cx.vals[0], .None, no_run)?
+    if v.kind != .Num { return false }
+    // Which way each line went so far: 1 up, 2 down.
+    let last: Map<u32, f64> = Map.new()
+    let way: Map<u32, u64> = Map.new()
+    for i in 0..v.nums.len() {
+        let q = v.nums[i]
+        if std.f64.is_nan(q) { continue }
+        if last.get_cloned(part[i]) is .Some(was) { if std.f64.abs(q - was) > 1e-12 {
+            let now: u64 = if q > was { 1 } else { 2 }
+            if way.get_cloned(part[i]) is .Some(before) { if before != now { return true } }
+            way.insert(part[i], now)
+        } }
+        last.insert(part[i], q)
+    }
+    false
 }
 
 /// A total next to the row's own value, as in `pop/max(pop)`, is a total of everything drawn when each mark is a single row.
@@ -859,7 +896,18 @@ priv fn shares_name(l: Layer, color: Chan) -> bool {
 
 /// One line whose colour follows a second number, such as a climb coloured by heart rate.
 pub fn shades_along(r: Ready) -> bool {
-    if r.mark != .Line || (r.by.is_some() && r.z.is_none()) || r.each.is_some() || r.fields > 1 || r.n < 8 { return false }
+    if r.mark != .Line || r.fields > 1 || r.n < 8 { return false }
+    if r.by.is_some() && r.z.is_none() {
+        // Tracks of several storms, each coloured by its own wind: the colour changes on the way, so it can't be what tells them apart.
+        let .Some(c) = r.color.clone() else { return false }
+        if c.kind != .Num || distinct(c) <= 3 || (if r.x is .Some(x) { x.kind == .Text } else { true }) { return false }
+        let of: Vec<u32> = Vec.filled(r.n, 0)
+        for v in [r.by.clone(), r.each.clone()] { if v is .Some(b) { split(mut of, b) } }
+        let first: Map<u32, f64> = Map.new()
+        for i in 0..r.n { if !std.f64.is_nan(c.nums[i]) { if first.get_cloned(of[i]) is .Some(q) { if q != c.nums[i] { return true } } else { first.insert(of[i], c.nums[i]) } } }
+        return false
+    }
+    if r.each.is_some() { return false }
     let (Option.Some(c), Option.Some(x)) = (r.color.clone(), r.x.clone()) else { return false }
     c.kind == .Num && (x.kind != .Text || r.z.is_some()) && (r.z.is_some() || distinct(x) == r.n) && distinct(c) > 3
 }

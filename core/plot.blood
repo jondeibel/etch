@@ -271,6 +271,7 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     tell_one(mut out, title, r.color, .None, i)
     tell_one(mut out, title, r.size, .None, i)
     tell_one(mut out, title, r.z, .None, i)
+    tell_one(mut out, title, r.lap, .None, i)
     tell_one(mut out, title, r.by, .None, i)
     if r.each is .Some(e) { tell_one(mut out, title, .Some(e.clone()), .None, i) }
     for v in r.ins { tell_one(mut out, title, .Some(v.clone()), .None, i) }
@@ -280,7 +281,7 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
         let more: u64 = 0
         for c in set.cols {
             if more >= 4 || out.len() >= 8 { break }
-            let name = pretty(c.name)
+            let name = if c.said != "" { c.said.clone() } else { pretty(c.name) }
             let v = cell(c, row)
             if v == "" || v == title || v.len() > 60 || out.any({ p => p.0 == name }) { continue }
             let t = if c.kind == .Num && row < c.nums.len() { exact_at(numbers([c.nums[row]], name), 0) } else { v }
@@ -588,14 +589,14 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
             all.push(if left { hi + wide } else { hi + wide / 2.0 })
         }
     }
-    ax.whole = ax.kind == .Amount && all.len() > 0 && all.all({ x => std.f64.is_nan(x) || x == std.f64.floor(x) }) && range_of(all).1 - range_of(all).0 >= 3.0
+    ax.whole = ax.kind == .Amount && all.len() > 0 && all.all({ x => std.f64.is_nan(x) || x == std.f64.floor(x) }) && range_of(all).1 - range_of(all).0 >= (if one_of(lower(ax.title), ["month", "day", "week", "weekday", "quarter", "hour", "round", "step", "level", "rank"]) { 1.0 } else { 3.0 })
     let t = lower(ax.title)
     maps = t.contains("longitude") || t.contains("latitude") || t == "lon" || t == "lat" || t == "lng"
     if fill && zero { ax.lo = 0.0; ax.hi = 100.0; ax.zero = true; return }
     let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
     // How many of something is read from none at all, unless it barely changes.
     if !zero && ax.kind == .Amount && ws.all({ w => if w.r.on(side_x) is .Some(v) { v.counted || w.r.mark == .Rule } else { w.r.mark == .Rule } }) && ws.any({ w => w.r.mark == .Line }) { let (lo, hi) = range_of(all); if lo > 0.0 && lo < hi * 0.75 { all.push(0.0) } }
-    let field = ws.any({ w => w.r.mark == .Cell && (if w.r.on(side_x) is .Some(v) { v.kind == .Num && v.step == 0.0 } else { false }) }) && !zero
+    let field = ws.any({ w => w.r.mark == .Cell && (if w.r.on(side_x) is .Some(v) { v.kind == .Num && v.step == 0.0 } else { false }) || (if w.r.shape is .Some(q) { q.flow } else { false }) }) && !zero
     ax.fit(all, zero, maps || field || (binned && !zero), !maps && !field && (!binned || zero))
     if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad } else {
         // A task that starts and ends on the last day is a dot, which needs its other half too.
@@ -637,7 +638,7 @@ priv fn Palette.usual(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut
         let k = p.taken + view_index(p.fixed, c.levels[0])
         return Paint { job: .Which, title: "", names: c.levels.clone(), tokens: [if k < 8 { "s${k + 1}" } else { "other" }] }
     }
-    let as_name = ((r.mark == .Line && !shades_along(r)) || r.mark == .Bar && distinct(c) <= 12) && c.kind == .Num
+    let as_name = ((r.mark == .Line && !shades_along(r)) || r.mark == .Bar && distinct(c) <= 12 && few_whole(c)) && c.kind == .Num
     let v = if as_name { as_levels(c) } else { c.clone() }
     let kind = if is_name(v) { "name" } else { "amount" }
     let key = "$kind ${c.title}"
@@ -660,10 +661,16 @@ priv fn Palette.usual(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut
     made
 }
 
+/// Small whole numbers or years, such as the number of cylinders, name a kind; other amounts are shaded.
+priv fn few_whole(v: Vals) -> bool {
+    let (lo, hi) = range_of(v.nums)
+    v.unit == .Year || hi - lo <= 24.0 && v.nums.all({ x => std.f64.is_nan(x) || std.f64.floor(x) == x })
+}
+
 /// Every value of a text column in the whole set, most common first, so a filter never repaints.
 priv fn full_levels(d: data.Data, set: u64, title: str, as_met: bool = false) -> Vec<str> {
     for c in d.sets[set].cols {
-        if c.kind != .Text || pretty(c.name) != title { continue }
+        if c.kind != .Text || (pretty(c.name) != title && c.said != title) { continue }
         let count: Map<str, u64> = Map.new()
         for t in c.texts { if t != "" { let k = count.lookup(t) ?? 0; count.insert(t.clone(), k + 1) } }
         if count.len() > 400 { return [] }

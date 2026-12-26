@@ -1,0 +1,243 @@
+/// Things on the move: what `moving` sets going along lines, links and shapes, how fast, and the currents of a field.
+namespace core
+
+/// What travels along one path. Without `secs` it is a stream of small dots, all at one speed.
+pub struct Ride {
+    /// How long once along takes, in seconds; below zero it goes from the end to the start.
+    pub secs: f64 = 0.0
+    pub r: f64 = 0.0
+    /// The name it carries.
+    pub tag: str = ""
+    /// Where it is, when, from 0 to 1, and how large it is then, for things that go by a clock.
+    pub go: str = ""
+    pub at: str = ""
+    pub grows: str = ""
+}
+
+/// How much of the picture's round its clock takes; the rest is a pause at the end.
+priv const CLOCK_RUNS: f64 = 0.94
+
+pub fn Ride.json(q: Ride) -> str {
+    if q.go != "" { return ",\"go\":\"${q.go}\",\"at\":\"${q.at}\"${if q.grows != "" { ",\"rs\":\"${q.grows}\"" } else { "" }}" }
+    if q.secs == 0.0 { return ",\"mv\":1" }
+    ",\"lap\":${fixed(q.secs, 2)}${if q.r > 0.0 { ",\"tr\":${px(q.r)}" } else { "" }}${if q.tag != "" { ",\"tag\":${quoted(q.tag)}" } else { "" }}"
+}
+
+/// Whether `moving=` says when a line is at each of its points, and not how long the whole of it takes.
+priv fn by_clock(r: Ready) -> bool {
+    if r.mark != .Line || !r.moving { return false }
+    let .Some(v) = r.lap else { return false }
+    if v.kind == .Time { return true }
+    let run = series_of(r, true)
+    let first: Map<u32, f64> = Map.new()
+    for i in 0..std.num.min(run.len(), r.n) {
+        if std.f64.is_nan(v.nums[i]) { continue }
+        if first.get_cloned(run[i]) is .Some(q) { if q != v.nums[i] { return true } } else { first.insert(run[i], v.nums[i]) }
+    }
+    false
+}
+
+/// Works out how fast everything goes. One measure has one pace all through the picture, so speeds can be compared.
+priv fn set_going(rs: [Ready], mut o: Out, mut s: Said) {
+    if !rs.any({ r => r.moving }) { return }
+    let all: Map<str, Vec<f64>> = Map.new()
+    let like: Option<Vals> = .None
+    for r in rs {
+        if !r.moving { continue }
+        if r.mark == .Line && (r.polar || r.wind.is_some() || r.z.is_some()) { add(mut s.look, "nothing moves along these lines: `moving` goes along lines on `x` and `y` or on a map"); continue }
+        let .Some(v) = r.lap else { continue }
+        if by_clock(r) {
+            let (lo, hi) = range_of(v.nums)
+            if hi > lo { o.clock = if o.clock is .Some(k) { .Some((std.f64.min(k.0, lo), std.f64.max(k.1, hi))) } else { .Some((lo, hi)) }; like = .Some(v.clone()) }
+            continue
+        }
+        for q in v.nums { if std.f64.is_finite(q) && q != 0.0 { all.push_entry(v.title.clone(), std.f64.abs(q)) } }
+    }
+    for t in all.keys() {
+        let nums = all.get_cloned(t) ?? []
+        nums.sort_by({ a, b => order(a, b) })
+        // The one in the middle takes five seconds, and none so little that the eye can't follow.
+        let pace = std.f64.max(5.0 / nums[nums.len() / 2], 1.0 / nums[0])
+        o.paces.insert(t.clone(), pace)
+        for r in rs { if r.moving && !by_clock(r) { if r.lap is .Some(v) { if v.title == t && t != "" {
+            let (a, b) = (nums[0], nums[nums.len() - 1])
+            let said = "{\"k\":\"lap\",\"t\":${quoted(t)},\"lo\":${quoted(brief(v, a))},\"hi\":${quoted(brief(v, b))},\"a\":${fixed(a * pace, 2)},\"b\":${fixed(b * pace, 2)}}"
+            if b > a && !o.sizes.contains(said) { o.sizes.push(said) }
+            break
+        } } } }
+    }
+    if o.clock is .Some(k) { if like is .Some(v) {
+        let marks: Vec<str> = Vec.from_fn(97, { i => quoted(say(v, k.0 + (k.1 - k.0) * i.to_f64() / 96.0)) })
+        o.sizes.push("{\"k\":\"clock\",\"t\":${quoted(if v.title == "" { "Time" } else { v.title })},\"at\":[${std.text.join(marks, ",")}]}")
+    } }
+    for r in rs {
+        // Lines are set going as they are drawn, when it is known which points they have.
+        if !r.moving || r.mark == .Line { continue }
+        let flows = if r.shape is .Some(q) { q.flow } else { false }
+        let .Some(v) = r.lap else {
+            if r.mark == .Path { for id in r.ids { o.rides.ensure(id.clone(), if flows { Ride { secs: 3.6, r: 1.8 } } else { Ride {} }) } }
+            continue
+        }
+        let most = if r.size is .Some(z) { range_of(z.nums).1 } else { 0.0 }
+        for i in 0..r.n {
+            let secs = pace_of(o, v, v.nums[i])
+            if secs == 0.0 { continue }
+            o.rides.insert(r.ids[i].clone(), Ride { secs, r: if r.mark == .Path { dot_size(r.size, i, most, 15.0, 4.5) } else { 0.0 }, tag: if r.mark == .Path { if r.label is .Some(t) { say_at(t, i) } else { "" } } else { "" } })
+        }
+    }
+}
+
+priv fn pace_of(o: Out, v: Vals, q: f64) -> f64 { if std.f64.is_finite(q) { q * (o.paces.get_cloned(v.title) ?? 0.0) } else { 0.0 } }
+
+/// What goes along one line, whose points `l` are at `spot`.
+priv fn along_line(r: Ready, l: [u64], spot: [(f64, f64)], o: Out) -> Option<Ride> {
+    if !r.moving { return .None }
+    let .Some(v) = r.lap else { return .Some(Ride {}) }
+    if l.len() == 0 { return .None }
+    if !by_clock(r) { let secs = pace_of(o, v, v.nums[l[0]]); return if secs == 0.0 { .None } else { .Some(Ride { secs }) } }
+    let .Some(k) = o.clock else { return .None }
+    let most = if r.size is .Some(z) { range_of(z.nums).1 } else { 0.0 }
+    let go: Vec<str> = []
+    let at: Vec<str> = []
+    let grows: Vec<str> = []
+    let was: f64 = -1.0
+    for j in 0..l.len() {
+        let t = (v.nums[l[j]] - k.0) / (k.1 - k.0) * CLOCK_RUNS
+        if !std.f64.is_finite(t) || !std.f64.is_finite(spot[j].0) || !std.f64.is_finite(spot[j].1) || t < was { continue }
+        was = t
+        go.push("${px(spot[j].0)},${px(spot[j].1)}")
+        at.push(fixed(t, 4))
+        if r.size.is_some() { grows.push(px(std.f64.max(dot_size(r.size, l[j], most, 15.0, 4.5), 2.0))) }
+    }
+    if go.len() < 2 { return .None }
+    .Some(Ride { go: std.text.join(go, ";"), at: std.text.join(at, ";"), grows: std.text.join(grows, ";") })
+}
+
+/// How many points a current has on either side of the spot it goes through.
+priv const FLOW_HALF: u64 = 16
+
+/// A field of arrows, to be asked for its direction anywhere between them.
+struct Currents { xs: Vec<f64>, ys: Vec<f64>, us: Vec<f64>, vs: Vec<f64>, across: Vec<f64>, down: Vec<f64>, cell: Vec<u64>, wide: f64, tall: f64, map: bool }
+
+priv fn marks_of(v: [f64]) -> Vec<f64> {
+    let all: Vec<f64> = [q for q in v if std.f64.is_finite(q)]
+    all.sort_by({ a, b => order(a, b) })
+    let out: Vec<f64> = []
+    for q in all { if out.len() == 0 || q - out[out.len() - 1] > 1e-9 { out.push(q) } }
+    out
+}
+
+/// Which of `steps` is `q`, or the last one below it.
+priv fn mark_at(steps: [f64], q: f64) -> u64 {
+    let (lo, hi) = (0u64, steps.len())
+    while hi - lo > 1 { let m = (lo + hi) / 2; if steps[m] <= q + 1e-9 { lo = m } else { hi = m } }
+    lo
+}
+
+priv fn field_of(xs: [f64], ys: [f64], us: [f64], vs: [f64], map: bool) -> Currents {
+    let across = marks_of(xs)
+    let down = marks_of(ys)
+    let (nx, ny) = (across.len(), down.len())
+    let cell: Vec<u64> = []
+    // On a grid the four arrows around a spot speak for it; elsewhere the nearest ones do.
+    if nx > 2 && ny > 2 && nx * ny <= xs.len() * 3 / 2 {
+        cell = Vec.filled(nx * ny, xs.len())
+        for i in 0..xs.len() { if std.f64.is_finite(xs[i]) && std.f64.is_finite(ys[i]) { cell[mark_at(down, ys[i]) * nx + mark_at(across, xs[i])] = i } }
+    }
+    let (wide, tall) = (if nx > 1 { across[nx - 1] - across[0] } else { 1.0 }, if ny > 1 { down[ny - 1] - down[0] } else { 1.0 })
+    // Degrees are as long one way as the other.
+    if map { wide = std.f64.max(wide, tall); tall = wide }
+    Currents { xs: xs.to_vec(), ys: ys.to_vec(), us: us.to_vec(), vs: vs.to_vec(), across, down, cell, wide, tall, map }
+}
+
+/// Which way it goes at a spot, in shares of the picture. Outside the field and in its gaps nothing is known.
+priv fn Currents.at(f: Currents, x: f64, y: f64) -> (f64, f64) {
+    let none = (std.f64.NAN, std.f64.NAN)
+    let (nx, ny) = (f.across.len(), f.down.len())
+    if nx < 2 || ny < 2 || !(x >= f.across[0] && x <= f.across[nx - 1] && y >= f.down[0] && y <= f.down[ny - 1]) { return none }
+    let (u, v) = (0.0f64, 0.0f64)
+    if f.cell.len() > 0 {
+        let i = std.num.min(mark_at(f.across, x), nx - 2)
+        let j = std.num.min(mark_at(f.down, y), ny - 2)
+        let a = (x - f.across[i]) / (f.across[i + 1] - f.across[i])
+        let b = (y - f.down[j]) / (f.down[j + 1] - f.down[j])
+        for q in [(i, j, (1.0 - a) * (1.0 - b)), (i + 1, j, a * (1.0 - b)), (i, j + 1, (1.0 - a) * b), (i + 1, j + 1, a * b)] {
+            if q.2 <= 0.0 { continue }
+            let c = f.cell[q.1 * nx + q.0]
+            if c >= f.xs.len() { return none }
+            u += f.us[c] * q.2
+            v += f.vs[c] * q.2
+        }
+    } else {
+        let sum: f64 = 0.0
+        for c in 0..f.xs.len() {
+            let (dx, dy) = ((f.xs[c] - x) / f.wide, (f.ys[c] - y) / f.tall)
+            let w = 1.0 / std.f64.pow(dx * dx + dy * dy + 1e-7, 2.0)
+            if !std.f64.is_finite(w) || !std.f64.is_finite(f.us[c]) || !std.f64.is_finite(f.vs[c]) { continue }
+            u += f.us[c] * w
+            v += f.vs[c] * w
+            sum += w
+        }
+        if sum <= 0.0 { return none }
+        u /= sum
+        v /= sum
+    }
+    (u / f.wide / (if f.map { std.f64.max(std.f64.cos(y * std.f64.PI / 180.0), 0.1) } else { 1.0 }), v / f.tall)
+}
+
+/// Turns arrows into currents: from each spot the way something would drift, as far before it as after it, all for the same time.
+priv fn into_flow(mut q: Shape, r: Ready, part: [u32]) {
+    let .Some(x) = r.x else { return }
+    let .Some(y) = r.y else { return }
+    if x.kind != .Num || y.kind != .Num || q.per != 2 || r.n < 9 { return }
+    let groups: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..r.n { groups.push_entry(part[i], i) }
+    let per = FLOW_HALF * 2 + 1
+    let xs: Vec<f64> = Vec.filled(r.n * per, std.f64.NAN)
+    let ys: Vec<f64> = Vec.filled(r.n * per, std.f64.NAN)
+    let fields: Vec<Currents> = []
+    let fast: Vec<f64> = []
+    for ids in groups.values_view() {
+        let f = field_of([x.nums[i] for i in ids], [y.nums[i] for i in ids], [q.xs[i * 2 + 1] for i in ids], [q.ys[i * 2 + 1] for i in ids], r.place == .Map)
+        if f.cell.len() == 0 && ids.len() > 700 { return }
+        for i in ids { let g = f.at(x.nums[i], y.nums[i]); let k = std.f64.hypot(g.0, g.1); if std.f64.is_finite(k) { fast.push(k) } }
+        fields.push(move f)
+    }
+    fast.sort_by({ a, b => order(a, b) })
+    if fast.len() == 0 { return }
+    let quick = fast[fast.len() * 9 / 10]
+    if quick <= 0.0 { return }
+    let h = 0.18 / quick / (FLOW_HALF * 2).to_f64()
+    let g: u64 = 0
+    for ids in groups.values_view() {
+        let f = fields[g].clone()
+        g += 1
+        // More than a few hundred cover each other, so of a fine grid only every second or third spot has one.
+        let every: u64 = 1
+        while r.n / (every * every) > 420 { every += 1 }
+        for i in ids {
+            if every > 1 && (if f.cell.len() > 0 { (mark_at(f.across, x.nums[i]) + every / 2) % every != 0 || (mark_at(f.down, y.nums[i]) + every / 2) % every != 0 } else { i % (every * every) != 0 }) { continue }
+            xs[i * per + FLOW_HALF] = x.nums[i]
+            ys[i * per + FLOW_HALF] = y.nums[i]
+            for back in [false, true] {
+                let (a, b) = (x.nums[i], y.nums[i])
+                let dt = if back { -h } else { h }
+                for k in 1..FLOW_HALF + 1 {
+                    let one = f.at(a, b)
+                    let two = f.at(a + one.0 * dt / 2.0 * f.wide, b + one.1 * dt / 2.0 * f.tall)
+                    a += two.0 * dt * f.wide
+                    b += two.1 * dt * f.tall
+                    if !std.f64.is_finite(a) || !std.f64.is_finite(b) { break }
+                    let at = if back { i * per + FLOW_HALF - k } else { i * per + FLOW_HALF + k }
+                    xs[at] = a
+                    ys[at] = b
+                }
+            }
+        }
+    }
+    q.per = per
+    q.xs = xs
+    q.ys = ys
+    q.spot = false
+    q.flow = true
+}

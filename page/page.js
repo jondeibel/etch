@@ -491,14 +491,15 @@ function prepare(scene) {
   while (b > a && context(s.parts[b - 1])) b--
   for (const p of s.parts) p.layer = p.i < a ? 'back' : p.i >= b || (context(p) && (p.it.s === 'tick' || p.it.s === 'axis')) ? 'front' : 'main'
   // What each piece of text lies on decides its ink and its halo.
-  const fills = s.parts.filter(p => p.g === 'shape' && (p.it.o ?? 1) >= 0.6)
+  const fills = s.parts.filter(p => (p.g === 'shape' || p.g === 'area') && (p.it.o ?? 1) >= 0.6)
+  const holds = (f, x, y) => { let on = false; for (const l of f.f) for (let k = 0, j = l.length - 2; k < l.length; j = k, k += 2) if (l[k + 1] > y !== l[j + 1] > y && x < (l[j] - l[k]) * (y - l[k + 1]) / (l[j + 1] - l[k + 1]) + l[k]) on = !on; return on }
   for (const p of s.parts) {
     if (p.g !== 'text') continue
     if (p.it.on) { p.on = p.it.on; const own = p.who !== undefined && s.byId.get(p.who).find(q => q.g !== 'text'); if (own ? own.open : p.on !== 'card' && fills.some(f => f.open && f.it.c === p.on)) p.bare = true; continue }
     const x = (p.b[0] + p.b[2]) / 2, y = p.it.y - 4
     for (let k = fills.length - 1; k >= 0; k--) {
       const f = fills[k]
-      if (f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3]) { p.on = f.it.c; p.bare = f.open; break }
+      if (f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3] && (f.g === 'shape' || [p.b[0] + 2, x, p.b[2] - 2].every(q => holds(f, q, y)))) { p.on = f.it.c; p.bare = f.open; break }
     }
   }
   s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2])
@@ -633,7 +634,8 @@ function dress(n) {
       n.e.setAttribute('fill', 'none')
       n.e.setAttribute('stroke-width', n2(p.sw)); if (p.sw > 6) n.e.style.strokeLinecap = 'butt'
       if (it.dash || (p.wr && p.wr.dash)) n.e.setAttribute('stroke-dasharray', p.sw > 3 ? `${n2(p.sw * 2)} ${n2(p.sw * 1.8)}` : '6 4')
-      if (it.arrow) n.head = svg('path')
+      // What moves shows which way it goes.
+      if (it.arrow && !(it.lap && !it.ends && !calm.matches)) n.head = svg('path')
     }
   }
   edges(n)
@@ -816,8 +818,71 @@ function step(m, k) {
   }
   paint(n, m.same ? m.rgb1 : blend(m.rgb0, m.rgb1, k), mix(m.o0, m.o1, k))
 }
-/** Things travelling along a link, closer together where it is wider. */
-function traffic(p) {
+const ROUND = 16, moves = p => p.g === 'path' && (p.it.mv || p.it.lap || p.it.go)
+const animate = (kind, o) => { const e = svg(kind); for (const k in o) e.setAttribute(k, o[k]); e.setAttribute('repeatCount', 'indefinite'); return e }
+/** One thing on its way, with the name it carries. */
+function traveller(p, r) {
+  const g = svg('g'), c = svg('circle'), t = tone(p.it.c)
+  c.setAttribute('r', n2(r)); c.setAttribute('fill', css(p.it.c === 'link' ? blend(t, ink, 0.55) : p.it.c === 'axis' ? ink : t))
+  if (r > 3) { c.setAttribute('stroke', css(surface)); c.setAttribute('stroke-width', 1.5) }
+  g.append(c)
+  if (p.it.tag) {
+    const l = svg('text')
+    l.textContent = p.it.tag; l.setAttribute('x', n2(r + 5)); l.setAttribute('y', 4)
+    l.setAttribute('fill', css(ink)); l.setAttribute('stroke', css(surface)); l.setAttribute('stroke-width', 3)
+    g.append(l)
+  }
+  return [g, c]
+}
+/** The spot a share of the way along the lines of a path. */
+function partWay(lines, k) {
+  const long = lines.map(l => { let s = 0; for (let i = 2; i < l.length; i += 2) s += Math.hypot(l[i] - l[i - 2], l[i + 1] - l[i - 1]); return s })
+  let left = long.reduce((a, b) => a + b, 0) * k
+  for (const [j, l] of lines.entries()) {
+    if (left > long[j]) { left -= long[j]; continue }
+    for (let i = 2; i < l.length; i += 2) {
+      const s = Math.hypot(l[i] - l[i - 2], l[i + 1] - l[i - 1])
+      if (left <= s && s > 0) return [mix(l[i - 2], l[i], left / s), mix(l[i - 1], l[i + 1], left / s)]
+      left -= s
+    }
+  }
+  const l = lines.at(-1)
+  return [l.at(-2), l.at(-1)]
+}
+/** A line drawn as time goes by, with a dot at its end. */
+function byClock(p) {
+  const out = svg('g'), at = p.it.at.split(';').map(Number), go = p.it.go.split(';'), rs = p.it.rs && p.it.rs.split(';'), a = at[0], b = at.at(-1)
+  const [who, c] = traveller(p, rs ? +rs[0] : clamp(p.sw + 2.6, 3.5, 6)), done = svg('path')
+  const xy = go.map(s => s.split(',').map(Number)), far = [0]
+  for (let k = 1; k < xy.length; k++) far.push(far[k - 1] + Math.hypot(xy[k][0] - xy[k - 1][0], xy[k][1] - xy[k - 1][1]))
+  if (p.it.c !== 'axis') {
+    done.setAttribute('d', 'M' + xy.map(q => q.join(' ')).join('L')); done.setAttribute('fill', 'none'); done.setAttribute('stroke', css(tone(p.it.c))); done.setAttribute('stroke-width', p.sw + 0.6); done.setAttribute('stroke-linejoin', 'round')
+    out.append(done)
+  }
+  if (calm.matches) { who.setAttribute('transform', `translate(${xy.at(-1)})`); if (rs) c.setAttribute('r', rs.at(-1)); out.append(who); return out }
+  // Before its first moment and after its last a thing stays where it is.
+  const full = v => [...(a > 0 ? [v[0]] : []), ...v, ...(b < 1 ? [v.at(-1)] : [])].join(';'), times = full(at.map((t, i) => t)).split(';')
+  if (a > 0) times[0] = 0
+  if (b < 1) times[times.length - 1] = 1
+  const when = { dur: ROUND + 's', begin: '0s', calcMode: 'linear', keyTimes: times.join(';') }
+  who.append(animate('animateMotion', { ...when, values: full(go) }))
+  if (rs) c.append(animate('animate', { ...when, attributeName: 'r', values: full(rs) }))
+  const total = Math.max(far.at(-1), 0.1)
+  done.setAttribute('stroke-dasharray', `${n2(total + 1)} ${n2(total + 1)}`)
+  done.append(animate('animate', { ...when, attributeName: 'stroke-dashoffset', values: full(far.map(f => n2(total + 1 - f))) }))
+  if (a > 0 || b < 0.93) who.append(animate('animate', { attributeName: 'opacity', dur: ROUND + 's', begin: '0s', calcMode: 'discrete', keyTimes: [0, ...(a > 0 ? [a] : []), ...(b < 0.93 ? [b + 0.012] : [])].join(';'), values: [a > 0 ? 0 : 1, ...(a > 0 ? [1] : []), ...(b < 0.93 ? [0] : [])].join(';') }))
+  out.append(who)
+  return out
+}
+/** What moves along a path; `k` is its place among all that do, which spreads their starts. */
+function traffic(p, k = p.lane || 0) {
+  if (p.it.go) return byClock(p)
+  if (p.it.lap) {
+    const secs = Math.abs(p.it.lap), from = (k * 0.618) % 1, [g] = traveller(p, p.it.tr || clamp(p.sw * 0.7 + 2, 3, 6))
+    if (calm.matches) { g.setAttribute('transform', `translate(${partWay(p.f, p.it.lap < 0 ? 1 - from : from)})`); return g }
+    g.append(animate('animateMotion', { path: p.it.d, dur: n2(secs) + 's', begin: -n2(secs * from) + 's', ...(p.it.lap < 0 ? { calcMode: 'linear', keyPoints: '1;0', keyTimes: '0;1' } : {}) }))
+    return g
+  }
   const g = svg('g'), long = p.f.reduce((s, l) => { for (let k = 2; k < l.length; k += 2) s += Math.hypot(l[k] - l[k - 2], l[k + 1] - l[k - 1]); return s }, 0)
   if (long < 12) return g
   const wide = p.sw > 7, many = clamp(Math.round(long / 100 * (0.7 + (wide ? 2 + p.sw / 14 : p.sw / 2))), 1, 26), secs = Math.max(long / 60, 0.8)
@@ -834,7 +899,10 @@ function traffic(p) {
 }
 function settled() {
   top.stage.removeAttribute('aria-busy')
-  if (now && !calm.matches) for (const p of now.parts.filter(p => p.it.mv && p.g === 'path').slice(0, 150)) layers.main.append(traffic(p))
+  if (now) {
+    const all = now.parts.filter(p => moves(p) && !(calm.matches && p.it.mv))
+    all.slice(0, all.some(p => p.it.mv) ? 150 : 600).forEach((p, k) => { p.lane = k; layers.main.append(traffic(p)) })
+  }
   if (pinned && !(pinned.tone ? now.parts.some(p => p.it.c === pinned.tone) : now.byId.has(pinned.id))) pinned = null
   light()
   if (pointer) point(pointer)
@@ -982,7 +1050,7 @@ function light() {
       if (!pick.tone && p.who === pick.id && e === n.e && p.g === 'path' && !p.it.ends) c.setAttribute('stroke-width', p.sw + 1)
       g.append(c)
     }
-    if (p.it.mv && p.g === 'path' && !calm.matches) g.append(traffic(p))
+    if (moves(p) && !(calm.matches && p.it.mv)) g.append(traffic(p))
   }
   if (!pick.tone) for (const p of s.byId.get(pick.id) || []) if (p.g === 'shape' || p.g === 'area') {
     const o = svg('path')
@@ -1512,6 +1580,27 @@ for (const row of [top.tabs, top.ways]) row.addEventListener('keydown', e => {
   e.preventDefault()
   all[(i + d + all.length) % all.length].click()
 })
+/** The clock of what moves, or how fast its ends go; a press stops everything and starts it again. */
+function goes(k, t, lo, hi, a, b, at) {
+  const s = el('button', 'size ' + k), said = el('span', 'now')
+  s.type = 'button'; s.title = 'Pause or go on'
+  if (k === 'clock') {
+    s.append(el('b', '', t), said)
+    const tick = () => {
+      if (!s.isConnected && said.textContent) return clearInterval(run)
+      const part = calm.matches ? 1 : Math.min((layers.main.getCurrentTime() % ROUND) / ROUND / 0.94, 1)
+      said.textContent = at[Math.round(part * (at.length - 1))]
+    }
+    const run = calm.matches ? 0 : setInterval(tick, 80)
+    tick()
+    s.style.setProperty('--ch', Math.max(...at.map(x => x.length)) + 'ch')
+  } else {
+    const track = secs => { const i = el('i'), d = el('i'); d.style.animationDuration = secs + 's'; i.append(d); return i }
+    s.append(el('b', '', t), track(a), el('span', '', lo), track(b), el('span', '', hi))
+  }
+  s.addEventListener('click', () => { const on = layers.main.animationsPaused(); for (const l of [layers.main, layers.over]) on ? l.unpauseAnimations() : l.pauseAnimations(); s.classList.toggle('held', !on) })
+  return s
+}
 function drawLegend(scene) {
   legendTones = new Map()
   const list = scene.legend || []
@@ -1529,7 +1618,8 @@ function drawLegend(scene) {
     b.addEventListener('click', () => { if (!motion) { hideTip(); pin(pinned && pinned.tone === c ? null : { tone: c }) } })
     legendTones.set(c, b)
     return b
-  }), ...(scene.sizes || []).map(({ k, t, lo, hi }) => {
+  }), ...(scene.sizes || []).map(({ k, t, lo, hi, a, b, at }) => {
+    if (k === 'clock' || k === 'lap') return goes(k, t, lo, hi, a, b, at)
     const s = el('span', 'size ' + k)
     s.append(el('b', '', t), ...(lo ? [el('span', '', lo)] : []), el('i'), el('i'), ...(hi ? [el('span', '', hi)] : []))
     return s

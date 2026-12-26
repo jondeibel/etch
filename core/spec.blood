@@ -2,7 +2,7 @@
 namespace core
 
 @derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z, Lap }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm, Map }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -60,7 +60,7 @@ pub struct Layer {
     pub no_key: bool = false
     /// A path that ends in an arrowhead.
     pub pointed: bool = false
-    /// `moving`: something travels along the arrows, more of it where they are wider.
+    /// `moving`: something travels along the lines or links, more of it where they are wider; `moving=v` says how long that takes.
     pub moving: bool = false
     /// From which side a picture with heights is seen, in quarter turns.
     pub side: u64 = 0
@@ -139,7 +139,7 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
             // `#f4a261` is a colour where a value is expected; anywhere else the rest of the line is a remark.
             let e = i + 1
             while e < n && (digit(s.byte(e)) || (s.byte(e) >= 97 && s.byte(e) <= 102) || (s.byte(e) >= 65 && s.byte(e) <= 70)) { e += 1 }
-            let whole = (e - i == 4 || e - i == 7) && (e == n || !wordy(s.byte(e)))
+            let whole = (e - i == 4 || e - i == 5 || e - i == 7 || e - i == 9) && (e == n || !wordy(s.byte(e)))
             let k = out.len()
             if !whole || k == 0 || !(out[k - 1].t == .Sym && one_of(out[k - 1].s, ["=", ",", "("]) || out[k - 1].t == .Quote && out[k - 1].s.starts_with("#")) { break }
             out.push(Tok { t: .Quote, s: s[i..e].clone(), n: 0.0, at: i })
@@ -282,7 +282,7 @@ priv fn date_like(s: str) -> Option<f64> {
 pub enum Fault { Say { text: str } }
 
 /// Reads tokens left to right.
-pub struct Feed { pub toks: Vec<Tok>, pub i: u64, pub alone: bool = false }
+pub struct Feed { pub toks: Vec<Tok>, pub i: u64, pub alone: bool = false, pub odd: Vec<str> = [] }
 pub fn Feed.done(f: Feed) -> bool { f.i >= f.toks.len() }
 pub fn Feed.is_sym(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Sym && f.toks[f.i].s == s }
 pub fn Feed.is_word(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == s }
@@ -321,11 +321,21 @@ priv fn call_name(s: str) -> str {
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick"]
+}
+
+/// What stands between two braces: a column, or a formula such as `year(date)`.
+priv fn in_braces(s: str, odd: [str]) -> Expr fails { Fault } {
+    if odd.any({ o => lower(o) == lower(s) }) || !std.bytes.of_str(s).any({ b => b == 40 || b == 42 || b == 43 || b == 45 || b == 47 || b == 94 }) { return .Name(s.clone()) }
+    let toks = lex(s, odd, [])?
+    let f = Feed { toks: move toks, i: 0, odd: odd.to_vec() }
+    let e = any_of(mut f)?
+    if !f.done() { fail .Say { text: "`{$s}` holds more than one value" } }
+    e
 }
 
 /// `"{name} ({type})"` is the text with each column's value put in. Braces that don't close stay as they are.
-priv fn filled(s: str) -> Expr {
+priv fn filled(s: str, odd: [str]) -> Expr fails { Fault } {
     let all: Vec<Expr> = []
     let parts: Vec<str> = [p.clone() for p in s.split("{")]
     if parts[0] != "" { all.push(.Quote(parts[0].clone())) }
@@ -334,7 +344,7 @@ priv fn filled(s: str) -> Expr {
         if two.len() != 2 || two[0].trim() == "" { return .Quote(s.clone()) }
         // Text between two columns, or two amounts would be added up.
         if i == 2 && all.len() == 1 { all.push(.Quote("")) }
-        all.push(.Name(two[0].trim().clone()))
+        all.push(in_braces(two[0].trim(), odd)?)
         if two[1] != "" { all.push(.Quote(two[1].clone())) }
     }
     let out = all[0].clone()
@@ -349,7 +359,7 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
     let n = f.toks[f.i].n
     f.i += 1
     match t {
-        .Quote => if s.contains("{") { filled(s) } else { .Quote(s) }
+        .Quote => if s.contains("{") { filled(s, f.odd)? } else { .Quote(s) }
         .Num => if s.ends_with("%") { Expr.Call { f: "pct", args: [.Num(n)] } } else { .Num(n) }
         .When => .When(n, if data.whole(s) is .Some(w) { w.1 } else { n })
         .Word => {
@@ -580,6 +590,7 @@ priv fn key_of(w: str) -> Option<Key> {
         "tip" => .Some(.Tip)
         "tooltip" => .Some(.Tip)
         "hover" => .Some(.Tip)
+        "moving" => .Some(.Lap)
         _ => .None
     }
 }
@@ -653,7 +664,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         let w = lower(raw)
         let next_eq = f.i + 1 < f.toks.len() && f.toks[f.i + 1].t == .Sym && f.toks[f.i + 1].s == "="
         if t == .Quote {
-            l.quote = raw
+            // `text "{town}: {rain}" x= y=` is a label for each row, a sentence without braces a note.
+            if raw.contains("{") && l.mark == .Text && !l.has(.Label) { l.chans.push(Chan { key: .Label, vals: [filled(raw, f.odd)?], to: .None, down: false }) } else { l.quote = raw }
             f.i += 1
             continue
         }
@@ -670,7 +682,12 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                     continue
                 }
                 let c = chan(mut f, k)?
-                if k == .Color && c.vals.len() == 1 && c.to.is_none() { if own_tint(c.vals[0], names) is .Some(hex) { l.wear.tint = hex; continue } }
+                if k == .Color && c.vals.len() == 1 && c.to.is_none() { if own_tint(c.vals[0], names) is .Some(hex) {
+                    l.wear.tint = hex
+                    // The last pair of `#8a93a855` says how much shows through.
+                    if c.vals[0] is .Quote(q) { if (q.len() == 9 || q.len() == 5) && l.wear.fade == 0.0 { l.wear.fade = std.f64.clamp(if q.len() == 9 { hex_pair(lower(q), 7) } else { hex_pair(lower("${q[4..5]}${q[4..5]}"), 0) }, 0.05, 1.0) } }
+                    continue
+                } }
                 if k != .In && l.has(k) { fail .Say { text: "`$w=` is given twice; list several values as `$w=a,b`" } }
                 // `x=-3..3 step 0.5` for a picture made from a formula.
                 if (k == .X || k == .Y) && c.to.is_some() && f.is_word("step") && !(f.i + 1 < f.toks.len() && f.toks[f.i + 1].s == "=") { f.i += 1; strides.push((k, plus(mut f)?)) }
@@ -764,6 +781,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         }
         let all = words()
         for s in sets { all.push(s.clone()) }
+        if w == "style" { fail .Say { text: "`style` has a line of its own above the marks; one mark's own look is just more words on its line, such as `thick=4 glow`" } }
+        if w == "set" || w == "def" { fail .Say { text: "`$w` has a line of its own" } }
         fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule path" }
     }
     if turn is .Some(q) {
@@ -792,10 +811,14 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
     for i in 0..l.runs.len() {
         let name = lower(l.runs[i].name)
         // Where the line itself goes along it, a colour that follows it shades the line.
-        let along = l.mark == .Line && l.chans.any({ c => (c.key == .X || c.key == .Y) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } }) && !l.chans.any({ c => (c.key == .By || c.key == .Each || c.key == .Play || c.key == .Label || c.key == .Focus) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } })
-        if along || !l.chans.any({ c => (c.key == .Color || c.key == .By || c.key == .Each || c.key == .Play || c.key == .Label || c.key == .Focus) && { let q: Vec<str> = []; for v in c.vals { names_in(v, mut q) }; q.any({ s => lower(s) == name }) } }) || l.mark == .Cell || l.mark == .Arrow { l.runs[i] = smooth_run(l.mark, l.runs[i]) }
+        // With another run to go along, `color=j` tells the lines apart.
+        let other = l.runs.any({ q => lower(q.name) != name && names_run(l, q.name, [.X, .Y]) && !names_run(l, q.name, [.Color, .By, .Each, .Play, .Label, .Focus]) })
+        let along = l.mark == .Line && names_run(l, name, [.X, .Y]) && !names_run(l, name, [.By, .Each, .Play, .Label, .Focus]) && !(other && names_run(l, name, [.Color]))
+        if along || !names_run(l, name, [.Color, .By, .Each, .Play, .Label, .Focus]) || l.mark == .Cell || l.mark == .Arrow { l.runs[i] = smooth_run(l.mark, l.runs[i]) }
     }
     if loose { l.marked = marked; return l }
+    // So do `canvas`, `nokey` and `polar=month`.
+    if !marked && depth == 0 && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && l.chans.len() == 0 && (l.bare || l.no_key || l.polar || l.wind.is_some()) { l.marked = false; return l }
     // `where year=2005` by itself holds for the whole view.
     if !marked && depth == 0 && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && (l.filter.is_some() || l.tops.len() > 0 || l.has(.Each)) && l.chans.all({ c => c.key == .Each || c.key == .Sort || c.key == .Color || c.key == .Focus || c.key == .Tip }) { l.marked = false; return l }
     if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
@@ -810,7 +833,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         l.pointed = true
         for c in mut l.chans { if (c.key == .Dx || c.key == .Dy) && c.vals.len() == 1 { c.vals = [Expr.Num(0.0), c.vals[0].clone()] } }
     }
-    if l.moving && l.mark != .Arrow { fail .Say { text: "`moving` is for `arrow`: it lets things travel along the links; to run through time use `play=`" } }
+    if l.has(.Lap) { l.moving = true }
+    if l.moving && l.mark != .Arrow && l.mark != .Line && l.mark != .Path { fail .Say { text: "`moving` is for `arrow`, `line` and `path`: things travel along them; to run through time use `play=`" } }
     if l.mark == .Area && l.has(.Z) && l.has(.X) && l.has(.Y) { l.mark = .Line; l.curtain = true }
     // What stands on two axes is a block, whichever name it goes by.
     if l.mark == .Bar && l.has(.Z) && l.has(.X) && l.has(.Y) { l.mark = .Cell }
@@ -829,6 +853,17 @@ priv fn wind_of(spiral: bool, e: Expr) -> Wind fails { Fault } {
 }
 
 priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w }) }
+
+/// Whether one of these settings of a line has the run called `name` in it.
+priv fn names_run(l: Layer, name: str, keys: [Key]) -> bool {
+    for c in l.chans {
+        if !keys.any({ k => k == c.key }) { continue }
+        let all: Vec<str> = []
+        for v in c.vals { names_in(v, mut all) }
+        if all.any({ s => lower(s) == lower(name) }) { return true }
+    }
+    false
+}
 
 /// Along a line a short run goes in small steps, so that a curve comes out round; a field of cells has 48 each way.
 priv fn smooth_run(m: Mark, f: Field) -> Field {
@@ -858,7 +893,7 @@ priv fn plain_num(e: Expr) -> Option<f64> {
 /// `color=crimson` or `color=#f06`, when no column goes by that name.
 priv fn own_tint(e: Expr, names: [str]) -> Option<str> {
     match e {
-        .Name(n) => if one_name(lower(n), names) { .None } else { colour_of(n) }
+        .Name(n) => if one_name(lower(n), names) { .None } else { match lower(n) { "ink" => .Some("ink"), "paper" => .Some("surface"), "background" => .Some("surface"), _ => colour_of(n) } }
         .Quote(t) => if t.starts_with("#") { colour_of(t) } else { .None }
         _ => .None
     }
@@ -921,7 +956,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             if toks.len() > 0 {
                 try {
                     for q in written_out(toks, pieces, [])? {
-                        let feed = Feed { toks: q.toks.clone(), i: 0 }
+                        let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
                         let l = layer(mut feed, no, q.depth, sets, names, true)?
                         if next.caption == "" { next.caption = l.quote.clone(); if l.mark != .Rule && l.mark != .Text { l.quote = "" } }
                         if !l.marked { next.change = .Some(move l) } else {
@@ -964,7 +999,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
         try {
             for q in written_out(toks, pieces, [])? {
                 if is_style(q.toks, sets) { read_style(q.toks[1..q.toks.len()], mut style)?; now.style = style.clone(); styled.push("$line\n"); continue }
-                let feed = Feed { toks: q.toks.clone(), i: 0 }
+                let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
                 let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
                 if !l.marked { now.shared.push(move l); continue }
                 // Words at the end of a line are what the person should read first.

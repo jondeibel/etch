@@ -266,7 +266,7 @@ priv fn given(p: Piece, call: [Tok], mut rest: Vec<Tok>) -> Vec<Vec<Tok>> fails 
     }
     let out: Vec<Vec<Tok>> = []
     for j in 0..p.args.len() {
-        if got[j] is .Some(v) { out.push(v.clone()); continue }
+        if got[j] is .Some(v) { out.push(if p.at == 0 && one_of(p.args[j].name, ["turn", "a", "b"]) { in_turns(v) } else { v.clone() }); continue }
         if p.args[j].optional {
             // What a name stands for by itself can go by the names before it.
             let own: Vec<Tok> = []
@@ -278,6 +278,17 @@ priv fn given(p: Piece, call: [Tok], mut rest: Vec<Tok>) -> Vec<Vec<Tok>> fails 
         out.push(p.args[j].toks.clone())
     }
     out
+}
+
+/// A turn of 90 can only mean degrees, and so can one worked out with 360.
+priv fn in_turns(v: [Tok]) -> Vec<Tok> {
+    let n = v.len()
+    let alone = n > 0 && v[n - 1].t == .Num && std.f64.abs(v[n - 1].n) > 2.0 && (n == 1 || n == 2 && v[0].t == .Sym && v[0].s == "-")
+    if !alone && !v.any({ t => t.t == .Num && t.n == 360.0 }) { return v.to_vec() }
+    let out = in_brackets(v)
+    out.push(sym("/"))
+    out.push(Tok { t: .Num, s: "360", n: 360.0, at: 0 })
+    in_brackets(out)
 }
 
 /// A piece's line with what was given put in place of its names.

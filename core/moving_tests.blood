@@ -1,0 +1,164 @@
+/// Things on the move, and the formulas and tables that drawings of one's own are made from.
+namespace core
+
+priv const SKY: str = "body,far,days,mass\nA,1,10,1\nB,2,20,4\nC,3,80,9\n"
+priv const TRIP: str = "who,at,x,y,v\nann,2024-01-01,5,0,1\nann,2024-01-03,0,0,2\nann,2024-01-05,0,5,3\nbob,2024-01-03,1,1,4\nbob,2024-01-05,2,3,5\n"
+priv const CALLS: str = "{\"parts\":[{\"name\":\"web\"},{\"name\":\"api\"},{\"name\":\"db\"},{\"name\":\"log\"}],\"calls\":[{\"from\":\"web\",\"to\":\"api\",\"rps\":5},{\"from\":\"api\",\"to\":\"db\",\"rps\":7},{\"from\":\"api\",\"to\":\"log\",\"rps\":2}]}"
+priv const RAIN: str = "year,month,rain,town\n2023,1,10,Oslo\n2023,2,30,Oslo\n2024,1,20,Rome\n2024,2,60,Rome\n"
+
+/// Every number written after `key` in a scene.
+priv fn all_after(s: str, key: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let parts = s.split("\"$key\":")
+    for i in 1..parts.len() { out.push(std.num.parse_f64(parts[i].split(",")[0].replace("}", "").replace("]", "")) ?? std.f64.NAN) }
+    out
+}
+
+test "a lap takes as long as its value says, and size and name travel along" {
+    let a = reply(SKY, "circle(far) canvas moving=days size=mass label=body")
+    assert a.ok && a.check.contains("Days: C is highest at 80")
+    let s = a.views[0].scene
+    let laps = all_after(s, "lap")
+    assert laps.len() == 3 && near(laps[1] / laps[0], 2.0) && near(laps[2] / laps[0], 8.0)
+    let r = all_after(s, "tr")
+    assert near(r[2] / r[0], 3.0) && near(r[1] / r[0], 2.0)
+    assert s.contains("\"tag\":\"C\"") && s.contains("\"k\":\"lap\",\"t\":\"Days\",\"lo\":\"10\",\"hi\":\"80\"")
+    // A track is a line, never a filled disc.
+    assert !s.contains("\"k\":\"area\"")
+    assert reply(SKY, "circle(far) canvas moving=-days").views[0].scene.contains("\"lap\":-")
+    assert reply(SKY, "circle(far) canvas moving=body").check.contains("`moving=` takes a number")
+}
+
+test "links take the time they take" {
+    let s = reply("from,to,ms\na,b,3\nb,c,6\nc,d,\n", "arrow layers moving=ms").views[0].scene
+    let laps = all_after(s, "lap")
+    assert laps.len() == 2 && near(std.f64.max(laps[0], laps[1]) / std.f64.min(laps[0], laps[1]), 2.0) && !s.contains("\"mv\":1")
+}
+
+test "a line with times goes by the clock" {
+    let a = reply(TRIP, "line x=x y=y by=who moving=at size=v")
+    assert a.ok
+    let s = a.views[0].scene
+    // Bob sets out halfway, and both arrive at the end.
+    assert s.contains("\"at\":\"0.0000;0.4700;0.9400\"") && s.contains("\"at\":\"0.4700;0.9400\"")
+    // In the order of time and not from left to right, and through the very points of the line.
+    for part in s.split("\"k\":\"path\"") {
+        if !part.contains("\"go\":") { continue }
+        let line = spots_of(part.split("\"d\":\"")[1].split("\"")[0])
+        let go = part.split("\"go\":\"")[1].split("\"")[0].split(";")
+        assert go.len() == line.len()
+        for i in 0..go.len() { let q = go[i].split(","); assert near(std.num.parse_f64(q[0]) ?? 0.0, line[i].0) && near(std.num.parse_f64(q[1]) ?? 0.0, line[i].1) }
+    }
+    assert s.contains("\"k\":\"clock\",\"t\":\"At\",\"at\":[\"Jan 1") && s.contains("\"rs\":")
+}
+
+test "a current follows its field" {
+    // Around a middle every current keeps its distance from it.
+    let a = reply(TOWNS, "arrow x=-3..3 step 0.5 y=-3..3 step 0.5 dx=-y dy=x moving")
+    assert a.ok && a.check.contains("drew the currents through 169 spots")
+    let s = a.views[0].scene
+    let whole = shape_box(s, "path", 0)
+    assert whole.2 > 0.0
+    let (cx, cy) = (0.0f64, 0.0f64)
+    let lines: Vec<Vec<(f64, f64)>> = []
+    for part in s.split("\"k\":\"path\"") { if part.contains("\"lap\":") { lines.push(spots_of(part.split("\"d\":\"")[1].split("\"")[0])) } }
+    assert lines.len() > 120
+    let all: Vec<(f64, f64)> = []
+    for l in lines { for p in l { all.push(p) } }
+    let (x0, x1) = range_of([p.0 for p in all])
+    let (y0, y1) = range_of([p.1 for p in all])
+    cx = (x0 + x1) / 2.0
+    cy = (y0 + y1) / 2.0
+    for l in lines {
+        let far: Vec<f64> = [std.f64.hypot((p.0 - cx) / (x1 - x0), (p.1 - cy) / (y1 - y0)) for p in l]
+        let (lo, hi) = range_of(far)
+        assert hi - lo < 0.012
+    }
+}
+
+test "a curve made from a run keeps its order" {
+    let a = reply(TOWNS, "line x=sin(3*k) y=sin(4*k) k=0..tau")
+    assert a.ok && !a.check.contains("average")
+    // `color=j` tells the lines apart, and `k` goes along them.
+    assert reply(TOWNS, "line x=sin(2*k+j) y=sin(3*k) j=0..2 k=0..tau color=j").check.contains("drew 3 lines")
+}
+
+test "a line that changes colour on its way is still one line for each name" {
+    let rows = "who,x,y,v\n"
+    for i in 0..6 { rows.push("ann,$i,${i * 2},$i\n"); rows.push("bob,$i,${i + 3},${9 - i}\n") }
+    let a = reply(rows, "line x=x y=y by=who color=v")
+    assert a.ok && a.check.contains("drew 2 lines") && a.views[0].scene.contains("\"t\":\"ann\"") && a.views[0].scene.contains("\"ramp\"")
+}
+
+test "one over a number says so" {
+    assert reply(SKY, "bar y=body x=1/days").views[0].scene.contains("1 ÷ days")
+}
+
+test "braces hold formulas" {
+    let a = reply(RAIN, "text \"{round(rain/10)} of {month(month)}\" x=month y=year")
+    assert a.ok || !a.check.contains("didn't expect")
+    assert reply(RAIN, "text \"{town}: {rain*2}\" x=month y=year").views[0].scene.contains("Oslo: 20")
+}
+
+test "a step of the outline can choose by where it is" {
+    let s = reply(SKY, "path x=if(t<1,t,2-t) y=if(t<1,0,1) t=0..2 canvas").check
+    assert !s.contains("WRONG") && s.contains("drew 1 shape")
+}
+
+test "ink and paper are colours, and a colour can let light through" {
+    let s = reply(SKY, "circle(far) canvas color=ink\ncircle(1) canvas color=#ff880080").views[0].scene
+    assert s.contains("\"c\":\"ink\"") && s.contains("ff8800") && s.contains("\"wears\"")
+}
+
+test "canvas alone on a line holds for the drawing" {
+    let s = reply(SKY, "canvas\ncircle(far)\ntext label=body x=far y=0").views[0].scene
+    assert !s.contains("\"c\":\"grid\"")
+}
+
+test "a drawing can go by its links" {
+    let a = reply(CALLS, "set far = by=name step=hops(\"web\") load=into(rps) out=out(rps)\nbar y=name x=load")
+    assert a.ok && a.check.contains("Made far: 4 rows")
+}
+
+test "parts of a filter hold where they belong, before and after the sort" {
+    let a = reply(TOWNS, "set big = where people>200 and i<2 sort=-people name=town\nbar y=name x=people")
+    assert a.ok && a.check.contains("Made big: 2 rows") && a.check.contains("Dun") && a.check.contains("Cam")
+}
+
+test "a grouped table keeps what it is grouped by" {
+    let a = reply(RAIN, "set t = by=town wet=sum(rain)\nbar y=town x=wet")
+    assert a.ok && a.check.contains("Made t: 2 rows") && a.check.contains("Rome is highest at 80")
+}
+
+test "a run can end at a total" {
+    // One drop for every ten of rain.
+    let a = reply(RAIN, "dot x=k y=town by=town k=1..round(sum(rain)/10)")
+    assert a.ok && a.check.contains("drew 12 dots")
+}
+
+test "what is the same all through a group needs no total" {
+    let a = reply(RAIN, "rect(rain/10,5) x=month y=year by=\"{year}-{month}\"")
+    assert a.ok
+    assert !reply(RAIN, "path x=0,rain y=0,sum(rain) by=town canvas").ok
+}
+
+test "every value of a rule is drawn in every panel" {
+    let s = reply(TOWNS, "bar y=town x=people each=region\nrule x=100,200,300").views[0].scene
+    assert s.split("\"dash\":1").len() - 1 == 6
+}
+
+test "short names speak their formula" {
+    let a = reply(RAIN, "set w = by=town r=sum(rain)\nbar y=town x=r")
+    assert a.ok && !a.check.contains("R:") && lower(a.check).contains("rain")
+}
+
+test "turns past two are degrees" {
+    let a = spots_of(reply("k,v\na,1\n", "ray(0,10,90) thick=2 nokey").views[0].scene.split("\"d\":\"")[1].split("\"")[0])
+    let b = spots_of(reply("k,v\na,1\n", "ray(0,10,1/4) thick=2 nokey").views[0].scene.split("\"d\":\"")[1].split("\"")[0])
+    assert a.len() == 2 && near(a[1].0, b[1].0) && near(a[1].1, b[1].1)
+}
+
+test "the first and the last say so" {
+    let a = reply(TRIP, "bar y=who x=first(v)..last(v)")
+    assert a.ok && a.views[0].scene.contains("First")
+}

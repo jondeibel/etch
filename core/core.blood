@@ -238,6 +238,12 @@ priv fn drop_unlinked(d: data.Data, layers: [Layer], played: bool, mut rs: Vec<R
 }
 
 priv struct Drew { priv scene: str, priv said: Said, priv title: str }
+/// The layer a picture is named after: the first that shows data and not only circles made up for it.
+priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
+    for i in 0..rs.len() { if d.sets[rs[i].set].name != "drawing" { return i } }
+    0
+}
+
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
 priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>> }
 
@@ -433,7 +439,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
     for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } } }
     apart_by_unit(mut rs, mut s)
-    let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[0]) } else { "" } }
+    let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[lead_of(d, rs)]) } else { "" } }
     if c.title == "" && rs.len() > 0 { if rs[0].z is .Some(z) { if z.title != "" && (if rs[0].color is .Some(k) { k.title != z.title } else { true }) && !lower(title).contains(lower(z.title)) { title = "$title, ${soft(z.title)} as height" } } }
     let shown: Vec<str> = []
     for r in rs { shown.push(shows(d, r)) }
@@ -444,7 +450,8 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let head = if first is .Some(t) { key_room(t, w) } else { 0.0 }
     let up = heights_of(rs, mut s)
     o.lifting = up is .Some(_)
-    o.moving = c.layers.any({ l => l.moving || l.kids.any({ k => k.moving }) })
+    o.moving = c.layers.any({ l => l.moving && l.mark == .Arrow && !l.has(.Lap) || l.kids.any({ k => k.moving && k.mark == .Arrow && !k.has(.Lap) }) })
+    set_going(rs, mut o, mut s)
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
     if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
     o.h = head + h + 4.0
@@ -537,6 +544,7 @@ priv fn has_spot(v: Option<Vals>, i: u64) -> bool { if v is .Some(k) { i >= k.nu
 
 priv fn shows(d: data.Data, r: Ready) -> str {
     let name = soft(pretty(unnumbered(d.sets[r.set].name)))
+    if r.shape is .Some(q) { if q.flow { return "the currents through ${commas("${r.n}")} spots of $name" } }
     let marks = match r.mark { .Dot => "dots", .Bar => "bars", .Line => "lines", .Area => "areas", .Box => "boxes", .Cell => "cells", .Arrow => "arrows", .Text => "labels", .Rule => "rules", .Path => "shapes" }
     let n = if r.mark == .Line || r.mark == .Area { let m: u64 = 0; for k in series_of(r, true) { m = std.num.max(m, k.to_u64() + 1) }; m } else { if r.mark == .Dot || r.mark == .Bar { [1u64 for i in 0..r.n if has_spot(r.x, i) && has_spot(r.y, i)].len() } else { if r.mark == .Arrow { r.n - blank_ends(d, r) } else { r.n } } }
     let rows: u64 = 0
@@ -697,6 +705,12 @@ priv fn with_shared(d: data.Data, layers: Vec<Layer>, shared: [Layer]) -> Vec<La
     let out = layers.clone()
     for q in shared {
         if q.filter is .Some(f) { out = narrowed(d, out, f) }
+        for i in 0..out.len() {
+            if q.bare { out[i].bare = true }
+            if q.no_key { out[i].no_key = true }
+            if q.polar { out[i].polar = true }
+            if q.wind.is_some() && out[i].wind.is_none() { out[i].wind = q.wind.clone() }
+        }
         let near: Option<u64> = .None
         for i in 0..out.len() {
             let set = set_for(d, out[i], near)
@@ -719,6 +733,106 @@ priv fn home_of(d: data.Data, l: Layer, own: [str], near: Option<u64>) -> u64 {
     set_for(d, Layer { at: l.at, depth: 0, set: l.set, mark: l.mark, chans: [Chan { key: .X, vals, to: .None, down: false }], kids: [] }, near)
 }
 
+/// Replaces the totals in `e`, and the values the line is grouped by, with columns that hold them.
+priv fn swapped(e: Expr, texts: [str], names: [str]) -> Expr {
+    let t = expr_text(e)
+    for i in 0..texts.len() { if texts[i] == t { return .Name(names[i].clone()) } }
+    match e {
+        .Call { f, args } => .Call { f: f.clone(), args: [swapped(a, texts, names) for a in args] }
+        .Two { op, a, b } => .Two { op, a: Box.new(swapped(a.view(), texts, names)), b: Box.new(swapped(b.view(), texts, names)) }
+        .Not(a) => .Not(Box.new(swapped(a.view(), texts, names)))
+        _ => e.clone()
+    }
+}
+
+/// Whether `e` goes by one of `own`, or by what the drawing counts.
+priv fn uses_any(e: Expr, own: [str]) -> bool {
+    let w: Vec<str> = []
+    names_in(e, mut w)
+    w.any({ s => one_of(lower(s), own) || one_of(lower(s), ["i", "n", "t"]) })
+}
+
+/// Every whole total in `e`, such as `sum(rain)`.
+priv fn totals_in(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Call { f, args } => { if is_agg(f) && !is_maths(f, args.len()) { out.push(e.clone()) } else { for a in args { totals_in(a, mut out) } } }
+        .Two { op: _, a, b } => { totals_in(a.view(), mut out); totals_in(b.view(), mut out) }
+        .Not(a) => { totals_in(a.view(), mut out) }
+        _ => {}
+    }
+}
+
+/// `grid label=month(date) k=1..sum(rain)/80` draws so many for each month: the totals get a table of their own, one row a month, which the line is then drawn from.
+priv fn totalled(mut d: data.Data, given: Layer, near: Option<u64>) -> Option<Layer> fails { Fault } {
+    if !given.runs.any({ f => f.vals.any({ v => has_agg(v) }) || (if f.to is .Some(t) { has_agg(t) } else { false }) }) { return .None }
+    let l = given.clone()
+    let own: Vec<str> = [lower(f.name) for f in l.runs]
+    let set = home_of(d, l, own, near)
+    let texts: Vec<str> = []
+    let names: Vec<str> = []
+    let m = Making { at: l.at, name: d.sets[set].name.clone(), source: .Some(set), fields: [], filter: l.filter.clone(), tops: l.tops.clone(), sort: .None, by: [] }
+    let all = Scope { set, items: Items { row: Vec.from_fn(d.sets[set].rows, { i => i.to_u32() }), fld: Vec.filled(d.sets[set].rows, 0) }, fields: [] }
+    let one = Groups { of: Vec.filled(d.sets[set].rows, 0), first: [0] }
+
+    for c in l.chans {
+        if !(c.key == .Label || c.key == .X || c.key == .Y || c.key == .By || c.key == .Each) || c.to.is_some() { continue }
+        for v in c.vals {
+            let t = expr_text(v)
+            if has_agg(v) || texts.contains(t) || uses_any(v, own) || v is .Num(_) { continue }
+            let name = col_name(v)
+            while names.any({ q => lower(q) == lower(name) }) { name = "$name " }
+            texts.push(t); names.push(name.clone())
+            m.fields.push(Field { name, vals: [v.clone()], to: .None, step: .None })
+        }
+    }
+    let sums: Vec<Expr> = []
+    for c in l.chans { for v in c.vals { totals_in(v, mut sums) }; if c.to is .Some(t) { totals_in(t, mut sums) } }
+    for f in l.runs { for v in f.vals { totals_in(v, mut sums) }; if f.to is .Some(t) { totals_in(t, mut sums) } }
+    for e in sums {
+        let t = expr_text(e)
+        if texts.contains(t) { continue }
+        let name = eval(d, all, meant(d, set, e)?, .Some(one), Run { part: [], ord: [] })?.title.clone()
+        if name == "" { name = "total" }
+        while names.any({ q => lower(q) == lower(name) }) { name = "$name again" }
+        texts.push(t); names.push(name.clone())
+        m.fields.push(Field { name, vals: [e.clone()], to: .None, step: .None })
+    }
+    let was = d.sets[set].name.clone()
+    let _ = make_table(mut d, m)?
+    d.sets[set].name = was
+    l.set = .Some(d.sets.len() - 1)
+    l.filter = .None
+    l.tops = []
+    for i in 0..l.chans.len() { l.chans[i].vals = [swapped(v, texts, names) for v in l.chans[i].vals]; if l.chans[i].to.clone() is .Some(t) { l.chans[i].to = .Some(swapped(t, texts, names)) } }
+    for i in 0..l.runs.len() { l.runs[i].vals = [swapped(v, texts, names) for v in l.runs[i].vals]; if l.runs[i].to.clone() is .Some(t) { l.runs[i].to = .Some(swapped(t, texts, names)) } }
+    .Some(move l)
+}
+
+/// Links that name rows of a table find them in one made from it too: `set s = services …`, `s box`, `calls arrow`.
+priv fn retied(mut d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
+    let out = layers.clone()
+    let drawn: Vec<u64> = [set_for(d, l, .None) for l in out if l.mark != .Arrow]
+    for i in 0..out.len() {
+        if out[i].mark != .Arrow || out[i].has(.From) || out[i].has(.To) { continue }
+        let s = set_for(d, out[i], .None)
+        let .Some(k) = d.sets[s].link else { continue }
+        let .Some(of) = k.of else { continue }
+        if drawn.contains(of) || k.key >= d.sets[of].cols.len() { continue }
+        let name = d.sets[of].cols[k.key].name.clone()
+        for m in drawn {
+            if !d.sets[m].made || m == of { continue }
+            let .Some(c) = find_col(d.sets[m], name) else { continue }
+            let next = d.sets[s].clone()
+            next.link = .Some(data.Link { from: k.from, to: k.to, of: .Some(m), key: c })
+            next.made = true
+            d.sets.push(move next)
+            out[i].set = .Some(d.sets.len() - 1)
+            break
+        }
+    }
+    out
+}
+
 priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut wrong: Vec<str>) -> Vec<Layer> {
     let out = layers.clone()
     let by = near
@@ -726,6 +840,7 @@ priv fn spread_out(mut d: data.Data, layers: Vec<Layer>, near: Option<u64>, mut 
     let from = near
     for i in 0..out.len() {
         if out[i].runs.len() > 0 {
+            try { if totalled(mut d, out[i], if from.is_some() { from } else { by })? is .Some(q) { out[i] = move q } } catch { Fault.Say { text: why } => { wrong.push("line ${out[i].at}: $why"); out[i].runs = []; continue } }
             let l = out[i].clone()
             let fields = l.runs.clone()
             // The set the line would have used, or none when all of it is made up.
@@ -780,8 +895,11 @@ priv fn say_size(r: Ready, held: bool, mut o: Out) {
     if r.z is .Some(z) { if (if r.color is .Some(c) { c.title != z.title } else { true }) { say_ends(z, "tall", held, mut o) } }
     let .Some(z) = r.size else { return }
     let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm)
-    if !(round || r.mark == .Arrow || r.mark == .Path) || z.kind != .Num || z.title == "" { return }
-    say_ends(z, if round { "dot" } else { "line" }, held, mut o)
+    let rides = r.moving && r.lap.is_some() && r.mark != .Arrow
+    // The dot that goes along a line in the colours of the same measure needs no second key.
+    if rides && r.mark == .Line { if r.color is .Some(c) { if c.title == z.title { return } } }
+    if !(round || rides || r.mark == .Arrow || r.mark == .Path) || z.kind != .Num || z.title == "" { return }
+    say_ends(z, if round || rides { "dot" } else { "line" }, held, mut o)
 }
 priv fn say_ends(z: Vals, kind: str, held: bool, mut o: Out) {
     let (lo, hi) = range_of(z.nums)
@@ -816,8 +934,8 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         }
         // One line that is a drawing makes a drawing of the picture.
         if sheets[i].layers.any({ l => l.bare }) { for l in mut sheets[i].layers { if l.mark == .Path && l.place == .Free { l.bare = true } } }
-        sheets[i].layers = spread_out(mut d, taught(mut d, sheets[i].layers), .None, mut wrong)
-        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = spread_out(mut d, taught(mut d, sheets[i].shots[k].layers), .None, mut wrong) }
+        sheets[i].layers = retied(mut d, spread_out(mut d, taught(mut d, sheets[i].layers), .None, mut wrong))
+        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = retied(mut d, spread_out(mut d, taught(mut d, sheets[i].shots[k].layers), .None, mut wrong)) }
         sheets[i].layers = with_links(d, inside_boxes(d, sheets[i].layers))
         for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = with_links(d, inside_boxes(d, sheets[i].shots[k].layers)) }
     }
