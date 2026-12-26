@@ -300,6 +300,14 @@ test('moving: with reduced motion everything stands still and whole', GOING, asy
   await quiet(t)
   is(await t.eval(`[document.querySelectorAll('.main animateMotion, .main animate').length, document.querySelectorAll('.main circle').length]`), [0, 2], 'no animation, both there')
 }, { calm: true })
+const LIGHT = (() => { const scene = { title: 'Light', sub: '', w: 400, h: 200, free: 1, legend: [], tips: [], items: [
+  { k: 'rect', x: 10, y: 10, w: 200, h: 40, c: '#ee9db5' }, { k: 'rect', x: 20, y: 30, w: 20, h: 60, c: '#ee9db5' }, { k: 'rect', x: 250, y: 10, w: 40, h: 40, c: 'q0.5' }, { k: 'rect', x: 300, y: 10, w: 40, h: 40, c: '#336699' }] }; return { wide: [{ name: '', scene }], narrow: [{ name: '', scene }], data: '', spec: '' } })()
+test('light: touching pieces of one colour share it, and amounts keep their shade', LIGHT, async t => {
+  const fills = await t.eval(`[...document.querySelectorAll('.main path')].map(e => e.getAttribute('fill')).filter(Boolean)`)
+  const url = fills.filter(f => f.startsWith('url'))
+  ok(url.length === 3 && fills.length === 4, 'three of four are lit: ' + fills)
+  is(new Set(url).size, 2, 'icing and drip in one light')
+})
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 
 let failed = 0

@@ -431,13 +431,13 @@ const washes = new Map()
 function washed(p, rgb) {
   const [w, h] = [p.b[2] - p.b[0], p.b[3] - p.b[1]], white = [255, 255, 255], dark = [12, 14, 28]
   // A ball is lit at one spot, a bead or a candle along its length.
-  const how = p.wr.to ? 'down' : w < h * 0.6 ? 'along' : w > h * 1.6 ? 'down' : 'ball', c = css(rgb), name = how + c + (p.wr.to || '')
+  const wr = p.wr || {}, how = wr.to ? 'down' : !wr.shine ? 'lit' : w < h * 0.6 ? 'along' : w > h * 1.6 ? 'down' : 'ball', c = css(rgb), over = how === 'lit' ? p.lit.map(Math.round) : null, name = how + c + (wr.to || '') + (over || '')
   if (!washes.has(name)) {
     if (washes.size > 500) { const [old, g] = washes.entries().next().value; g.remove(); washes.delete(old) }
     const g = svg(how === 'ball' ? 'radialGradient' : 'linearGradient')
     g.id = 'wash' + (washed.n = (washed.n || 0) + 1)
-    for (const [k, v] of Object.entries(how === 'ball' ? { cx: 0.5, cy: 0.5, r: 0.62, fx: 0.36, fy: 0.3 } : how === 'down' ? { x1: 0, y1: 0, x2: 0, y2: 1 } : {})) g.setAttribute(k, v)
-    const stops = p.wr.to ? [[0, rgb], [1, hex(p.wr.to)]] : how === 'ball' ? [[0, blend(rgb, white, 0.6)], [0.4, blend(rgb, white, 0.16)], [0.75, rgb], [1, blend(rgb, dark, 0.24)]]
+    for (const [k, v] of Object.entries(how === 'ball' ? { cx: 0.5, cy: 0.5, r: 0.62, fx: 0.36, fy: 0.3 } : how === 'along' ? {} : over ? { gradientUnits: 'userSpaceOnUse', x1: 0, y1: over[0], x2: 0, y2: over[1] } : { x1: 0, y1: 0, x2: 0, y2: 1 })) g.setAttribute(k, v)
+    const stops = wr.to ? [[0, rgb], [1, hex(wr.to)]] : how === 'lit' ? [[0, blend(rgb, white, 0.13)], [0.45, rgb], [1, blend(rgb, dark, 0.13)]] : how === 'ball' ? [[0, blend(rgb, white, 0.6)], [0.4, blend(rgb, white, 0.16)], [0.75, rgb], [1, blend(rgb, dark, 0.24)]]
       : [[0, blend(rgb, white, 0.14)], [0.2, blend(rgb, white, 0.42)], [0.5, rgb], [1, blend(rgb, dark, 0.26)]]
     for (const [at, v] of stops) { const s = svg('stop'); s.setAttribute('offset', at); s.setAttribute('stop-color', css(v)); g.append(s) }
     hatches.append(g)
@@ -539,6 +539,22 @@ function prepare(scene) {
     const mid = p.f && p.f[0] ? p.f[0].length >> 2 << 1 : 0, [x, y] = p.g === 'path' && p.f[0] ? [p.f[0][mid], p.f[0][mid + 1]] : [(p.b[0] + p.b[2]) / 2, (p.b[1] + p.b[3]) / 2]
     p.given = fills.some(f => f.i < p.i && f.it.c !== p.it.c && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3] && (f.g === 'shape' || holds(f, x, y)))
   }
+  // The things of a free drawing are lit softly from above. Shades that stand for amounts stay as they are.
+  if (scene.free) for (const p of s.parts) {
+    if ((p.g !== 'area' && p.it.k !== 'rect') || p.edge || p.wr && (p.wr.hatch || p.wr.fade) || !/^(#|s\d|other)/.test(p.it.c || '')) continue
+    p.rim = p.g === 'area' && !!p.it.sw
+    p.lit = (p.it.o ?? 1) >= 0.85 && Math.min(p.b[2] - p.b[0], p.b[3] - p.b[1]) >= 12 ? [p.b[1], p.b[3]] : null
+  }
+  // Pieces of one colour that touch are one thing, such as icing and its drips, and share their light.
+  const lit = s.parts.filter(p => p.lit)
+  if (lit.length < 400) for (let more = true, k = 0; more && k < 6; k++) {
+    more = false
+    for (const p of lit) for (const q of lit) {
+      if (p === q || p.it.c !== q.it.c || p.b[0] > q.b[2] || q.b[0] > p.b[2] || p.b[1] > q.b[3] || q.b[1] > p.b[3]) continue
+      const y0 = Math.min(p.lit[0], q.lit[0]), y1 = Math.max(p.lit[1], q.lit[1])
+      if (p.lit[0] !== y0 || p.lit[1] !== y1 || q.lit[0] !== y0 || q.lit[1] !== y1) { p.lit = [y0, y1]; q.lit = [y0, y1]; more = true }
+    }
+  }
   s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2])
   const named = id => { const l = s.byId.get(id) || [], t = l.find(p => p.it.tip != null && s.tips[p.it.tip]); return t ? s.tips[t.it.tip][0] : l.find(p => p.g === 'text')?.it.t }
   s.tipOf = id => {
@@ -611,7 +627,11 @@ function paint(n, rgb, o) {
       n.e.setAttribute('fill', w.hatch ? hatched(c) : p.open && !w.soft ? 'none' : c)
       if (w.soft && !w.hatch) n.e.setAttribute('fill-opacity', mode === 'dark' ? 0.3 : 0.22)
       n.e.setAttribute('stroke', p.open ? c : css(blend(rgb, ink, 0.45))); n.e.setAttribute('stroke-width', n2(p.edge))
-    } else n.e.setAttribute('fill', w && (w.shine || w.to) ? washed(p, rgb) : c)
+    } else {
+      n.e.setAttribute('fill', w && (w.shine || w.to) || p.lit ? washed(p, rgb) : c)
+      // Its own colour, a little deeper, parts it from what it lies on.
+      if (p.rim) n.e.setAttribute('stroke', css(blend(rgb, mode === 'dark' ? [6, 8, 18] : [18, 20, 40], 0.3)))
+    }
     if (w && w.shadow && p.g !== 'text' && now && now.glow) n.e.style.filter = `drop-shadow(0 2px 3px rgba(10, 14, 30, ${mode === 'dark' ? 0.7 : 0.35}))`
     if (w && w.glow && p.g !== 'text') {
       if (now && now.glow) n.e.style.filter = `drop-shadow(0 0 ${mode === 'dark' ? 5 : 4}px ${c})`
@@ -636,7 +656,8 @@ function edges(n) {
     }
   } else if (p.g === 'area' && p.it.sw) {
     // Borders on a map are gaps, as between blocks.
-    n.e.setAttribute('stroke', css(surface)); n.e.setAttribute('stroke-width', p.it.sw); n.e.setAttribute('stroke-linejoin', 'round')
+    if (!p.rim) n.e.setAttribute('stroke', css(surface))
+    n.e.setAttribute('stroke-width', p.it.sw); n.e.setAttribute('stroke-linejoin', 'round')
   } else if (p.g === 'text') {
     const h = haloOf(p)
     if (h) { n.e.setAttribute('stroke', css(h)); n.e.setAttribute('stroke-width', 3) }

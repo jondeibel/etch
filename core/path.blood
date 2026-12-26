@@ -692,6 +692,20 @@ priv fn one_part(d: data.Data, w: Drawn, i: u64, scale: f64, p: Panel, mut o: Ou
     one_shape(d, w, i, Vec.from_fn(s.per, { k => (cx + s.xs[i * s.per + k] * scale, cy - s.ys[i * s.per + k] * scale) }), w.r.n, mut o)
 }
 
+/// Says so when a line lies exactly over an earlier one, whose colours nobody would see.
+priv fn buried(ws: [Drawn], mut s: Said) {
+    for b in 1..ws.len() {
+        let top = ws[b]
+        if top.r.mark != .Path && top.r.mark != .Cell || top.r.wear.thick > 0.0 || top.r.wear.fade > 0.0 && top.r.wear.fade < 1.0 || top.r.wear.words.len() > 0 && !one_of(top.r.wear.words[0], ["shine", "shadow", "glow"]) { continue }
+        for a in 0..b {
+            let low = ws[a]
+            if low.r.mark != top.r.mark || low.r.n != top.r.n || low.r.color.is_none() || low.x != top.x || low.y != top.y || low.x2 != top.x2 || low.y2 != top.y2 { continue }
+            let same = if low.r.shape is .Some(p) { if top.r.shape is .Some(q) { q.xs == p.xs && q.ys == p.ys } else { false } } else { top.r.shape.is_none() && low.x2.len() > 0 && low.y2.len() > 0 }
+            if same { add(mut s.look, "line ${low.r.at} can't be seen, since line ${top.r.at} covers it exactly; `outline` or `thick=1` leaves only the edge of a shape") }
+        }
+    }
+}
+
 /// How far the largest shape reaches from its spot, in the units of its formulas.
 priv fn shape_far(s: Shape) -> f64 {
     let far: f64 = 1e-12
@@ -709,7 +723,7 @@ priv fn shape_on(r: Ready, i: u64, pts: [(f64, f64)], move look: Look, many: u64
     if x1 - x0 < 0.3 && y1 - y0 < 0.3 { return false }
     let (a, z) = (there[0], there[there.len() - 1])
     let meets = there.len() > 3 && std.f64.abs(a.0 - z.0) < 0.6 && std.f64.abs(a.1 - z.1) < 0.6 && (x1 - x0 > 1.2 || y1 - y0 > 1.2)
-    let filled = r.pile == .Fill || s.ribbon || (meets && r.size.is_none() && r.wear.thick == 0.0 && !r.moving)
+    let filled = (r.pile == .Fill && r.wear.thick == 0.0) || s.ribbon || (meets && r.size.is_none() && r.wear.thick == 0.0 && !r.moving)
     let text = path_text(if filled { there } else { pts.to_vec() }, filled || meets)
     if filled { o.area(text, Look { sw: 1.0, o: if many > 1 { 0.9 } else { 1.0 }, ..look }); return true }
     let t = thick(r, i)
@@ -727,7 +741,7 @@ priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, 
         let (y0, y1) = range_of([q.1 for q in there])
         let (a, z) = (there[0], there[there.len() - 1])
         let meets = there.len() > 3 && std.f64.abs(a.0 - z.0) < 0.6 && std.f64.abs(a.1 - z.1) < 0.6 && (x1 - x0 > 1.2 || y1 - y0 > 1.2)
-        let filled = w.r.pile == .Fill || s.ribbon || (meets && w.r.size.is_none() && w.r.wear.thick == 0.0 && !w.r.moving)
+        let filled = (w.r.pile == .Fill && w.r.wear.thick == 0.0) || s.ribbon || (meets && w.r.size.is_none() && w.r.wear.thick == 0.0 && !w.r.moving)
         let tip = o.tell(d, w.r, i)
         if !shape_on(w.r, i, pts, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }, many, mut o) { return }
         let hold = place.Rect { x: x0, y: y0, w: std.f64.max(x1 - x0, 1.0), h: std.f64.max(y1 - y0, 1.0) }
