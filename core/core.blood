@@ -218,6 +218,9 @@ priv fn over_dots(first: Layer, l: Layer) -> Layer {
     out
 }
 
+/// Participants that come from a column, each once, are what was asked for.
+priv fn Ready.rail_named(r: Ready) -> bool { !r.single }
+
 priv fn lone_points(r: Ready) -> bool {
     if r.mark != .Line || r.n == 0 { return false }
     let runs = series_of(r, true)
@@ -246,6 +249,15 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
             if r.mark != .Arrow && near.is_none() { near = .Some(r.set) }
             if r.n == 0 { if within.is_none() { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } } else { if lone_points(r) { add(mut s.look, "line ${l.at}: each line has a single point, so there is nothing to see; add `label=` or drop the averages to get one point per row") }; rs.push(move r) }
         } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
+    }
+    // One row per message, drawn as the participants, would stand once for every message.
+    if rs.len() > 1 && rs[0].rail && rs[0].mark != .Arrow {
+        for k in 1..rs.len() { if rs[k].mark == .Arrow && rs[k].set == rs[0].set && rs[k].from.is_some() && rs[k].to.is_some() && rs[0].n > 0 && !rs[0].rail_named() {
+            rs[k].rail = true
+            rs = rs.slice(1, rs.len())
+            add(mut s.guess, "one line for each name in `from` and `to`; `arrow rail` alone does that")
+            break
+        } }
     }
     drop_unlinked(d, c.layers, mut rs, mut s)
     let rail = rs.any({ r => r.rail })

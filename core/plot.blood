@@ -23,6 +23,8 @@ pub struct Drawn {
     /// Which of several layers of bars on the same names this is, and how many there are.
     pub lane: u64 = 0
     pub lanes: u64 = 1
+    /// Words that took their height from a line.
+    pub onto: bool = false
 }
 
 pub struct Frame { pub x: Axis, pub y: Axis }
@@ -355,6 +357,8 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         out.push(move w)
     }
     side_by_side(mut out, ax, ay)
+    words_on_lines(mut out)
+    if pal.hold.is_none() { for w in out { if w.onto { let off = [1u64 for y in w.y if std.f64.is_nan(y)].len(); if off > 0 { add(mut s.look, "$off of ${w.r.n} labels fall outside the line and aren't drawn") } } } }
     let fill = out.any({ w => w.r.pile == .Fill && w.piled })
     if fill { if out.any({ w => w.up }) { ay.title = "Share of ${soft(ay.title)}"; ay.like = Vals { unit: .Percent, ..numbers([], ay.title) } } else { ax.title = "Share of ${soft(ax.title)}"; ax.like = Vals { unit: .Percent, ..numbers([], ax.title) } } }
     if out.any({ w => w.r.pile == .Mirror || w.r.pile == .Center }) { if out.any({ w => w.up }) { ay.both = true } else { ax.both = true } }
@@ -372,6 +376,35 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         pal.hold = .Some(move q)
     }
     (out, Frame { x: ax, y: ay })
+}
+
+/// Words with a place along the line and no height of their own are about the line, so that is where they go.
+priv fn words_on_lines(mut out: Vec<Drawn>) {
+    if out.any({ w => w.r.each.is_some() }) { return }
+    for t in 0..out.len() {
+        if out[t].r.mark != .Text || out[t].r.quote != "" || out[t].x.len() == 0 || out[t].y.len() > 0 { continue }
+        let line = out.len()
+        for k in 0..out.len() { if out[k].r.mark == .Line && !out[k].r.smooth && out[k].x.len() > 0 && out[k].y.len() > 0 { line = k; break } }
+        if line == out.len() { continue }
+        let (xs, ys, run) = (out[line].x.clone(), out[line].y.clone(), out[line].run.clone())
+        let order_x: Vec<u64> = Vec.from_fn(xs.len(), { i => i })
+        order_x.sort_by({ a, b => order(xs[a], xs[b]) })
+        let high: Vec<f64> = []
+        for x in out[t].x {
+            // Of several lines the highest one has room above it.
+            let best = std.f64.NAN
+            let last: Map<u32, u64> = Map.new()
+            for i in order_x {
+                if std.f64.is_nan(xs[i]) || std.f64.is_nan(ys[i]) { continue }
+                let y = std.f64.NAN
+                if xs[i] == x { y = ys[i] } else { if last.lookup(run[i]) is .Some(j) { if xs[j] < x && xs[i] > x { y = ys[j] + (ys[i] - ys[j]) * (x - xs[j]) / (xs[i] - xs[j]) } } }
+                if !std.f64.is_nan(y) && !(best >= y) { best = y }
+                last.insert(run[i], i)
+            }
+            high.push(best)
+        }
+        if high.any({ y => !std.f64.is_nan(y) }) { out[t].y = high; out[t].onto = true }
+    }
 }
 
 /// Names on a line with links between them go in an order that keeps linked ones close.

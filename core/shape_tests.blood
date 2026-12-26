@@ -122,3 +122,48 @@ test "events told step by step appear with their part of the line" {
     assert a.ok && a.views[0].steps.len() == 3
     assert !a.views[0].steps[1].scene.contains("outage") && a.views[0].steps[2].scene.contains("outage")
 }
+
+test "a month or a year in a filter means all of it, in quotes or not" {
+    let t = "day,n\n2026-10-20,1\n2026-11-01,1\n2026-11-10,1\n2026-11-28,1\n2026-12-05,1\n2027-01-02,1\n"
+    for (w, n) in [("day=2026-11", 3u64), ("day=\"2026-11\"", 3), ("day=\"Nov 2026\"", 3), ("day<=2026-11", 4), ("day>\"2026-11\"", 2), ("day!=2026-11", 3), ("day=2026", 5), ("day=\"2026\"", 5), ("day=2026-10..2026-11", 4), ("day=2026-11-10", 1), ("day=\"2026-11-10\"", 1), ("day=2026-11-10..2026-12", 3)] {
+        assert reply(t, "bar x=day y=n where $w").check.contains("drew $n bar")
+    }
+    let a = reply("service,month,cost\nA,2026-10,10\nA,2026-11,15\n", "bar y=service x=sum(if(month=\"2026-11\",cost,-cost))")
+    assert a.check.contains("$$5") && !a.check.contains("-$$25")
+    assert !reply("who,n\nAnn,1\nBob,2\n", "bar y=who x=n where who=Ann..Bob").ok
+}
+
+test "colours and small pictures split by two different things both say what they are" {
+    let t = "age,male_1990,male_2025,female_1990,female_2025\n0-9,5,4,6,5\n10-19,7,6,8,8\n"
+    let a = reply(t, "bar y=age x=male_1990..female_2025 each=if(field~female,\"Women\",\"Men\") color=if(field~1990,\"1990\",\"2025\") group")
+    assert a.ok && a.views[0].scene.contains("\"legend\"") && a.views[0].scene.contains("Women")
+    assert !reply("g,v\na,1\nb,2\n", "bar y=g x=v color=g").views[0].scene.contains("\"legend\"")
+}
+
+test "an indented line of text joins the names in a tree, and nothing is left out silently" {
+    let t = "name,manager,heads,by\nAnn,,3,x\nBob,Ann,4,y\nCy,Ann,5,x\n"
+    let a = reply(t, "box tree label=name\n  text label=heads+\" people\"")
+    assert a.ok && a.views[0].scene.contains("4 people") && !a.check.contains("Look")
+    assert reply(t, "box tree label=name\n  bar x=heads").check.contains("nothing can be drawn inside")
+    assert reply(t, "box tree label=name color=name by=by").check.contains("changes nothing")
+}
+
+test "messages drawn as participants still give one lifeline for each name" {
+    let t = "{\"steps\":[{\"n\":1,\"from\":\"App\",\"to\":\"API\",\"what\":\"ask\"},{\"n\":2,\"from\":\"API\",\"to\":\"DB\",\"what\":\"read\"},{\"n\":3,\"from\":\"DB\",\"to\":\"App\",\"what\":\"answer\"}]}"
+    let a = reply(t, "steps box rail ;; steps arrow from=from to=to label=what")
+    let b = reply(t, "steps arrow rail from=from to=to label=what")
+    assert a.ok && a.views[0].scene == b.views[0].scene
+}
+
+test "links coloured for their own reason never share a colour with the boxes" {
+    let t = "{\"parts\":[{\"name\":\"a\",\"team\":\"X\"},{\"name\":\"b\",\"team\":\"Y\"},{\"name\":\"c\",\"team\":\"X\"}],\"calls\":[{\"from\":\"a\",\"to\":\"b\",\"ms\":3},{\"from\":\"b\",\"to\":\"c\",\"ms\":9},{\"from\":\"a\",\"to\":\"c\",\"ms\":2}]}"
+    let a = reply(t, "parts box layers color=team ;; calls arrow color=if(ms>5,\"long\",\"short\")")
+    assert a.ok && a.views[0].scene.contains("{\"c\":\"link\",\"t\":\"short\"}") && a.views[0].scene.contains("{\"c\":\"s5\",\"t\":\"long\"}")
+}
+
+test "events from a list of their own sit on the line and wait for it" {
+    let t = "{\"prices\":[{\"d\":\"2026-01\",\"p\":5},{\"d\":\"2026-02\",\"p\":7},{\"d\":\"2026-03\",\"p\":9},{\"d\":\"2026-04\",\"p\":2}],\"events\":[{\"d\":\"2026-02\",\"what\":\"Sale\"},{\"d\":\"2026-04\",\"what\":\"Crash\"}]}"
+    let a = reply(t, "prices line x=d y=p ;; events text x=d label=what\n> \"Up\" where d<=2026-03\n> \"Down\"")
+    assert a.ok && a.views[0].steps.len() == 3
+    assert a.views[0].steps[1].scene.contains("Sale") && !a.views[0].steps[1].scene.contains("Crash") && a.views[0].steps[2].scene.contains("Crash")
+}

@@ -278,3 +278,28 @@ pub fn moment(s: str) -> Option<f64> {
     if s.len() < 6 { return .None }
     if look_time(s, false) is .Some(w) { .Some(w.ms) } else { .None }
 }
+
+/// From when to when a date names: all of `2026`, `Nov 2026` or `2026-11-05`, and a single moment with a clock time.
+pub fn whole(s: str) -> Option<(f64, f64)> {
+    let b = std.bytes.trim_ascii(std.bytes.of_str(s))
+    let (runs, clock, letters) = (0u64, false, false)
+    for i in 0..b.len {
+        if digit(b[i]) { if i == 0 || !digit(b[i - 1]) { runs += 1 } }
+        if b[i] == 58 { clock = true }
+        if std.text.is_ascii_alpha(b[i]) { letters = true }
+    }
+    if b.len == 4 && runs == 1 && !letters {
+        let y = std.text.parse_u64(s.trim()) ?? return .None
+        if y < 1000 || y >= 3000 { return .None }
+        return .Some((day_ms(y, 1, 1)?, day_ms(y + 1, 1, 1)?))
+    }
+    let from = moment(s)?
+    if clock { return .Some((from, from)) }
+    if runs == (if letters { 1u64 } else { 2u64 }) {
+        // Whatever the month, the 1st of the next one is 28 to 31 days on.
+        let day = from
+        for k in 28..32 { let next = from + k.to_f64() * DAY_MS; let c = std.time.civil_from_days((next / DAY_MS).floor().to_i64()); if c.day == std.time.Day(1) { day = next; break } }
+        if day > from { return .Some((from, day)) }
+    }
+    .Some((from, from + DAY_MS))
+}

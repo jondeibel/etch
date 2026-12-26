@@ -179,7 +179,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             if w.r.color is .Some(v) {
                 let named_ends = ends > 0.0 && (w.r.mark == .Line || bands(w))
                 if named_ends || w.r.mark == .Text { continue }
-                let same_axis = (if w.r.on(false) is .Some(y) { y.title == v.title && frame.y.kind == .Band } else { false }) || (if w.r.on(true) is .Some(x) { x.title == v.title && frame.x.kind == .Band } else { false }) || (if w.r.each is .Some(e) { e.title == v.title } else { false })
+                let same_axis = (if w.r.on(false) is .Some(y) { same_column(y, v) && frame.y.kind == .Band } else { false }) || (if w.r.on(true) is .Some(x) { same_column(x, v) && frame.x.kind == .Band } else { false }) || (if w.r.each is .Some(e) { same_column(e, v) } else { false })
                 let measured = v.title != "" && ((frame.y.kind == .Amount && frame.y.title == v.title) || (frame.x.kind == .Amount && frame.x.title == v.title))
                 if measured && w.r.mark == .Bar { continue }
                 if same_axis && w.paint.job != .Amount && w.paint.job != .Side { continue }
@@ -389,7 +389,10 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
             if x < b.x - 1.0 || x > b.x + b.w + 1.0 { continue }
             if p.x.kind == .Amount && ws.any({ w => w.r.mark == .Dot || w.r.mark == .Rule || (w.r.mark == .Bar && !w.up) }) { grid.push("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}") }
             let w = width_of(t.text, "tick")
-            let cx = std.f64.clamp(x, std.f64.min(at.x + w / 2.0, at.x + at.w - w / 2.0), std.f64.max(at.x + at.w - w / 2.0, at.x + w / 2.0))
+            // Beside another picture the outer numbers move in a little, so they don't run into each other.
+            let near_l = if first_col { at.x } else { b.x - 5.0 }
+            let near_r = if b.x + b.w < at.x + at.w - 20.0 { b.x + b.w + 5.0 } else { at.x + at.w }
+            let cx = std.f64.clamp(x, std.f64.min(near_l + w / 2.0, near_r - w / 2.0), std.f64.max(near_r - w / 2.0, near_l + w / 2.0))
             if last_row && cx - w / 2.0 > last + 6.0 && (first_col || cx - w / 2.0 > b.x - 9.0) { o.text(cx, b.y + b.h + 12.0, t.text, "middle", "tick", "", ""); last = cx + w / 2.0 }
         }
     }
@@ -1054,6 +1057,24 @@ priv fn on_point(w: Drawn, i: u64, ws: [Drawn]) -> Option<(bool, bool)> {
     .None
 }
 
+/// 1 where the line climbs past this point, -1 where it falls, 0 at a peak or a dip.
+priv fn lean(w: Drawn, i: u64, ws: [Drawn]) -> i64 {
+    for q in ws {
+        if q.r.mark != .Line || q.x.len() == 0 || q.y.len() == 0 || q.runs > 1 { continue }
+        let (left, right) = (std.f64.NEG_INFINITY, std.f64.INFINITY)
+        let (before, after) = (std.f64.NAN, std.f64.NAN)
+        for j in 0..q.r.n {
+            if std.f64.is_nan(q.y[j]) { continue }
+            if q.x[j] < w.x[i] && q.x[j] > left { left = q.x[j]; before = q.y[j] }
+            if q.x[j] > w.x[i] && q.x[j] < right { right = q.x[j]; after = q.y[j] }
+        }
+        if before < w.y[i] && w.y[i] < after { return 1 }
+        if before > w.y[i] && w.y[i] > after { return -1 }
+        return 0
+    }
+    0
+}
+
 priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
     let seen: Set<str> = Set.new()
     for i in idx {
@@ -1063,13 +1084,15 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
         let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say(l, l.nums[i]) } else { tell_value(w.r, i) } }
         if !seen.insert("$t ${px(x)} ${px(y)}") { continue }
         if t == "" || t == "missing" { continue }
-        if on_point(w, i, ws) is .Some((low, dotted)) {
+        let at = on_point(w, i, ws)
+        if at.is_none() && w.onto { at = .Some((false, false)) }
+        if at is .Some((low, dotted)) {
             if !dotted { o.dot(x, y, 4.0, Look { c: "ink", id: w.r.ids[i].clone() }) }
             let spot = place.Rect { x: x - 5.0, y: y - 5.0, w: 10.0, h: 10.0 }
             o.solid.push(spot)
             // At the edges the words go inwards, where no scale is in the way.
             let half = width_of(t, "strong") / 2.0
-            let sides = if x - p.box.x < half { "rRDUud" } else { if p.box.x + p.box.w - x < half { "lLDUud" } else { if low { "dlrUDu" } else { "ulrUDd" } } }
+            let sides = if x - p.box.x < half { "rRDUud" } else { if p.box.x + p.box.w - x < half { "lLDUud" } else { match lean(w, i, ws) { 1 => "LRulrUDd", -1 => "UDurlLRd", _ => if low { "dlrUDu" } else { "ulrUDd" } } } }
             o.offer(spot, sides, t, "strong", w.r.ids[i], 1e7)
             continue
         }

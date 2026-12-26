@@ -105,6 +105,11 @@ pub fn place_layer(d: data.Data, r: Ready, kids: [Layer], arrows: [Ready], at: p
         work.color = .Some(work.ins[0].clone())
         if work.ins[0].levels.len() > 1 { add(mut s.guess, "coloured by ${if work.ins[0].title == "" { "the outermost group" } else { soft(work.ins[0].title) }}") }
     }
+    if kids.len() > 0 && (work.rail || how == .Tree || how == .Web || how == .Ring || how == .Map) {
+        // Only words fit in these, so an indented line of text joins the name.
+        if words_in(d, work, kids) is .Some(l) { work.label = .Some(l) } else { add(mut s.look, "line ${kids[0].at}: nothing can be drawn inside the ${if work.mark == .Dot { "dots" } else { "boxes" }} here, so this line is left out; an indented `text label=` can add words, and `layers`, `grid` and `pack` hold pictures") }
+    }
+    if work.by is .Some(b) { if work.mark == .Box && work.color is .Some(c) { if !same_column(b, c) && b.title != "" { add(mut s.look, "`by=` changes nothing on boxes; to show ${soft(b.title)} put it in `label=` or `color=`") } } }
     let weight: Vec<f64> = if work.size is .Some(z) { z.nums.clone() } else { [] }
     let paint = pal.paint(d, work, weight, mut s)
     let w = Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r: work }
@@ -118,8 +123,28 @@ pub fn place_layer(d: data.Data, r: Ready, kids: [Layer], arrows: [Ready], at: p
             _ => if w.r.ins.len() > 0 && joins.len() == 0 && kids.len() == 0 && (w.r.mark == .Box || w.r.mark == .Dot) { grouped(d, w, at, mut o) } else { if w.r.down == .Some(true) && w.r.mark == .Box && joins.len() == 0 && kids.len() == 0 { stacked_cards(d, w, at, mut o) } else { tiles(d, w, kids, arrows, joins, at, mini, mut o, mut s, mut pal) } }
         }
     }
-    if w.r.color is .Some(v) { if !mini { let grouped = (how == .Pack || how == .Grid || how == .Free) && w.r.ins.len() > 0 && w.r.ins[0].title == v.title && w.paint.folded == 0 && o.legend.len() == 0 && heads_shown(o, v); if !grouped { let shown = present(v); o.key(w.paint, v, shown) } } }
+    if w.r.color is .Some(v) { if !mini { let grouped = (how == .Pack || how == .Grid || how == .Free) && w.r.ins.len() > 0 && same_column(w.r.ins[0], v) && w.paint.folded == 0 && o.legend.len() == 0 && heads_shown(o, v); if !grouped { let shown = present(v); o.key(w.paint, v, shown) } } }
     used
+}
+
+/// Whether two sets of names are one and the same; things worked out on the spot have no title to go by.
+pub fn same_column(a: Vals, b: Vals) -> bool { a.title == b.title && (a.title != "" || a.levels == b.levels) }
+
+/// Each name followed by what an indented line of text says about that same row.
+priv fn words_in(d: data.Data, r: Ready, kids: [Layer]) -> Option<Vals> {
+    if kids.len() != 1 || kids[0].mark != .Text || kids[0].kids.len() > 0 || !r.single { return .None }
+    let near = Option.Some(r.set)
+    if set_for(d, kids[0], near) != r.set { return .None }
+    let hush = Said.new()
+    let out: Vec<str> = []
+    for i in 0..r.n {
+        let own: Vec<u32> = [r.row[i]]
+        let q = try { ready(d, kids[0], near, .Some(own.view_of()), mut hush)? } catch { Fault.Say { .. } => return .None }
+        let words = if q.label is .Some(l) { if q.n > 0 { said(l, 0) } else { "" } } else { return .None }
+        let name = name_of(d, r, i)
+        out.push(if words == "" { name } else { if name == "" { words } else { "$name · $words" } })
+    }
+    .Some(from_texts(out, ""))
 }
 
 /// True when every group already has its name on the page.
@@ -293,6 +318,8 @@ priv fn broken(name: str, room: f64, style: str, inner: bool) -> Vec<str> {
     for i in 1..name.len() {
         let a = name.byte(i - 1)
         let b = name.byte(i)
+        // "12 ms" is one thing.
+        if a == 32 && i >= 2 && name.byte(i - 2) >= 48 && name.byte(i - 2) <= 57 && name.len() - i <= 4 && !(b >= 48 && b <= 57) { continue }
         if a < 128 && b < 128 && (a == 32 || (inner && (a == 45 || a == 95 || a == 47 || a == 46 || (a >= 97 && a <= 122 && b >= 65 && b <= 90)))) { bits.push(name[from..i].clone()); from = i }
     }
     bits.push(name[from..name.len()].clone())
@@ -303,6 +330,8 @@ priv fn broken(name: str, room: f64, style: str, inner: bool) -> Vec<str> {
         if width_of(next.trim(), style) <= room || now == "" { now = next } else { out.push(now.trim()); now = b.clone() }
     }
     if now != "" { out.push(now.trim()) }
+    // A pause between two parts is said by the new line.
+    for k in 1..out.len() { if out[k - 1].ends_with(" ·") { out[k - 1] = out[k - 1][0..out[k - 1].len() - 3].clone() } }
     out
 }
 
@@ -682,12 +711,39 @@ priv fn points(p: str) -> Vec<place.Pt> {
     [place.Pt { x: nums[k * 2], y: nums[k * 2 + 1] } for k in 0..nums.len() / 2]
 }
 
+/// Links coloured for a reason of their own keep away from the colours of the boxes. Of two kinds the usual one stays grey.
+priv fn clear_of(p: Paint, boxes: Paint, c: Vals) -> Paint {
+    if p.job != .Which || (boxes.job != .Which && boxes.job != .Step) || c.kind != .Text || p.names.len() < 2 { return p.clone() }
+    if p.names.any({ t => boxes.names.contains(t) }) || !p.tokens.any({ t => boxes.tokens.contains(t) }) { return p.clone() }
+    let left: Vec<str> = [t.clone() for t in ["s5", "s4", "s3", "s6", "s7", "s2", "s1"] if !boxes.tokens.contains(t)]
+    let out = p.clone()
+    let usual = p.names.len()
+    if p.names.len() == 2 {
+        let first = view_index(c.levels, p.names[0]).to_f64()
+        let hits = [1u64 for v in c.nums if v == first].len()
+        usual = if out.tokens[0] == "s8" { 1 } else { if out.tokens[1] == "s8" || hits * 2 >= c.nums.len() { 0 } else { 1 } }
+    }
+    let q: u64 = 0
+    for i in 0..out.tokens.len() {
+        if i == usual { out.tokens[i] = "link"; continue }
+        if out.tokens[i] == "s8" && !boxes.tokens.contains("s8") { continue }
+        if q >= left.len() { return p.clone() }
+        out.tokens[i] = left[q].clone()
+        q += 1
+    }
+    out
+}
+
 /// Draws arrows along ready paths, each with its label near the middle.
 priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "link", zones: Vec<place.Rect> = []) {
     let paints: Vec<Paint> = []
     let most: Vec<f64> = []
+    let hush = Said.new()
+    let inks: Option<Paint> = if nodes.color.is_some() { .Some(pal.paint(d, nodes, [], mut hush)) } else { .None }
     for a in arrows {
-        paints.push(pal.paint(d, a, [], mut s))
+        let own = pal.paint(d, a, [], mut s)
+        if inks is .Some(k) { if a.color is .Some(c) { own = clear_of(own, k, c) } }
+        paints.push(own)
         most.push(if a.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 })
         if a.color is .Some(c) { o.key(paints[paints.len() - 1], c, present(c)) }
     }
@@ -830,7 +886,10 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
     let listed = false
     if boxed && w.r.down.is_none() && laid.w > at.w * 1.12 {
         let side = if down { place.tree(sizes, parent, false, 10.0, beside) } else { laid.clone() }
-        if side.w <= at.w + 1.0 { laid = side; down = false } else {
+        // Lying down there is often room for longer names.
+        let long: Vec<Card> = [card(t, 170.0) for t in names]
+        let roomy = place.tree([k.size for k in long], parent, false, 10.0, beside)
+        if roomy.w <= at.w + 1.0 { laid = roomy; cards = long; down = false } else { if side.w <= at.w + 1.0 { laid = side; down = false } else {
             listed = true
             down = false
             let step = if words > 0.0 { std.f64.min(words, 60.0) + 24.0 } else { 24.0 }
@@ -849,7 +908,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
                 wide = std.f64.max(wide, x + z.x)
             }
             laid = place.Laid { boxes, paths: [], w: wide, h: y - 8.0, crossings: 0 }
-        }
+        } }
     }
     if laid.w > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + laid.w) }
     let dx = at.x + (if down { std.f64.max((at.w - laid.w) / 2.0, 0.0) } else { 0.0 })
@@ -1107,6 +1166,10 @@ priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Jo
 /// Words on at most three lines, broken where a reader would.
 priv fn wrap(t: str, room: f64) -> Vec<str> {
     if t == "" { return [] }
+    if t.contains(" · ") && width_of(t, "label") > room {
+        let parts: Vec<str> = [q.clone() for q in t.split(" · ")]
+        if parts.len() <= 3 && parts.all({ q => width_of(q, "label") <= room }) { return parts }
+    }
     let two = fold_in(t, room, 2, "label")
     if two.len() == 2 { return two }
     let three = fold_in(t, room, 3, "label")

@@ -699,7 +699,7 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
     let n = if g is .Some(gs) { gs.first.len() } else { sc.items.row.len() }
     match e {
         .Num(x) => numbers(Vec.filled(n, x), "")
-        .When(x) => Vals { kind: .Time, nums: Vec.filled(n, x), levels: [], adds: false }
+        .When(x, _) => Vals { kind: .Time, nums: Vec.filled(n, x), levels: [], adds: false }
         .Quote(s) => {
             if s.trim() == s { if column(d, sc, s) is .Some(v) { return pick(move v, g) } }
             Vals { kind: .Text, nums: Vec.filled(n, 0.0), levels: [s.clone()], adds: false }
@@ -771,6 +771,11 @@ priv fn percent_title(e: Expr, t: str) -> str {
     if op == .Sub { "$first compared with $of" } else { "$first as a share of $of" }
 }
 
+/// How a moment compares with a stretch of time such as a month.
+priv fn within(op: Op, p: f64, from: f64, past: f64) -> bool {
+    match op { .Eq => p >= from && p < past, .Ne => p < from || p >= past, .Lt => p < from, .Gt => p >= past, .Le => p < past, .Ge => p >= from, _ => false }
+}
+
 priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let math = op == .Add || op == .Sub || op == .Mul || op == .Div
     let x = if math { eval(d, sc, a, g, run)? } else {
@@ -787,7 +792,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
     let ranks = op == .Lt || op == .Gt || op == .Le || op == .Ge
     if y.kind == .Text && (ranks || op == .Sub || op == .Eq || op == .Ne) { if b is .Quote(s) {
         if x.kind == .Time {
-            if data.moment(s) is .Some(t) { if ranks || op == .Sub || s.trim().len() >= 10 { y = Vals { kind: .Time, nums: Vec.filled(n, t), levels: [], adds: false } } } else { if ranks || op == .Sub { fail .Say { text: "${soft(x.title)} holds dates, and \"$s\" isn't one; write it as 2026-03-20" } } }
+            if data.whole(s) is .Some(w) { y = Vals { kind: .Time, nums: Vec.filled(n, w.0), levels: [], adds: false } } else { if ranks || op == .Sub { fail .Say { text: "${soft(x.title)} holds dates, and \"$s\" isn't one; write it as 2026-03-20" } } }
         } else { if x.kind == .Num && ranks && parts_of(x.unit) == 0 {
             let t = std.num.parse_f64(s.trim()) ?? std.f64.NAN; if std.f64.is_nan(t) { fail .Say { text: "${soft(x.title)} holds numbers, and \"$s\" isn't one" } }
             y = numbers(Vec.filled(n, t), "")
@@ -874,14 +879,16 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         })
     } else {
         let year = x.kind == .Time && y.kind == .Num
+        // `2026-11` is all of November, not its first moment.
+        let named: Option<(f64, f64)> = if x.kind != .Time { .None } else { match b { .When(from, past) => .Some((from, past)), .Quote(s) => data.whole(s), _ => .None } }
+        if named is .Some(w) && w.1 > w.0 { return Vals { kind: .Flag, nums: [if within(op, p, w.0, w.1) { 1.0 } else { 0.0 } for p in x.nums], levels: [], title: x.title.clone(), adds: false } }
         Vec.from_fn(n, { i =>
             let p = x.nums[i]
             let q = y.nums[i]
             if year && q >= 1000.0 && q < 3000.0 {
                 let from = ms_of(q.to_i64(), 1, 1)
                 let past = ms_of(q.to_i64() + 1, 1, 1)
-                let t = match op { .Eq => p >= from && p < past, .Ne => p < from || p >= past, .Lt => p < from, .Gt => p >= past, .Le => p < past, .Ge => p >= from, _ => false }
-                return if t { 1.0 } else { 0.0 }
+                return if within(op, p, from, past) { 1.0 } else { 0.0 }
             }
             let t = match op { .Eq => p == q, .Ne => p != q, .Lt => p < q, .Gt => p > q, .Le => p <= q, .Ge => p >= q, .Has => p == q, .And => p != 0.0 && q != 0.0 && !std.f64.is_nan(p) && !std.f64.is_nan(q), _ => (p != 0.0 && !std.f64.is_nan(p)) || (q != 0.0 && !std.f64.is_nan(q)) }
             if t { 1.0 } else { 0.0 }

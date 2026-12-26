@@ -11,7 +11,8 @@ pub enum Expr {
     Name(str)
     Quote(str)
     Num(f64)
-    When(f64)
+    /// A date, and the moment the day, month or year it names is over.
+    When(f64, f64)
     Call { f: str, args: Vec<Expr> }
     Two { op: Op, a: Box<Expr>, b: Box<Expr> }
     Not(Box<Expr>)
@@ -258,7 +259,7 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
     match t {
         .Quote => .Quote(s)
         .Num => .Num(n)
-        .When => .When(n)
+        .When => .When(n, if data.whole(s) is .Some(w) { w.1 } else { n })
         .Word => {
             if !f.is_sym("(") { return .Name(s) }
             let name = call_name(s)
@@ -351,6 +352,17 @@ priv fn compare(mut f: Feed) -> Expr fails { Fault } {
     }
     let .Some(o) = op else { return a }
     f.i += 1
+    // `day=2026-10..2026-11`: from one to the other, both included.
+    if o == .Eq && !f.is_sym("(") && !f.is_sym("[") {
+        let at = f.i
+        let low = plus(mut f)?
+        if f.eat("..") {
+            let high = plus(mut f)?
+            if low is .Name(_) || high is .Name(_) { fail .Say { text: "`..` in a filter needs numbers or dates on both sides; list the names instead, as `=A,B`" } }
+            return .Two { op: .And, a: Box.new(Expr.Two { op: .Ge, a: Box.new(a.clone()), b: Box.new(move low) }), b: Box.new(Expr.Two { op: .Le, a: Box.new(move a), b: Box.new(move high) }) }
+        }
+        f.i = at
+    }
     // Any of a list for `=`, none of it for `!=`.
     let join = if o == .Ne { Op.And } else { Op.Or }
     let list = f.is_sym("(") || f.is_sym("[")

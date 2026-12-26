@@ -56,6 +56,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ramp span.at { position: absolute; top: -3px; width: 2px; height: 14px; margin-left: -1px; background: var(--ink); box-shadow: 0 0 0 1px var(--surface); }
 
 .stage { position: relative; margin: 12px 0 0; touch-action: pan-y; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+.pane.slides { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-bottom: 6px; }
+.pane.slides .stage { touch-action: pan-x pan-y; }
 .stage:focus-visible { outline-offset: 4px; }
 .stage.busy { opacity: .5; transition: opacity .2s .15s; }
 .stage.can { cursor: pointer; }
@@ -520,8 +522,9 @@ const haloOf = p => (p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
 
 const top = {
   tabs: el('div', 'tabs'), title: el('h1'), ways: el('div', 'ways'), sub: el('p', 'sub'), legend: el('div', 'legend'), only: el('div', 'cuts'), ramp: el('div', 'ramp'),
-  stage: el('div', 'stage'), player: el('div', 'player'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
+  stage: el('div', 'stage'), pane: el('div', 'pane'), player: el('div', 'player'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
 }
+top.pane.append(top.stage)
 for (const t of [top.tabs, top.ways]) t.setAttribute('role', 'tablist')
 top.ways.setAttribute('aria-label', 'Show as')
 top.said.setAttribute('aria-live', 'polite')
@@ -790,6 +793,10 @@ function fit(h) {
   const room = page.clientWidth
   // Small screens may draw a little larger than life; a wide scene is only ever made smaller.
   scale = room ? Math.min(room / now.w, narrow ? 1.2 : 1) : 1
+  // Past the point where words can be read, a picture slides sideways instead of shrinking.
+  const slides = room > 0 && scale < 0.7
+  if (slides) scale = 0.85
+  top.pane.classList.toggle('slides', slides)
   shownHeight = h ?? shownHeight
   const w = now.w * scale
   for (const l of Object.values(layers)) {
@@ -797,7 +804,20 @@ function fit(h) {
     l.setAttribute('width', w); l.setAttribute('height', shownHeight * scale)
   }
   top.stage.style.width = w + 'px'
+  if (slides) follow()
   top.stage.style.height = shownHeight * scale + 'px'
+}
+
+/** While a wide sequence plays, the newest message stays on the screen. */
+function follow() {
+  const list = beat > 0 && now.scene.items ? now.scene.items.filter(it => it.arrow && it.ends && (it.o ?? 1) === 1) : []
+  const it = list[list.length - 1], xs = it && [...it.d.matchAll(/[ML](-?[\d.]+)|H(-?[\d.]+)/g)].map(m => +(m[1] ?? m[2]))
+  const pane = top.pane, room = pane.clientWidth
+  if (beat === 0) { if (pane.scrollLeft && playing) pane.scrollTo({ left: 0 }); return }
+  if (!xs || !xs.length) return
+  const lo = Math.min(...xs) * scale - 40, hi = Math.max(...xs) * scale + 40
+  if (lo >= pane.scrollLeft && hi <= pane.scrollLeft + room) return
+  pane.scrollTo({ left: Math.max(0, (lo + hi) / 2 - room / 2), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
 }
 
 // ---- Picking things out: hover, focus, pin, follow
@@ -1538,6 +1558,8 @@ top.stage.prepend(ghost)
 /** Steps with captions wait to be read; moments follow each other without a stop. */
 function pace(list, i) {
   const s = list[i], after = list[i + 1]
+  // A message needs reading, unlike a line that moves on.
+  if (s.read) return { time: 450, wait: 850, flat: false }
   const run = s.at && after && after.at && after.say === s.say
   if (run) { const n = list.filter(q => q.at && q.say === s.say).length, ms = clamp(9000 / n, 110, 900); return { time: ms, wait: ms, flat: true } }
   return { time: 700, wait: 1500 + 330 * (s.say || '').split(/\s+/).length, flat: false }
@@ -1545,19 +1567,22 @@ function pace(list, i) {
 function drawPlayer(list) {
   top.player.hidden = !list
   if (!list) { ghost.textContent = ''; return }
-  const last = list.length - 1, s = list[beat]
+  const last = list.length - 1, s = list[beat], first = +list[0].at
+  const counted = (first === 0 || first === 1) && list.every((q, i) => +q.at === first + i)
+  const clockAt = (q, i) => counted ? `${q.at} of ${list[last].at}` : q.at || `${i + 1} of ${list.length}`
   if (told !== list) {
     told = list
     track.max = last
-    clock.style.minWidth = Math.max(...list.map((q, i) => (q.at || `${i + 1} of ${list.length}`).length)) + 'ch'
+    clock.style.minWidth = Math.max(...list.map((q, i) => clockAt(q, i).length)) + 'ch'
     // A mark for every caption; moments run together into one stretch.
     marks.replaceChildren(...list.flatMap((q, i) => (i === 0 || q.say !== list[i - 1].say || !q.at ? [i] : [])).map(i => { const m = el('i'); m.style.left = (last ? i / last * 100 : 0) + '%'; return m }))
     marks.hidden = marks.children.length < 2 || list.length > 60 && list.every(q => q.at)
   }
   track.value = beat
   track.style.setProperty('--at', (last ? beat / last * 100 : 0) + '%')
-  ghost.textContent = s.at
-  clock.textContent = s.at || `${beat + 1} of ${list.length}`
+  // A year or a date belongs behind the picture; a plain step number says it once, beside the track.
+  ghost.textContent = counted ? '' : s.at
+  clock.textContent = clockAt(s, beat)
   track.setAttribute('aria-label', 'Step')
   track.setAttribute('aria-valuetext', [s.at, s.say].filter(Boolean).join(': '))
   const what = playing ? 'Pause' : beat === last ? 'Play again' : 'Play'
@@ -1667,10 +1692,26 @@ function quieten(steps) {
     if (fresh && stale + fresh > 1 && stale) steps[k].scene.items = out
   }
 }
+/** A conversation played message by message shows who takes part from the start, and the newest message stands out. */
+function railed(steps) {
+  const last = steps[steps.length - 1].scene, all = last.items || []
+  if (!steps[0].at || !all.some(it => it.dash && it.ends && it.ends.length === 1)) return
+  const said = new Set(all.filter(it => it.arrow && it.id !== undefined).map(it => it.id))
+  const known = steps.map(s => new Set((s.scene.items || []).map(it => it.id)))
+  for (let k = 0; k < steps.length - 1; k++) {
+    if (![...known[k]].every(id => id === undefined || known[known.length - 1].has(id))) return
+  }
+  for (let k = 0; k < steps.length - 1; k++) {
+    const items = all.filter(it => !said.has(it.id) || known[k].has(it.id))
+      .map(it => k && said.has(it.id) && known[k - 1].has(it.id) ? { ...it, o: (it.o ?? 1) * (it.k === 'text' ? 0.6 : 0.4) } : it)
+    steps[k].scene = { ...last, items }
+    steps[k].read = steps.length <= 40
+  }
+}
 // An outline used by several scenes is sent once, and items name it by number.
 function whole(p) {
   if (p.paths) for (const v of [...(p.wide || []), ...(p.narrow || [])]) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (typeof it.d === 'number') it.d = p.paths[it.d]
-  for (const v of [...(p.wide || []), ...(p.narrow || [])]) if (v.steps) quieten(v.steps)
+  for (const v of [...(p.wide || []), ...(p.narrow || [])]) if (v.steps) { railed(v.steps); quieten(v.steps) }
   return p
 }
 function load(p, how) {
@@ -1777,7 +1818,7 @@ const headline = el('div', 'headline')
 headline.append(top.title, top.ways)
 const keys = el('div', 'keys')
 keys.append(top.ramp, top.legend)
-for (const e of [top.tabs, headline, top.sub, keys, top.only, top.stage, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
+for (const e of [top.tabs, headline, top.sub, keys, top.only, top.pane, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = whole(p) } catch { /* No picture yet: the host's tool-input brings one. */ }
