@@ -143,7 +143,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
         let last_row = p + cols >= count
         if !mini && !map { frame_lines(pan, ws, c == 0 || free_y, last_row || own_x || free_x, measure_x, measure_y, left, at, mut o, mut s) }
-        if map0 && !mini { land_under(pan, mut o) }
+        if map0 && !mini { land_under(pan, mut o); o.land = true }
         let mark = o.items.len()
         for w in ws { if w.r.mark != .Arrow { layer_on(d, w, pan, ws, mini, quiet, mut o, mut s) } }
         if ws.any({ w => w.r.mark == .Arrow }) {
@@ -484,6 +484,8 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
     if w.r.size is .Some(z) { most = std.f64.max(range_of(z.nums).1, 0.0) }
     if w.most > 0.0 { most = w.most }
     let r_max = std.f64.clamp(std.f64.sqrt(b.w * b.h / std.f64.max(n, 1.0)) * 0.42, 7.0, 30.0)
+    // A city as wide as a state would hide where it is.
+    if o.land { r_max = std.f64.min(r_max, std.f64.clamp(b.w / 50.0, 6.0, 14.0)) }
     let rs: Vec<f64> = Vec.from_fn(w.r.n, { i => dot_size(w.r.size, i, most, r_max, base) })
     // Dots down a list of names leave the room beside them to the links.
     let linked = ws.any({ q => q.r.mark == .Arrow })
@@ -843,7 +845,7 @@ priv fn draw_joins(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mu
         let tip = o.tell(d, w.r, i)
         let far = std.f64.abs(bx - ax)
         let path = if level { let h = std.f64.min(far * 0.5, p.box.h * 0.95); "M${px(ax)} ${px(ay)}C${px(ax)} ${px(ay - h * 1.3)} ${px(bx)} ${px(by - h * 1.3)} ${px(bx)} ${px(by)}" } else { if upright { let h = std.f64.abs(by - ay) / longest * (p.box.x + p.box.w - ax) * 0.95 + 8.0; "M${px(ax)} ${px(ay)}C${px(ax + h * 1.3)} ${px(ay)} ${px(ax + h * 1.3)} ${px(by)} ${px(bx)} ${px(by)}" } else { "M${px(ax)} ${px(ay)}L${px(bx)} ${px(by)}" } }
-        o.path(path, Look { c: hue(w, i), sw, id: w.r.ids[i].clone(), tip, o: if idx.len() > 60 { 0.4 } else { 0.7 }, ends: "[${quoted(ida)},${quoted(idb)}]" })
+        o.path(path, Look { c: if o.land && w.r.color.is_none() && w.r.focus.len() == 0 { "s1" } else { hue(w, i) }, sw, id: w.r.ids[i].clone(), tip, o: if idx.len() > 60 { 0.4 } else { 0.7 }, ends: "[${quoted(ida)},${quoted(idb)}]" })
     }
 }
 

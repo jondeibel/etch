@@ -73,6 +73,38 @@ priv fn ends_layer(d: data.Data, arrows: [Ready], mut s: Said) -> Ready {
     Ready { at: 0, set: a.set, mark: .Box, place: a.place, pile: .Auto, polar: false, rail: a.rail, free: false, down: a.down, quote: "", n, ins: [], focus: [], row: Vec.filled(n, 0), count: Vec.filled(n, 1), single: false, ids: ["name/$t" for t in list], rows: [], label: .Some(from_texts(list, "Name")) }
 }
 
+priv const CROWD: u64 = 60
+/// `top 60` links among thousands of things: the things none of them touches would bury the ones that matter, so they are left out.
+priv fn drop_unlinked(d: data.Data, layers: [Layer], mut rs: Vec<Ready>, mut s: Said) {
+    let held: Map<u64, Set<u32>> = Map.new()
+    for r in rs {
+        if r.mark != .Arrow { continue }
+        if !layers.any({ l => l.at == r.at && (l.tops.len() > 0 || l.filter.is_some()) }) { return }
+        let .Some(k) = d.sets[r.set].link else { return }
+        let .Some(of) = k.of else { return }
+        let .Some(e) = ends_of(d, r.set) else { return }
+        let own = held.lookup(of) ?? Set.new()
+        for j in r.row { let i = j.to_u64(); if e.0[i] != NONE { own.insert(e.0[i]) }; if e.1[i] != NONE { own.insert(e.1[i]) } }
+        held.insert(of, own)
+    }
+    for i in 0..rs.len() {
+        let r = rs[i]
+        if (r.mark != .Dot && r.mark != .Box) || !r.single || r.n <= CROWD { continue }
+        let .Some(own) = held.lookup(r.set) else { continue }
+        let keep: Vec<u32> = [j for j in r.row if own.contains(j)]
+        if keep.len() == 0 || keep.len() * 2 > r.n { continue }
+        let (at, n, set) = (r.at, r.n, r.set)
+        for l in layers {
+            if l.at != at { continue }
+            let quiet = Said.new()
+            try {
+                rs[i] = ready(d, l, .Some(set), .Some(keep.view_of()), mut quiet)?
+                add(mut s.look, "left out ${commas("${n - keep.len()}")} of ${commas("$n")} ${soft(pretty(d.sets[set].name))} that none of these links touch")
+            } catch { Fault.Say { .. } => {} }
+        }
+    }
+}
+
 priv struct Drew { priv scene: str, priv said: Said, priv title: str }
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
 priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>> }
@@ -91,6 +123,7 @@ priv fn sheet(d: data.Data, c: Cast, w: f64, mut pal: Palette) -> Drew {
             if r.n == 0 { if within.is_none() { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } } else { rs.push(move r) }
         } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
     }
+    drop_unlinked(d, c.layers, mut rs, mut s)
     let rail = rs.any({ r => r.rail })
     // A path through time makes no claim about how its two sides move together.
     let path = rs.any({ r => r.sorted && r.mark == .Line })

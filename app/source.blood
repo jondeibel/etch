@@ -15,7 +15,7 @@ pub fn Desk.new() -> Desk { Desk { sources: [], texts: [], drawn: [], shown: "" 
 
 /// Data is written out when it has lines or starts like JSON; anything else names a file.
 pub fn is_text(arg: str) -> bool {
-    if arg.contains("\n") { return true }
+    if arg.contains("\n") { return files_of(arg).len() == 0 }
     let t = arg.trim()
     t.starts_with("{") || t.starts_with("[")
 }
@@ -38,9 +38,42 @@ pub fn Desk.name_for(mut d: Desk, arg: str) -> str {
     tag
 }
 
+/// `C:/a.csv, C:/b.json`, or one path per line: several files for one picture. Empty when `arg` is anything else.
+pub fn files_of(arg: str) -> Vec<str> {
+    if arg.len() > 4000 { return [] }
+    let out: Vec<str> = [p.trim().clone() for p in arg.replace("\n", ",").split(",") if p.trim() != ""]
+    if out.len() < 2 || !out.all({ p => is_absolute(p) }) { return [] }
+    out
+}
+
+priv fn is_absolute(p: str) -> bool {
+    let b: [u8] = p
+    b.len > 2 && (b[0] == '/' || (b[1] == ':' && (b[2] == '/' || b[2] == '\\') && std.text.is_ascii_alnum(b[0])) || (b[0] == '\\' && b[1] == '\\'))
+}
+
+/// Reads every file and joins them, unless none has changed since the last time.
+priv fn Desk.find_all(mut d: Desk, arg: str, files: [str]) -> u64 needs { std.sys.Fs } fails { NoData } {
+    let parts: Vec<data.Data> = []
+    let size: u64 = 0
+    let modified: i64 = 0
+    for f in files {
+        let i = d.find(f)?
+        size += d.sources[i].size
+        modified = modified ^ d.sources[i].modified
+        parts.push(d.sources[i].data.clone())
+    }
+    for i in 0..d.sources.len() { if d.sources[i].tag == arg && d.sources[i].size == size && d.sources[i].modified == modified { return i } }
+    d.sources.retain({ s => s.tag != arg })
+    if d.sources.len() >= KEEP { let _ = try d.sources.remove(0) }
+    d.sources.push(Source { tag: arg.clone(), size, modified, data: data.gathered(parts) })
+    d.sources.len() - 1
+}
+
 /// The place in `sources` of the data `arg` names, reading it if it is new or has changed.
 pub fn Desk.find(mut d: Desk, arg: str) -> u64 needs { std.sys.Fs } fails { NoData } {
     if arg.trim() == "" { fail NoData { why: "No data. Pass the absolute path of a CSV or JSON file, or the data itself as text." } }
+    let several = files_of(arg)
+    if several.len() > 0 { return d.find_all(arg, several)? }
     if arg.starts_with("#") && !is_text(arg) {
         for t in d.texts { if t.0 == arg { let text = t.1.clone(); return d.keep(arg, 0, 0, text, "data")? } }
         for i in 0..d.sources.len() { if d.sources[i].tag == arg { return i } }
