@@ -312,6 +312,11 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
     for r in move rs {
         let up = if r.mark == .Bar || r.mark == .Area { grows_up(r) } else { true }
         let measure: Option<Vals> = if up { r.y.clone() } else { r.x.clone() }
+        // Bars that close a story keep the colours their names had on the way.
+        if pal.story && r.mark == .Bar && r.color.is_none() && r.x2.is_none() && r.y2.is_none() && r.by.is_none() {
+            let names: Option<Vals> = if up { r.x.clone() } else { r.y.clone() }
+            if names is .Some(k) { if is_name(k) { if pal.known.lookup("name ${k.title}") is .Some(old) { if old.names.len() > 1 && as_levels(k).levels.all({ l => view_index(old.names, l) < old.names.len() }) { r.color = .Some(as_levels(k)) } } } }
+        }
         let weight: Vec<f64> = if measure is .Some(m) { if m.kind == .Num { m.nums.clone() } else { [] } } else { [] }
         let paint = if back.contains(r.at) { one_paint("other") } else { pal.paint(d, r, weight, mut s) }
         let runs_v = series_of(r, false)
@@ -494,7 +499,7 @@ priv fn step_of(v: Option<Vals>, at: [f64]) -> f64 {
 
 /// Colours stay with their names across every layer and view that uses them.
 /// `fixed` are the names written on the lines themselves, as in `color="average"`, each with a colour of its own after the first `taken`.
-pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [], pub dark: Vec<str> = [] }
+pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None, pub fixed: Vec<str> = [], pub taken: u64 = 0, pub quiet: Vec<str> = [], pub dark: Vec<str> = [], pub story: bool = false }
 
 pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
     let .Some(c) = r.color else { return one_paint(if r.mark == .Rule || r.mark == .Text { "ink" } else { if r.mark == .Arrow { "axis" } else { if r.smooth { "ink" } else { "s1" } } }) }

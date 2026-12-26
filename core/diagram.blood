@@ -258,12 +258,23 @@ priv fn box_words(b: place.Rect, name: str, value: str, id: str, on: str, mut o:
 pub fn fold(name: str, room: f64, most: u64) -> Vec<str> { fold_in(name, room, most, "inside") }
 pub fn fold_in(name: str, room: f64, most: u64, style: str) -> Vec<str> {
     if width_of(name, style) <= room { return [name.clone()] }
+    // Between words first, inside a word only when that isn't enough.
+    for inner in [false, true] {
+        if most < 2 { break }
+        let out = broken(name, room, style, inner)
+        if out.len() <= most && out.all({ t => width_of(t, style) <= room }) { return out }
+    }
+    let one = cut(name, room, style)
+    if one.len() >= 9 { [one] } else { [] }
+}
+
+priv fn broken(name: str, room: f64, style: str, inner: bool) -> Vec<str> {
     let bits: Vec<str> = []
     let from: u64 = 0
     for i in 1..name.len() {
         let a = name.byte(i - 1)
         let b = name.byte(i)
-        if a < 128 && b < 128 && (a == 32 || a == 45 || a == 95 || a == 47 || a == 46 || (a >= 97 && a <= 122 && b >= 65 && b <= 90)) { bits.push(name[from..i].clone()); from = i }
+        if a < 128 && b < 128 && (a == 32 || (inner && (a == 45 || a == 95 || a == 47 || a == 46 || (a >= 97 && a <= 122 && b >= 65 && b <= 90)))) { bits.push(name[from..i].clone()); from = i }
     }
     bits.push(name[from..name.len()].clone())
     let out: Vec<str> = []
@@ -273,9 +284,7 @@ pub fn fold_in(name: str, room: f64, most: u64, style: str) -> Vec<str> {
         if width_of(next.trim(), style) <= room || now == "" { now = next } else { out.push(now.trim()); now = b.clone() }
     }
     if now != "" { out.push(now.trim()) }
-    if most > 1 && out.len() <= most && out.all({ t => width_of(t, style) <= room }) { return out }
-    let one = cut(name, room, style)
-    if one.len() >= 9 { [one] } else { [] }
+    out
 }
 
 /// A name on one line, or on two where it can break; what still doesn't fit is cut from the second.
@@ -957,6 +966,14 @@ priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Jo
 
 // Rails: things across the top, what passes between them in order below
 
+/// Words on at most three lines, broken where a reader would.
+priv fn wrap(t: str, room: f64) -> Vec<str> {
+    if t == "" { return [] }
+    let two = fold_in(t, room, 2, "label")
+    if two.len() == 2 { return two }
+    fold_in(t, room, 3, "label")
+}
+
 priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said) -> f64 {
     let n = w.r.n
     if n == 0 { return 0.0 }
@@ -971,19 +988,26 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     for i in 0..n { half[col[i]] = cards[i].size.x / 2.0 }
     let gaps: Vec<f64> = Vec.from_fn(n, { k => if k == 0 { half[0] } else { half[k - 1] + half[k] + 14.0 } })
     let texts: Vec<str> = Vec.from_fn(joins.len(), { k => let a = arrows[joins[k].from]; if a.label is .Some(l) { let t = say(l, l.nums[joins[k].item]); if t == "missing" { "" } else { t } } else { "" } })
-    for span in 1..n {
-        for k in 0..joins.len() {
-            let a = std.num.min(col[joins[k].a], col[joins[k].b])
-            let b = std.num.max(col[joins[k].a], col[joins[k].b])
-            if b - a != span { continue }
-            let have: f64 = 0.0
-            for g in a + 1..b + 1 { have += gaps[g] }
-            let want = std.f64.min(width_of(texts[k], "label"), 220.0) + 22.0
-            if want > have { for g in a + 1..b + 1 { gaps[g] += (want - have) / span.to_f64() } }
+    let near = gaps.clone()
+    let total: f64 = 0.0
+    // Words wrap sooner on a narrow page, so they never have to shrink.
+    for longest in [220.0f64, 170.0, 130.0, 100.0, 76.0] {
+        gaps = near.clone()
+        for span in 1..n {
+            for k in 0..joins.len() {
+                let a = std.num.min(col[joins[k].a], col[joins[k].b])
+                let b = std.num.max(col[joins[k].a], col[joins[k].b])
+                if b - a != span { continue }
+                let have: f64 = 0.0
+                for g in a + 1..b + 1 { have += gaps[g] }
+                let want = std.f64.min(width_of(texts[k], "label"), longest) + 22.0
+                if want > have { for g in a + 1..b + 1 { gaps[g] += (want - have) / span.to_f64() } }
+            }
         }
+        total = half[n - 1]
+        for g in gaps { total += g }
+        if total <= at.w { break }
     }
-    let total: f64 = half[n - 1]
-    for g in gaps { total += g }
     let spare = at.w - total
     if spare > 0.0 && n > 1 { let each = std.f64.min(spare / (n - 1).to_f64(), 90.0); for g in 1..n { gaps[g] += each }; total += each * (n - 1).to_f64() }
     let loop_room = if joins.any({ j => j.a == j.b && col[j.a] == n - 1 }) { 60.0 } else { 0.0 }
@@ -994,9 +1018,14 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     let turn: Vec<u64> = Vec.from_fn(joins.len(), { k => k })
     let when: Vec<f64> = Vec.from_fn(joins.len(), { k => let a = arrows[joins[k].from]; if a.y is .Some(y) { y.nums[joins[k].item] } else { joins[k].item.to_f64() } })
     turn.sort_by({ a, b => order(when[a], when[b]) })
+    let said: Vec<Vec<str>> = Vec.from_fn(joins.len(), { k =>
+        let (a, b) = (col[joins[k].a], col[joins[k].b])
+        wrap(texts[k], if a == b { if a + 1 < n { std.f64.max(xs[a + 1] - xs[a] - 46.0, 60.0) } else { 180.0 } } else { std.f64.abs(xs[b] - xs[a]) - 14.0 })
+    })
     let step: f64 = 36.0
     let top = at.y + tall + 14.0
     let bottom = top + joins.len().to_f64() * step + 8.0
+    for t in said { if t.len() > 1 { bottom += (t.len() - 1).to_f64() * 14.0 } }
     for i in 0..n { o.path("M${px(xs[col[i]])} ${px(at.y + tall)}V${px(bottom)}", Look { c: "axis", sw: 1.0, dash: true, ends: "[${quoted(w.r.ids[i])}]" }) }
     let paints: Vec<Paint> = []
     let quiet = Palette { known: Map.new() }
@@ -1014,13 +1043,15 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
         let back = open.any({ p => p.0 == j.b && p.1 == j.a })
         if back { open.retain({ p => !(p.0 == j.b && p.1 == j.a) }) } else { open.push((j.a, j.b, y)) }
         let id = a.ids[j.item].clone()
+        let rows = said[k].len()
+        if rows > 1 { y += (rows - 1).to_f64() * 14.0 }
         if j.a == j.b {
             o.path("M${px(x1 + 1.0)} ${px(y)}H${px(x1 + 24.0)}Q${px(x1 + 30.0)} ${px(y)} ${px(x1 + 30.0)} ${px(y + 6.0)}Q${px(x1 + 30.0)} ${px(y + 13.0)} ${px(x1 + 24.0)} ${px(y + 13.0)}H${px(x1 + TIP + 1.0)}", Look { c, sw: 1.6, arrow: true, id: id.clone(), tip, ends })
-            o.text(x1 + 36.0, y + 6.0, cut(texts[k], 180.0, "label"), "start", "label", id, "")
+            for q in 0..rows { o.text(x1 + 36.0, y + 6.0 - (rows - 1 - q).to_f64() * 14.0, said[k][q], "start", "label", id, "") }
         } else {
             let dir = if x2 > x1 { 1.0 } else { -1.0 }
             o.path("M${px(x1 + dir)} ${px(y)}L${px(x2 - dir * (TIP + 1.0))} ${px(y)}", Look { c, sw: 1.6, arrow: true, dash: back, id: id.clone(), tip, ends })
-            o.text((x1 + x2) / 2.0, y - 9.0, cut(texts[k], std.f64.abs(x2 - x1) - 14.0, "label"), "middle", "label", id, "")
+            for q in 0..rows { o.text((x1 + x2) / 2.0, y - 9.0 - (rows - 1 - q).to_f64() * 14.0, said[k][q], "middle", "label", id, "") }
         }
         y += step
     }
