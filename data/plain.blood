@@ -1,7 +1,7 @@
 /// Text that is neither a table nor JSON but has a shape of its own: logs, YAML, TOML, XML, markdown tables, arrows between names, columns lined up with spaces. Each is told again as JSON for the usual reader.
 namespace data
 
-priv enum Form { Table, Marked, Arrows, Log, Access, Yaml, Toml, Xml, Spaced, Words }
+priv enum Form { Table, Marked, Arrows, Log, Access, Git, Yaml, Toml, Xml, Spaced, Words }
 
 priv const LEVELS: [str; 14] = ["trace", "debug", "info", "notice", "warn", "warning", "error", "err", "fatal", "critical", "crit", "panic", "severe", "verbose"]
 priv const TIPS: [str; 12] = ["-->>", "->>", "-.->", "==>", "-->", "--x", "--)", "---", "->", "=>", "→", "--o"]
@@ -20,6 +20,7 @@ priv fn restated(text: str, mut notes: Vec<str>) -> Option<str> {
         .Arrows => arrows(text, all)
         .Log => logs(all, mut notes)
         .Access => access(all)
+        .Git => commits(all)
         .Yaml => yaml(all)
         .Toml => toml(all)
         .Spaced => {
@@ -45,12 +46,14 @@ priv fn kind_of(ls: Vec<str>) -> Form {
     if ls.len() == 0 { return .Table }
     let n = ls.len()
     let first = ls[0].trim()
+    if is_commit(first) && ls.any({ l => l.starts_with("Author:") }) { return .Git }
     if first.starts_with("<") && ls.any({ l => l.contains("</") || l.contains("/>") }) { return .Xml }
     for i in 1..n { if is_ruler(ls[i]) && ls[i - 1].contains("|") { return .Marked } }
     let head = first_word(first, 0)
     if among(["graph", "flowchart", "digraph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2"], head) || first.starts_with("strict digraph") { return .Arrows }
     if ls.count({ l => l.contains("[") && access_row(l).is_some() }) * 10 >= n * 6 { return .Access }
-    if ls.count({ l => stamp(l) > 0 }) * 10 >= n * 6 { return .Log }
+    // The indented rest of an error says nothing about the kind of file.
+    if ls.count({ l => stamp(l) > 0 }) * 10 >= ls.count({ l => l.byte(0) > 32 }) * 6 && stamp(ls[0]) + (if n > 1 { stamp(ls[1]) } else { 0 }) > 0 { return .Log }
     if n >= 2 && [",", ";", "\t"].any({ d => let k = count_of(ls[0], d); k > 0 && ls.all({ l => count_of(l, d) == k }) }) { return .Table }
     if ls.count({ l => TIPS.any({ t => l.contains(" $t ") }) }) * 10 >= n * 6 { return .Arrows }
     let told = [l.clone() for l in ls if !l.trim().starts_with("#")]
@@ -174,7 +177,7 @@ priv fn stamp(l: str) -> u64 {
 }
 priv const SHORT_MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-priv struct Entry { priv time: str, priv level: str, priv from: str, priv said: str, priv like: str, priv ms: str, priv more: Vec<(str, str)> }
+priv struct Entry { priv time: str, priv level: str, priv from: str, priv said: str, priv like: str, priv ms: str, priv more: Vec<(str, str)>, priv cause: str, priv trace: str }
 
 priv fn bare(t: str) -> str {
     peeled(t.trim(), "[(<|", "])>|:,")
@@ -209,7 +212,7 @@ priv fn entry(l: str) -> Option<Entry> {
     let time = bare(l[0..k])
     // A comma before the milliseconds is how some write a dot.
     if spot(time, ",") is .Some(c) { time = "${time[0..c]}.${time[c + 1..time.len()]}" }
-    let e = Entry { time, level: "", from: "", said: "", like: "", ms: "", more: [] }
+    let e = Entry { time, level: "", from: "", said: "", like: "", ms: "", more: [], cause: "", trace: "" }
     let words: Vec<str> = []
     let ps = pieces(l[k..l.len()])
     for q in 0..ps.len() {
@@ -266,9 +269,17 @@ priv fn shape_of(w: str) -> str {
 priv fn logs(ls: [str], mut notes: Vec<str>) -> Option<str> {
     let list: Vec<Entry> = []
     let loose: u64 = 0
-    for l in ls { if entry(l) is .Some(e) { list.push(e) } else { loose += 1 } }
+    // Lines without a time, such as the rest of an error, belong to the entry above them.
+    for l in ls {
+        if entry(l) is .Some(e) { list.push(e); continue }
+        if list.len() == 0 { loose += 1; continue }
+        let k = list.len() - 1
+        let t = l.trim()
+        if list[k].cause == "" || t.starts_with("Caused by: ") { list[k].cause = if t.starts_with("Caused by: ") { t[11..t.len()].clone() } else { t.clone() } }
+        if list[k].trace.len() < 2000 { list[k].trace.push("${if list[k].trace == "" { "" } else { "\n" }}$t") }
+    }
     if list.len() == 0 { return .None }
-    if loose > 0 { notes.push("$loose lines without a time, such as the rest of an error, are left out.") }
+    if loose > 0 { notes.push("$loose lines before the first one with a time are left out.") }
     // `Dec 26 05:01:02` has no year; within one day the clock says it all.
     let day = if SHORT_MONTHS.any({ m => list[0].time.starts_with(m) }) { list[0].time[0..6].clone() } else { "" }
     let one_day = day != "" && list.all({ e => e.time.starts_with(day) })
@@ -281,7 +292,8 @@ priv fn logs(ls: [str], mut notes: Vec<str>) -> Option<str> {
         if e.said != "" { r.push(",\"message\":${js(e.said)}") }
         if has_kind && e.said != "" { r.push(",\"kind\":${js(e.like)}") }
         if e.ms != "" && !e.more.any({ m => m.0 == "ms" }) { r.push(",\"ms\":${e.ms}") }
-        for m in e.more { if !among(["time", "level", "source", "message", "kind"], m.0) { r.push(",${js(m.0)}:${js(m.1)}") } }
+        if e.cause != "" { r.push(",\"cause\":${js(e.cause)},\"trace\":${js(e.trace)}") }
+        for m in e.more { if !among(["time", "level", "source", "message", "kind"], m.0) && !(e.cause != "" && among(["cause", "trace"], m.0)) { r.push(",${js(m.0)}:${js(m.1)}") } }
         r.push("}")
         rows.push(r)
     }
@@ -304,7 +316,26 @@ priv fn access_row(l: str) -> Option<str> {
     if ask.len() < 2 { return .None }
     let who = first_word(l, 0)
     let path = ask[1].split("?")[0]
-    .Some("{\"time\":\"${when[7..11]}-${if month < 9 { "0" } else { "" }}${month + 1}-${when[0..2]}T${when[12..20]}\",\"client\":${js(who)},\"method\":${js(ask[0])},\"path\":${js(path)},\"status\":${js(ps[1])},\"bytes\":${js(ps[2])}}")
+    // The longer form adds the page it came from and the user agent.
+    let more = ""
+    if ps.len() >= 5 {
+        let agent = ps[4].replace("\"", "")
+        let by = ps[3].replace("\"", "")
+        if by != "-" && by != "" { more.push(",\"referrer\":${js(by)}") }
+        if agent != "-" && agent != "" { more.push(",\"agent\":${js(agent_name(agent))},\"user_agent\":${js(agent)}") }
+    }
+    .Some("{\"time\":\"${when[7..11]}-${if month < 9 { "0" } else { "" }}${month + 1}-${when[0..2]}T${when[12..20]}\",\"client\":${js(who)},\"method\":${js(ask[0])},\"path\":${js(path)},\"status\":${js(ps[1])},\"bytes\":${js(ps[2])}$more}")
+}
+
+/// Who is behind a user agent: the app, bot or browser it names.
+priv fn agent_name(t: str) -> str {
+    for q in [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("SamsungBrowser/", "Samsung Internet"), ("CriOS/", "Chrome"), ("FxiOS/", "Firefox")] { if t.contains(q.0) { return q.1.clone() } }
+    // `Mozilla/5.0 (compatible; bingbot/2.0; …)` names itself inside the brackets.
+    if spot(t, "compatible; ") is .Some(k) { return agent_name(t[k + 12..t.len()]) }
+    if t.starts_with("Mozilla/") { return if t.contains("Chrome/") { "Chrome" } else { if t.contains("Safari/") { "Safari" } else { "Other browser" } } }
+    let k: u64 = 0
+    while k < t.len() && t.byte(k) != '/' && t.byte(k) != ';' && t.byte(k) != '(' { k += 1 }
+    t[0..k].trim().clone()
 }
 priv fn view_place(list: [str], t: str) -> u64 { for i in 0..list.len() { if list[i] == t { return i } }; list.len() }
 
@@ -313,6 +344,50 @@ priv fn access(ls: [str]) -> Option<str> {
     for l in ls { if access_row(l) is .Some(r) { rows.push(r) } }
     .Some("[${std.text.join(rows, ",")}]")
 }
+
+// Git
+
+priv fn is_commit(l: str) -> bool { if !l.starts_with("commit ") { return false }; let h = first_word(l, 7); h.len() >= 7 && std.bytes.of_str(h).all({ c => digit(c) || (c >= 'a' && c <= 'f') }) }
+
+/// `Fri Sep 25 14:00:00 2026 +0000` with the year in front; other forms stay as they are.
+priv fn git_date(t: str) -> str {
+    let w: Vec<str> = [q.clone() for q in t.split(" ") if q != ""]
+    if w.len() < 5 || view_place(SHORT_MONTHS, w[1]) == 12 || !is_figure(w[2]) { return t.clone() }
+    let m = view_place(SHORT_MONTHS, w[1]) + 1
+    "${w[4]}-${if m < 10 { "0" } else { "" }}$m-${if w[2].len() < 2 { "0" } else { "" }}${w[2]}T${w[3]}"
+}
+
+/// `git log`, with the files of each commit when `--stat`, `--numstat` or `--name-status` wrote them.
+priv fn commits(ls: [str]) -> Option<str> {
+    let out: Vec<str> = []
+    let head = ""
+    let said = ""
+    let files: Vec<str> = []
+    for l in ls {
+        if is_commit(l) {
+            if head != "" { out.push(commit_json(head, said, files)) }
+            head = "\"id\":${js(first_word(l, 7)[0..7])}"
+            said = ""
+            files = []
+            continue
+        }
+        if head == "" { continue }
+        if l.starts_with("Author:") { let t = l[7..l.len()]; let z = spot(t, " <") ?? t.len(); head.push(",\"author\":${js(t[0..z].trim())}"); continue }
+        if l.starts_with("Date:") || l.starts_with("AuthorDate:") { head.push(",\"date\":${js(git_date(l[(spot(l, ":") ?? 0) + 1..l.len()].trim()))}"); continue }
+        if l.starts_with("    ") { if said == "" { said = l.trim().clone() }; continue }
+        let bits = l.split("\t")
+        if bits.len() == 3 && (is_figure(bits[0]) || bits[0] == "-") {
+            let (a, z) = (std.num.parse_f64(bits[0]) ?? 0.0, std.num.parse_f64(bits[1]) ?? 0.0)
+            files.push("{\"path\":${js(bits[2])},\"lines\":${a + z},\"added\":$a,\"removed\":$z}")
+            continue
+        }
+        if bits.len() >= 2 && bits[0].len() <= 4 { files.push("{\"path\":${js(bits[bits.len() - 1])},\"change\":${js(match bits[0][0..1] { "A" => "added", "D" => "deleted", "R" => "renamed", _ => "changed" })}}"); continue }
+        if l.starts_with(" ") { if spot(l, " | ") is .Some(k) { files.push("{\"path\":${js(l[0..k].trim())},\"lines\":${std.num.parse_f64(first_word(l[k + 3..l.len()].trim(), 0)) ?? 0.0}}") } }
+    }
+    if head != "" { out.push(commit_json(head, said, files)) }
+    .Some("[${std.text.join(out, ",")}]")
+}
+priv fn commit_json(head: str, said: str, files: [str]) -> str { "{$head,\"message\":${js(said)}${if files.len() > 0 { ",\"files\":[${std.text.join(files.to_vec(), ",")}]" } else { "" }}}" }
 
 // YAML and TOML
 
@@ -485,7 +560,12 @@ priv fn plain_text(t: str) -> str {
 priv fn xml(text: str) -> Option<str> {
     let i: u64 = 0
     skip_asides(text, mut i)
-    let (_name, got) = element(text, mut i, 0)?
+    let many: Map<str, u64> = Map.new()
+    let start = i
+    let (_name, first) = element(text, mut i, 0, mut many)?
+    // A tag that repeats anywhere is a list everywhere, also where it holds one thing.
+    let got = first
+    if many.len() > 0 { i = start; let (_, again) = element(text, mut i, 0, mut many)?; got = again }
     if got.starts_with("{") { .Some(got) } else { .None }
 }
 
@@ -501,7 +581,7 @@ priv fn skip_asides(t: str, mut i: u64) {
 priv fn after(b: [u8], from: u64, what: str) -> u64 { let k = from; while k < b.len { if std.bytes.starts_with(b[k..b.len], what) { return k + what.len() }; k += 1 }; b.len }
 
 /// One element as its name and its JSON; none when the tags don't match up.
-priv fn element(t: str, mut i: u64, depth: u64) -> Option<(str, str)> {
+priv fn element(t: str, mut i: u64, depth: u64, mut many: Map<str, u64>) -> Option<(str, str)> {
     let b: [u8] = t
     if i >= b.len || b[i] != '<' || depth > 200 { return .None }
     let from = i + 1
@@ -525,7 +605,7 @@ priv fn element(t: str, mut i: u64, depth: u64) -> Option<(str, str)> {
         if !key.starts_with("xmlns") { fields.push((key, [js(plain_text(t[v..i]))])) }
         i += 1
     }
-    if i < b.len && b[i] == '/' { i += 2; return .Some((name, fields_json(fields, ""))) }
+    if i < b.len && b[i] == '/' { i += 2; let got = fields_json(name, fields, "", many); return .Some((name, got)) }
     i += 1
     let words: str = ""
     while i < b.len {
@@ -533,15 +613,16 @@ priv fn element(t: str, mut i: u64, depth: u64) -> Option<(str, str)> {
             let z = after(b, i, ">")
             if t[i + 2..z - 1].trim() != name { return .None }
             i = z
-            return .Some((name, fields_json(fields, plain_text(words))))
+            let got = fields_json(name, fields, plain_text(words), many)
+            return .Some((name, got))
         }
         if std.bytes.starts_with(b[i..b.len], "<![CDATA[") { let z = after(b, i, "]]>"); words.push(t[i + 9..std.num.max(i + 9, z - 3)]); i = z; continue }
         if b[i] == '<' {
             if i + 1 < b.len && (b[i + 1] == '!' || b[i + 1] == '?') { skip_asides(t, mut i); continue }
-            let (own, got) = element(t, mut i, depth + 1)?
+            let (own, got) = element(t, mut i, depth + 1, mut many)?
             let at = fields.len()
             for k in 0..fields.len() { if fields[k].0 == own { at = k; break } }
-            if at < fields.len() { fields[at].1.push(got) } else { fields.push((own, [got])) }
+            if at < fields.len() { fields[at].1.push(got); many.insert("$name/$own", 1) } else { fields.push((own, [got])) }
             continue
         }
         let a = i
@@ -551,9 +632,9 @@ priv fn element(t: str, mut i: u64, depth: u64) -> Option<(str, str)> {
     .None
 }
 
-priv fn fields_json(fields: [(str, Vec<str>)], words: str) -> str {
+priv fn fields_json(name: str, fields: [(str, Vec<str>)], words: str, many: Map<str, u64>) -> str {
     if fields.len() == 0 { return if words == "" { "null" } else { js(words) } }
-    let out: Vec<str> = ["${js(f.0)}:${if f.1.len() == 1 { f.1[0].clone() } else { "[${std.text.join(f.1, ",")}]" }}" for f in fields]
+    let out: Vec<str> = ["${js(f.0)}:${if f.1.len() == 1 && many.lookup("$name/${f.0}").is_none() { f.1[0].clone() } else { "[${std.text.join(f.1, ",")}]" }}" for f in fields]
     if words != "" { out.push("\"text\":${js(words)}") }
     "{${std.text.join(out, ",")}}"
 }

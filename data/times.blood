@@ -27,6 +27,7 @@ priv fn digits_at(b: [u8], at: u64) -> (u64, u64) {
 priv fn look_time(all: [u8], day_first: bool) -> Option<When> {
     let b = std.bytes.trim_ascii(all)
     if b.len < 5 || b.len > 80 { return .None }
+    if quarter_of(b) is .Some(ms) { return .Some(When { ms }) }
     if digit(b[0]) {
         let (_v, n) = digits_at(b, 0)
         if n == 4 { return year_first(b) }
@@ -35,6 +36,18 @@ priv fn look_time(all: [u8], day_first: bool) -> Option<When> {
         if (c == '/' || c == '-' || c == '.') && n + 1 < b.len && digit(b[n + 1]) { return year_last(b, day_first) }
     }
     worded(b)
+}
+
+/// The first day of `2024 Q1`, `2024-Q1`, `2024Q1`, `Q1 2024` or `Q1-2024`.
+priv fn quarter_of(b: [u8]) -> Option<f64> {
+    if b.len < 6 || b.len > 7 { return .None }
+    let at: u64 = if b[0] == 'Q' || b[0] == 'q' { 0 } else { b.len - 2 }
+    if b[at] != 'Q' && b[at] != 'q' || b[at + 1] < '1' || b[at + 1] > '4' { return .None }
+    let from: u64 = if at == 0 { b.len - 4 } else { 0 }
+    if b.len == 7 { let gap = b[if at == 0 { 2 } else { 4 }]; if gap != ' ' && gap != '-' && gap != '/' { return .None } }
+    let (y, n) = digits_at(b[from..from + 4], 0)
+    if n != 4 || y < 1000 || y > 2999 { return .None }
+    day_ms(y, ((b[at + 1] - '1').to_u64()) * 3 + 1, 1)
 }
 
 /// 2020-03, 2020-03-14, 2020/3/14, 2020-03-14T09:26:53.589Z.

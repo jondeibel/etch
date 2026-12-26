@@ -247,3 +247,21 @@ test "values with dashes, slashes and spaces need no quotes in a filter" {
     assert draw(d, "bar y=task x=hours where state=web/ui", 728.0).check.contains("Docs 1")
     assert draw(d, "bar y=task x=hours focus=Login page", 728.0).ok
 }
+
+test "filters list with | too, and bins take a width in minutes" {
+    let d = try { data.read("at,path,n\n2026-01-01T09:01:00,/cart,1\n2026-01-01T09:04:00,/pay,2\n2026-01-01T09:21:00,/home,3\n", "hits")? } catch { _ => { assert false; return } }
+    assert draw(d, "bar y=path x=n where path~cart|pay", 728.0).check.contains("drew 2 bars")
+    assert draw(d, "bar x=bin(at,10min) y=count()", 728.0).check.contains("drew 2 bars")
+    assert !draw(d, "bar x=bin(at,wide) y=count()", 728.0).ok
+    // Every step of a story counts in the same bins.
+    let s = draw(d, "bar x=bin(at) y=count()\n> \"First\" where at<=2026-01-01T09:05:00", 728.0)
+    assert s.ok
+}
+
+test "names never share an axis with amounts, and a title behind a rule leaves its labels alone" {
+    let d = try { data.read("who,fit,safe,price\nA,7,8.5,$48\nB,8,7,$39\nC,9,9,$72\nD,6,5,$29\nE,8.5,9.5,$55\n", "v")? } catch { _ => { assert false; return } }
+    let a = draw(d, "dot x=fit y=safe label=who ;; text x=fit y=who label=price", 728.0)
+    assert a.ok && a.check.contains("one picture under the other") && !a.check.contains("safe sorted")
+    let r = draw(d, "dot x=fit y=safe ;; rule x=fit label=who where safe>9 \"The safest\"", 728.0)
+    assert r.ok && r.views[0].scene.contains("\"E\"") && r.views[0].scene.contains("The safest")
+}

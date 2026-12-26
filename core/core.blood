@@ -96,10 +96,10 @@ pub fn unlike(a: Vals, b: Vals) -> bool {
 /// Layers sorted into groups that have an axis in common. Costs across and scores up have none with tasks across and models up.
 priv fn by_axes(flat: [Ready]) -> Vec<Vec<Ready>> {
     let out: Vec<Vec<Ready>> = []
-    if flat.any({ r => r.mark == .Rule || r.mark == .Text || r.mark == .Arrow || r.each.is_some() || r.x.is_none() || r.y.is_none() || r.fields > 1 }) { return out }
+    if flat.any({ r => r.mark == .Rule || r.mark == .Arrow || r.each.is_some() || r.x.is_none() || r.y.is_none() || r.fields > 1 }) { return out }
     for r in flat {
         let at = out.len()
-        for k in 0..out.len() { let q = out[k][0]; if (!strange(q.x, r.x) || !strange(q.y, r.y)) && !clash(q.x, r.x) && !clash(q.y, r.y) { at = k; break } }
+        for k in 0..out.len() { let q = out[k][0]; if (!strange(q.x, r.x) || !strange(q.y, r.y)) && !clash(q.x, r.x) && !clash(q.y, r.y) && !mixed(q.x, r.x) && !mixed(q.y, r.y) { at = k; break } }
         if at == out.len() { out.push([]) }
         out[at].push(r.clone())
     }
@@ -111,6 +111,14 @@ priv fn clash(a: Option<Vals>, b: Option<Vals>) -> bool {
     let (Option.Some(p), Option.Some(q)) = (a.clone(), b.clone()) else { return false }
     p.kind == .Time && q.kind == .Num && q.unit != .Year || q.kind == .Time && p.kind == .Num && p.unit != .Year
 }
+
+/// Names and amounts on what would be one axis, where the amounts would only stand among the names in no order.
+priv fn mixed(a: Option<Vals>, b: Option<Vals>) -> bool {
+    let (Option.Some(p), Option.Some(q)) = (a.clone(), b.clone()) else { return false }
+    let (t, n) = if p.kind == .Text { (p, q) } else { (q, p) }
+    t.kind == .Text && n.kind == .Num && !t.ordered && t.title != n.title && !t.levels.any({ l => is_figure_text(l) })
+}
+priv fn is_figure_text(l: str) -> bool { l.len() > 0 && l.byte(0) >= 48 && l.byte(0) <= 57 }
 
 /// Names on one side and amounts on the other, or names of different things.
 priv fn strange(a: Option<Vals>, b: Option<Vals>) -> bool {
@@ -547,7 +555,7 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
     for sh in sheets {
         k += 1
         let film = Film { steps: [], check: "", title: "", wrong: [] }
-        let parts = shown_parts(sh)
+        let parts = same_bins(d, shown_parts(sh))
         pal.story = parts.len() > 1
         let i: u64 = 0
         while i < parts.len() {
@@ -589,6 +597,35 @@ priv fn draw_spec(d: data.Data, spec: str, w: f64, only: str) -> Answer {
 
 /// One part of a view: a picture with its caption. A fresh one doesn't share scales with the one before it.
 priv struct Part { priv cast: Cast, priv fresh: bool, priv free: Vec<str> }
+/// Steps of one picture count in bins of one width, or their bars couldn't be compared.
+priv fn same_bins(d: data.Data, move parts: Vec<Part>) -> Vec<Part> {
+    let i: u64 = 0
+    while i < parts.len() {
+        let e = i + 1
+        while e < parts.len() && !parts[e].fresh { e += 1 }
+        if e - i > 1 { for key in [Key.X, Key.Y] {
+            let wide: f64 = 0.0
+            for k in i..e { for l in parts[k].cast.layers { if own_binned(l, key) is .Some(arg) {
+                let probe = Layer { at: l.at, depth: 0, set: .Some(set_for(d, l, .None)), chans: [Chan { key: .X, vals: [move arg], to: .None, down: false }], filter: l.filter.clone(), kids: [] }
+                let hush = Said.new()
+                try { let r = ready(d, probe, .None, .None, mut hush)?; if r.x is .Some(v) { wide = std.f64.max(wide, own_bin(v)) } } catch { Fault.Say { .. } => {} }
+            } } }
+            if wide <= 0.0 { continue }
+            for k in i..e { for j in 0..parts[k].cast.layers.len() { if own_binned(parts[k].cast.layers[j], key) is .Some(arg) {
+                for c in mut parts[k].cast.layers[j].chans { if c.key == key { c.vals = [Expr.Call { f: "bin", args: [arg.clone(), Expr.Quote("${wide}ms")] }] } }
+            } } }
+        } }
+        i = e
+    }
+    parts
+}
+/// What is binned when a key is just `bin(column)`.
+priv fn own_binned(l: Layer, key: Key) -> Option<Expr> {
+    let c = l.chan(key)?
+    if c.vals.len() != 1 || c.to.is_some() { return .None }
+    if c.vals[0] is .Call { f, args } { if f == "bin" && args.len() == 1 { return .Some(args[0].clone()) } }
+    .None
+}
 priv fn loosen(mut pal: Palette, free: [str]) { if pal.hold is .Some(h) { let q = h.clone(); q.free = free.to_vec(); pal.hold = .Some(move q) } }
 
 /// The picture and its steps in the order they are shown. The picture itself is left out when it is only what the steps start from:

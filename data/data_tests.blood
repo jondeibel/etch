@@ -424,3 +424,26 @@ test "a tree written again for every step is found by its step and its names" {
     let d = read("step,id,value,parent\n1,0,42,\n2,0,42,\n2,1,17,0\n3,0,17,\n3,1,42,0\n3,2,8,0\n4,0,8,\n4,1,42,0\n4,2,17,0\n", "heap")?
     assert describe(d).contains("links parent to id") && d.notes.any({ n => n.contains("play=step") })
 }
+
+test "a list of one is still a list, in xml and in json" {
+    let x = read("<orders><order id=\"1\"><items><item><p>Mug</p><q>1</q></item></items></order><order id=\"2\"><items><item><p>Mug</p><q>2</q></item><item><p>Tea</p><q>3</q></item></items></order></orders>", "o.xml")?
+    assert x.sets.any({ s => s.name == "item" && s.rows == 3 })
+    let j = read("[{\"id\":1,\"item\":{\"p\":\"a\",\"only\":7}},{\"id\":2,\"item\":[{\"p\":\"a\"},{\"p\":\"b\"}]}]", "m")?
+    let at = 0u64
+    for i in 0..j.sets.len() { if j.sets[i].name == "item" { at = i } }
+    assert j.sets[at].rows == 3 && find(j.sets[at], "only").is_some() && find(j.sets[0], "item.p").is_none()
+}
+
+test "quarters are times" {
+    for t in ["2024 Q2", "2024-Q2", "2024Q2", "Q2 2024"] { let w = look_time(t, false) ?? When { ms: -1.0 }; assert w.ms == 1711929600000.0 }
+    for t in ["2024 Q5", "Q2 24", "FQ2 2024"] { assert look_time(t, false) is .None }
+}
+
+test "logs keep who asked and what caused an error, and git logs keep their files" {
+    let a = read("1.2.3.4 - - [22/Dec/2026:09:00:00 +0000] \"GET /a HTTP/1.1\" 200 21 \"-\" \"ShopApp/8.2 (iPhone)\"\n1.2.3.5 - - [22/Dec/2026:09:00:09 +0000] \"GET /b HTTP/1.1\" 500 21 \"-\" \"Mozilla/5.0 (X11) Chrome/141.0 Safari/537.36\"\n", "access")?
+    assert describe(a).contains("agent Text 2: ShopApp Chrome")
+    let e = read("2026-12-23 02:30:26 ERROR [api] pool full\njava.sql.X: timed out\n\tat com.acme.A(A.java:8)\nCaused by: lock timeout\n2026-12-23 02:30:43 INFO [api] ok\n2026-12-23 02:30:44 INFO [api] ok\n", "app")?
+    assert e.sets[0].rows == 3 && cell_text(e.sets[0].cols[find(e.sets[0], "cause") ?? 99], 0) == "lock timeout"
+    let g = read("commit 975f666a2897a897f2b8943b009427ebc6ee9809\nAuthor: Kim Lee <k@x.dev>\nDate:   Fri Sep 25 14:00:00 2026 +0000\n\n    add retry\n\n api/a.py | 19 ++\n db/b.sql | 3 +-\n 2 files changed\n\ncommit 9f7e1fba6c73f09f6b31dab7fe0ce091f7ed7b32\nAuthor: Kim Lee <k@x.dev>\nDate:   Sat Sep 26 14:00:00 2026 +0000\n\n    tidy\n", "log")?
+    assert g.sets[0].rows == 2 && g.sets.any({ s => s.name == "files" && s.rows == 2 })
+}

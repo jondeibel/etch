@@ -160,7 +160,9 @@ priv fn fill_object(mut w: World, n: std.json.DocNode, o: u64, set: u64, row: u6
         let kid = w.shapes[o].kids[i]
         let v = f.value
         match v.kind() {
-            .Object => fill_object(mut w, v, kid, set, row),
+            .Object => {
+                if w.shapes[kid].lists is .Rows && set != NO && kid != w.shapes[o].same && kid != w.shapes[o].within { one_row(mut w, v, kid, set, row) } else { fill_object(mut w, v, kid, set, row) }
+            },
             .Array => fill_list(mut w, v, kid, o, set, row),
             .Null => {
                 // Keeps the column, in its place, even when every value is missing.
@@ -171,6 +173,23 @@ priv fn fill_object(mut w: World, n: std.json.DocNode, o: u64, set: u64, row: u6
                 else if set != NO { let c = col_of(mut w, set, kid); put(mut w, set, c, row, v) }
             },
         }
+    }
+}
+
+/// `"item": {…}` where other rows have `"item": [{…}, {…}]`: a list of one, as converters from XML write it.
+priv fn one_row(mut w: World, v: std.json.DocNode, a: u64, up: u64, row: u64) {
+    let key = w.shapes[a].key.clone()
+    let e = w.shapes[a].elem
+    let s = set_for(mut w, a, up, key)
+    if s == NO || e == NO { return }
+    let r = new_row(mut w, s, row)
+    fill_object(mut w, v, e, s, r)
+    let it = v.fields()
+    while it.next(v) is .Some(f) {
+        if field_no(w.shapes, e, f.key(), 0).is_some() { continue }
+        // Only rows alone in their place have this field.
+        let plain = match f.value.kind() { .Object => false, .Array => false, .Null => false, _ => true }
+        if plain { let c = col_named(mut w, s, std.text.from_utf8_lossy(f.key())); put(mut w, s, c, r, f.value) }
     }
 }
 
