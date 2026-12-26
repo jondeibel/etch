@@ -1,0 +1,77 @@
+/// Shapes that stand for things in a `web`, a `ring` or a `pack`: several lines, or several copies, that make one figure go to one place together.
+namespace core
+
+/// Where one figure went: its place on the page, how much it was scaled, and the middle it was scaled around.
+pub struct Node { pub i: u64, pub x: f64, pub y: f64, pub k: f64, pub mx: f64, pub my: f64 }
+
+/// Which thing an item belongs to; copies made by `k=1..5` belong to the row they are copies of.
+priv fn thing_of(d: data.Data, r: Ready, i: u64) -> str {
+    if !r.single { return name_of(d, r, i) }
+    let s = d.sets[r.set]
+    let row = r.row[i]
+    if s.cols.any({ c => c.run }) { if s.up is .Some(u) { if row.to_u64() < u.row.len() { return "${u.row[row.to_u64()]}" } } }
+    "$row"
+}
+
+/// Neighbouring lines whose shapes go to the same places.
+priv fn figures(placed: Vec<Ready>) -> Vec<Vec<Ready>> {
+    let out: Vec<Vec<Ready>> = []
+    for r in placed {
+        let last = out.len()
+        if last > 0 && r.shape.is_some() && for_nodes(r.place) { let q = out[last - 1][0]; if q.shape.is_some() && q.place == r.place && q.single == r.single { out[last - 1].push(r.clone()); continue } }
+        out.push([r.clone()])
+    }
+    out
+}
+
+priv fn some_of(v: Option<Vals>, idx: [u64]) -> Option<Vals> { if v is .Some(k) { .Some(Vals { nums: [if i < k.nums.len() { k.nums[i] } else { std.f64.NAN } for i in idx], ..k.clone() }) } else { .None } }
+
+/// The first of each thing, with the outline of its whole figure, so that the layout knows how large it is.
+priv fn whole_figure(d: data.Data, parts: [Ready]) -> (Ready, Vec<Vec<u64>>) {
+    let r = parts[0]
+    let at: Map<str, u64> = Map.new()
+    let first: Vec<u64> = []
+    for i in 0..r.n { let t = thing_of(d, r, i); if !at.contains_str(t) { at.insert(t, first.len()); first.push(i) } }
+    // Which thing each item of each line belongs to, or past the end for one the first line doesn't have.
+    let of: Vec<Vec<u64>> = [Vec.from_fn(q.n, { i => at.get_cloned_str(thing_of(d, q, i)) ?? first.len() }) for q in parts]
+    let (xs, ys): (Vec<Vec<f64>>, Vec<Vec<f64>>) = (Vec.from_fn(first.len(), { _ => Vec.new<f64>() }), Vec.from_fn(first.len(), { _ => Vec.new<f64>() }))
+    let per: u64 = 1
+    for p in 0..parts.len() { if parts[p].shape is .Some(s) { for i in 0..parts[p].n {
+        let k = of[p][i]
+        if k >= first.len() { continue }
+        for j in i * s.per..(i + 1) * s.per { xs[k].push(s.xs[j]); ys[k].push(s.ys[j]) }
+        per = std.num.max(per, xs[k].len())
+    } } }
+    let (all_x, all_y): (Vec<f64>, Vec<f64>) = ([], [])
+    for k in 0..first.len() { for j in 0..per { all_x.push(if j < xs[k].len() { xs[k][j] } else { std.f64.NAN }); all_y.push(if j < ys[k].len() { ys[k][j] } else { std.f64.NAN }) } }
+    let shape: Option<Shape> = if r.shape is .Some(s) { .Some(Shape { per, xs: all_x, ys: all_y, told: [some_of(.Some(v.clone()), first) ?? v.clone() for v in s.told], ..s.clone() }) } else { .None }
+    (Ready {
+        n: first.len(), shape, figure: true
+        x: .None, y: .None, color: some_of(r.color, first), size: some_of(r.size, first), lap: some_of(r.lap, first), label: some_of(r.label, first), by: some_of(r.by, first), sort: some_of(r.sort, first)
+        ins: [some_of(.Some(v.clone()), first) ?? v.clone() for v in r.ins], tips: [some_of(.Some(v.clone()), first) ?? v.clone() for v in r.tips], sources: []
+        focus: [r.focus[i] for i in first if i < r.focus.len()], row: [r.row[i] for i in first], count: [r.count[i] for i in first], ids: [r.ids[i].clone() for i in first], rows: [r.rows[i].clone() for i in first if i < r.rows.len()]
+        ..r.clone()
+    }, of)
+}
+
+/// Draws the parts of every figure where the layout put it.
+priv fn draw_figures(d: data.Data, parts: [Ready], of: [Vec<u64>], nodes: [Node], mut o: Out, mut s: Said, mut pal: Palette) {
+    let at: Map<u64, u64> = Map.new()
+    for k in 0..nodes.len() { at.insert(nodes[k].i, k) }
+    for p in 0..parts.len() {
+        let r = parts[p]
+        let .Some(q) = r.shape else { continue }
+        let paint = pal.paint(d, r, [], mut s)
+        let w = Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r: r.clone() }
+        let plain = as_plain(r)
+        o.put_on(r.wear)
+        for i in 0..r.n {
+            let .Some(k) = at.lookup(of[p][i]) else { continue }
+            let z = nodes[k]
+            let tip = o.tell(d, r, i)
+            shape_on(plain, i, Vec.from_fn(q.per, { j => (z.x + (q.xs[i * q.per + j] - z.mx) * z.k, z.y - (q.ys[i * q.per + j] - z.my) * z.k) }), Look { c: hue(w, i), id: r.ids[i].clone(), tip }, 1, mut o)
+        }
+        o.worn = 0
+        if p > 0 { if r.color is .Some(v) { if (if parts[0].color is .Some(c) { !same_column(c, v) } else { true }) { o.key(w.paint, v, present(v)) } } }
+    }
+}

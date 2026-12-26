@@ -491,7 +491,7 @@ function prepare(scene) {
   while (b > a && context(s.parts[b - 1])) b--
   for (const p of s.parts) p.layer = p.i < a ? 'back' : p.i >= b || (context(p) && (p.it.s === 'tick' || p.it.s === 'axis')) ? 'front' : 'main'
   // What each piece of text lies on decides its ink and its halo.
-  const fills = s.parts.filter(p => (p.g === 'shape' || p.g === 'area') && (p.it.o ?? 1) >= 0.6)
+  const fills = s.parts.filter(p => (p.g === 'shape' || p.g === 'area') && (p.it.o ?? 1) * (p.fade || 1) >= 0.6)
   const holds = (f, x, y) => { let on = false; for (const l of f.f) for (let k = 0, j = l.length - 2; k < l.length; j = k, k += 2) if (l[k + 1] > y !== l[j + 1] > y && x < (l[j] - l[k]) * (y - l[k + 1]) / (l[j + 1] - l[k + 1]) + l[k]) on = !on; return on }
   for (const p of s.parts) {
     if (p.g !== 'text') continue
@@ -1193,7 +1193,7 @@ function readTip(h) {
   }
   if (rows.length) {
     const dl = el('dl')
-    for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v))
+    for (const [k, v] of rows) k ? dl.append(el('dt', '', k), el('dd', '', v)) : dl.append(el('dd', 'own', v))
     list.push(dl)
   }
   if (follow && follow[0] + follow[1]) {

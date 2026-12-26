@@ -24,15 +24,23 @@ priv fn with_sets(d: data.Data, mut lines: Vec<str>, mut wrong: Vec<str>, mut to
     let out = d.clone()
     let kept = ""
     if !lines.any({ l => is_set_line(l) }) { return (out, kept) }
+    // What goes by a set that couldn't be made can't be read either, and saying so again helps nobody.
+    let lost: Vec<str> = []
     for i in 0..lines.len() {
         if !is_set_line(lines[i]) { continue }
         let line = lines[i].trim().clone()
         lines[i] = ""
         kept.push("$line\n")
-        try { told.push(make_one(mut out, line, i + 1, lines)?) } catch { Fault.Say { text: why } => { wrong.push("line ${i + 1}: $why") } }
+        let name = lower(first_word(line[3..line.len()].trim()))
+        let from = if (try std.text.find(line, "=")) is .Ok(k) { lower(first_word(line[k + 1..line.len()].trim())) } else { "" }
+        if lost.contains(from) { lost.push(name); continue }
+        try { told.push(make_one(mut out, line, i + 1, lines)?) } catch { Fault.Say { text: why } => { wrong.push("line ${i + 1}: $why"); lost.push(name) } }
     }
+    for i in 0..lines.len() { let t = lower(first_word(lines[i].trim())); if t != "" && lost.contains(t) { lines[i] = "" } }
     (out, kept)
 }
+
+priv fn first_word(t: str) -> str { let k: u64 = 0; let b = std.bytes.of_str(t); while k < b.len() && b[k] != 32 && b[k] != 61 { k += 1 }; t[0..k].clone() }
 
 /// The names that need care when a line is taken apart, as in `parse`.
 priv fn odd_names(sets: [str], names: [str]) -> Vec<str> {
@@ -141,11 +149,46 @@ priv fn col_of(v: Vals, name: str) -> data.Col {
 }
 
 /// A column called `p` says what it holds in the words of its formula, "Highest price".
-priv fn told_col(v: Vals, name: str) -> data.Col {
+priv fn told_col(d: data.Data, set: u64, e: Expr, v: Vals, name: str) -> data.Col {
     let c = col_of(v, name)
     if name.len() <= 2 && v.title.len() > 2 && !one_of(v.title, ["Place in order", "How many"]) { c.said = v.title.clone() }
+    // `r=sqrt(pop)*.36` only helps to draw, so what it goes by is told instead.
+    let moved = e is .Two { .. } || (if e is .Call { f, args } { (f == "if" || f == "pick") && args.len() > 2 && args[1..args.len()].any({ a => a is .Num(_) }) } else { false })
+    let by_hand = moved && one_of(lower(name), ["mid", "middle", "half", "left", "right", "px", "py", "cx", "cy", "x0", "x1", "x2", "y0", "y1", "y2", "lane", "slot", "off", "offset", "pos", "shift", "inner", "outer", "rad", "radius", "angle", "turn", "theta", "spread", "jitter", "col", "row"])
+    if !name.contains(" ") && (by_hand || helps(d, set, e)) {
+        c.aid = true
+        let names: Vec<str> = []
+        names_in(e, mut names)
+        for s in names { if find_col(d.sets[set], s) is .Some(k) {
+            let q = d.sets[set].cols[k]
+            let goes_by: Vec<str> = if q.aid { q.from.clone() } else { if q.run { Vec.new<str>() } else { [q.name.clone()] } }
+            for t in goes_by { if !c.from.contains(t) { c.from.push(t.clone()) } }
+        } }
+        if c.said.len() > 44 { c.said = "" }
+    }
     c
 }
+
+/// Whether a formula has numbers in it that only a drawing needs, such as a gap or a place in line; a change of unit, as in `v/1000`, is not one.
+priv fn helps(d: data.Data, set: u64, e: Expr) -> bool {
+    match e {
+        .Name(s) => { let w = lower(s); if find_col(d.sets[set], s) is .Some(k) { d.sets[set].cols[k].aid || d.sets[set].cols[k].run } else { w == "i" || w == "n" } }
+        .Call { f, args } => {
+            if one_of(f, ["dice", "rand", "sin", "cos", "tan", "sqrt", "log"]) { return true }
+            if one_of(f, ["round", "bin", "if", "prev"]) { return args.len() > 0 && helps(d, set, args[0]) }
+            if (f == "max" || f == "min") && args.len() > 1 && args.any({ a => a is .Num(_) }) { return true }
+            args.any({ a => helps(d, set, a) })
+        }
+        .Two { op, a, b } => {
+            for p in [a.view(), b.view()] { if p is .Num(x) { if !one_of_unit(x) || op == .Add || (op == .Sub && x != 0.0) { return one_of(op_word(op), ["+", "-", "*", "/"]) } } }
+            helps(d, set, a.view()) || helps(d, set, b.view())
+        }
+        _ => false
+    }
+}
+priv fn op_word(op: Op) -> str { match op { .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", _ => "" } }
+/// Numbers that turn one unit into another, or a sum into a middle.
+priv fn one_of_unit(x: f64) -> bool { [0.0f64, 1.0, 2.0, 4.0, 7.0, 10.0, 12.0, 24.0, 30.0, 52.0, 60.0, 100.0, 365.0, 365.25, 1000.0, 3600.0, 10000.0, 1000000.0, 1000000000.0].any({ q => q == x }) }
 
 /// Puts a column into a set, in place of one with that name.
 priv fn put_col(mut s: data.Set, move c: data.Col) {
@@ -159,7 +202,7 @@ priv fn rows_of(s: data.Set, idx: [u32]) -> data.Set {
     let twice = !idx.all({ k => seen.insert(k) })
     let cols: Vec<data.Col> = []
     for c in s.cols {
-        let one = data.Col { nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years, said: c.said.clone(), run: c.run }
+        let one = data.Col { aid: c.aid, from: c.from.clone(), nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years, said: c.said.clone(), run: c.run }
         cols.push(move one)
     }
     let up: Option<data.Up> = if s.up is .Some(u) { .Some(data.Up { set: u.set, row: [if k.to_u64() < u.row.len() { u.row[k.to_u64()] } else { NONE } for k in idx] }) } else { .None }
@@ -305,7 +348,10 @@ priv fn run_out(mut d: data.Data, set: u64, f: Field, to: Expr) fails { Fault } 
     if nums.len() == 0 { fail .Say { text: "`${f.name}=` makes no rows, since it ends before it starts" } }
     let next = rows_of(d.sets[set], idx)
     next.rows = nums.len()
-    put_col(mut next, data.Col { name: f.name.clone(), kind: a.kind, nums, texts: [], flat: true, years: a.unit == .Year, run: true })
+    // `k=2000..2010` counts years, which are written without a comma.
+    let (lo, hi) = range_of(nums)
+    let like_years = !time && lo >= 1700.0 && hi <= 2100.0 && nums.all({ q => q == std.f64.floor(q) })
+    put_col(mut next, data.Col { name: f.name.clone(), kind: a.kind, nums, texts: [], flat: true, years: a.unit == .Year || like_years, run: true })
     d.sets[set] = move next
 }
 
@@ -340,8 +386,9 @@ priv fn mixes(d: data.Data, set: u64, e: Expr, fields: [Field], keys: [str]) -> 
 /// A formula with the columns that are totals written out in it.
 priv fn opened_fields(e: Expr, fields: [Field]) -> Expr {
     match e {
-        .Name(s) => { for q in fields { if lower(q.name) == lower(s) && q.vals.len() == 1 && q.to.is_none() { let names: Vec<str> = []; names_in(q.vals[0], mut names); if !names.any({ n => lower(n) == lower(s) }) { let w = opened_fields(q.vals[0], fields); if has_agg(w) { return w } } } }; e.clone() }
-        .Call { f, args } => .Call { f: f.clone(), args: [opened_fields(a, fields) for a in args] }
+        .Name(s) => { for q in fields { if lower(q.name) == lower(s) && q.vals.len() == 1 && q.to.is_none() { let names: Vec<str> = []; names_in(q.vals[0], mut names); if !names.any({ n => lower(n) == lower(s) }) { let w = opened_fields(q.vals[0], [k.clone() for k in fields if lower(k.name) != lower(q.name)]); if has_agg(w) { return w } } } }; e.clone() }
+        // What links carry is looked up in the links, also when a column here has the same name.
+        .Call { f, args } => if one_of(f, ["into", "out", "hops"]) { e.clone() } else { .Call { f: f.clone(), args: [opened_fields(a, fields) for a in args] } }
         .Two { op, a, b } => .Two { op, a: Box.new(opened_fields(a.view(), fields)), b: Box.new(opened_fields(b.view(), fields)) }
         .Not(a) => .Not(Box.new(opened_fields(a.view(), fields)))
         _ => e.clone()
@@ -451,7 +498,8 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
             put_col(mut d.sets[home], move c)
         } else {
             let e = meant(d, home, if wide { opened_fields(f.vals[0], m.fields) } else { f.vals[0].clone() })?
-            put_col(mut d.sets[home], told_col(answer_of(d, sc, e, .None, run)?, f.name))
+            let made = told_col(d, home, f.vals[0], answer_of(d, sc, e, .None, run)?, f.name)
+            put_col(mut d.sets[home], move made)
         }
         t.have.push(lower(f.name))
         i += 1
@@ -493,7 +541,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     for f in m.fields {
         if !late.contains(lower(f.name)) { if find_col(small, f.name) is .Some(k) { keep.push(small.cols[k].clone()) }; continue }
         let e = meant(d, home, opened_fields(f.vals[0], m.fields))?
-        keep.push(told_col(eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name))
+        keep.push(told_col(d, home, e, eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name))
     }
     small.cols = move keep
     small.up = .None
@@ -517,6 +565,11 @@ priv fn one_each(d: data.Data, set: u64, e: Expr, m: Making, keys: [str]) -> boo
     for f in m.fields { if f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], m.fields)) { let v = try { eval(d, sc, f.vals[0], .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v); any = true } }
     if !any { return false }
     let gs = groups_of(of)
+    // `peak=max(price) half=price/peak day=date by=symbol`: with a row each there is nothing to total, so the totals go along `by=`.
+    if m.by.len() > 0 && gs.first.len() == of.len() && of.len() > 1 {
+        let runs = try { groups_of(parted(d, set, m)?).first.len() } catch { Fault.Say { .. } => of.len() }
+        if runs < of.len() { return false }
+    }
     for s in names {
         if one_of(lower(s), keys) || reach(d, set, s).is_none() { continue }
         let v = try { eval(d, sc, .Name(s.clone()), .None, none)? } catch { Fault.Say { .. } => return false }
@@ -592,6 +645,7 @@ priv fn small_at(e: Small, cols: [Vec<f64>], prior: [u32], i: u64) -> f64 {
                 "mod" => if b == 0.0 { std.f64.NAN } else { a - std.f64.floor(a / b) * b }
                 "mix" => a + (b - a) * small_at(args[2], cols, prior, i)
                 "rand" => scattered(a)
+                "dice" => scattered(i.to_f64() + a * 7919.0)
                 _ => { let best = a; for k in 1..args.len() { let x = small_at(args[k], cols, prior, i); if std.f64.is_nan(best) || (if f == "min" { x < best } else { x > best }) { best = x } }; best }
             }
         }

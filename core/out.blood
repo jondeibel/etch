@@ -2,7 +2,7 @@
 namespace core
 
 /// A label that is drawn only if one of its spots is free. `align` goes with `spots`.
-pub struct Tag { pub text: str, pub style: str, pub id: str, pub rank: f64, pub spots: Vec<place.Rect>, pub align: Vec<str>, pub color: str = "", pub must: bool = false }
+pub struct Tag { pub text: str, pub style: str, pub id: str, pub rank: f64, pub spots: Vec<place.Rect>, pub align: Vec<str>, pub color: str = "", pub must: bool = false, pub lines: Vec<str> = [] }
 
 pub struct Out {
     pub items: str
@@ -25,6 +25,10 @@ pub struct Out {
     /// The value behind a legend name that was reworded, by its colour.
     pub raws: Vec<(str, str)>
     pub hidden: u64
+    /// Where the figures of a layout went.
+    pub nodes: Vec<Node> = []
+    /// Names there was no room for.
+    pub lost: Vec<str> = []
     /// The middles of all marks with a tooltip, to see at the end that none lies outside the picture.
     pub middles: Vec<(f64, f64)> = []
     /// Names that end in "…" because their place was too small.
@@ -38,6 +42,8 @@ pub struct Out {
     pub inset: f64 = 0.0
     /// Labels offered while this is on are drawn even when nothing is free, in the last of their spots.
     pub must: bool = false
+    /// Names of shapes go under them and not inside.
+    pub under: bool = false
     /// The looks that single marks ask for, and which of them is worn right now, counted from 1.
     pub wears: Vec<str> = []
     pub worn: u64 = 0
@@ -276,6 +282,12 @@ pub fn Out.offer(mut o: Out, flat: place.Rect, sides_: str, text: str, style: st
 pub fn Out.settle(mut o: Out, page: place.Rect) {
     let tags = std.mem.replace(mut o.tags, [])
     if tags.len() == 0 { return }
+    // A name over or under something near the edge moves inwards, where it would otherwise be left out.
+    for t in mut tags { for k in 0..t.spots.len() {
+        let q = t.spots[k]
+        let off = if q.x < page.x { page.x - q.x } else { std.f64.min(page.x + page.w - q.x - q.w, 0.0) }
+        if off != 0.0 && q.w <= page.w && std.f64.abs(off) <= q.w * (if t.rank >= 1e7 { 1.0 } else { 0.55 }) && (t.align[k] == "middle" || t.rank >= 1e7) { t.spots[k].x += off }
+    } }
     let wants: Vec<place.Want> = [place.Want { spots: t.spots.clone(), rank: t.rank } for t in tags]
     let got = place.fit(wants, o.solid, page)
     // Those that must show take the spot that covers least, and whatever label was there gives way.
@@ -306,10 +318,10 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
         let k: Option<u64> = if i < got.len() { got[i] } else { .None }
         // Standing up, there may be room where the flat picture has none.
         if k.is_none() && o.lifting && t.id != "" && t.spots.len() > 0 { let p = t.spots[0]; o.bits.push(Bit { kind: "text", at: place.Rect { x: p.x, y: p.y, w: 0.0, h: 0.0 }, t: t.text.clone(), a: "start", style: t.style.clone(), look: Look { c: "", id: t.id.clone() }, hs: [1.0] }); continue }
-        let .Some(at) = k else { o.hidden += 1; continue }
+        let .Some(at) = k else { o.hidden += 1; if !o.lost.contains(t.text) { o.lost.push(t.text.clone()) }; continue }
         let s = t.spots[at]
         let x = match t.align[at] { "end" => s.x + s.w, "middle" => s.x + s.w / 2.0, _ => s.x }
-        o.text(x, s.y + s.h / 2.0, t.text, t.align[at], t.style, t.id, "")
+        if t.lines.len() > 1 { let step = s.h / t.lines.len().to_f64(); for q in 0..t.lines.len() { o.text(x, s.y + step * (q.to_f64() + 0.5), t.lines[q], t.align[at], t.style, t.id, "") } } else { o.text(x, s.y + s.h / 2.0, t.text, t.align[at], t.style, t.id, "") }
         o.solid.push(s)
         o.shown += 1
     }

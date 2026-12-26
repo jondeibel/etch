@@ -16,7 +16,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
         if r.lap is .Some(v) { if distinct(v) > 1 && v.title != "" { rank_fact(d, r, Vals { nums: [std.f64.abs(q) for q in v.nums], ..v.clone() }, mut s) } }
         return
     }
-    if r.canvas { for v in [r.size.clone(), r.color.clone()] { if v is .Some(k) { if k.kind == .Num { rank_fact(d, r, k, mut s); return } } }; return }
+    if r.canvas { for v in [r.size.clone(), r.color.clone()] { if v is .Some(k) { if k.kind == .Num && distinct(k) > 1 { rank_fact(d, r, k, mut s); return } } }; for q in r.sources { if distinct(q) > 1 { rank_fact(d, r, q, mut s) } }; return }
     if r.mark == .Cell || (r.mark == .Box && r.place == .Map) { if r.color is .Some(c) { if c.kind == .Num { rank_fact(d, r, c, mut s); return } } }
     let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else {
         if r.size is .Some(z) { rank_fact(d, r, z, mut s); return }
@@ -28,6 +28,8 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.x2.is_some() && x.kind == .Time { stretch(d, r, x, mut s); return }
     // Parts laid out by hand, such as the windows of a tower, have no ranges worth naming.
     if r.x2.is_some() && r.y2.is_some() && d.sets[r.set].cols.any({ c => c.run }) { return }
+    // Where a drawn band lies says nothing; what its edges are worked out from does.
+    if r.sources.len() > 0 && (r.loose_x && r.x2.is_some() || r.loose_y && r.y2.is_some()) { for q in r.sources { if distinct(q) > 1 { rank_fact(d, r, q, mut s) } }; return }
     if r.y2 is .Some(far) { span_fact(d, r, y, far, mut s); return }
     if r.x2 is .Some(far) { span_fact(d, r, x, far, mut s); return }
     if is_place(x.title) {
@@ -37,6 +39,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
         if there < r.n { add(mut s.look, "${r.n - there} of ${r.n} have no place on a map and aren't drawn") }
         return
     }
+    if r.mark == .Line && y.kind == .Time && x.kind == .Num { trend(d, Ready { x: .Some(y.to_owned()), y: .Some(x.to_owned()), ..r.clone() }, y, x, mut s); return }
     if r.sorted && r.mark == .Line { path_fact(d, r, x, y, mut s); return }
     if r.mark == .Bar && r.each.is_none() && lean_fact(r, mut s) { return }
     // One dot picked out of every panel or line, such as each route's cheapest day, is listed and not correlated.
@@ -361,6 +364,7 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
         }
     }
     let flows = if r.shape is .Some(q) { q.flow } else { false }
+    if r.mark == .Path && r.single && r.label.is_none() && !flows { let ks = names_together(d.sets[r.set]); if ks.len() > 1 { return std.text.join([plain_cell(d.sets[r.set].cols[k], r.row[i].to_u64()) for k in ks], ", ") } }
     if r.mark == .Path && r.single && !(r.label.is_none() && only_counted(d.sets[r.set])) { let t = name_of(d, r, i); if t != "" && !(flows && is_number(t)) { return t } }
     // Where a shape lies in a free drawing says nothing about it.
     if r.mark == .Path && (if r.shape is .Some(q) { !q.spot && !flows } else { false }) { for v in [r.by.clone(), r.each.clone(), r.color.clone()] { who_one(mut parts, v, i, skip) }; if parts.len() > 0 { return std.text.join(parts, ", ") } }
@@ -373,6 +377,29 @@ priv fn who(d: data.Data, r: Ready, i: u64, skip: str) -> str {
     who_one(mut parts, r.each, i, skip)
     if parts.len() == 0 { return "row ${r.row[i] + 1}" }
     std.text.join(parts, ", ")
+}
+
+/// The columns that name a row together, such as the month and the year, when none does so by itself.
+priv fn names_together(s: data.Set) -> Vec<u64> {
+    let ks: Vec<u64> = []
+    if s.link.is_some() || s.rows < 2 { return ks }
+    let part: Vec<u32> = Vec.filled(s.rows, 0)
+    for c in 0..s.cols.len() {
+        let q = s.cols[c]
+        if q.aid || q.run || !(q.kind == .Text || q.kind == .Time || q.years) || (q.kind == .Text && q.texts.len() < s.rows) || (q.kind != .Text && q.nums.len() < s.rows) { continue }
+        if ks.len() == 3 { return [] }
+        ks.push(c)
+        split(mut part, if q.kind == .Text { from_texts(q.texts, "") } else { numbers(q.nums.clone(), "") })
+        let seen: Set<u32> = Set.new()
+        if part.all({ k => seen.insert(k) }) { return ks }
+    }
+    []
+}
+
+/// A date that is only a year reads as one.
+priv fn plain_cell(c: data.Col, row: u64) -> str {
+    if c.kind == .Time && c.nums.all({ t => std.f64.is_nan(t) || floor_to(t, .Year) == t }) { return say_time(c.nums[row], .Year) }
+    cell(c, row)
 }
 
 /// Rows that are named by nothing but a number that counts off.
@@ -391,7 +418,7 @@ priv fn who_in(d: data.Data, r: Ready, i: u64, skip: str, other: str) -> str {
     let t = who(d, r, i, skip)
     if t != other { return t }
     if r.ins.len() > 0 && !std.f64.is_nan(r.ins[0].nums[i]) { return "$t (${r.ins[0].levels[r.ins[0].nums[i].to_u64()]})" }
-    if r.on(true) is .Some(x) { if x.kind == .Time && !std.f64.is_nan(x.nums[i]) { let q = say_time(x.nums[i], .Minute); if q != t { return q } } }
+    if r.on(true) is .Some(x) { if x.kind == .Time && !std.f64.is_nan(x.nums[i]) { let q = if floor_to(x.nums[i], .Day) == x.nums[i] { "$t, ${say_at(x, i)}" } else { say_time(x.nums[i], .Minute) }; if q != t { return q } } }
     t
 }
 
@@ -498,6 +525,8 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     for i in idx { sum += v.nums[i] }
     let top = idx[0]
     let low = idx[idx.len() - 1]
+    // A number the picture itself made up, the same for everything, says nothing about the data.
+    if v.title == "" && idx.len() > 1 && v.nums[top] == v.nums[low] { return }
     // The same people can be in several columns, so only columns stacked on purpose are added up.
     // Different things counted in each group can be the same ones, so they don't add up.
     let adds = (v.adds || (v.counted && !v.title.starts_with("Different "))) && !v.pairs && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
@@ -781,7 +810,7 @@ priv fn together(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let gone: u64 = 0
     for i in 0..r.n { if std.f64.is_nan(y.nums[i]) || std.f64.is_nan(x.nums[i]) { gone += 1 } }
     if gone > 0 { add(mut s.look, "$gone of ${r.n} dots have a missing value and aren't drawn") }
-    if r.n - gone < 5 { return }
+    if r.n - gone < 5 || distinct(x) < 2 || distinct(y) < 2 { return }
     let c = correlation(x.nums, y.nums)
     let a = std.f64.abs(c)
     let way = if c > 0.0 { "rises" } else { "falls" }
@@ -1036,20 +1065,43 @@ priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str
     if clean.len() == 1 { "$t$sep by $last" } else { "$t$sep by ${std.text.join(clean.slice(0, clean.len() - 1), ", ")} and $last" }
 }
 
-/// Where a path through two numbers starts and ends.
-priv fn path_fact(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
-    let .Some(q) = r.sort else { return }
-    // The order of the rows is no measure to go by.
-    if q.title == "" { return }
-    if x.kind != .Num || y.kind != .Num || r.color.is_some() || r.by.is_some() || r.each.is_some() { return }
+/// Where a path begins and where it ends, going by `q`.
+priv fn first_and_last(r: Ready, q: Vals, x: Vals, y: Vals, idx: [u64]) -> (u64, u64) {
     let a = r.n
     let z = r.n
-    for i in 0..r.n {
+    for i in idx {
         if std.f64.is_nan(q.nums[i]) || std.f64.is_nan(x.nums[i]) || std.f64.is_nan(y.nums[i]) { continue }
         if a == r.n || (q.nums[i] < q.nums[a]) != r.sort_down { a = i }
         if z == r.n || (q.nums[i] >= q.nums[z]) != r.sort_down { z = i }
     }
-    if a == r.n || a == z { return }
+    (a, z)
+}
+
+/// Where a path through two numbers starts and ends.
+priv fn path_fact(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
+    let .Some(q) = r.sort.clone() else { return }
+    let shaded = shades_along(r)
+    // The order of the rows is no measure to go by, but a colour that follows the years is.
+    if q.title == "" { if r.color is .Some(c) { if shaded && (c.kind == .Time || c.unit == .Year) { q = c.clone() } } }
+    if x.kind != .Num || y.kind != .Num || r.each.is_some() || x.title == "" || y.title == "" || (r.color.is_some() && !shaded && r.by.is_none()) { return }
+    if r.by is .Some(b) {
+        let runs = series_of(r, true)
+        let many: u64 = 0
+        for k in runs { many = std.num.max(many, k.to_u64() + 1) }
+        if many < 2 || many > 6 || b.kind != .Text { return }
+        let all: Vec<str> = []
+        for k in 0..many {
+            let (a, z) = first_and_last(r, q, x, y, [i for i in 0..r.n if runs[i].to_u64() == k])
+            if a == z { continue }
+            let t = "${say_at(b, a)}: ${soft(x.title)} ${say_at(x, a)} to ${say_at(x, z)}, ${soft(y.title)} ${say_at(y, a)} to ${say_at(y, z)}"
+            if all.len() == 0 { s.lead(t) }
+            all.push(t)
+        }
+        if all.len() > 0 { add(mut s.facts, "${if q.title == "" { "From first to last row" } else { "By ${soft(q.title)}, first to last" }}: ${std.text.join(all, "; ")}.") }
+        return
+    }
+    let (a, z) = first_and_last(r, q, x, y, Vec.from_fn(r.n, { i => i }))
+    if a == z || q.title == "" { return }
     let t = "From ${say_at(q, a)} to ${say_at(q, z)}, ${soft(x.title)} went from ${say_at(x, a)} to ${say_at(x, z)} and ${soft(y.title)} from ${say_at(y, a)} to ${say_at(y, z)}"
     add(mut s.facts, "$t.")
     s.lead(t)

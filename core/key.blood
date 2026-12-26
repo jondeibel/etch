@@ -9,7 +9,7 @@ pub struct Teach { pub layers: Vec<Layer>, pub of: Vec<Reading> }
 priv struct Atom { priv text: str, priv set: u64, priv name: str, priv lo: f64, priv mid: f64, priv hi: f64, priv varies: bool, priv said: Reading }
 
 /// Shapes around a spot, whose size and turn no axis explains.
-priv fn is_glyph(l: Layer) -> bool { l.mark == .Path && !l.bare && !l.no_key && !l.pointed && l.has(.Dx) && l.has(.Dy) && (l.place == .Grid || l.place == .Map || l.has(.X) || l.has(.Y)) }
+priv fn is_glyph(l: Layer) -> bool { l.mark == .Path && (!l.bare || l.drew) && !l.no_key && !l.pointed && l.has(.Dx) && l.has(.Dy) && (l.place == .Grid || l.place == .Map || l.has(.X) || l.has(.Y)) }
 
 /// The largest parts of a formula that the data alone decides: a column, a total, the month of a date.
 priv fn atoms_in(d: data.Data, set: u64, e: Expr, own: [str], mut out: Vec<Expr>, mut words: Vec<str>) -> bool {
@@ -38,6 +38,15 @@ priv fn atoms_in(d: data.Data, set: u64, e: Expr, own: [str], mut out: Vec<Expr>
         .Not(a) => atoms_in(d, set, a.view(), own, mut out, mut words)
         _ => true
     }
+}
+
+/// The one column a helper column goes by.
+priv fn source_of(d: data.Data, set: u64, e: Expr) -> Option<Expr> {
+    let .Name(s) = e else { return .None }
+    let .Some(k) = find_col(d.sets[set], s) else { return .None }
+    let c = d.sets[set].cols[k]
+    if !c.aid || c.from.len() != 1 || find_col(d.sets[set], c.from[0]).is_none() { return .None }
+    .Some(.Name(c.from[0].clone()))
 }
 
 /// The formula with each such part put in the words of the key.
@@ -158,7 +167,17 @@ priv fn teach(mut d: data.Data, layers: [Layer]) -> Option<Teach> {
             if nums.len() == 0 || v.kind == .Text { return .None }
             nums.sort_by({ a, b => order(a, b) })
             let (lo, hi) = (nums[0], nums[nums.len() - 1])
-            atoms.push(Atom { text, set, name: "key ${atoms.len()}", lo, mid: nums[nums.len() / 2], hi, varies: hi > lo, said: Reading { title: v.title.clone(), lo: end_name(given, v, lo), hi: end_name(given, v, hi) } })
+            let said = Reading { title: v.title.clone(), lo: end_name(given, v, lo), hi: end_name(given, v, hi) }
+            // `r=sqrt(people)` is read in people.
+            if source_of(d, set, e) is .Some(from) {
+                let q = try { ready(d, asking(l, set, from), .None, .None, mut say_to)?.x } catch { Fault.Say { .. } => .None }
+                if q is .Some(w) { if w.nums.len() == v.nums.len() && w.kind == .Num {
+                    let ends: Vec<str> = []
+                    for x in [lo, hi] { for i in 0..v.nums.len() { if v.nums[i] == x { ends.push(brief(w, w.nums[i])); break } } }
+                    if ends.len() == 2 { said = Reading { title: w.title.clone(), lo: ends[0].clone(), hi: ends[1].clone() } }
+                } }
+            }
+            atoms.push(Atom { text, set, name: "key ${atoms.len()}", lo, mid: nums[nums.len() / 2], hi, varies: hi > lo, said })
         }
         for s in texts { if !words.any({ w => lower(w.0) == lower(s) }) { if reach(d, set, s) is .Some(r) { for t in d.sets[r.set].cols[r.col].texts { if t != "" { words.push((s.clone(), t.clone())); break } } } } }
         if counts {

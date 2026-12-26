@@ -42,6 +42,68 @@ priv fn drawn_freely(l: Layer) -> bool {
     x.vals.any({ e => trigs(e, "cos") }) && y.vals.any({ e => trigs(e, "sin") }) || x.vals.any({ e => trigs(e, "sin") }) && y.vals.any({ e => trigs(e, "cos") })
 }
 
+/// Whether a formula is the same number for every row.
+priv fn never_varies(e: Expr) -> bool { let names: Vec<str> = []; names_in(e, mut names); names.len() == 0 && !has_agg(e) && !(e is .Quote(_)) && !(e is .When(_, _)) }
+
+/// Whether a place is made of plain numbers and of columns that were worked out only to draw with, so that no axis could say what it means.
+priv fn only_places(s: data.Set, e: Expr) -> bool {
+    if never_varies(e) { return true }
+    if has_agg(e) || e is .Quote(_) || e is .When(_, _) { return false }
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    names.len() > 0 && names.all({ q => if find_col(s, q) is .Some(k) { s.cols[k].aid } else { lower(q) == "i" || lower(q) == "n" } })
+}
+
+/// One line that is a drawing makes the picture one: `canvas`, places by sine and cosine, or shapes around a fixed point with no scale to stand on.
+priv fn is_drawing(d: data.Data, layers: [Layer]) -> bool {
+    if layers.any({ l => l.bare }) { return true }
+    let shapes: Vec<Layer> = [l.clone() for l in layers if l.mark == .Path && l.place == .Free && !l.pointed && l.has(.Dx) && l.has(.Dy)]
+    if shapes.any({ l => drawn_freely(l) }) { return true }
+    let still = false
+    for l in shapes {
+        let set = set_for(d, l, .None)
+        if l.chan(.X) is .Some(x) { if l.chan(.Y) is .Some(y) { if set < d.sets.len() && x.to.is_none() && y.to.is_none() && x.vals.all({ e => only_places(d.sets[set], e) }) && y.vals.all({ e => only_places(d.sets[set], e) }) || placed_by_hand(d, l) { still = true } } }
+    }
+    still && layers.all({ l => l.mark == .Path || l.mark == .Text || l.mark == .Rule || (!l.has(.X) && !l.has(.Y)) })
+}
+
+/// Layouts where a shape can stand for a thing, in place of a dot.
+priv fn for_nodes(p: Place) -> bool { p == .Web || p == .Ring || p == .Pack }
+
+/// Half the size of each shape around its own middle, compared with the largest of them.
+priv fn reaches(s: Shape, n: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..n {
+        let (mx, my) = shape_middle(s, i)
+        let far: f64 = 0.0
+        for k in i * s.per..(i + 1) * s.per { let q = std.f64.hypot(s.xs[k] - mx, s.ys[k] - my); if std.f64.is_finite(q) { far = std.f64.max(far, q) } }
+        out.push(far)
+    }
+    let top = std.f64.max(range_of(out).1, 1e-12)
+    [q / top for q in out]
+}
+
+priv fn shape_middle(s: Shape, i: u64) -> (f64, f64) {
+    let (a, b) = range_of(s.xs[i * s.per..(i + 1) * s.per])
+    let (u, v) = range_of(s.ys[i * s.per..(i + 1) * s.per])
+    ((a + b) / 2.0, (u + v) / 2.0)
+}
+
+/// Draws what stands for item `i` at a spot, `r` from its middle to its edge: a dot, or the shape the line made up.
+priv fn draw_node(w: Drawn, plain: Ready, i: u64, x: f64, y: f64, r: f64, move look: Look, mut o: Out) {
+    let .Some(s) = w.r.shape else { o.dot(x, y, r, look); return }
+    let (mx, my) = shape_middle(s, i)
+    let far: f64 = 1e-12
+    for k in i * s.per..(i + 1) * s.per { let q = std.f64.hypot(s.xs[k] - mx, s.ys[k] - my); if std.f64.is_finite(q) { far = std.f64.max(far, q) } }
+    let k = r / far
+    if w.r.figure { o.nodes.push(Node { i, x, y, k, mx, my }); return }
+    shape_on(plain, i, Vec.from_fn(s.per, { j => (x + (s.xs[i * s.per + j] - mx) * k, y - (s.ys[i * s.per + j] - my) * k) }), look, 1, mut o)
+    o.middles.push((x, y))
+}
+
+/// The same items without what would make their outline a line of some width.
+priv fn as_plain(r: Ready) -> Ready { if r.shape.is_some() { Ready { size: .None, label: .None, ..r.clone() } } else { r.clone() } }
+
 /// Takes the outline out of a `path` line, so that what is left is handled like any other mark.
 priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
     if l.mark != .Path {
@@ -64,7 +126,7 @@ priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
             } }
         }
     }
-    if l.polar || l.rail || !(l.place == .Free || l.place == .Grid || l.place == .Map) { fail .Say { text: "a `path` goes by `x` and `y`, on a `grid` or on a `map`; for a round one use `cos(t)` and `sin(t)`" } }
+    if l.polar || l.rail || !(l.place == .Free || l.place == .Grid || l.place == .Map || for_nodes(l.place)) { fail .Say { text: "a `path` goes by `x` and `y`, on a `grid` or a `map`, or as the things of a `web`, `ring` or `pack`; for a round one use `cos(t)` and `sin(t)`" } }
     if l.has(.Dx) != l.has(.Dy) { fail .Say { text: "`dx=` and `dy=` go together: they are the shape around its spot" } }
     let spot = l.has(.Dx)
     if !spot && (!l.has(.X) || !l.has(.Y)) { fail .Say { text: "`path` needs `x=` and `y=` along `t`, such as `path x=cos(t) y=sin(t) t=0..tau`, or corners, `x=0,10,5 y=0,0,8`; `dx=` and `dy=` draw it around a spot" } }
@@ -85,7 +147,11 @@ priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
 /// Columns and totals inside formulas: what the shapes show.
 priv fn measures_in(d: data.Data, set: u64, e: Expr, mut out: Vec<Expr>) {
     match e {
-        .Name(s) => { if reach(d, set, s) is .Some(r) { if d.sets[r.set].cols[r.col].kind == .Num && !d.sets[r.set].cols[r.col].run && !out.any({ q => q is .Name(o) && o == s }) { out.push(e.clone()) } } }
+        .Name(s) => { if reach(d, set, s) is .Some(r) {
+            let c = d.sets[r.set].cols[r.col]
+            if c.aid { for t in c.from { if find_col(d.sets[r.set], t) is .Some(k) { if d.sets[r.set].cols[k].kind == .Num && !d.sets[r.set].cols[k].aid && !out.any({ q => q is .Name(o) && lower(o) == lower(t) }) { out.push(.Name(t.clone())) } } }; return }
+            if c.kind == .Num && !c.run && !out.any({ q => q is .Name(o) && lower(o) == lower(s) }) { out.push(e.clone()) }
+        } }
         .Call { f, args } => {
             if f == "named" && args.len() == 2 { if args[0] is .Quote(q) { if q == "" { return } } }
             if has_agg(e) && !args.any({ a => has_agg(a) }) && !is_maths(f, args.len()) && !is_window(f) { if walks(e) { return }; let t = expr_text(e); if !out.any({ q => expr_text(q) == t }) { out.push(e.clone()) }; return }
@@ -297,7 +363,8 @@ priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view
     for c in outline { for v in c.vals { measures_in(d, sc.set, v, mut made) }; if c.to is .Some(t) { measures_in(d, sc.set, t, mut made) } }
     // `color=if(k<fertility,"yes","no")` shows a number too, by how many are coloured.
     if l.chan(.Color) is .Some(c) { for v in c.vals { if names_of_things(v) { measures_in(d, sc.set, v, mut made) } } }
-    for e in made { if shape.told.len() < 6 { shape.told.push(eval(d, sc, e, g, run)?) } }
+    // Days counted from the first one only say which row it is.
+    for e in made { if shape.told.len() < 6 { let v = eval(d, sc, e, g, run)?; if made.len() == 1 || !just_counts(v.nums) { shape.told.push(move v) } } }
     if l.pointed && made.len() == 0 {
         let long = numbers(Vec.from_fn(n, { i => let (a, b) = (shape.xs[i * all + all - 1], shape.ys[i * all + all - 1]); std.f64.sqrt(a * a + b * b) }), "Arrow length")
         long.adds = false
@@ -316,6 +383,11 @@ priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view
             r.shape = .Some(shape)
             return
         }
+    }
+    if for_nodes(l.place) {
+        if !shape.spot || r.x.is_some() || r.y.is_some() { fail .Say { text: "`${match l.place { .Web => "web", .Ring => "ring", _ => "pack" }}` finds the places itself: give a shape its outline by `dx=` and `dy=`, or use one such as `star(5)`, without `x=` or `y=`" } }
+        r.shape = .Some(shape)
+        return
     }
     let free = shape.spot && r.x.is_none() && r.y.is_none() && l.place != .Map
     if !shape.spot || free {
@@ -491,15 +563,40 @@ priv fn thick(r: Ready, i: u64) -> f64 {
     if most > 0.0 { std.f64.max(z.nums[i] / most, 0.0) * 13.0 + 1.0 } else { 2.0 }
 }
 
+/// How wide a name in the middle of a shape can be: all of a box, less of a circle and much less of a star.
+priv fn name_room(pts: [(f64, f64)], hold: place.Rect) -> f64 {
+    let twice: f64 = 0.0
+    for k in 0..pts.len() { let (a, b) = (pts[k], pts[(k + 1) % pts.len()]); twice += a.0 * b.1 - b.0 * a.1 }
+    let part = std.f64.abs(twice) / 2.0 / std.f64.max(hold.w * hold.h, 1e-9)
+    hold.w * std.f64.clamp(part * 1.15, 0.35, 1.0)
+}
+
 priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
     let .Some(s) = w.r.shape else { return }
     let per = s.per
     let scale = if s.spot { spot_reach(w, p.x, p.y, p.box.w, p.box.h) / shape_far(s) } else { 1.0 }
+    // Among shapes of one size the names all go inside, or else all go under.
+    if w.r.label is .Some(l) { if !s.spot && idx.len() > 1 {
+        let least = std.f64.INFINITY
+        let most: f64 = 0.0
+        let short = false
+        for i in idx {
+            let pts: Vec<(f64, f64)> = [(p.x.pos(s.xs[k]), p.y.pos(s.ys[k])) for k in i * per..(i + 1) * per if std.f64.is_finite(s.xs[k]) && std.f64.is_finite(s.ys[k])]
+            if pts.len() < 2 { continue }
+            let (x0, x1) = range_of([q.0 for q in pts])
+            let (y0, y1) = range_of([q.1 for q in pts])
+            least = std.f64.min(least, x1 - x0)
+            most = std.f64.max(most, x1 - x0)
+            if width_of(say_at(l, i), "inside") + 6.0 >= name_room(pts, place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) || y1 - y0 <= 15.0 { short = true }
+        }
+        o.under = short && most <= least * 1.25
+    } }
     for i in idx {
         let (cx, cy) = (if w.x.len() > i { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }, if w.y.len() > i { p.y.pos(w.y[i]) } else { p.box.y + p.box.h / 2.0 })
         if s.spot && !(std.f64.is_finite(cx) && std.f64.is_finite(cy)) { continue }
         one_shape(d, w, i, Vec.from_fn(per, { k => let (a, b) = (s.xs[i * per + k], s.ys[i * per + k]); if s.spot { (cx + a * scale, cy - b * scale) } else { (p.x.pos(a), p.y.pos(b)) } }), idx.len(), mut o)
     }
+    o.under = false
     if s.named() {
         let k = std.f64.abs(p.x.b - p.x.a) / (p.x.hi - p.x.lo)
         let shown: Set<u64> = Set.new()
@@ -557,10 +654,12 @@ priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, 
         let hold = place.Rect { x: x0, y: y0, w: std.f64.max(x1 - x0, 1.0), h: std.f64.max(y1 - y0, 1.0) }
         o.middles.push((hold.x + hold.w / 2.0, hold.y + hold.h / 2.0))
         o.spots.insert(w.r.ids[i].clone(), hold.clone())
+        // Links find a shape by the name of its row, whether that is written beside it or not.
+        if w.r.label is .Some(l) { o.spots.insert("name/${say_at(l, i)}", hold.clone()) } else { if w.r.single { let t = name_of(d, w.r, i); if t != "" { o.spots.insert("name/$t", hold.clone()) } } }
         // What travels carries its own name.
         if w.r.label is .Some(l) { if s.cells.len() == 0 && !(w.r.moving && w.r.lap.is_some()) { let t = say_at(l, i); if t != "" {
             // Along an axis a name stands at the left end, on the line the shape rises from.
-            if s.ribbon && !w.r.canvas { let q = if a.0 <= z.0 { a } else { z }; o.offer(place.Rect { x: q.0 - 4.0, y: q.1 - 15.0, w: 1.0, h: 12.0 }, "r", t, "label", w.r.ids[i], hold.w) } else { if filled || s.spot { o.offer(hold, if filled && !s.spot && width_of(t, "inside") + 6.0 < hold.w && hold.h > 15.0 { "c" } else { "durl" }, t, "label", w.r.ids[i], hold.w * hold.h) } else { o.offer(place.Rect { x: z.0 - 2.0, y: z.1 - 2.0, w: 4.0, h: 4.0 }, "rudl", t, "label", w.r.ids[i], hold.w + hold.h) } }
+            if s.ribbon && !w.r.canvas { let q = if a.0 <= z.0 { a } else { z }; o.offer(place.Rect { x: q.0 - 4.0, y: q.1 - 15.0, w: 1.0, h: 12.0 }, "r", t, "label", w.r.ids[i], hold.w) } else { if filled || s.spot { o.offer(hold, if filled && !s.spot && !o.under && width_of(t, "inside") + 6.0 < name_room(there, hold) && hold.h > 15.0 { "c" } else { "durl" }, t, "label", w.r.ids[i], hold.w * hold.h) } else { o.offer(place.Rect { x: z.0 - 2.0, y: z.1 - 2.0, w: 4.0, h: 4.0 }, "rudl", t, "label", w.r.ids[i], hold.w + hold.h) } }
         } } }
 }
 

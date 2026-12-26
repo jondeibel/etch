@@ -31,12 +31,22 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
         if placed[0].place != .Map { add(mut s.guess, "drew the ends of the links as boxes") }
     }
     let first = true
-    for r in placed {
+    let groups = figures(placed)
+    for g in groups {
+        let r = g[0].clone()
+        let (whole, of): (Option<Ready>, Vec<Vec<u64>>) = (.None, [])
+        if r.shape.is_some() && for_nodes(r.place) {
+            let (all, parts) = whole_figure(d, g)
+            if g.len() > 1 || all.n < r.n { whole = .Some(all); of = parts }
+        }
+        if whole is .Some(q) { r = q.clone() }
         let kids: Vec<Layer> = []
         for l in layers { if l.at == r.at { kids = l.kids.clone() } }
         let own: Vec<Ready> = if first || arrows.len() == 0 { arrows.clone() } else { [] }
         if !first { used += 18.0 }
-        used += place_layer(d, r, kids, own, place.Rect { x: at.x, y: at.y + used, w: at.w, h: if placed.len() == 1 { at.h } else { 0.0 } }, mini, mut o, mut s, mut pal)
+        o.nodes = []
+        used += place_layer(d, r, kids, own, place.Rect { x: at.x, y: at.y + used, w: at.w, h: if groups.len() == 1 { at.h } else { 0.0 } }, mini, mut o, mut s, mut pal)
+        if whole.is_some() { let nodes = o.nodes.clone(); draw_figures(d, g, of, nodes, mut o, mut s, mut pal) }
         first = false
     }
     if flat.len() == 1 && placed.len() == 0 && arrows.len() == 0 && round.len() == 0 && !mini && is_log(flat[0]) { return log_list(d, flat[0], at, mut o, mut s, mut pal) }
@@ -240,6 +250,8 @@ priv fn drop_unlinked(d: data.Data, layers: [Layer], played: bool, mut rs: Vec<R
 priv struct Drew { priv scene: str, priv said: Said, priv title: str }
 /// The layer a picture is named after: the first that shows data and not only circles made up for it.
 priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
+    // Dust and tick marks made from nothing but a range of numbers aren't what the picture is about.
+    for i in 0..rs.len() { let s = d.sets[rs[i].set]; if s.name != "drawing" && !s.cols.all({ c => c.run || c.aid }) { return i } }
     for i in 0..rs.len() { if d.sets[rs[i].set].name != "drawing" { return i } }
     0
 }
@@ -442,7 +454,9 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[lead_of(d, rs)]) } else { "" } }
     if c.title == "" && rs.len() > 0 { if rs[0].z is .Some(z) { if z.title != "" && (if rs[0].color is .Some(k) { k.title != z.title } else { true }) && !lower(title).contains(lower(z.title)) { title = "$title, ${soft(z.title)} as height" } } }
     let shown: Vec<str> = []
-    for r in rs { shown.push(shows(d, r)) }
+    // Who writes `tip=` wants to know what came of it, and shouldn't have to draw again for that.
+    let over = ""
+    for r in rs { shown.push(shows(d, r)); if over == "" && r.tips.len() > 0 && r.n > 0 { let (t, ps) = tell(d, r, 0); over = "Hover shows, for example: ${std.text.join([if t == "" { "" } else { "$t; " }, std.text.join([if p.0 == "" { p.1.clone() } else { "${p.0} ${p.1}" } for p in ps], "; ")], "")}." } }
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
     for r in rs { say_size(r, pal.hold.is_some(), mut o) }
     let first: Option<Teach> = .None
@@ -464,7 +478,11 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
         o.h = lay_down(mut o, z, w, mut held)
         if pal.hold is .Some(k) { let q = k.clone(); q.tall = held; pal.hold = .Some(move q) }
     }
-    if o.hidden > 0 { add(mut s.look, if o.hidden == 1 { "1 name hidden for lack of room (hover shows it)" } else { "${o.hidden} names hidden for lack of room (hover shows them)" }) }
+    if o.hidden > 0 {
+        let few: Vec<str> = [cut(t, 90.0, "label") for t in o.lost.slice(0, std.num.min(o.lost.len(), 3))]
+        let which = if few.len() == 0 { "" } else { ": ${std.text.join(few, ", ")}${if o.hidden > few.len() { ", …" } else { "" }}" }
+        add(mut s.look, if o.hidden == 1 { "1 name hidden for lack of room (hover shows it)$which" } else { "${o.hidden} names hidden for lack of room (hover shows them)$which" })
+    }
     let lost = o.middles.count({ m => m.0 < -1.0 || m.1 < -1.0 || m.0 > o.w + 1.0 || m.1 > o.h + 1.0 })
     if lost > 0 { add(mut s.look, "$lost of ${o.middles.len()} marks lie outside the picture and can't be seen") }
     if o.clipped > 0 { add(mut s.look, if o.clipped == 1 { "1 name cut short (hover shows all of it)" } else { "${o.clipped} names cut short (hover shows all of each)" }) }
@@ -472,6 +490,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     // Under a title of the agent's own, bars without an axis still need to say what their numbers are.
     if sub == "" && c.title != "" && o.unsaid != "" && !lower(c.title).contains(lower(o.unsaid)) { sub = o.unsaid.clone() }
     s.facts.reverse()
+    if over != "" { s.facts.push(over) }
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
     if clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }
     s.facts.reverse()
@@ -638,12 +657,25 @@ priv fn inside_boxes(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
     out
 }
 
+/// Links written above the things they join are drawn once those have their places; words stay on top.
+priv fn joins_things(l: Layer) -> bool { l.mark == .Arrow && l.marked && !l.rail && !l.has(.X) && !l.has(.Y) && l.place == .Free && l.depth == 0 }
+priv fn links_last(layers: Vec<Layer>) -> Vec<Layer> {
+    let last: u64 = 0
+    for i in 0..layers.len() { if !joins_things(layers[i]) && layers[i].mark != .Text && layers[i].mark != .Rule { last = i } }
+    let out: Vec<Layer> = []
+    for i in 0..layers.len() {
+        if !(joins_things(layers[i]) && i < last) { out.push(layers[i].clone()) }
+        if i == last { for k in 0..i { if joins_things(layers[k]) { out.push(layers[k].clone()) } } }
+    }
+    out
+}
+
 /// `box web` or `box layers` alone: a network means its links, so the one set that links these boxes is drawn too.
 priv fn with_links(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
     let out = layers.clone()
     if layers.len() != 1 { return out }
     let l = layers[0].clone()
-    if (l.mark != .Box && l.mark != .Dot) || (l.place != .Web && l.place != .Layers) || l.rail || l.has(.X) || l.has(.Y) || l.has(.From) || l.has(.To) { return out }
+    if (l.mark != .Box && l.mark != .Dot && l.mark != .Path) || (l.place != .Web && l.place != .Layers) || l.rail || l.has(.X) || l.has(.Y) || l.has(.From) || l.has(.To) { return out }
     let set = set_for(d, l, .None)
     let ties: Vec<u64> = []
     for s in 0..d.sets.len() { if d.sets[s].link is .Some(k) { if k.of == .Some(set) && s != set { ties.push(s) } } }
@@ -894,7 +926,7 @@ priv fn heights_of(rs: [Ready], mut s: Said) -> Option<Heights> {
 priv fn say_size(r: Ready, held: bool, mut o: Out) {
     if r.z is .Some(z) { if (if r.color is .Some(c) { c.title != z.title } else { true }) { say_ends(z, "tall", held, mut o) } }
     let .Some(z) = r.size else { return }
-    let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm)
+    let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm) || r.shape.is_some() && for_nodes(r.place)
     let rides = r.moving && r.lap.is_some() && r.mark != .Arrow
     // The dot that goes along a line in the colours of the same measure needs no second key.
     if rides && r.mark == .Line { if r.color is .Some(c) { if c.title == z.title { return } } }
@@ -933,7 +965,12 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
             for k in 0..sheets[i].shots.len() { if sheets[i].shots[k].fresh { sheets[i].shots[k].layers = with_shared(d, sheets[i].shots[k].layers, sheets[i].shared) } }
         }
         // One line that is a drawing makes a drawing of the picture.
-        if sheets[i].layers.any({ l => l.bare }) { for l in mut sheets[i].layers { if l.mark == .Path && l.place == .Free { l.bare = true } } }
+        sheets[i].layers = drawn_up(d, sheets[i].layers)
+        sheets[i].layers = links_last(sheets[i].layers)
+        for k in 0..sheets[i].shots.len() { if sheets[i].shots[k].fresh {
+            sheets[i].shots[k].layers = drawn_up(d, sheets[i].shots[k].layers)
+            sheets[i].shots[k].layers = links_last(sheets[i].shots[k].layers)
+        } }
         sheets[i].layers = retied(mut d, spread_out(mut d, taught(mut d, sheets[i].layers), .None, mut wrong))
         for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = retied(mut d, spread_out(mut d, taught(mut d, sheets[i].shots[k].layers), .None, mut wrong)) }
         sheets[i].layers = with_links(d, inside_boxes(d, sheets[i].layers))

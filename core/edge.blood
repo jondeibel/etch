@@ -1,0 +1,90 @@
+/// Shapes laid out by hand in rows and columns, as in `x=month*12 y=-year*14`: a drawing, whose rows and columns are named along its edges.
+namespace core
+
+/// Whether a place is worked out with numbers that mean nothing in the data, such as `month*12` or `(year-2000)*8`; `price/1000` only changes the unit.
+priv fn laid_out(s: data.Set, e: Expr) -> bool {
+    match e {
+        .Name(q) => if find_col(s, q) is .Some(k) { s.cols[k].aid || s.cols[k].run } else { lower(q) == "i" || lower(q) == "n" }
+        .Call { f, args } => !has_agg(e) && !is_window(f) && args.any({ a => laid_out(s, a) })
+        .Two { op, a, b } => {
+            if op != .Add && op != .Sub && op != .Mul && op != .Div || has_agg(e) { return false }
+            for p in [a.view(), b.view()] { if p is .Num(x) { if ![0.0f64, 1.0, 100.0, 1000.0, 1000000.0, 1000000000.0].any({ q => q == x }) { return true } } }
+            laid_out(s, a.view()) || laid_out(s, b.view())
+        }
+        _ => false
+    }
+}
+
+/// Both sides of a shape's place are of its own making.
+priv fn placed_by_hand(d: data.Data, l: Layer) -> bool {
+    let set = set_for(d, l, .None)
+    if set >= d.sets.len() { return false }
+    let (Option.Some(x), Option.Some(y)) = (l.chan(.X), l.chan(.Y)) else { return false }
+    if x.to.is_some() || y.to.is_some() || x.vals.len() != 1 || y.vals.len() != 1 { return false }
+    [x.vals[0].clone(), y.vals[0].clone()].all({ e => only_places(d.sets[set], e) || laid_out(d.sets[set], e) })
+}
+
+/// Whether every shape of a line stands at the same spot, as rings around a middle do.
+priv fn stays_put(l: Layer) -> bool { l.chans.all({ c => (c.key != .X && c.key != .Y) || never_varies(c.vals[0]) }) }
+
+/// Marks the shapes of a drawing as one, and names its rows and columns when no words do.
+priv fn drawn_up(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
+    if !is_drawing(d, layers) { return layers.clone() }
+    let out = layers.clone()
+    let asked = layers.any({ l => l.bare || drawn_freely(l) })
+    for l in mut out { if l.mark == .Path && l.place == .Free { l.drew = !asked && l.has(.Dx) && !stays_put(l) && placed_by_hand(d, l); l.bare = true } }
+    if layers.any({ l => l.mark == .Text }) { return out }
+    let more: Vec<Layer> = []
+    for l in out { if l.drew && more.len() == 0 { for side in [true, false] { if edge_of(d, l, side) is .Some(q) { more.push(q) } } } }
+    for q in more { out.push(q.clone()) }
+    out
+}
+
+/// The names along one edge: "Jan", "Feb" under shapes at `x=month*12`.
+priv fn edge_of(d: data.Data, l: Layer, across: bool) -> Option<Layer> {
+    if l.tops.len() > 0 || l.runs.len() > 0 { return .None }
+    let set = set_for(d, l, .None)
+    let (Option.Some(near), Option.Some(far)) = (l.chan(if across { .X } else { .Y }), l.chan(if across { .Y } else { .X })) else { return .None }
+    let names: Vec<str> = []
+    names_in(near.vals[0], mut names)
+    let own: Vec<str> = []
+    for q in names { if find_col(d.sets[set], q) is .Some(k) { let c = d.sets[set].cols[k]; if !c.aid && !c.run && !own.contains(c.name) { own.push(c.name.clone()) } } }
+    if own.len() != 1 { return .None }
+    if l.chan(.Label) is .Some(c) { if c.vals.len() == 1 && c.vals[0] is .Name(q) && lower(q) == lower(own[0]) { return .None } }
+    let sc = scope_all(d, set)
+    let still = Run { part: [], ord: [] }
+    let got: Option<(Vals, Vals, Vals, Vec<f64>)> = try {
+        let v = eval(d, sc, .Name(own[0].clone()), .None, still)?
+        let at = eval(d, sc, near.vals[0], .None, still)?
+        let off = eval(d, sc, far.vals[0], .None, still)?
+        let on: Vec<f64> = if l.filter is .Some(f) { eval(d, sc, f, .None, still)?.nums.clone() } else { Vec.filled(v.nums.len(), 1.0) }
+        .Some((v, at, off, on))
+    } catch { Fault.Say { .. } => .None }
+    let .Some((v, at, off, on)) = got else { return .None }
+    let rows: Vec<u64> = [i for i in 0..v.nums.len() if on[i] == 1.0 && std.f64.is_finite(at.nums[i]) && std.f64.is_finite(off.nums[i]) && !std.f64.is_nan(v.nums[i])]
+    let said: Map<u64, str> = Map.new()
+    for i in rows { let t = say_at(v, i); if said.lookup(at.nums[i].to_bits()) is .Some(q) { if q != t { return .None } } else { said.insert(at.nums[i].to_bits(), t) } }
+    let many = said.len()
+    if many < 2 || many > (if across { 24u64 } else { 40u64 }) || many == rows.len() && many > 12 { return .None }
+    // Measured numbers name no row, unless several shapes share each.
+    if v.kind == .Num && v.unit != .Year && many * 2 > rows.len() { return .None }
+    let gap = least_gap([off.nums[i] for i in rows])
+    if gap == 0.0 { gap = least_gap([at.nums[i] for i in rows]) }
+    let edge = range_of([off.nums[i] for i in rows]).0 - gap * 0.75
+    let spot = Expr.Num(edge)
+    let chans: Vec<Chan> = [
+        Chan { key: .X, vals: [if across { near.vals[0].clone() } else { spot.clone() }], to: .None, down: false }
+        Chan { key: .Y, vals: [if across { spot.clone() } else { near.vals[0].clone() }], to: .None, down: false }
+        Chan { key: .Label, vals: [.Name(own[0].clone())], to: .None, down: false }
+    ]
+    .Some(Layer { at: l.at, depth: 0, set: .Some(set), mark: .Text, chans, filter: l.filter.clone(), kids: [], lean: if across { "" } else { "end" } })
+}
+
+/// The smallest step between neighbours, 0 when all stand at one place.
+priv fn least_gap(xs: Vec<f64>) -> f64 {
+    let s = xs.clone()
+    s.sort_by({ a, b => order(a, b) })
+    let least = std.f64.INFINITY
+    for i in 1..s.len() { let q = s[i] - s[i - 1]; if q > 1e-9 { least = std.f64.min(least, q) } }
+    if std.f64.is_finite(least) { least } else { 0.0 }
+}

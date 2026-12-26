@@ -267,7 +267,7 @@ pub fn reachable(d: data.Data, set: u64) -> Vec<str> {
     for _ in 0u64..8 {
         let .Some(up) = d.sets[at].up else { break }
         at = up.set
-        for c in d.sets[at].cols { out.push(c.name.clone()) }
+        for c in d.sets[at].cols { if !out.contains(c.name) { out.push(c.name.clone()) } }
     }
     out
 }
@@ -707,7 +707,11 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
             }
             "cum" => {
                 let sum: f64 = 0.0
-                for i in ids { if !std.f64.is_nan(xs[i]) { sum += xs[i] }; out[i] = sum }
+                let most: f64 = 0.0
+                for i in ids {
+                    if !std.f64.is_nan(xs[i]) { sum += xs[i]; most = std.f64.max(most, std.f64.max(std.f64.abs(xs[i]), std.f64.abs(sum))) }
+                    out[i] = tidy(sum, most)
+                }
             }
             "change" => {
                 let base = std.f64.NAN
@@ -1184,7 +1188,9 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
             if op == .Sub && x.title.starts_with(below) { base.title = "${y.title} below the trend for ${x.title[below.len()..x.title.len()]}"; base.adds = false }
             let trend_of = "${x.title} expected from "
             if op == .Sub && y.title.starts_with(trend_of) { base.title = "${x.title} compared with the trend for ${y.title[trend_of.len()..y.title.len()]}"; base.adds = false }
-            if op == .Div { base.unit = if x.unit == y.unit { .Plain } else { x.unit }; base.adds = false }
+            // A price as a part of the highest price is no price, also where that one was worked out before and is a bare number now.
+            let alike = x.title != "" && lower(y.title).ends_with(" ${lower(x.title)}")
+            if op == .Div { base.unit = if x.unit == y.unit || alike { .Plain } else { x.unit }; base.adds = false }
             // One year minus another is an age.
             if x.unit == .Year { base.unit = y.unit; base.adds = false }
             if base.unit == .Year { base.unit = .Plain }
@@ -1302,7 +1308,8 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         let nums = [tidy(x, x) for x in reduce(f, v.nums, gs)]
         let r = v.clone()
         r.nums = nums
-        r.adds = f == "sum" || f == "count"
+        // A price picked out by `if()` adds up no better than the price itself.
+        r.adds = f == "count" || (f == "sum" && (v.adds || v.kind != .Num || !picks_out(args[0])))
         if f == "count" || f == "unique" { r = numbers(r.nums.clone(), if f == "count" { if v.kind == .Flag { "Number of $set_name" } else { "Number of ${soft(v.title)}" } } else { "Different ${soft(v.title)}" }); r.adds = f == "count"; r.counted = true; return r }
         r.base = v.title.clone()
         // What came in less what went out is a balance and not a total.
@@ -1403,6 +1410,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         let ten: f64 = 1.0
         if f == "round" && args.len() > 1 { for _ in 0u64..std.num.clamp(literal(args[1]), 0.0, 9.0).to_u64() { ten *= 10.0 } }
         r.nums = [match f { "abs" => std.f64.abs(x), "round" => std.f64.round(x * ten) / ten, "sqrt" => std.f64.sqrt(x), _ => if x > 0.0 { std.f64.log10(x) } else { std.f64.NAN } } for x in v.nums]
+        if (f == "sqrt" || f == "log") && v.title != "" { r.title = "${if f == "sqrt" { "Square root" } else { "Logarithm" }} of ${soft(v.title)}"; r.unit = .Plain; r.adds = false }
         return r
     }
     if v.kind != .Time { fail .Say { text: "`$f()` needs dates, and ${v.title} is a number" } }
@@ -1422,6 +1430,11 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
 
 /// The month, day or hour of a date as its number, where a formula goes on with it.
 priv fn part_number(e: Expr, v: Vals) -> Vals {
+    if v.kind == .Text && e is .Name(_) { if named_parts(v) is .Some(w) { return w } }
+    // `year=year(date)` kept as a column is still a year to count with.
+    if v.kind == .Time && e is .Name(s) { if one_of(lower(s), ["year", "yr", "y"]) || v.title == "Year" { if v.nums.all({ t => std.f64.is_nan(t) || floor_to(t, .Year) == t }) {
+        return Vals { kind: .Num, nums: [if std.f64.is_nan(t) { t } else { civil(t).y.to_f64() } for t in v.nums], levels: [], title: "Year", unit: .Year, adds: false }
+    } } }
     let .Call { f, .. } = e else { return v.clone() }
     if v.kind == .Time && f == "year" { return Vals { kind: .Num, nums: [if std.f64.is_nan(t) { t } else { civil(t).y.to_f64() } for t in v.nums], levels: [], title: "Year", unit: .Year, adds: false } }
     if v.kind != .Text || !one_of(f, ["month", "quarter", "weekday", "day", "hour"]) { return v.clone() }
@@ -1430,6 +1443,18 @@ priv fn part_number(e: Expr, v: Vals) -> Vals {
     if f == "month" || f == "quarter" { for k in 0..v.levels.len() { if v.levels[k] == month_name(1) || v.levels[k] == "Q1" { first = k } } }
     let all = v.levels.len().to_f64()
     Vals { kind: .Num, nums: [if std.f64.is_nan(t) { t } else { let q = t - first.to_f64(); (if q < 0.0 { q + all } else { q }) + (if f == "hour" { 0.0 } else { 1.0 }) } for t in v.nums], levels: [], title: v.title.clone(), adds: false }
+}
+
+/// A column that holds "Jan", "Feb" or "Mon", "Tue", as `month=month(date)` makes, counted from 1.
+priv fn named_parts(v: Vals) -> Option<Vals> {
+    let months: Vec<str> = [month_name(m) for m in 1i64..13]
+    if v.levels.len() == 0 { return .None }
+    for names in [months, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Q1", "Q2", "Q3", "Q4"]] {
+        let at: Vec<f64> = []
+        for t in v.levels { for k in 0..names.len() { if names[k] == t { at.push(k.to_f64() + 1.0) } } }
+        if at.len() == v.levels.len() { return .Some(Vals { kind: .Num, nums: [if std.f64.is_nan(q) { q } else { at[q.to_u64()] } for q in v.nums], levels: [], title: v.title.clone(), adds: false }) }
+    }
+    .None
 }
 
 /// `cost/1000` is not the cost: it's "Cost (thousands)", and `latency_ms/1000` is "Latency (s)".
@@ -1540,6 +1565,9 @@ pub fn is_code(v: Vals) -> bool {
 
 /// Largest first, with missing values last.
 pub fn falling(a: f64, b: f64) -> std.Ordering { if std.f64.is_nan(a) || std.f64.is_nan(b) { order(a, b) } else { order(b, a) } }
+
+/// `if(year=2005, price, 0)` is a column's own values, some of them left out.
+priv fn picks_out(e: Expr) -> bool { if e is .Call { f, args } { f == "if" && args.len() > 1 && args[1..args.len()].all({ a => a is .Name(_) || a is .Num(_) }) } else { false } }
 
 /// Whether the total of a column with this name (in lower case) means anything: people add up, prices don't.
 pub fn additive(w: str) -> bool {

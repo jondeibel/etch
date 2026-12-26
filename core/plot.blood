@@ -264,9 +264,10 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     if title == "" { if r.y is .Some(y) { if y.kind != .Num { title = say_at(y, i) } } }
     // Places in a drawing mean nothing by themselves; what the shape is made from does.
     if r.shape is .Some(q) { for v in q.told { tell_one(mut out, title, .Some(v.clone()), .None, i) } }
-    if !r.canvas && (if r.shape is .Some(q) { q.spot } else { true }) {
-        tell_one(mut out, title, r.x, r.x2, i)
-        tell_one(mut out, title, r.y, r.y2, i)
+    for v in r.sources { tell_one(mut out, title, .Some(v.clone()), .None, i) }
+    if !r.canvas && (if r.shape is .Some(q) { q.spot } else { true }) && !for_nodes(r.place) {
+        if !r.loose_x { tell_one(mut out, title, r.x, r.x2, i) }
+        if !r.loose_y { tell_one(mut out, title, r.y, r.y2, i) }
     }
     tell_one(mut out, title, r.color, .None, i)
     tell_one(mut out, title, r.size, .None, i)
@@ -275,12 +276,14 @@ pub fn tell(d: data.Data, r: Ready, i: u64) -> (str, Vec<(str, str)>) {
     tell_one(mut out, title, r.by, .None, i)
     if r.each is .Some(e) { tell_one(mut out, title, .Some(e.clone()), .None, i) }
     for v in r.ins { tell_one(mut out, title, .Some(v.clone()), .None, i) }
-    for v in r.tips { tell_one(mut out, title, .Some(v.clone()), .None, i) }
+    // A sentence of its own needs no name before it.
+    for v in r.tips { if v.title == "" && v.kind == .Text { if !std.f64.is_nan(v.nums[i]) { out.push(("", say_at(v, i))) } } else { tell_one(mut out, title, .Some(v.clone()), .None, i) } }
     if r.single && r.tips.len() > 0 { return (title, out) }
     if r.single {
         let more: u64 = 0
         for c in set.cols {
             if more >= 4 || out.len() >= 8 { break }
+            if c.aid { continue }
             let name = if c.said != "" { c.said.clone() } else { pretty(c.name) }
             let v = cell(c, row)
             if v == "" || v == title || v.len() > 60 || out.any({ p => p.0 == name }) { continue }

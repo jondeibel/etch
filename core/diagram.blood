@@ -22,7 +22,7 @@ pub fn name_of(d: data.Data, r: Ready, i: u64) -> str {
 pub fn is_placed(r: Ready) -> bool {
     if r.mark == .Arrow || r.mark == .Rule { return false }
     if r.rail { return true }
-    if r.mark == .Bar || r.mark == .Line || r.mark == .Area || r.canvas || (r.mark == .Path && r.place != .Map) { return false }
+    if r.mark == .Bar || r.mark == .Line || r.mark == .Area || r.canvas || (r.mark == .Path && r.place != .Map && !for_nodes(r.place)) { return false }
     if r.x.is_some() || r.y.is_some() { return false }
     true
 }
@@ -147,7 +147,7 @@ pub fn place_layer(d: data.Data, r: Ready, kids: [Layer], arrows: [Ready], at: p
             .Layers | .Tree => flow(d, w, kids, arrows, joins, at, how, mini, mut o, mut s, mut pal)
             .Web => web(d, w, arrows, joins, at, mut o, mut s, mut pal)
             .Map => map_places(d, w, arrows, joins, at, mini, mut o, mut s, mut pal)
-            .Ring => if w.r.size.is_some() || w.r.ins.len() > 0 { sunburst(d, w, at, mut o, mut s) } else { wheel(d, w, arrows, joins, at, mut o, mut s, mut pal) }
+            .Ring => if w.r.shape.is_none() && (w.r.size.is_some() || w.r.ins.len() > 0) { sunburst(d, w, at, mut o, mut s) } else { wheel(d, w, arrows, joins, at, mut o, mut s, mut pal) }
             _ => if w.r.ins.len() > 0 && joins.len() == 0 && kids.len() == 0 && (w.r.mark == .Box || w.r.mark == .Dot) { grouped(d, w, at, mut o) } else { if w.r.down == .Some(true) && w.r.mark == .Box && joins.len() == 0 && kids.len() == 0 { stacked_cards(d, w, at, mut o) } else { tiles(d, w, kids, arrows, joins, at, mini, mut o, mut s, mut pal) } }
         }
     }
@@ -260,14 +260,16 @@ priv fn sizes_of(r: Ready, mut s: Said) -> Vec<f64> {
 }
 
 priv fn pack(d: data.Data, w: Drawn, kids: [Layer], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
-    let h = if at.h > 0.0 { at.h } else { std.f64.clamp(at.w * 0.62, 300.0, 460.0) }
+    let h = if at.h > 0.0 { at.h } else { if w.r.figure { std.f64.clamp(at.w * 0.8, 300.0, 520.0) } else { std.f64.clamp(at.w * 0.62, 300.0, 460.0) } }
     let size = sizes_of(w.r, mut s)
+    // Shapes without `size=` are as large among themselves as their formulas make them.
+    if w.r.size.is_none() { if w.r.shape is .Some(q) { size = [v * v for v in reaches(q, w.r.n)] } }
     let inside: Set<u32> = Set.new()
     if w.r.single && w.r.ins.len() > 0 { if parents_of(d, w.r.set) is .Some(up) { for i in 0..up.len() { if up[i] != i { inside.insert(up[i].to_u32()) } } } }
     let all: Vec<u64> = [i for i in 0..w.r.n if size[i] > 0.0 && !inside.contains(w.r.row[i])]
     let boxes: Vec<place.Rect> = Vec.filled(w.r.n, place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
     let levels = w.r.ins.clone()
-    if w.r.mark == .Dot { bubbles(d, w, size, all, place.Rect { x: at.x, y: at.y, w: at.w, h }, mut o); return h }
+    if w.r.mark == .Dot || w.r.shape.is_some() { bubbles(d, w, size, all, place.Rect { x: at.x, y: at.y, w: at.w, h }, mut o); return h }
     pack_in(w, size, levels, all, 0, place.Rect { x: at.x, y: at.y, w: at.w, h }, mut boxes, mut o)
     let inner: Vec<place.Rect> = []
     let tiny: u64 = 0
@@ -429,17 +431,22 @@ priv fn pack_in(w: Drawn, size: [f64], levels: [Vals], idx: [u64], depth: u64, a
 priv fn bubbles(d: data.Data, w: Drawn, size: [f64], idx: [u64], at: place.Rect, mut o: Out) {
     let sorted = idx.to_vec()
     if w.r.ins.len() > 0 { let v = w.r.ins[0]; sorted.sort_by({ a, b => order(v.nums[a], v.nums[b]) }) }
-    let got = place.circles([size[i] for i in sorted], at, 2.0)
+    // The name of a figure goes under it, so there is a line of room between them.
+    let got = place.circles([size[i] for i in sorted], at, if w.r.figure { 13.0 } else { 2.0 })
+    if w.r.figure { for b in got { o.solid.push(place.Rect { x: b.x + b.w * 0.18, y: b.y + b.h * 0.12, w: b.w * 0.64, h: b.h * 0.76 }) } }
+    let plain = as_plain(w.r)
     for k in 0..sorted.len() {
         let i = sorted[k]
         let b = got[k]
         let c = hue(w, i)
         let tip = o.tell(d, w.r, i)
-        o.dot(b.x + b.w / 2.0, b.y + b.h / 2.0, b.w / 2.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip })
+        draw_node(w, plain, i, b.x + b.w / 2.0, b.y + b.h / 2.0, b.w / 2.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip }, mut o)
         keep_spot(mut o, w.r, i, b)
         let name = name_of(d, w.r, i)
-        let t = cut(name, b.w - 8.0, "inside")
-        if b.w > 30.0 && t.len() > 3 { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0, t, "middle", "inside", w.r.ids[i], c) } else { o.hidden += 1 }
+        // Inside a figure of several parts a name would cover it, and in one that isn't round there is less room.
+        if w.r.figure { o.offer(place.Rect { x: b.x, y: b.y + 2.0, w: b.w, h: b.h - 5.0 }, "duLR", name, "label", w.r.ids[i], b.w); continue }
+        let t = cut(name, if w.r.shape.is_some() { b.w * 0.64 } else { b.w - 8.0 }, "inside")
+        if b.w > 30.0 && t != "" && (t == name || t.len() > 7) { o.text(b.x + b.w / 2.0, b.y + b.h / 2.0, t, "middle", "inside", w.r.ids[i], c) } else { o.hidden += 1 }
     }
 }
 
@@ -1095,6 +1102,13 @@ priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Re
     let base = std.f64.clamp(std.f64.sqrt(at.w * h / std.f64.max(n.to_f64(), 1.0)) * 0.11, 3.0, 8.0)
     let most: f64 = if w.r.size is .Some(z) { range_of(z.nums).1 } else { range_of(deg).1 }
     let r: Vec<f64> = Vec.from_fn(n, { i => let v = if w.r.size is .Some(z) { z.nums[i] } else { deg[i] }; if v > 0.0 && most > 0.0 { base * 0.75 + std.f64.sqrt(v / most) * base * 1.6 } else { base * 0.75 } })
+    // A shape needs more room than a dot to be told by its outline, and says its own size when its formula has one.
+    if w.r.shape is .Some(q) {
+        let own = reaches(q, n)
+        let varied = w.r.size.is_none() && range_of(own).0 < 0.97
+        r = Vec.from_fn(n, { i => if varied { std.f64.max(own[i] * base * 3.4, 3.0) } else { (if w.r.size.is_some() { r[i] } else { base * 1.4 }) * 1.45 } })
+    }
+    let plain = as_plain(w.r)
     let group: Vec<u64> = if w.r.ins.len() > 0 { [if std.f64.is_nan(x) { 0 } else { x.to_u64() } for x in w.r.ins[0].nums] } else { if w.r.color is .Some(c) { if c.kind == .Text { [if std.f64.is_nan(x) { 0 } else { x.to_u64() } for x in c.nums] } else { [] } } else { [] } }
     let pts = place.web(r, [place.Edge { a: j.a, b: j.b } for j in joins], group, place.Rect { x: at.x + 6.0, y: at.y + 6.0, w: at.w - 12.0, h: h - 12.0 })
     let boxes: Vec<place.Rect> = Vec.from_fn(n, { i => place.Rect { x: pts[i].x - r[i], y: pts[i].y - r[i], w: r[i] * 2.0, h: r[i] * 2.0 } })
@@ -1108,7 +1122,7 @@ priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Re
     let brief_names = short_paths(w.r, Vec.from_fn(n, { i => name_of(d, w.r, i) }))
     for i in 0..n {
         let tip = o.tell(d, w.r, i)
-        o.dot(pts[i].x, pts[i].y, r[i], Look { c: near_hue(w, joins, i), id: w.r.ids[i].clone(), tip })
+        draw_node(w, plain, i, pts[i].x, pts[i].y, r[i], Look { c: near_hue(w, joins, i), id: w.r.ids[i].clone(), tip }, mut o)
         o.must = named.contains(i)
         o.offer(boxes[i], if named.contains(i) { "rludULDRc" } else { "rlud" }, cut(brief_names[i].replace("\n", ", "), 140.0, "label"), "label", w.r.ids[i], (if w.r.focus.len() > i && w.r.focus[i] == 1.0 { 1e6 } else { 0.0 }) + deg[i] + r[i])
         o.must = false
@@ -1192,11 +1206,14 @@ priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     for t in names { room = std.f64.max(room, std.f64.min(width_of(t, "label"), 120.0)) }
     let cx = at.x + at.w / 2.0
     let cy = at.y + side / 2.0
-    let radius = std.f64.max(std.f64.min(side / 2.0 - 18.0, at.w / 2.0 - room - 14.0), 40.0)
+    let radius = std.f64.max(std.f64.min(side / 2.0 - 18.0, at.w / 2.0 - room - (if w.r.shape.is_some() { 28.0 } else { 14.0 })), 40.0)
     let pts: Vec<place.Pt> = Vec.filled(n, place.Pt { x: cx, y: cy })
     let angle: Vec<f64> = Vec.filled(n, 0.0)
     for k in 0..n { let a = std.f64.TAU * k.to_f64() / n.to_f64() - std.f64.HALF_PI; angle[idx[k]] = a; pts[idx[k]] = place.Pt { x: cx + std.f64.cos(a) * radius, y: cy + std.f64.sin(a) * radius } }
-    let r = std.f64.clamp(std.f64.TAU * radius / std.f64.max(n.to_f64(), 1.0) * 0.32, 2.5, 7.0)
+    let r = std.f64.clamp(std.f64.TAU * radius / std.f64.max(n.to_f64(), 1.0) * 0.32, 2.5, if w.r.shape.is_some() { 20.0 } else { 7.0 })
+    let plain = as_plain(w.r)
+    let many: Vec<f64> = if w.r.size is .Some(z) { let top = std.f64.max(range_of(z.nums).1, 1e-12); [std.f64.sqrt(std.f64.max(v, 0.0) / top) for v in z.nums] } else { if w.r.shape is .Some(q) { reaches(q, n) } else { Vec.filled(n, 1.0) } }
+    let rs: Vec<f64> = [std.f64.max(r * v, 2.0) for v in many]
     let paints: Vec<Paint> = [pal.paint(d, a, [], mut s) for a in arrows]
     for j in joins {
         let a = pts[j.a]
@@ -1215,7 +1232,7 @@ priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.
     }
     for i in 0..n {
         let tip = o.tell(d, w.r, i)
-        o.dot(pts[i].x, pts[i].y, r, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip })
+        draw_node(w, plain, i, pts[i].x, pts[i].y, rs[i], Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }, mut o)
         let b = place.Rect { x: pts[i].x - r, y: pts[i].y - r, w: r * 2.0, h: r * 2.0 }
         o.solid.push(b)
         o.offer(b, if std.f64.abs(std.f64.cos(angle[i])) < 0.2 { if std.f64.sin(angle[i]) < 0.0 { "urlUL" } else { "drl" } } else { if std.f64.cos(angle[i]) > 0.0 { "r" } else { "l" } }, cut(names[i], 120.0, "label"), "label", w.r.ids[i], 10.0)

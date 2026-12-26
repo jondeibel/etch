@@ -68,6 +68,16 @@ pub struct Ready {
     pub shape: Option<Shape> = .None
     /// x and y are places in a drawing: the same scale both ways, and no axes.
     pub canvas: bool = false
+    /// No names but the ones asked for, which side of its place a text begins on, and whether it is heavy.
+    /// x or y comes from columns made up to draw with, so its numbers mean nothing; `sources` are the measures behind them.
+    pub loose_x: bool = false
+    pub loose_y: bool = false
+    pub sources: Vec<Vals> = []
+    /// Stands for figures of several parts, which are drawn once their places are known.
+    pub figure: bool = false
+    pub hush: bool = false
+    pub lean: str = ""
+    pub bold: bool = false
     pub wear: Wear = Wear {}
     /// What `tip=` adds to the hover card.
     pub tips: Vec<Vals> = []
@@ -434,7 +444,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if (freely || winds_back(d, sc, l)?) && l.mark == .Line && !l.has(.Sort) { plain_order = true }
     let uses_field = names_field(l)
     for c in l.chans {
-        if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || (c.key == .Color && !(uses_field && l.mark == .Cell)) || c.key == .Focus { continue }
+        if c.vals.len() < 2 || c.key == .In || c.key == .Sort || (c.key == .Label && !uses_field) || c.key == .Each || c.key == .By || c.key == .Tip || (c.key == .Color && !(uses_field && l.mark == .Cell)) || c.key == .Focus { continue }
         if sc.fields.len() == 0 { sc.fields = field_names(c) } else { if sc.fields.len() != c.vals.len() { fail .Say { text: "two lists of different length on one line; list the same number of columns in each" } } }
     }
     if sc.fields.len() > 1 {
@@ -481,6 +491,14 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
         } }
     }
+    // Down the page through time, whatever the other side does on the way.
+    if l.mark == .Line && !l.has(.Sort) && !plain_order { if l.chan(.X) is .Some(x) { if l.chan(.Y) is .Some(y) {
+        if x.vals.len() == 1 && y.vals.len() == 1 && x.to.is_none() && y.to.is_none() && !agg_chan(y.to_owned()) && !window_chan(y.to_owned()) {
+            let v = eval(d, sc, y.vals[0], .None, no_run)?
+            let w = if agg_chan(x.to_owned()) || window_chan(x.to_owned()) { numbers([], "") } else { eval(d, sc, x.vals[0], .None, no_run)? }
+            if v.kind == .Time && w.kind == .Num { l.chans.push(Chan { key: .Sort, vals: [y.vals[0].clone()], to: .None, down: false }) }
+        }
+    } } }
     if !(plain_order && l.mark == .Line) { pre_agg(d, sc, mut l, mut say_to)? }
     if d.sets.len() > 1 && d.sets[set].link.is_none() {
         let used: Vec<str> = []
@@ -536,6 +554,10 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     let r = Ready { at: l.at, set, mark: l.mark, place: l.place, pile: l.pile, polar: l.polar, side: l.side, curtain: l.curtain, pointed: l.pointed, moving: l.moving, wind: l.wind.clone(), rail: l.rail, free: l.free, down: l.down, quote: l.quote.clone(), head: l.head.clone(), n, ins: [], focus: [], row: [], count: Vec.filled(n, 0), single: !grouped && sc.fields.len() < 2, ids: [], rows: [], whole, wear: l.wear.clone() }
     if n > 0 && (l.chans.any({ c => counts_off(d, set, c) }) || outline.any({ c => counts_off(d, set, c) })) { sc.vars = counted_off(d, sc, l, g, n)? }
     r.canvas = freely
+    if l.drew { add(mut say_to.guess, "x and y are places in a drawing, so there are no axes") }
+    r.hush = l.hush
+    r.lean = l.lean.clone()
+    r.bold = l.bold
     if grouped { r.row = [sc.items.row[i.to_u64()] for i in gs.first]; for i in gs.of { r.count[i.to_u64()] += 1 } } else { r.row = sc.items.row.clone(); r.count = Vec.filled(n, 1) }
     if src.kids.len() > 0 {
         if grouped {
@@ -552,7 +574,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if pass == 1 && l.chans.any({ c => window_chan(c) }) { shares_and_order(d, sc, l, g, mut r, mut run)? }
         for c in l.chans {
             if window_chan(c) != (pass == 1) { continue }
-            if c.key == .Tip { for e in c.vals { let v = eval(d, sc, e, g, run)?; if v.title == "" { v.title = pretty(expr_name(e)) }; r.tips.push(move v) }; continue }
+            if c.key == .Tip { for e in c.vals { let v = eval(d, sc, e, g, run)?; if v.kind == .Text && e is .Two { .. } { v.title = "" } else if v.title == "" { v.title = pretty(expr_name(e)) }; r.tips.push(move v) }; continue }
             let v = eval_chan(d, sc, c, g, run)?
             if (c.key == .X || c.key == .Y) && c.vals.all({ e => if e is .Call { f, args } { f == "log" && args.len() > 0 } else { false } }) {
                 // The axis takes care of the logarithm, so ticks and facts keep the real numbers.
@@ -595,7 +617,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
                 .Y => { r.y = .Some(v); r.y2 = far }
-                .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c) || (if c.vals[0] is .Call { f, args: _ } { f == "first" || f == "last" } else { false })) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
+                .Color => { r.color = .Some(if v.kind == .Time && distinct(v) <= 6 && !(l.mark == .Line && plain_order) { let w = as_levels(v); w.ordered = true; w } else { if (r.single || !agg_chan(c) || (if c.vals[0] is .Call { f, args: _ } { f == "first" || f == "last" } else { false })) && is_code(v) { let w = as_levels(v); w.ordered = distinct(v) <= 6 && lower(v.title).ends_with("year"); w } else { v } }) }
                 .Size => { r.size = .Some(v) }
                 .Z => { if v.kind != .Num { fail .Say { text: "`z=` is a height, and ${soft(v.title)} holds no numbers" } }; r.z = .Some(v) }
                 // The name already stands beside its bar, so the bar shows its number.
@@ -631,6 +653,21 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
             }
         }
     }
+    if l.mark != .Path { for key in [Key.X, Key.Y] { if l.chan(key) is .Some(c) {
+        let names: Vec<str> = []
+        for v in c.vals { names_in(v, mut names) }
+        if c.to is .Some(t) { names_in(t, mut names) }
+        let cols = d.sets[set].cols
+        let made: Vec<u64> = []
+        for t in names { if find_col(d.sets[set], t) is .Some(k) { made.push(k) } }
+        if made.len() == 0 || made.len() < names.len() || !made.any({ k => cols[k].aid }) { continue }
+        if key == .X { r.loose_x = true } else { r.loose_y = true }
+        if grouped { continue }
+        for k in made { for t in cols[k].from { if find_col(d.sets[set], t) is .Some(q) { if cols[q].kind == .Num && !cols[q].aid && !cols[q].run && r.sources.len() < 3 {
+            let v = eval(d, sc, .Name(t.clone()), .None, no_run)?
+            if v.kind == .Num && v.unit != .Year && !r.sources.any({ p => p.title == v.title }) { r.sources.push(move v) }
+        } } } }
+    } } }
     // Lines with heights are ridges, one behind the other, or one curve through space in the order of the rows.
     if r.mark == .Line && r.z.is_some() { if r.y is .Some(y) {
         let rows_of_them = distinct(y)
@@ -684,7 +721,18 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if r.mark == .Line && !r.live && !r.polar && n > 1 {
         let runs = series_of(r, true)
         let seen: Set<u32> = Set.new()
-        if runs.all({ k => seen.insert(k) }) { fail .Say { text: "every line would have a single point; to join two values of each name use `bar y=NAME x=A..B`, such as `x=first(V)..last(V)`" } }
+        let lone = runs.all({ k => seen.insert(k) })
+        // One spot for each month: the line goes through them, month after month.
+        let across = if r.x is .Some(x) { x.kind == .Num } else { false }
+        if lone && r.color.is_none() && r.each.is_none() && across { if r.by.clone() is .Some(b) { if b.kind != .Text || b.ordered {
+            r.by = .None
+            r.sort = .Some(b.clone())
+            r.sorted = true
+            if r.label.is_none() { r.label = .Some(b.clone()) }
+            add(mut say_to.guess, "joined in order of ${soft(b.title)}")
+            lone = false
+        } } }
+        if lone { fail .Say { text: "every line would have a single point; to join two values of each name use `bar y=NAME x=A..B`, such as `x=first(V)..last(V)`" } }
     }
     if r.mark == .Bar && !r.live && r.x2.is_none() && r.y2.is_none() {
         if r.x is .Some(x) { if r.y is .Some(y) { if x.kind != .Num && y.kind != .Num {
@@ -900,7 +948,7 @@ pub fn shades_along(r: Ready) -> bool {
     if r.by.is_some() && r.z.is_none() {
         // Tracks of several storms, each coloured by its own wind: the colour changes on the way, so it can't be what tells them apart.
         let .Some(c) = r.color.clone() else { return false }
-        if c.kind != .Num || distinct(c) <= 3 || (if r.x is .Some(x) { x.kind == .Text } else { true }) { return false }
+        if (c.kind != .Num && c.kind != .Time) || distinct(c) <= 3 || (if r.x is .Some(x) { x.kind == .Text } else { true }) { return false }
         let of: Vec<u32> = Vec.filled(r.n, 0)
         for v in [r.by.clone(), r.each.clone()] { if v is .Some(b) { split(mut of, b) } }
         let first: Map<u32, f64> = Map.new()
@@ -909,7 +957,7 @@ pub fn shades_along(r: Ready) -> bool {
     }
     if r.each.is_some() { return false }
     let (Option.Some(c), Option.Some(x)) = (r.color.clone(), r.x.clone()) else { return false }
-    c.kind == .Num && (x.kind != .Text || r.z.is_some()) && (r.z.is_some() || distinct(x) == r.n) && distinct(c) > 3
+    (c.kind == .Num || c.kind == .Time) && (x.kind != .Text || r.z.is_some()) && (r.z.is_some() || distinct(x) == r.n || r.canvas || distinct(c) * 2 > r.n || (r.sorted && c.kind == .Time)) && distinct(c) > 3
 }
 
 pub fn series_of(r: Ready, panels: bool) -> Vec<u32> {

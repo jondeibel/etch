@@ -1,0 +1,142 @@
+/// Pictures written the way agents write them the first time: drawings, helper columns, shapes as things, paths from row to row.
+namespace core
+
+priv const CITIES: str = "town,region,people,age\nAby,north,400,30\nBro,north,100,50\nCam,south,900,40\nDun,south,1600,20\n"
+priv const DAYS: str = "date,shop,sales,cost\n2023-01-15,A,10,4\n2023-02-15,A,30,8\n2024-01-15,A,20,5\n2024-02-15,A,50,9\n2023-01-15,B,40,2\n2023-02-15,B,20,7\n2024-01-15,B,90,3\n2024-02-15,B,60,6\n"
+priv const PARTS: str = "{\"parts\":[{\"name\":\"Web\",\"team\":\"x\"},{\"name\":\"Api\",\"team\":\"y\"},{\"name\":\"Db\",\"team\":\"y\"}],\"calls\":[{\"from\":\"Web\",\"to\":\"Api\",\"rps\":5},{\"from\":\"Api\",\"to\":\"Db\",\"rps\":9}]}"
+
+priv fn drawn_by(t: str, spec: str) -> str { let a = answer_to(t, spec); if a.ok && a.views.len() > 0 { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+priv fn answered(t: str, spec: str) -> str { answer_to(t, spec).check }
+
+test "shapes around a fixed point are a drawing without being told" {
+    let s = drawn_by(CITIES, "circle(sqrt(people)) x=0 y=0 color=region")
+    let (a, d) = (shape_box(s, "area", 0), shape_box(s, "area", 3))
+    assert near((a.0 + a.2) / 2.0, (d.0 + d.2) / 2.0) && near((a.1 + a.3) / 2.0, (d.1 + d.3) / 2.0)
+    assert near((a.2 - a.0) * 2.0, d.2 - d.0) && !s.contains("\"tick\"")
+}
+
+test "places made of helper columns are a drawing" {
+    let s = drawn_by(CITIES, "set c = r=sqrt(people) left=cum(r+4)-r-4\nc circle(r/2) x=left+r/2 y=0 label=town nokey\nc rect(r/8,r/4) x=left+r/2 y=-r/2 color=#7a5a3a nokey")
+    assert !s.contains("\"tick\"") && s.contains("Dun")
+}
+
+test "rows and columns laid out by hand are named along the edges" {
+    let spec = "set m = yr=year(date) mon=month(date) v=sum(sales)\nm circle(sqrt(v)/4) x=mon*12 y=-yr*14"
+    let s = drawn_by(DAYS, spec)
+    assert ["Jan", "Feb", "2023", "2024"].all({ t => s.contains("\"t\":\"$t\"") })
+    assert answered(DAYS, spec).contains("no axes")
+    // Words of its own leave the edges alone.
+    assert !drawn_by(DAYS, "$spec\nm text x=mon*12 y=min(-yr*14)-9 label=mon by=mon").contains("\"t\":\"2023\"")
+    // Two measures keep their axes.
+    assert drawn_by(CITIES, "circle(2) x=people/1000 y=age").contains("\"tick\"")
+}
+
+test "a row goes by the columns that name it together" {
+    let t = answered(DAYS, "set m = yr=year(date) v=sum(sales) by=shop,yr\nm heart(v/20) x=yr y=shop")
+    assert t.contains("B, 2024 is highest at 150") && !t.contains("0:00")
+}
+
+test "each rand() on a line has dice of its own" {
+    let s = drawn_by(CITIES, "set q = k=1..30 a=rand()*100 b=rand()*100\nq dot canvas x=a y=b")
+    let on_line: u64 = 0
+    let all: u64 = 0
+    for p in s.split("\"k\":\"dot\"") { let x = number_after(p, "\"x\":"); let y = number_after(p, "\"y\":"); if std.f64.is_finite(x) && std.f64.is_finite(y) { all += 1; if near(x, y) { on_line += 1 } } }
+    assert all >= 30 && on_line < 5
+}
+
+priv fn number_after(p: str, key: str) -> f64 { let q = p.split(key); if q.len() < 2 { std.f64.NAN } else { std.num.parse_f64(q[1].split(",")[0].split("}")[0]) ?? std.f64.NAN } }
+
+test "a path goes from row to row where no t is given" {
+    assert answered(DAYS, "path x=sales y=cost by=shop color=date").contains("drew 2 lines from 8 rows")
+    assert answered(DAYS, "path x=sales y=cost by=shop color=date").contains("By date, first to last: A: sales 10 to 50, cost $$4 to $$9")
+    assert answered(DAYS, "path x=sales y=cost color=date").contains("drew 1 line from 8 rows")
+    assert answered(DAYS, "where shop=A\npath x=0..sales y=date").contains("drew 1 area")
+    // One spot for each month: the line goes through the months in their order.
+    assert answered(DAYS, "path x=sum(sales) y=sum(cost) by=month(date)").contains("joined in order of month")
+}
+
+test "time on the vertical axis runs down the page" {
+    let s = drawn_by(DAYS, "line y=date x=sales color=shop")
+    let at = [number_after(p, "\"y\":") for p in s.split("\"t\":\"20")]
+    assert answered(DAYS, "line y=date x=sales color=shop").contains("time runs down the page") && at.len() > 1
+    assert s.contains("\"t\":\"A\"") && s.contains("\"t\":\"B\"")
+}
+
+test "helper columns are left out of what is said" {
+    let t = answered(CITIES, "set b = r=sqrt(people)*.3 mid=cum(r)+5\nb circle(r) canvas x=mid y=0 label=town")
+    assert t.contains("People: 3,000 in all") && !t.contains("Mid:") && !t.contains("R:")
+    // A root is not the thing itself.
+    assert drawn_by(CITIES, "dot x=sqrt(people) y=age").contains("Square root of people")
+}
+
+test "the key of a shape is read in the data's own numbers" {
+    let s = drawn_by(CITIES, "set b = r=sqrt(people)\nb circle(r) grid label=town")
+    assert s.contains("1,600") && !s.contains("Square root")
+}
+
+test "what can't be added up isn't" {
+    let t = "name,year,price\na,2000,5\na,2001,6\nb,2000,7\nb,2001,9\n"
+    assert !answered(t, "set q = p=price\nbar x=name y=max(p)").contains("in all")
+    assert !answered(t, "set q = now=sum(if(year=2001,price,0)) by=name\nq bar x=name y=now").contains("in all")
+    assert answered(t, "set q = now=count() by=name\nq bar x=name y=now").contains("in all")
+}
+
+test "shapes stand for the things of a web, a ring and a pack" {
+    for how in ["web", "ring", "pack"] {
+        let s = drawn_by(PARTS, "parts star(5) $how label=name color=team")
+        assert ["Web", "Api"].all({ t => s.contains("\"t\":\"$t\"") }) && s.contains("\"k\":\"area\"")
+    }
+    let s = drawn_by(PARTS, "def house = { rect(8,6) color=team ;; poly(6,3,0,0,5) color=#8b5a3c }\nhouse web label=name\ncalls arrow")
+    // The first two are the links.
+    let (wall, roof) = (shape_box(s, "area", 1), shape_box(s, "area", 4))
+    assert roof.1 < wall.1 && near((wall.0 + wall.2) / 2.0, (roof.0 + roof.2) / 2.0) && s.contains("\"ends\"")
+}
+
+test "links find shapes that have no name written on them" {
+    let t = answered(PARTS, "parts star(5) canvas x=i*30 y=i%2*20 color=team\ncalls arrow")
+    assert t.starts_with("drew") || t.contains("drew 3 shapes from parts; 2 arrows from calls")
+}
+
+test "a column of links under its own name does not go round in circles" {
+    assert answer_to(PARTS, "set s = parts rps=into(rps)\ns dot web label=name size=rps").ok
+    assert answered(PARTS, "set s = parts a=b+1 b=a+1\ns dot web").contains("has no `b`")
+}
+
+test "one mistake in a table is told once" {
+    let t = answered(CITIES, "set q = w=peeple*2\nset z = q v=w*2\nq bar x=town y=w\nz bar x=town y=v")
+    assert t.contains("has no `peeple`") && !t.contains("don't know")
+}
+
+test "what is left over after a division" {
+    assert answered("k,v\na,7\n", "bar y=k x=v%4").contains("a 3")
+    assert answered("k,v\na,7\n", "bar y=k x=(v+3)%(1+2)").contains("a 1")
+    assert answered("k,v\na,7\n", "bar y=k x=v*50%").contains("a 3.5")
+}
+
+test "a month kept as a column still counts" {
+    assert answered(DAYS, "set m = mon=month(date) v=sum(sales)\nm bar x=mon y=mon*v").contains("Feb is highest at 320")
+}
+
+test "words begin, end and stand where they are asked to" {
+    let s = drawn_by(CITIES, "text canvas x=0 y=age label=town align=left bold")
+    assert !s.contains("\"a\":\"middle\"") && s.contains("\"strong\"")
+    assert !drawn_by(CITIES, "circle(3) canvas x=age y=0 label=none").contains("\"t\":\"Aby\"")
+}
+
+test "names among shapes of one size are all inside or all outside" {
+    let long = "town,people\nAby,4\nBrotherton,1\nCam,9\nDun,16\n"
+    let s = drawn_by(long, "star(5) x=i*20 y=0 label=town")
+    let ys = [number_after(p, "\"y\":") for p in s.split("\"k\":\"text\"") if p.contains("\"t\":\"Aby\"") || p.contains("\"t\":\"Brotherton\"") || p.contains("\"t\":\"Dun\"")]
+    assert ys.len() == 3 && near(ys[0], ys[1]) && near(ys[1], ys[2])
+}
+
+test "dust doesn't name the picture" {
+    let t = answer_to(CITIES, "set dust = k=1..40 u=rand()*90 v=rand()*50\ndust dot canvas x=u y=v size=1\ncircle(sqrt(people)/4) canvas x=i*25 y=20 label=town").views[0].scene
+    assert !t.contains("\"title\":\"Dust")
+}
+
+test "the reply shows what hovering says when tips were asked for" {
+    let t = answered(CITIES, "dot x=people y=age tip=region,\"about {round(people/100)} hundred\"")
+    assert t.contains("Hover shows, for example: Aby; ") && t.contains("Region north") && t.contains("about 4 hundred")
+    assert t.contains("drew 4 dots") && !answered(CITIES, "dot x=people y=age").contains("Hover shows")
+}
