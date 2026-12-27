@@ -6,7 +6,7 @@ Measured on 27 December 2026 on Windows 11 with a Ryzen 7 7800X3D. Three things 
 |---|---:|---:|---:|
 | **Etch** | **0.08 s** | **23** | 70 of 72 |
 | Plotly Express | 1.5 s | 86 | **72 of 72** |
-| seaborn | 3.3 s | 88 | **72 of 72** |
+| seaborn | 3.3 s | 87 | **72 of 72** |
 | Vega-Lite | 1.5 s | 105 | 55 of 72 |
 
 Etch has to be explained first: its guide is 5,300 tokens, while models already know the others. Counting every token alike, that is paid back after about 85 pictures in one conversation.
