@@ -646,6 +646,12 @@ const isShape = it => it.k === 'rect' || it.k === 'dot'
 const plain = new Set(['grid', 'axis', 'link', 'frame', 'row'])
 const who = it => it.id ?? (it.tip != null ? 'tip ' + it.tip : undefined)
 
+/** Whether a shape is long and thin, by how much its edge holds. A circle is 1, a square 0.8. */
+function slender(lines) {
+  let area = 0, edge = 0
+  for (const l of lines) for (let k = 0, j = l.length - 2; k < l.length; j = k, k += 2) { area += l[j] * l[k + 1] - l[k] * l[j + 1]; edge += Math.hypot(l[k] - l[j], l[k + 1] - l[j + 1]) }
+  return 2 * Math.PI * Math.abs(area) < 0.35 * edge * edge
+}
 const ready = new WeakMap()
 function prepare(scene) {
   let s = ready.get(scene)
@@ -738,6 +744,8 @@ function prepare(scene) {
   }
   // The things of a free drawing are lit softly from above. Shades that stand for amounts stay as they are.
   if (scene.free) for (const p of s.parts) {
+    // See-through strands show each other where they cross; a gap around them would eat their thin ends.
+    p.bareEdge = p.g === 'area' && !!(p.wr && p.wr.fade) && slender(p.f)
     if ((p.g !== 'area' && p.it.k !== 'rect') || p.edge || p.wr && (p.wr.hatch || p.wr.fade) || !/^(#|s\d|other)/.test(p.it.c || '')) continue
     p.rim = p.g === 'area' && !!p.it.sw
     p.lit = (p.it.o ?? 1) >= 0.85 && Math.min(p.b[2] - p.b[0], p.b[3] - p.b[1]) >= 12 ? [p.b[1], p.b[3]] : null
@@ -853,6 +861,7 @@ function edges(n) {
     }
   } else if (p.g === 'area' && p.it.sw) {
     // Borders on a map are gaps, as between blocks.
+    if (p.bareEdge) return
     if (!p.rim) n.e.setAttribute('stroke', css(surface))
     n.e.setAttribute('stroke-width', p.it.sw); n.e.setAttribute('stroke-linejoin', 'round')
   } else if (p.g === 'text') {

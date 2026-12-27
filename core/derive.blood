@@ -4,7 +4,7 @@ namespace core
 /// One column of a made table: a value, a run `1..floors`, or a list that gives one row for each of its values.
 pub struct Field { pub name: str, pub vals: Vec<Expr>, pub to: Option<Expr>, pub step: Option<Expr> }
 
-priv struct Making { priv at: u64, priv name: str, priv source: Option<u64>, priv fields: Vec<Field>, priv filter: Option<Expr>, priv tops: Vec<Top>, priv sort: Option<Chan>, priv by: Vec<Expr> }
+priv struct Making { priv at: u64, priv name: str, priv source: Option<u64>, priv fields: Vec<Field>, priv filter: Option<Expr>, priv tops: Vec<Top>, priv sort: Option<Chan>, priv by: Vec<Expr>, priv ranks: Vec<str> = [] }
 
 /// More rows than this are a mistake in a range, and would take minutes.
 priv const MOST_ROWS: f64 = 1000000.0
@@ -166,7 +166,7 @@ priv fn told_col(d: data.Data, set: u64, e: Expr, v: Vals, name: str) -> data.Co
     if name.len() <= 2 && v.title.len() > 2 && !one_of(v.title, ["Place in order", "How many"]) { c.said = v.title.clone() }
     // `r=sqrt(pop)*.36` only helps to draw, so what it goes by is told instead.
     let moved = e is .Two { .. } || (if e is .Call { f, args } { (f == "if" || f == "pick") && args.len() > 2 && args[1..args.len()].any({ a => a is .Num(_) }) } else { false })
-    let by_hand = moved && one_of(lower(name), ["mid", "middle", "half", "left", "right", "px", "py", "cx", "cy", "x0", "x1", "x2", "y0", "y1", "y2", "lane", "slot", "off", "offset", "pos", "shift", "inner", "outer", "rad", "radius", "angle", "turn", "theta", "spread", "jitter", "col", "row"])
+    let by_hand = moved && one_of(lower(name), ["mid", "middle", "half", "left", "right", "px", "py", "cx", "cy", "x0", "x1", "x2", "y0", "y1", "y2", "lane", "slot", "off", "offset", "pos", "shift", "inner", "outer", "rad", "radius", "angle", "turn", "theta", "spread", "jitter", "col", "row", "side"])
     if !name.contains(" ") && (by_hand || helps(d, set, e)) {
         c.aid = true
         let names: Vec<str> = []
@@ -178,6 +178,8 @@ priv fn told_col(d: data.Data, set: u64, e: Expr, v: Vals, name: str) -> data.Co
         } }
         if c.said.len() > 44 { c.said = "" }
     }
+    // One looked up in another table is still one.
+    if e is .Name(s) { if find_col(d.sets[set], s).is_none() { if reach(d, set, s) is .Some(r) { if d.sets[r.set].cols[r.col].aid { c.aid = true } } } }
     c
 }
 
@@ -400,6 +402,19 @@ priv fn mixes(d: data.Data, set: u64, f: Field, fields: [Field], keys: [str]) ->
     bare.any({ n => !one_of(lower(n), keys) && (reach(d, set, n).is_some() || fields.any({ q => lower(q.name) == lower(n) })) })
 }
 
+/// Whether a column says something of a group and not of a row: a total, or the place of the group among the others.
+priv fn of_group(f: Field, m: Making) -> bool { m.ranks.contains(lower(f.name)) || has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) }
+
+priv fn alone(f: Field) -> bool { f.vals.len() == 1 && f.to.is_none() }
+
+/// The columns that only count, beside totals of something that has a name: `town rain=sum(rain) sort=-rain row=i` numbers the towns.
+priv fn ranks_of(d: data.Data, set: u64, m: Making) -> Vec<str> {
+    if !m.fields.any({ f => alone(f) && has_agg(f.vals[0]) }) || !m.fields.any({ f => alone(f) && (if f.vals[0] is .Name(n) { find_col(d.sets[set], n).is_some() } else { false }) }) { return [] }
+    let out: Vec<str> = []
+    for f in m.fields { if alone(f) { let names: Vec<str> = []; names_in(f.vals[0], mut names); if names.len() > 0 && names.all({ n => (lower(n) == "i" || lower(n) == "n") && find_col(d.sets[set], n).is_none() && !m.fields.any({ q => lower(q.name) == lower(n) }) }) { out.push(lower(f.name)) } } }
+    out
+}
+
 /// Whether a column takes the place of the one it is made from: `v=sum(v)`.
 priv fn takes_over(f: Field) -> bool {
     if f.vals.len() != 1 || f.to.is_some() || looks_back(f.vals[0], [lower(f.name)]) { return false }
@@ -465,6 +480,7 @@ priv fn make_table(mut d: data.Data, given: Making) -> str fails { Fault } {
         s.up = .Some(data.Up { set: base, row: Vec.from_fn(s.rows, { i => i.to_u32() }) })
         d.sets.push(move s)
     } else { d.sets.push(data.Set { name: m.name.clone(), rows: 1, cols: [], up: .None, link: .None, made: true }) }
+    m.ranks = ranks_of(d, home, m)
     let ok = try { fill_table(mut d, home, m)?; "" } catch { Fault.Say { text: why } => why }
     if ok != "" { let _ = d.sets.try_pop(); fail .Say { text: ok } }
     // `set sales = sales where year=2005` takes the place of the old one, which other sets may still refer to.
@@ -481,15 +497,15 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     // Names that stand alone beside totals are what the totals are grouped by.
     let keys: Vec<str> = []
     let totals = false
-    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() { if has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) { totals = true } else { keys.push(lower(f.name)); if f.vals[0] is .Name(n) { keys.push(lower(n)) } } } else { keys.push(lower(f.name)) } }
-    let plain = m.fields.any({ f => f.vals.len() > 1 || f.to.is_some() || !has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) && !has_own_window(f.vals[0]) })
+    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() { if of_group(f, m) { totals = true } else { keys.push(lower(f.name)); if f.vals[0] is .Name(n) { keys.push(lower(n)) } } } else { keys.push(lower(f.name)) } }
+    let plain = m.fields.any({ f => f.vals.len() > 1 || f.to.is_some() || !of_group(f, m) && !has_own_window(f.vals[0]) })
     let wide = totals && !plain && m.fields.any({ f => mixes(d, home, f, m.fields, []) }) || totals && m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && mixes(d, home, f, m.fields, keys) && !one_each(d, home, f, m, keys) })
     let grouped = totals && !wide
     // `by=country p=last(pop)` has a row for each country, with its name in it.
     let more: Vec<Field> = []
     if grouped { for e in m.by { let name = col_name(e); if !m.fields.any({ f => lower(f.name) == lower(name) }) && !by_later(d, home, e, m) { more.push(Field { name, vals: [e.clone()], to: .None, step: .None }) } } }
     if more.len() > 0 {
-        let alone = !m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) })
+        let alone = !m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && !of_group(f, m) })
         let q = m.clone()
         for f in m.fields { more.push(f.clone()) }
         q.fields = move more
@@ -507,7 +523,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
         settle_rows(mut d, mut t, m, false)?
         if f.to is .Some(to) { run_out(mut d, home, f, to)?; nth = []; long = 0; t.have.push(lower(f.name)); i += 1; continue }
         if f.vals.len() > 1 { list_out(mut d, home, f, mut nth, mut long)?; t.have.push(lower(f.name)); i += 1; continue }
-        if grouped && has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) { late.push(lower(f.name)); i += 1; continue }
+        if grouped && of_group(f, m) { late.push(lower(f.name)); i += 1; continue }
         // Row by row, when a column goes by what stands in it, or in one that comes later, one row above.
         let missing: Vec<str> = [lower(q.name) for q in m.fields[i..m.fields.len()] if find_col(d.sets[home], q.name).is_none() || lower(q.name) == lower(f.name)]
         if looks_back(f.vals[0], missing) {
@@ -597,7 +613,7 @@ priv fn one_each(d: data.Data, set: u64, own: Field, m: Making, keys: [str]) -> 
     let none = Run { part: [], ord: [] }
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let any = false
-    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) { let v = try { eval(d, sc, f.vals[0], .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v); any = true } }
+    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() && !of_group(f, m) { let v = try { eval(d, sc, f.vals[0], .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v); any = true } }
     if !any { return false }
     let gs = groups_of(of)
     // `peak=max(price) half=price/peak day=date by=symbol`: with a row each there is nothing to total, so the totals go along `by=`.

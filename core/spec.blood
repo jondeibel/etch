@@ -1083,16 +1083,24 @@ pub fn steps_of(sh: Sheet) -> Vec<Vec<Layer>> {
     out
 }
 
+/// Whether a line draws the same whatever the data holds, such as a ring behind the rest.
+priv fn backdrop(l: Layer) -> bool {
+    if l.set.is_some() || l.filter.is_some() || l.runs.len() > 0 { return false }
+    let names: Vec<str> = []
+    for c in l.chans { for v in c.vals { names_in(v, mut names) } }
+    l.chans.len() > 0 && names.all({ s => one_of(lower(s), ["t", "pi", "tau"]) })
+}
+
 /// `change` laid over a picture: its keys replace the same keys, its filter narrows, its words take over.
 priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
     let out: Vec<Layer> = base.to_vec()
     let lead: u64 = 0
-    while lead + 1 < out.len() && (out[lead].mark == .Rule || out[lead].mark == .Text) { lead += 1 }
+    while lead + 1 < out.len() && (out[lead].mark == .Rule || out[lead].mark == .Text || backdrop(out[lead])) { lead += 1 }
     let set = out[lead].set
     for i in 0..out.len() {
         // Words written beside the marks come and go with them.
         if i != lead && out[i].mark == .Text && out[i].set == set && out[i].quote == "" { if change.filter is .Some(f) { let next = refiltered(out[i].filter, f); out[i].filter = .Some(move next) }; continue }
-        if i != lead && (out[i].set != set || out[i].mark == .Rule || out[i].mark == .Text || out[i].mark == .Arrow) { continue }
+        if i != lead && (out[i].set != set || out[i].mark == .Rule || out[i].mark == .Text || out[i].mark == .Arrow || backdrop(out[i])) { continue }
         for c in change.chans {
             let had = out[i].has(c.key)
             if !had && i != lead && c.key != .Focus && c.key != .Play { continue }

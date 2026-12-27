@@ -49,6 +49,32 @@ test "a sort goes by the new column when it takes the name of an old one" {
     assert c.ok && c.check.contains("v 9..19")
 }
 
+test "a place beside totals is that of the group" {
+    let rows = "town,v\nBro,9\nAby,5\nAby,5\n"
+    let a = reply(rows, "set w = town t=sum(v) sort=-t row=i up=100-i*10\nbar y=town x=up")
+    assert a.ok && a.check.contains("Made w: 2 rows") && a.check.contains("row 0..1, up 90..100") && a.check.contains("Aby is highest at 100")
+    // With nothing named beside it, it tells the rows apart as before.
+    assert reply(rows, "set w = k=i t=sum(v)\nbar y=k x=t").check.contains("Made w: 3 rows")
+}
+
+test "a strand between two things is called after both, and helpers aren't told" {
+    let a = reply("from_town,to_town,trips\nAby,Bro,5\nAby,Cam,9\nBro,Cam,4\n", "set t = from_town n=sum(trips) row=i\nset s = from_town to_town trips place=t.row side=if(trips<5,1,-1)\ns shape x=place*20+side*sin(t) y=cos(t) t=0..3 by=from_town,to_town tip=trips")
+    assert a.ok && a.check.contains("Hover shows, for example: Aby, Bro; Trips 5.")
+    // A step finds the strands behind a ring that is only there to look at.
+    let c = reply("from_town,to_town,trips\nAby,Bro,5\nAby,Cam,9\nBro,Cam,4\n", "arc(30,0,1) x=0 y=0 color=#f0a860\nshape x=i*20+sin(t) y=cos(t) t=0..3 by=from_town,to_town\n> \"All\"\n> \"Cam\" focus=Cam")
+    assert c.ok && !c.check.contains("nothing here is called")
+    // Each of the two picks it out.
+    let b = reply("from_town,to_town,trips\nAby,Bro,5\nAby,Cam,9\nBro,Cam,4\n", "shape x=i*20+sin(t) y=cos(t) t=0..3 by=from_town,to_town focus=Cam")
+    assert b.ok && !b.check.contains("nothing here is called") && b.views[0].scene.split("\"c\":\"other\"").len() == 2
+}
+
+test "names that are all given a colour aren't said to be grey" {
+    let many = "k,v\na,1\nb,2\nc,3\nd,4\ne,5\nf,6\ng,7\nh,8\ni,9\nj,10\n"
+    assert reply(many, "bar y=k x=v color=k").check.contains("the rest grey")
+    let own = reply(many, "style a=#111111 b=#222222 c=#333333 d=#444444 e=#555555 f=#666666 g=#777777 h=#888888 i=#999999 j=#aaaaaa\nbar y=k x=v color=k")
+    assert own.ok && !own.check.contains("grey")
+}
+
 test "a column can go on from the row before it" {
     let a = reply(TOWNS, "set grow = day=0..10 had=2*prev(had,.5)\nline x=day y=had")
     assert a.ok && a.check.contains("had 1..1,024")
