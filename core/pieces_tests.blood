@@ -73,3 +73,25 @@ test "what is wrong with a piece is said in words" {
     assert answer_to(T4, "def f\nbar y=k x=v").check.contains("def name(a,b=2)")
     assert answer_to(T4, "def f = { dot x=v\nbar y=k x=v").check.contains("never closed")
 }
+
+test "a label can work with what a piece was given" {
+    let want = answer_to(T4, "bar y=k x=v label=\"{round(w/v)}x\"")
+    assert want.ok && want.views[0].scene.contains("10x")
+    for t in ["def lab(p,q) = { bar y=k x=p label=\"{round(q/p)}x\" }\nlab(v,w)", "def lab(p,q) = bar y=k x=p label=\"{q/p}x\"\nlab(v,w)", "def lab(p) = bar y=k x=v label=\"{p}x\"\nlab(w/v)"] {
+        let a = answer_to(T4, t)
+        assert a.ok && a.views[0].scene.contains("\"10x\"")
+    }
+    // Names with spaces, texts and lists go in as they are.
+    let odd = answer_to("k,big one,w\na,2,10\nb,4,40\n", "def lab(p,q,t) = bar y=k x=p label=\"{if(p>3,t,'small')} {round(q/p)}\"\nlab(`big one`,w,\"large\")")
+    assert odd.ok && odd.views[0].scene.contains("large 10") && odd.views[0].scene.contains("small 5")
+    // A column in backticks is that column, whatever the piece calls its own.
+    let own = answer_to(T4, "def lab(v) = bar y=k x=v label=\"{`w`+0} {v+0}\"\nlab(w*2)")
+    assert own.ok && own.views[0].scene.contains("\"10 20\"")
+}
+
+test "a named value can be part of a sum in a label" {
+    let a = answer_to(T4, "def spread = w-v\nbar y=k x=v label=\"{round(spread/9)} of {spread}\"")
+    assert a.ok && a.views[0].scene.contains("\"1 of 9\"") && a.views[0].scene.contains("\"4 of 36\"")
+    let b = answer_to(T4, "def twice(a) = a*2\nbar y=k x=v label=\"{twice(w)} and {round(twice(w)/3)}\"")
+    assert b.ok && b.views[0].scene.contains("\"20 and 7\"")
+}

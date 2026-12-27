@@ -310,3 +310,39 @@ test "a stack says where it counts a missing value as zero" {
     assert answer_to("month,k,v\n2024-01,a,10\n2024-01,c,8\n2024-02,c,30\n2024-03,a,5\n2024-03,c,20\n", "area x=month y=v color=k").check.contains("a has no value at some points in between")
     assert !answer_to("month,k,v\n2024-01,a,10\n2024-01,c,8\n2024-02,c,30\n2024-03,c,20\n", "area x=month y=v color=k").check.contains("no value at")
 }
+
+priv const NESTED: str = "item,kind,v,n\na,x,5,one\nb,x,3,\nc,y,4,two\nd,y,2,\ne,y,1,\n"
+
+/// How often a text is written in a picture.
+priv fn times_in(scene: str, what: str) -> u64 {
+    let n: u64 = 0
+    for _ in scene.split(what) { n += 1 }
+    n - 1
+}
+
+/// How often a name is written beside the rows.
+priv fn rows_named(scene: str, name: str) -> u64 { times_in(scene, "\"t\":\"$name\",\"s\":\"label\"") }
+
+test "a panel lists only its own names when no name is in two of them" {
+    let a = answer_to(NESTED, "bar y=item x=v each=kind").views[0].scene
+    for t in ["a", "b", "c", "d", "e"] { assert rows_named(a, t) == 1 }
+    // Its rows can still be dragged over: each name goes with the spot it is written at.
+    assert times_in(a, "\"names\":[[") == 2
+    assert times_in(answer_to(NESTED, "bar x=item y=v each=kind").views[0].scene, "\"names\":[[") == 2
+    // Names that both panels have still line up, unless each is to have its own scale.
+    let both = "item,kind,v\na,x,5\nb,x,3\na,y,4\nc,y,2\n"
+    let shared = answer_to(both, "bar y=item x=v each=kind down").views[0].scene
+    let own = answer_to(both, "bar y=item x=v each=kind free down").views[0].scene
+    assert rows_named(shared, "b") == 2 && rows_named(own, "b") == 1 && rows_named(own, "a") == 2 && rows_named(own, "c") == 1
+    // A gap in months is something to see.
+    let months = answer_to("m,kind,v\nJan,x,5\nFeb,x,3\nMar,y,4\nApr,y,2\n", "bar y=m x=v each=kind down").views[0].scene
+    assert rows_named(months, "Mar") == 2
+}
+
+test "a label with nothing to say writes nothing" {
+    for t in ["bar y=item x=v label=n", "bar x=item y=v label=n", "dot x=v y=item label=n", "dot x=v y=v label=if(v>4,item,\"\")", "text x=v y=item label=n", "circle(v) grid label=n", "rule x=v label=n", "item box label=n", "bar y=item x=v label=if(kind=\"x\",item,\"\")"] {
+        let a = answer_to(NESTED, t)
+        if a.ok { assert !a.views[0].scene.contains("missing") }
+    }
+    assert answer_to(NESTED, "bar y=item x=v label=n").views[0].scene.contains("\"one\"")
+}

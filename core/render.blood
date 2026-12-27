@@ -118,6 +118,12 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let own_x = count > 1 && own_ranges(ws, frame, count)
     let free_x = count > 1 && !tracks && !canvas && own_scale(ws, frame.x)
     let free_y = count > 1 && !canvas && own_scale(ws, frame.y)
+    // Names that belong to one panel only are listed there and nowhere else. While a picture plays its rows stay where they are.
+    let lists = count > 1 && !mini && !canvas && !calendar && !o.lifting && at.h <= 0.0 && pal.hold.is_none()
+    let names_y: Vec<Axis> = if lists { own_names(ws, frame.y, false, count) } else { [] }
+    let names_x: Vec<Axis> = if lists { own_names(ws, frame.x, true, count) } else { [] }
+    let apart_x = free_x || names_x.len() > 0
+    let apart_y = free_y || names_y.len() > 0
     let ends = if mini || count > 1 || o.lifting { 0.0 } else { end_room(ws, frame, at.w) }
 
     let y_ticks = frame.y.clone()
@@ -153,7 +159,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             let m = if measure_x { w.r.x.clone() } else { w.r.y.clone() }
             let wide: f64 = 0.0
             for i in 0..w.r.n {
-                let t = if w.r.label is .Some(l) { say_at(l, i) } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
+                let t = if w.r.label is .Some(l) { label_at(l, i) } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
                 wide = std.f64.max(wide, width_of(t, "label") + 8.0)
             }
             wide = std.f64.min(wide, at.w * 0.3)
@@ -178,7 +184,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
             let .Some(t) = w.r.label else { continue }
             let (lo, hi) = range_of(w.x)
             for i in 0..w.r.n {
-                let half = std.f64.min(width_of(say_at(t, i), "label") / 2.0, at.w * 0.12)
+                let half = std.f64.min(width_of(label_at(t, i), "label") / 2.0, at.w * 0.12)
                 if w.x[i] == lo { pads.0 = std.f64.max(pads.0, half) }
                 if w.x[i] == hi { pads.1 = std.f64.max(pads.1, half) }
             }
@@ -200,12 +206,12 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let cols: u64 = 1
     if count > 1 {
         let least = if named { left + 120.0 } else { if at.w < 500.0 { 145.0 } else { 175.0 } }
-        cols = if own_x || tracks { 1 } else { panels_across(at.w, least, count) }
+        cols = if own_x || tracks || names_y.len() > 0 { 1 } else { panels_across(at.w, least, count) }
         // `each=year across` is one row while there is any room for it, `down` one under the other.
         for w in ws { if w.r.each.is_some() { if w.r.down is .Some(v) { if v { cols = 1 } else { if at.w >= 110.0 * count.to_f64() { cols = count } } } } }
     }
     let gap = if count > 1 { 18.0 } else { 0.0 }
-    let pw = if free_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
+    let pw = if apart_y { (at.w - gap * (cols - 1).to_f64()) / cols.to_f64() - left } else { (at.w - left - ends - gap * (cols - 1).to_f64()) / cols.to_f64() }
     let map = is_map(frame) || canvas
     // Pictures one below the other share their names at the very top.
     let flags: Vec<Flag> = if (count == 1 || (cols == 1 && !own_x && !free_x)) && !mini && !map { flags_for(ws, frame, at.x + left + pads.0, pw - pads.0 - pads.1, at.x + at.w) } else { [] }
@@ -215,7 +221,8 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     // Lines that run down the page have their names between their ends and the scale.
     let sink = if falls && foot > 0.0 && ws.any({ w => w.r.mark == .Line && !w.r.hush && w.runs > 1 }) { 15.0 } else { 0.0 }
     foot += sink
-    if foot > 0.0 && folds(frame.x, pw / std.num.max(frame.x.levels.len(), 1).to_f64()) { foot += 12.0 }
+    let two_lines = if names_x.len() > 0 { names_x.any({ a => folds(a, pw / std.num.max(a.levels.len(), 1).to_f64()) }) } else { folds(frame.x, pw / std.num.max(frame.x.levels.len(), 1).to_f64()) }
+    if foot > 0.0 && two_lines { foot += 12.0 }
     if canvas && !mini { room_for_words(ws, mut frame.x, pw - pads.0 - pads.1) }
     let ph = if at.h > 0.0 { at.h - head - foot } else {
         if named { std.f64.max(row_height(ws, frame, pw) * frame.y.levels.len().to_f64(), if o.lifting && ws.any({ w => w.r.mark == .Line }) { pw * 0.5 } else { 0.0 }) } else {
@@ -240,26 +247,33 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         frame.y.lo = my - ih / k / 2.0; frame.y.hi = my + ih / k / 2.0
     }
     let rows = (count + cols - 1) / cols
-    let ph_all = ph + (if count > 1 { HEAD } else { 0.0 })
-    let row_gap = if own_x || free_x { 30.0 } else { if count > 1 { 12.0 } else { 0.0 } }
+    let over = if count > 1 { HEAD } else { 0.0 }
+    let row_gap = if own_x || apart_x { if names_x.len() > 0 && two_lines { 42.0 } else { 30.0 } } else { if count > 1 { 12.0 } else { 0.0 } }
+    // A panel is as tall as its own list, and a row of panels as its tallest.
+    let highs: Vec<f64> = Vec.from_fn(count, { p => if names_y.len() > 0 { ph / std.f64.max(frame.y.levels.len().to_f64(), 1.0) * std.num.max(names_y[p].levels.len(), 1).to_f64() } else { ph } })
+    let tops: Vec<f64> = [0.0]
+    for r in 0..rows { let h: f64 = 0.0; for p in r * cols..std.num.min((r + 1) * cols, count) { h = std.f64.max(h, highs[p]) }; tops.push(tops[r] + h + over + row_gap) }
     if y_title { o.text(at.x, at.y + 7.0, frame.y.title, "start", "axis", "", ""); o.solid.push(place.Rect { x: at.x, y: at.y, w: width_of(frame.y.title, "axis"), h: 14.0 }) }
     let slanted: Option<Vec<Tick>> = .None
     for p in 0..count {
         let c = p % cols
         let r = p / cols
-        let x0 = at.x + left + c.to_f64() * (pw + gap + (if free_y { left } else { 0.0 }))
-        let y0 = at.y + head + r.to_f64() * (ph_all + row_gap) + (if count > 1 { HEAD } else { 0.0 })
+        let x0 = at.x + left + c.to_f64() * (pw + gap + (if apart_y { left } else { 0.0 }))
+        let y0 = at.y + head + tops[r] + over
+        let ph = highs[p]
         let pan = Panel { bare: canvas, sink, box: place.Rect { x: x0, y: y0, w: pw, h: ph }, x: frame.x.clone(), y: frame.y.clone(), level: if count > 1 { p.to_f64() } else { -1.0 }, flags: if p == 0 { flags.clone() } else { [] }, quiet: flags.len() > 0 }
         if own_x { let (lo, hi) = panel_range(ws, p, count); pan.x.lo = lo; pan.x.hi = hi }
         if free_x { pan.x = panel_axis(ws, frame.x, p, true) }
         if free_y { pan.y = panel_axis(ws, frame.y, p, false) }
+        if names_x.len() > 0 { pan.x = names_x[p].clone() }
+        if names_y.len() > 0 { pan.y = names_y[p].clone() }
         pan.x.set(x0 + pads.0, x0 + pw - pads.1)
         if falls { pan.y.set(y0 + pads.3, y0 + ph - pads.2) } else if frame.y.kind == .Band || calendar { pan.y.set(y0, y0 + ph) } else { pan.y.set(y0 + ph - pads.2, y0 + pads.3) }
         pan.half_x = half_step(ws, pan.x, true)
         pan.half_y = half_step(ws, pan.y, false)
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
         let last_row = p + cols >= count
-        if !mini && !map { frame_lines(pan, ws, c == 0 || free_y, last_row || own_x || free_x, measure_x || blank_x, measure_y, left, at, mut o, mut s) }
+        if !mini && !map { frame_lines(pan, ws, c == 0 || apart_y, last_row || own_x || apart_x, measure_x || blank_x, measure_y, left, at, mut o, mut s) }
         if map0 && !canvas && !mini { land_under(pan, mut o); o.land = true }
         let mark = o.items.len()
         let after: u64 = 0
@@ -279,7 +293,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if !mini && !o.lifting && (count == 1 || (count <= 12 && !own_x)) { crosshair(ws, pan, mut o) }
         if !mini && !map0 { cuts(pan, mut o) }
     }
-    let used = head + rows.to_f64() * ph_all + (rows - 1).to_f64() * row_gap + foot
+    let used = head + tops[rows] - row_gap + foot
     if !mini { buried(ws, mut s) }
     if canvas && !mini { o.free = true }
     if x_title { o.text(at.x + left + (at.w - left - ends) / 2.0, at.y + used + 7.0, frame.x.title, "middle", "axis", "", ""); used += 16.0 }
@@ -403,7 +417,7 @@ priv fn end_room(ws: [Drawn], f: Frame, w: f64) -> f64 {
     for l in ws {
         if bands(l) { let t = band_ends(l); for q in t { room = std.f64.max(room, std.f64.min(width_of(q.name, "label"), 165.0) + 17.0) }; continue }
         // A name that travels needs room beside the outermost spot it comes to.
-        if l.r.mark == .Path && l.r.moving && l.r.lap.is_some() { if l.r.label is .Some(t) { for i in 0..l.r.n { room = std.f64.max(room, std.f64.min(width_of(say_at(t, i), "label"), 140.0) + 14.0) } }; continue }
+        if l.r.mark == .Path && l.r.moving && l.r.lap.is_some() { if l.r.label is .Some(t) { for i in 0..l.r.n { room = std.f64.max(room, std.f64.min(width_of(label_at(t, i), "label"), 140.0) + 14.0) } }; continue }
         if l.r.mark != .Line || (l.runs < 2 && !called(l)) || l.runs > 40 { continue }
         for name in run_names(l) { room = std.f64.max(room, std.f64.min(width_of(name, "label"), 140.0) + 17.0) }
     }
@@ -456,14 +470,14 @@ priv fn band_labels(w: Drawn, p: Panel, room: f64, mut o: Out) {
 priv fn called(w: Drawn) -> bool {
     let .Some(l) = w.r.label else { return false }
     if w.r.mark != .Line || w.runs != 1 || w.r.n < 2 || w.r.smooth || l.kind != .Text || shades_along(w.r) { return false }
-    let first = say_at(l, 0)
-    first != "" && first != "missing" && l.nums.all({ x => x == l.nums[0] })
+    let first = label_at(l, 0)
+    first != "" && l.nums.all({ x => x == l.nums[0] })
 }
 
 priv fn run_names(w: Drawn) -> Vec<str> {
     let out: Vec<str> = Vec.filled(w.runs, "")
     if shades_along(w.r) && w.r.by.is_none() { return out }
-    if called(w) { if w.r.label is .Some(l) { return [say_at(l, 0)] } }
+    if called(w) { if w.r.label is .Some(l) { return [label_at(l, 0)] } }
     let v: Option<Vals> = if w.r.by is .Some(b) { .Some(b.clone()) } else { if w.r.color is .Some(c) { .Some(c.clone()) } else { .None } }
     let .Some(k) = v else { return out }
     for i in 0..w.r.n { let r = w.run[i].to_u64(); if out[r] == "" { out[r] = say_at(k, i) } }
@@ -618,7 +632,7 @@ priv fn keep_spot(mut o: Out, r: Ready, i: u64, at: place.Rect) {
     // Progress drawn inside a task is still the same task.
     if o.spots.get_cloned_str(r.ids[i]) is .Some(old) { if lies_in(at, old) { return } }
     o.spots.insert(r.ids[i].clone(), at)
-    if r.label is .Some(l) { o.spots.insert("name/${say_at(l, i)}", at) }
+    if r.label is .Some(l) { let t = label_at(l, i); if t != "" { o.spots.insert("name/$t", at) } }
 }
 
 priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quiet: bool, mut o: Out, mut s: Said) {
@@ -719,13 +733,13 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
             let spot = place.Rect { x: std.f64.min(lo, cx - r), y: std.f64.min(thin.y, cy - r), w: if w.up { r * 2.0 } else { len + r * 2.0 }, h: if w.up { len + r * 2.0 } else { r * 2.0 } }
             o.solid.push(spot)
             keep_spot(mut o, w.r, i, spot)
-            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say_at(l, i), "label", w.r.ids[i], 1000.0 + len) }
+            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, label_at(l, i), "label", w.r.ids[i], 1000.0 + len) }
             continue
         }
         // Something that starts and ends at once, such as a launch, is a point in time.
         // The done part of a task that hasn't started is nothing at all.
         if ranged && over && len < 0.5 {
-            if w.r.label is .Some(l) { let whole = o.spots.get_cloned_str(w.r.ids[i]) ?? place.Rect { x: g0, y: mid - 8.0, w: 0.0, h: 16.0 }; if !w.up { o.offer(whole, "rl", say_at(l, i), "label", w.r.ids[i], 1000.0) } }
+            if w.r.label is .Some(l) { let whole = o.spots.get_cloned_str(w.r.ids[i]) ?? place.Rect { x: g0, y: mid - 8.0, w: 0.0, h: 16.0 }; if !w.up { o.offer(whole, "rl", label_at(l, i), "label", w.r.ids[i], 1000.0) } }
             continue
         }
         if ranged && len < 2.0 && grow.kind == .Time && along.kind == .Band {
@@ -736,7 +750,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
             let spot = place.Rect { x: cx - r, y: cy - r, w: r * 2.0, h: r * 2.0 }
             o.solid.push(spot)
             keep_spot(mut o, w.r, i, spot)
-            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, say_at(l, i), "label", id, 1000.0) }
+            if w.r.label is .Some(l) { o.offer(spot, if w.up { "ud" } else { "rl" }, label_at(l, i), "label", id, 1000.0) }
             continue
         }
         if len > 0.0 && len < 1.0 && !w.piled { len = 1.0 }
@@ -752,7 +766,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
         o.rect(rect, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: std.f64.min(4.0, thick / 3.0), round, o: if open { 0.45 } else { if outer.is_some() && c == "ink" { 0.55 } else { 1.0 } } })
         o.solid.push(rect)
         keep_spot(mut o, w.r, i, rect)
-        let lab = if w.r.label is .Some(l) { say_at(l, i) } else { "" }
+        let lab = if w.r.label is .Some(l) { label_at(l, i) } else { "" }
         if steps && lab == "" && idx.len() <= 24 && !mini_run(w, idx) {
             let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
             if m is .Some(q) { let by = brief(q, std.f64.abs(v0 - v)); lab = if v == 0.0 { by } else { if v0 < v { "−$by" } else { "+$by" } } }
@@ -895,8 +909,8 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         let picked = w.r.focus.len() > i && w.r.focus[i] == 1.0
         if w.r.label is .Some(l) {
             if w.r.focus.len() > 0 && !picked { continue }
-            let t = say_at(l, i).replace("\n", ", ")
-            if t == "" || t == "missing" { continue }
+            let t = label_at(l, i).replace("\n", ", ")
+            if t == "" { continue }
             if r < least && !picked { continue }
             if r > 14.0 && width_of(t, "inside") < r * 2.0 - 4.0 { names.push((xs[i], ys[i], t, i)) } else {
                 o.offer(beside, "rlud", cut(t, 150.0, "label"), "label", w.r.ids[i], (if picked { 1e6 } else { 0.0 }) + r * 10.0 + far_out(xs[i], ys[i], b))
@@ -1046,7 +1060,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
         let tip = o.tip(if names[k] == "" { p.y.title.clone() } else { names[k].clone() }, ends_txt)
         o.path(path, Look { c: c.clone(), id: own, tip, dash: l.len() > 1 && not_yet(if names[k] == "" { p.y.title } else { names[k] }), sw: if back { 1.2 } else { if mini { 1.5 } else { 2.0 } }, o: if timed && !shaded { 0.35 } else if back && crowded { 0.55 } else { if w.r.focus.len() > 0 && !back { 1.0 } else { if w.runs > 60 { 0.35 } else { if w.runs > 20 { 0.6 } else { 1.0 } } } } })
         for q in shades { o.path(q.0, Look { c: q.1.clone(), sw: 3.5 }) }
-        let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => say_at(q, i) != names[k] }) } else { false }
+        let along = if w.r.label is .Some(q) { l.len() <= 60 && w.runs <= 12 && l.any({ i => label_at(q, i) != names[k] }) } else { false }
         if (l.len() <= 14 || along) && w.runs <= 12 && !mini && !back && !w.r.smooth && (!timed || along) {
             for i in l {
                 let x = p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 })
@@ -1054,7 +1068,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
                 if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
                 let t = o.tell(d, w.r, i)
                 o.dot(x, y, 4.0, Look { c: if shades_along(w.r) { hue(w, i) } else { c.clone() }, id: w.r.ids[i].clone(), tip: t })
-                if along { if w.r.label is .Some(q) { let far = if i == l[0] || i == l[l.len() - 1] { 100.0 } else { 0.0 }; let box = place.Rect { x: x - 4.0, y: y - 4.0, w: 8.0, h: 8.0 }; o.solid.push(box); o.offer(box, "urldURLD", cut(say_at(q, i), 120.0, "label"), "label", w.r.ids[i], 50.0 + far) } }
+                if along { if w.r.label is .Some(q) { let far = if i == l[0] || i == l[l.len() - 1] { 100.0 } else { 0.0 }; let box = place.Rect { x: x - 4.0, y: y - 4.0, w: 8.0, h: 8.0 }; o.solid.push(box); o.offer(box, "urldURLD", cut(label_at(q, i), 120.0, "label"), "label", w.r.ids[i], 50.0 + far) } }
             }
         }
     }
@@ -1264,7 +1278,7 @@ priv fn flags_for(ws: [Drawn], f: Frame, x0: f64, wide: f64, edge: f64) -> Vec<F
         for i in 0..w.r.n {
             let x = ax.pos(w.x[i])
             if !std.f64.is_finite(x) || x < x0 - 1.0 || x > x0 + wide + 1.0 || at.any({ q => std.f64.abs(q.0 - x) < 0.6 }) { continue }
-            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
+            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { label_at(l, i) } else { "" } }
             if t != "" { at.push((x, t)) }
         }
     }
@@ -1318,13 +1332,13 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
             let (lo, hi) = if flat { (std.f64.max(std.f64.min(x, x2) - hx, b.x), std.f64.min(std.f64.max(x, x2) + hx, b.x + b.w)) } else { (std.f64.max(std.f64.min(y, y2) - hy, b.y), std.f64.min(std.f64.max(y, y2) + hy, b.y + b.h)) }
             if !(hi > lo) || !seen.insert(Pair { a: lo.to_bits(), b: hi.to_bits() }) { continue }
             o.rect(if flat { place.Rect { x: lo, y: b.y, w: hi - lo, h: b.h } } else { place.Rect { x: b.x, y: lo, w: b.w, h: hi - lo } }, Look { c: if w.r.color.is_some() || w.r.wear.tint != "" { hue(w, i) } else { "ink" }, o: 0.09 })
-            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
+            let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { label_at(l, i) } else { "" } }
             if t != "" && p.level <= 0.0 { if flat { o.offer(place.Rect { x: lo, y: b.y, w: hi - lo, h: 14.0 }, "crl", t, "strong", "", 1e8) } else { o.offer(place.Rect { x: b.x + b.w - width_of(t, "strong") - 6.0, y: lo + 2.0, w: width_of(t, "strong"), h: 14.0 }, "c", t, "strong", "", 1e8) } }
             continue
         }
         if !ranged && !seen.insert(Pair { a: std.f64.round(x * 10.0).to_bits(), b: std.f64.round(y * 10.0).to_bits() }) { continue }
         let c = if w.r.color.is_some() || w.r.wear.tint != "" { hue(w, i) } else { "ink" }
-        let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { "" } }
+        let name = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { label_at(l, i) } else { "" } }
         if p.bare && name == "" && !ranged {
             // Where a line stands in a drawing says nothing.
             o.path(if std.f64.is_finite(x) { "M${px(x)} ${px(b.y)}V${px(b.y + b.h)}" } else { "M${px(b.x)} ${px(y)}H${px(b.x + b.w)}" }, Look { c: if w.r.color.is_some() || w.r.wear.tint != "" { c.clone() } else { "link" }, sw: 1.5 })
@@ -1349,7 +1363,7 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         if std.f64.is_finite(x) && x >= b.x - 1.0 && x <= b.x + b.w + 1.0 {
             o.path("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}", if p.quiet { Look { c: if w.r.color.is_some() { c.clone() } else { "link" }, sw: 1.2 } } else { Look { c: c.clone(), sw: 1.5, dash: true } })
             o.solid.push(place.Rect { x: x - 0.5, y: b.y, w: 1.0, h: b.h })
-            let t = if name == "" { if w.r.x is .Some(v) { say_at(v, i) } else { "" } } else { name.clone() }
+            let t = if name == "" && w.r.label.is_none() { if w.r.x is .Some(v) { say_at(v, i) } else { "" } } else { name.clone() }
             // Beside small pictures the name stands once, inside the first.
             if p.level <= 0.0 && t != "" {
                 // Names of moments close together step down, so none of them is lost.
@@ -1366,7 +1380,8 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         if std.f64.is_finite(y) && y >= b.y - 1.0 && y <= b.y + b.h + 1.0 {
             o.path("M${px(b.x)} ${px(y)}H${px(b.x + b.w)}", Look { c: c.clone(), sw: 1.5, dash: true })
             o.solid.push(place.Rect { x: b.x, y: y - 0.5, w: b.w, h: 1.0 })
-            let t = if name == "" { if w.r.y is .Some(v) { say_at(v, i) } else { "" } } else { name }
+            let t = if name == "" && w.r.label.is_none() { if w.r.y is .Some(v) { say_at(v, i) } else { "" } } else { name }
+            if t == "" { continue }
             let tw = width_of(t, "strong")
             let spots = [place.Rect { x: b.x + b.w - tw - 2.0, y: y - 17.0, w: tw, h: 14.0 }, place.Rect { x: b.x + 4.0, y: y - 17.0, w: tw, h: 14.0 }, place.Rect { x: b.x + b.w - tw - 2.0, y: y + 3.0, w: tw, h: 14.0 }, place.Rect { x: b.x + 4.0, y: y + 3.0, w: tw, h: 14.0 }]
             o.tags.push(Tag { text: t, style: "strong", id: "", rank: 1e8, spots: spots.to_vec(), align: ["start", "start", "start", "start"] })
@@ -1447,9 +1462,9 @@ priv fn broken_words(w: Drawn, p: Panel, idx: [u64], style: str) -> Map<u64, Vec
     let .Some(l) = w.r.label else { return out }
     if idx.len() > 200 || idx.len() < 2 || w.x.len() == 0 { return out }
     let all: Vec<(u64, f64, f64, f64)> = []
-    for i in idx { let t = say_at(l, i); if t != "" && t != "missing" { all.push((i, p.x.pos(w.x[i]), if w.y.len() > 0 { p.y.pos(w.y[i]) } else { 0.0 }, width_of(t, style))) } }
+    for i in idx { let t = label_at(l, i); if t != "" { all.push((i, p.x.pos(w.x[i]), if w.y.len() > 0 { p.y.pos(w.y[i]) } else { 0.0 }, width_of(t, style))) } }
     for a in all {
-        let t = say_at(l, a.0)
+        let t = label_at(l, a.0)
         if !t.contains(" ") || !all.any({ b => b.0 != a.0 && std.f64.abs(b.2 - a.2) < 12.0 && std.f64.abs(b.1 - a.1) > 1.0 && std.f64.abs(b.1 - a.1) < (a.3 + b.3) / 2.0 + 3.0 }) { continue }
         let two = fold_two(t, a.3 * 0.66, style)
         if two.len() == 2 && !two.any({ q => q.ends_with("…") }) { out.insert(a.0, two) }
@@ -1483,8 +1498,8 @@ priv fn room_for_words(ws: [Drawn], mut x: Axis, wide: f64) {
             if w.r.mark != .Text || w.r.quote != "" || w.x.len() != w.r.n || w.r.n > 200 { continue }
             let .Some(l) = w.r.label else { continue }
             for i in 0..w.r.n {
-                let t = say_at(l, i)
-                if t == "" || t == "missing" || !std.f64.is_finite(w.x[i]) { continue }
+                let t = label_at(l, i)
+                if t == "" || !std.f64.is_finite(w.x[i]) { continue }
                 let tall = type_size(w.r, i)
                 let b = if w.r.bold { "F" } else { "f" }
                 let part = width_of(t, if tall > 0.0 { "$b${fixed(tall, 0)}" } else { if w.r.n <= 24 { "${b}14" } else { "label" } }) / k
@@ -1528,14 +1543,14 @@ priv fn free_type(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], o: Out) -> f64 {
     for tall in [15.0f64, 14.0, 13.0] {
         let style = "f${fixed(tall, 0)}"
         let all: Vec<(f64, f64, f64)> = []
-        for i in idx { let t = say_at(l, i); if t != "" && t != "missing" { all.push((p.x.pos(w.x[i]), p.y.pos(w.y[i]), width_of(t, style))) } }
+        for i in idx { let t = label_at(l, i); if t != "" { all.push((p.x.pos(w.x[i]), p.y.pos(w.y[i]), width_of(t, style))) } }
         let clear = true
         for a in 0..all.len() { for b in a + 1..all.len() {
             let (q, r) = (all[a], all[b])
             if std.f64.abs(q.1 - r.1) < tall + 3.0 && std.f64.abs(q.0 - r.0) < (q.2 + r.2) / 2.0 + 8.0 { clear = false }
         } }
         for i in idx {
-            let t = say_at(l, i)
+            let t = label_at(l, i)
             let (x, y) = (p.x.pos(w.x[i]), p.y.pos(w.y[i]))
             // A plate behind the words still holds them.
             if clear && t != "" { if figure_at(w, i, ws, o) is .Some(b) { if room_in(b, w.r.canvas, t, "label") && !room_in(b, w.r.canvas, t, style) { clear = false } } }
@@ -1555,7 +1570,7 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
         let x = if w.x.len() > 0 { p.x.pos(w.x[i]) } else { p.box.x + p.box.w / 2.0 }
         let y = if w.y.len() > 0 { p.y.pos(w.y[i]) } else { p.box.y + 8.0 }
         if !std.f64.is_finite(x) || !std.f64.is_finite(y) { continue }
-        let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { say_at(l, i) } else { tell_value(w.r, i) } }
+        let t = if w.r.quote != "" { w.r.quote.clone() } else { if w.r.label is .Some(l) { label_at(l, i) } else { tell_value(w.r, i) } }
         if !seen.insert("$t ${px(x)} ${px(y)}") { continue }
         if t == "" || t == "missing" { continue }
         let tall = type_size(w.r, i)
@@ -1785,7 +1800,8 @@ priv fn cuts(p: Panel, mut o: Out) {
         if col == "" || ax.log || ax.kind == .Nothing || !(std.f64.is_finite(ax.lo) && std.f64.is_finite(ax.hi)) { continue }
         if ax.kind == .Band {
             if ax.levels.len() > 200 { continue }
-            let list = std.text.join(["[${px(ax.pos(i.to_f64()))},${quoted(ax.levels[i])}]" for i in 0..ax.levels.len()], ",")
+            let ts = ax.ticks(0.0)
+            let list = std.text.join(["[${px(ax.pos(ts[i].at))},${quoted(ax.levels[i])}]" for i in 0..ax.levels.len()], ",")
             sides.push("\"${side.0}\":{\"col\":${quoted(col)},\"names\":[$list]}")
         } else { sides.push("\"${side.0}\":{\"col\":${quoted(col)},\"time\":${ax.kind == .Time},\"a\":${px(ax.a)},\"b\":${px(ax.b)},\"lo\":${ax.lo},\"hi\":${ax.hi}}") }
     }
@@ -1820,6 +1836,36 @@ priv fn panel_axis(ws: [Drawn], ax: Axis, p: u64, side_x: bool) -> Axis {
     let real: Vec<f64> = [v for v in all if std.f64.is_finite(v)]
     if real.len() > 0 { q.fit(real, zero, false, zero) }
     q
+}
+
+/// The names of each panel, when they differ from panel to panel: every name is in one panel only, or the panels are `free`.
+/// Months, ages and other names with an order of their own stay side by side, or a gap in them would not be seen.
+priv fn own_names(ws: [Drawn], ax: Axis, side_x: bool, count: u64) -> Vec<Axis> {
+    let n = ax.levels.len()
+    if ax.kind != .Band || ax.same || n < 2 || steady(ax) || ws.any({ w => w.r.mark == .Arrow }) { return [] }
+    let seen: Vec<bool> = Vec.filled(n * count, false)
+    let free = false
+    for w in ws {
+        let at = if side_x { w.x.view_of() } else { w.y.view_of() }
+        if at.len == 0 { continue }
+        if w.r.free { free = true }
+        for i in 0..at.len {
+            if !(at[i] >= 0.0) || at[i].to_u64() >= n { continue }
+            // What has no panel of its own is drawn in all of them.
+            if w.r.each is .Some(e) { if e.nums[i] >= 0.0 && e.nums[i].to_u64() < count { seen[e.nums[i].to_u64() * n + at[i].to_u64()] = true } } else { for p in 0..count { seen[p * n + at[i].to_u64()] = true } }
+        }
+    }
+    let twice = false
+    let gaps = false
+    for k in 0..n { let c: u64 = 0; for p in 0..count { if seen[p * n + k] { c += 1 } }; if c > 1 { twice = true }; if c < count { gaps = true } }
+    if !gaps || (twice && !free) { return [] }
+    Vec.from_fn(count, { p =>
+        let q = ax.clone()
+        q.levels = []
+        q.own = Vec.filled(n, std.f64.NAN)
+        for k in 0..n { if seen[p * n + k] { q.own[k] = q.levels.len().to_f64(); q.levels.push(ax.levels[k].clone()) } }
+        q
+    })
 }
 
 /// What waits for what in a schedule: down beside the bars, then into the start of the next one.

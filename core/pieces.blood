@@ -3,7 +3,7 @@ namespace core
 
 /// `bare` is false for a piece that stands for a value; then its one line is the value.
 /// `called` ones are only meant with a bracket behind them, since their name says something else without it.
-priv struct Piece { priv name: str, priv args: Vec<Param>, priv lines: Vec<PieceLine>, priv drawn: bool, priv at: u64, priv called: bool = false }
+priv struct Piece { priv name: str, priv args: Vec<Param>, priv lines: Vec<PieceLine>, priv drawn: bool, priv at: u64, priv called: bool = false, priv odd: Vec<str> = [] }
 priv struct Param { priv name: str, priv toks: Vec<Tok>, priv optional: bool }
 priv struct PieceLine { priv depth: u64, priv toks: Vec<Tok> }
 
@@ -135,7 +135,7 @@ priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: 
     let lines: Vec<PieceLine> = []
     for q in parts { lines.push(PieceLine { depth: q.0, toks: lex(q.1, odd, values)? }) }
     let drawn = lines.len() > 1 || !all_value(lines[0].toks)
-    Piece { name, args, lines, drawn, at, called }
+    Piece { name, args, lines, drawn, at, called, odd: odd.to_vec() }
 }
 
 /// Shapes that are there from the start. Angles are parts of a whole turn, clockwise from the top; each stands around its spot, or `dx`, `dy` from it.
@@ -292,12 +292,55 @@ priv fn in_turns(v: [Tok]) -> Vec<Tok> {
     in_brackets(out)
 }
 
+/// What was given, written as it would stand between braces. None when it has braces of its own.
+priv fn as_typed(toks: [Tok]) -> Option<str> {
+    let out: Vec<str> = []
+    for t in toks {
+        if t.s.contains("{") || t.s.contains("}") || t.s.contains("`") { return .None }
+        let plain = t.s != "" && wordy(t.s.byte(0)) && std.bytes.of_str(t.s).all({ b => wordy(b) || digit(b) || b == 46 })
+        out.push(match t.t {
+            .Word => if plain { t.s.clone() } else { "`${t.s}`" }
+            .Quote => if t.s.contains("\"") { "'${t.s}'" } else { "\"${t.s}\"" }
+            _ => t.s.clone()
+        })
+    }
+    let all = std.text.join(out, " ")
+    .Some(if several_of(toks) { all } else { "($all)" })
+}
+
+/// `"{round(b/a)}x"` with what was given for `a` and `b` put between the braces.
+priv fn given_in_text(p: Piece, text: str, got: [Vec<Tok>]) -> str {
+    let out = ""
+    let rest = text.clone()
+    while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
+        let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { break }
+        let inside = rest[a + 1..z].clone()
+        out.push(rest[0..a])
+        rest = rest[z + 1..rest.len()].clone()
+        let whole = p.args.len()
+        for j in 0..p.args.len() { if p.args[j].name == lower(inside.trim()) && got[j].len() == 1 { whole = j } }
+        if whole < p.args.len() { out.push(if got[whole][0].t == .Word { "{${got[whole][0].s}}" } else { got[whole][0].s.clone() }); continue }
+        let toks = try { lex(inside, p.odd, [])? } catch { Fault.Say { .. } => [] }
+        let from: u64 = 0
+        out.push("{")
+        for k in 0..toks.len() {
+            // What stands in backticks is a column.
+            if toks[k].t != .Word || inside.byte(toks[k].at) == 96 { continue }
+            for j in 0..p.args.len() { if p.args[j].name == lower(toks[k].s) { if as_typed(got[j]) is .Some(v) { out.push(inside[from..toks[k].at]); out.push(v); from = toks[k].at + toks[k].s.len() } } }
+        }
+        out.push(inside[from..inside.len()])
+        out.push("}")
+    }
+    out.push(rest)
+    out
+}
+
 /// A piece's line with what was given put in place of its names.
 priv fn with_given(p: Piece, line: [Tok], got: [Vec<Tok>]) -> Vec<Tok> {
     let out: Vec<Tok> = []
     for i in 0..line.len() {
         let t = line[i].clone()
-        if t.t == .Quote && t.s.contains("{") { for j in 0..p.args.len() { if got[j].len() == 1 { let v = if got[j][0].t == .Word { "{${got[j][0].s}}" } else { got[j][0].s.clone() }; t.s = t.s.replace("{${p.args[j].name}}", v) } } }
+        if t.t == .Quote && t.s.contains("{") { t.s = given_in_text(p, t.s, got) }
         if t.t != .Word || at_key(line, i) { out.push(move t); continue }
         let hit = p.args.len()
         for j in 0..p.args.len() { if p.args[j].name == lower(t.s) { hit = j } }
@@ -368,11 +411,18 @@ priv fn opened_up(t: Tok, pieces: [Piece], busy: Vec<str>) -> Vec<Tok> fails { F
     while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
         let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { break }
         let name = lower(rest[a + 1..z].trim())
-        if pieces.any({ p => !p.drawn && p.name == name && !busy.contains(p.name) }) {
+        let inside: Vec<Tok> = []
+        if pieces.any({ p => !p.drawn && p.name == name && !busy.contains(p.name) }) { inside.push(Tok { t: .Word, s: rest[a + 1..z].trim().clone(), n: 0.0, at: t.at }) } else {
+            // The name can also be part of a sum: `{round(margin)}`.
+            let odd: Vec<str> = if pieces.len() > 0 { pieces[0].odd.clone() } else { [] }
+            let toks = try { lex(rest[a + 1..z], odd, [])? } catch { Fault.Say { .. } => [] }
+            if toks.any({ q => q.t == .Word && pieces.any({ p => !p.drawn && p.name == lower(q.s) && !busy.contains(p.name) }) }) { inside.push(sym("(")); for q in toks { inside.push(q.clone()) }; inside.push(sym(")")) }
+        }
+        if inside.len() > 0 {
             found = true
             text.push(rest[0..a])
             for q in [Tok { t: .Quote, s: text.clone(), n: 0.0, at: t.at }, sym("+")] { out.push(q.clone()) }
-            for q in with_values([Tok { t: .Word, s: rest[a + 1..z].trim().clone(), n: 0.0, at: t.at }], pieces, busy)? { out.push(q.clone()) }
+            for q in with_values(inside, pieces, busy)? { out.push(q.clone()) }
             out.push(sym("+"))
             text = ""
         } else { text.push(rest[0..z + 1]) }

@@ -22,6 +22,8 @@ pub struct Axis {
     pub both: bool = false
     /// The other axis lists the same names in the same order.
     pub same: bool = false
+    /// In a panel that lists only its own names, the slot each of all the names has there. Empty when every name has one.
+    pub own: Vec<f64> = []
     /// The one value there is, when there is only one.
     pub lone: Option<f64> = .None
     /// On a picture that is wound up, places go by how much of a turn has passed: a leap year is as long as any other.
@@ -41,7 +43,10 @@ pub fn Axis.slot(x: Axis) -> f64 { std.f64.abs(x.b - x.a) / std.f64.max(x.levels
 pub fn Axis.pos(x: Axis, v: f64) -> f64 {
     match x.kind {
         .Nothing => (x.a + x.b) / 2.0
-        .Band => x.a + (x.b - x.a) * (v + 0.5) / std.f64.max(x.levels.len().to_f64(), 1.0)
+        .Band => {
+            let at = if x.own.len() == 0 { v } else { if v >= 0.0 && v < x.own.len().to_f64() { x.own[v.to_u64()] + v - std.f64.floor(v) } else { std.f64.NAN } }
+            x.a + (x.b - x.a) * (at + 0.5) / std.f64.max(x.levels.len().to_f64(), 1.0)
+        }
         .Amount | .Time => {
             if x.log {
                 if !(v > 0.0) { return std.f64.NAN }
@@ -96,7 +101,11 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
     let len = std.f64.abs(x.b - x.a)
     match x.kind {
         .Nothing => {}
-        .Band => { for i in 0..x.levels.len() { out.push(Tick { at: i.to_f64(), text: if x.levels[i] == "" { "Not given" } else { x.levels[i].clone() } }) } }
+        .Band => {
+            for i in 0..x.levels.len() { out.push(Tick { at: i.to_f64(), text: if x.levels[i] == "" { "Not given" } else { x.levels[i].clone() } }) }
+            // Values go by their number among all the names.
+            for k in 0..x.own.len() { if !std.f64.is_nan(x.own[k]) { out[x.own[k].to_u64()].at = k.to_f64() } }
+        }
         .Amount => {
             if x.log {
                 let decades = std.f64.log10(x.hi) - std.f64.log10(x.lo)
