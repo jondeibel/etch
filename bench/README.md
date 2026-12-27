@@ -2,7 +2,7 @@
 
 Etch is fast and short to write, but Plotly and seaborn were more accurate. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/compare-dark.png"><img width="760" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="../docs/pictures/compare-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/compare-dark.png"><img width="100%" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="../docs/pictures/compare-light.png"></picture>
 
 | | Wall time | Tokens per picture | Correct charts |
 |---|---:|---:|---:|
@@ -17,7 +17,7 @@ Models already know the other three, but they have to read Etch's 5,300-token gu
 
 Milliseconds from starting the command to having the file, median of three runs. A dash means the tool doesn't have that chart built in, or I didn't try it.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/times-dark.png"><img width="760" alt="Seconds for each picture by tool: Etch stays under 0.1 except for one at 0.46, the others take 0.3 to 4.3" src="../docs/pictures/times-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/times-dark.png"><img width="100%" alt="Seconds for each picture by tool: Etch stays under 0.1 except for one at 0.46, the others take 0.3 to 4.3" src="../docs/pictures/times-light.png"></picture>
 
 | | Etch | seaborn | Plotly | Altair | plotnine | Observable Plot | Vega-Lite | Mermaid | D2 | Graphviz |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
