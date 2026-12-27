@@ -69,6 +69,16 @@ packages box pack=lines in=group color=group label=name
 
 Rules that come from how agents fail with these languages (arXiv 2610.01873): every channel is a named key with one meaning everywhere; Splat owns all spacing; every guess is reported; anything unknown or unsupported is an error that names the nearest valid thing, never a silent drop or a lookalike.
 
+### Changes
+
+`core/change.blood` lays a change over the text of a spec, and the new text is read like any other. So a changed picture is the same as one drawn from the whole spec, and every rule holds for both.
+
+- Splat never guesses between two meanings. A mark on several lines, or a whole new line without `+`, comes back as WRONG with the ways to say it, and the picture stays as it was.
+- A key goes to the main line, which is the first that isn't a rule, a text or an arrow, and to the lines that said exactly the same.
+- A filter takes the place of tests on the same columns wherever they stand, also inside a `set`. Otherwise it holds for the whole view, and for every view when no tab is named.
+- Line numbers are those of the spec before the change. The answer lists the changed lines under their new numbers.
+- `app/memory.blood` keeps the specs. A picture's name comes from its data and its spec, so the same picture always has the same name.
+
 ## Stories, ways and cuts
 
 - **Story steps:** a line starting with `>` is a step: an optional caption, then only what changes from the picture above. Its `where` replaces the condition on the same column and keeps the rest. A first picture that shows nothing the steps don't is left out. A step with a new mark starts a new picture. `play=year` makes the steps itself, on scales that hold still.

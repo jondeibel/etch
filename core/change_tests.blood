@@ -1,0 +1,161 @@
+/// Changing a picture by sending only what changes.
+namespace core
+
+priv const SHOPS: str = "region,product,year,month,sales,cost\nEU,Tea,2024,2024-01,5,2\nEU,Milk,2025,2025-01,6,3\nUS,Tea,2024,2024-02,7,4\nUS,Milk,2025,2025-02,9,5\nAsia,Tea,2024,2024-03,3,1\nAsia,Milk,2025,2025-03,4,2\n"
+priv fn shops() -> data.Data { let none: Vec<data.Set> = []; try { data.read(SHOPS, "shops")? } catch { _ => data.Data { sets: move none, notes: [] } } }
+/// The new spec with ` | ` between its lines, or `NO` and why.
+priv fn after(base: str, by: str) -> str {
+    let c = changed_spec(shops(), base, by)
+    if c.wrong != "" { "NO ${c.wrong}" } else { c.text.replace("\n", " | ") }
+}
+priv fn told_after(base: str, by: str) -> str { changed_spec(shops(), base, by).said.replace("\n", " | ") }
+/// Every new spec must also draw.
+priv fn still_draws(base: str, by: str) -> bool { let c = changed_spec(shops(), base, by); c.wrong == "" && draw(shops(), c.text, 720.0, "").ok }
+
+test "a key takes the place of the same key and a new one goes before the filter and the title" {
+    let base = "bar y=region x=sum(sales) color=product where year=2024 \"Tea sells\""
+    assert after(base, "color=year") == "bar y=region x=sum(sales) color=year where year=2024 \"Tea sells\""
+    assert after(base, "sort=-x") == "bar y=region x=sum(sales) color=product sort=-x where year=2024 \"Tea sells\""
+    assert after(base, "x=sum(sales - cost)") == "bar y=region x=sum(sales - cost) color=product where year=2024 \"Tea sells\""
+    assert after(base, "-color") == "bar y=region x=sum(sales) where year=2024 \"Tea sells\""
+    assert after(base, "color=none") == after(base, "-color")
+    assert after(base, "colour=year -where") == "bar y=region x=sum(sales) colour=year \"Tea sells\""
+    assert after(base, "label=none") == "bar y=region x=sum(sales) color=product label=none where year=2024 \"Tea sells\""
+    assert after(base, "") == base
+    assert still_draws(base, "color=year sort=-x")
+}
+
+test "a filter replaces the tests on its own columns and leaves the others" {
+    let base = "bar y=region x=sum(sales) where year=2024 and sales>4"
+    assert after(base, "where year=2025") == "bar y=region x=sum(sales) where sales>4 and year=2025"
+    assert after(base, "where region=EU,US") == "bar y=region x=sum(sales) where year=2024 and sales>4 and region=EU,US"
+    assert after(base, "-year") == "bar y=region x=sum(sales) where sales>4"
+    assert after(base, "-where") == "bar y=region x=sum(sales)"
+    assert after("bar y=region x=sum(sales) where year=2024 or sales>8", "where region=EU") == "bar y=region x=sum(sales) where (year=2024 or sales>8) and region=EU"
+    assert after("bar y=region x=sum(sales)", "where year>=2024 and year<=2025") == "bar y=region x=sum(sales) where year>=2024 and year<=2025"
+    assert after(base, "where regoin=EU").starts_with("NO there is no column `regoin`. Did you mean `region`?")
+}
+
+test "a filter without a line holds for every layer, and for every tab" {
+    let two = "bar y=region x=sum(sales) color=product\ntext y=region x=sum(sales) label=region"
+    assert after(two, "where year=2024") == "bar y=region x=sum(sales) color=product | text y=region x=sum(sales) label=region | where year=2024"
+    let c = changed_spec(shops(), two, "where region=EU")
+    assert draw(shops(), c.text, 720.0, "").check.contains("1 label from 2 rows")
+    assert after("$two\nwhere year=2024 and sales>3", "where year=2025") == "bar y=region x=sum(sales) color=product | text y=region x=sum(sales) label=region | where sales>3 and year=2025"
+    let tabs = "bar y=region x=sum(sales)\n--- By month\nline x=month y=sum(sales)"
+    assert after(tabs, "where product=Tea") == "bar y=region x=sum(sales) where product=Tea | --- By month | line x=month y=sum(sales) where product=Tea"
+    assert after(tabs, "--- by month\ncolor=product") == "bar y=region x=sum(sales) | --- By month | line x=month y=sum(sales) color=product"
+    assert after(tabs, "--- 2\narea") == "bar y=region x=sum(sales) | --- By month | area x=month y=sum(sales)"
+    assert after(tabs, "color=product") == "bar y=region x=sum(sales) color=product | --- By month | line x=month y=sum(sales)"
+    assert after(tabs, "--- Costs\nbar y=region x=sum(cost)\nrule x=5") == "bar y=region x=sum(sales) | --- By month | line x=month y=sum(sales) | --- Costs | bar y=region x=sum(cost) | rule x=5"
+    assert after(tabs, "-2") == "bar y=region x=sum(sales)"
+}
+
+test "what said the same as the main line goes on saying the same" {
+    let base = "rule y=region x=min(sales)..max(sales)\ndot y=region x=min(sales) color=product\ndot y=region x=max(sales) color=region"
+    assert after(base, "y=product") == "rule y=product x=min(sales)..max(sales) | dot y=product x=min(sales) color=product | dot y=product x=max(sales) color=region"
+    let pair = "line x=month y=sales color=product\ndot x=month y=sales color=product"
+    assert after(pair, "color=region") == "line x=month y=sales color=region | dot x=month y=sales color=region"
+    assert after(pair, "focus=Tea") == "line x=month y=sales color=product focus=Tea | dot x=month y=sales color=product focus=Tea"
+    assert after(pair, "dot size=sales") == "line x=month y=sales color=product | dot x=month y=sales color=product size=sales"
+}
+
+test "a mark alone changes the main line, a whole line has to say whether it is added" {
+    let base = "line x=month y=sum(sales) color=product"
+    assert after(base, "area stack") == "area x=month y=sum(sales) color=product stack"
+    assert after(base, "bar group") == "bar x=month y=sum(sales) color=product group"
+    assert after("bar y=region x=sum(sales) color=product stack", "fill") == "bar y=region x=sum(sales) color=product fill"
+    assert after(base, "dot x=month y=max(sales)").starts_with("NO nothing in this picture is drawn with `dot` yet: `+ dot x=month y=max(sales)` adds it on top, `1: dot")
+    assert after(base, "+ dot x=month y=max(sales)") == "line x=month y=sum(sales) color=product | dot x=month y=max(sales)"
+    assert after(base, "rule y=5 \"Goal\"") == "line x=month y=sum(sales) color=product | rule y=5 \"Goal\""
+    assert after("$base\nrule y=5", "rule y=7").starts_with("NO line 2 is `rule` already: `+ rule y=7` adds one, `2: …` changes it")
+    assert after("$base\nrule y=5", "2: y=7") == "line x=month y=sum(sales) color=product | rule y=7"
+    assert after("$base\nrule y=5\ntext x=month y=5 label=region", "-text -rule") == base
+}
+
+test "a line is picked by its number, as in the spec that was sent" {
+    let base = "circle(5) x=0 y=0 color=teal ;; circle(1) x=1 y=1 color=#222\ncircle(1) x=2 y=1 color=#222"
+    assert after(base, "2,3: color=white") == "circle(5) x=0 y=0 color=teal | circle(1) x=1 y=1 color=white | circle(1) x=2 y=1 color=white"
+    assert after(base, "1: circle(7) shine") == "circle(7) x=0 y=0 color=teal shine | circle(1) x=1 y=1 color=#222 | circle(1) x=2 y=1 color=#222"
+    assert after(base, "circle(2)").starts_with("NO lines 1, 2 and 3 are all `circle`; say which by its number, as in `1: …`")
+    assert after(base, "-3") == "circle(5) x=0 y=0 color=teal | circle(1) x=1 y=1 color=#222"
+    assert after(base, "-2\n3: color=gold") == "circle(5) x=0 y=0 color=teal | circle(1) x=2 y=1 color=gold"
+    assert after(base, "line 3: x=3 -color") == "circle(5) x=0 y=0 color=teal | circle(1) x=1 y=1 color=#222 | circle(1) x=3 y=1"
+    assert after(base, "7: x=3") == "NO there is no line 7; the picture has lines 1 to 3"
+    assert after(base, "-1 -2 -3").starts_with("NO that would leave nothing to draw")
+    assert told_after(base, "3: x=3") == "3: circle(1) x=3 y=1 color=#222 | "
+    assert told_after(base, "-2") == "1: circle(5) x=0 y=0 color=teal | 2: circle(1) x=2 y=1 color=#222 | "
+}
+
+test "the title and the look change by themselves" {
+    let base = "bar y=region x=sum(sales) \"Old\" \"Under it\""
+    assert after(base, "\"New\"") == "bar y=region x=sum(sales) \"New\" \"Under it\""
+    assert after(base, "\"New\" \"And this\"") == "bar y=region x=sum(sales) \"New\" \"And this\""
+    assert after(base, "color=product \"New\"") == "bar y=region x=sum(sales) color=product \"New\" \"Under it\""
+    assert after(base, "-title") == "bar y=region x=sum(sales)"
+    assert after("bar y=region x=sum(sales)", "\"New\"") == "bar y=region x=sum(sales) | \"New\""
+    assert after("\"Old\"\nbar y=region x=sum(sales)", "\"New\" \"Second\"") == "\"New\" \"Second\" | bar y=region x=sum(sales)"
+    assert after(base, "style night") == "style night | $base"
+    assert after("style night glow\n$base", "style news") == "style news | $base"
+    assert after("style night\n$base", "style EU=gold") == "style night | style EU=gold | $base"
+    assert after("style night glow\n$base", "-glow") == "style night | $base"
+    assert after("style night\n$base", "-style") == base
+    assert still_draws("style night\n$base", "style news ;; color=product ;; \"New\"")
+}
+
+test "steps, tables and definitions can be added and replaced" {
+    let base = "line x=month y=sum(sales) color=product\n> \"First\" focus=Tea\n> \"Then\" focus=Milk"
+    assert after(base, "> \"Last\" where region=EU") == "$base\n> \"Last\" where region=EU".replace("\n", " | ")
+    assert after(base, "+ rule y=5") == "line x=month y=sum(sales) color=product | rule y=5 | > \"First\" focus=Tea | > \"Then\" focus=Milk"
+    assert after(base, "> \"Last\"\nrule y=5") == "$base\n> \"Last\"\nrule y=5".replace("\n", " | ")
+    assert after(base, "2: focus=Milk \"Opening\"") == "line x=month y=sum(sales) color=product | > \"Opening\" focus=Milk | > \"Then\" focus=Milk"
+    assert after(base, "where region=EU") == "line x=month y=sum(sales) color=product | where region=EU | > \"First\" focus=Tea | > \"Then\" focus=Milk"
+    let made = "set big = shops total=sum(sales) region where year=2024\nbar y=region x=total"
+    assert after(made, "where year=2025") == "set big = shops total=sum(sales) region where year=2025 | bar y=region x=total"
+    assert after("set big = shops total=sum(sales) region\nbar y=region x=total", "where year=2025") == "set big = shops total=sum(sales) region where year=2025 | bar y=region x=total"
+    assert after(made, "1: total=sum(cost)") == "set big = shops total=sum(cost) region where year=2024 | bar y=region x=total"
+    assert after(made, "set big = shops total=max(sales) region") == "set big = shops total=max(sales) region | bar y=region x=total"
+    assert after(made, "where region=EU") == "set big = shops total=sum(sales) region where year=2024 | bar y=region x=total where region=EU"
+    let def = "def margin = sales-cost\ndef pair(a) = { bar y=region x=a color=teal\ndot y=region x=a color=ink }\npair(sum(margin))"
+    assert after(def, "def margin = (sales-cost)/sales") == "def margin = (sales-cost)/sales | def pair(a) = { bar y=region x=a color=teal | dot y=region x=a color=ink } | pair(sum(margin))"
+    assert after(def, "3: color=gold size=3") == "def margin = sales-cost | def pair(a) = { bar y=region x=a color=teal | dot y=region x=a color=gold size=3 } | pair(sum(margin))"
+    assert after(def, "2: color=gold") == "def margin = sales-cost | def pair(a) = { bar y=region x=a color=gold | dot y=region x=a color=ink } | pair(sum(margin))"
+    assert after(def, "def pair(a) = bar y=region x=a") == "def margin = sales-cost | def pair(a) = bar y=region x=a | pair(sum(margin))"
+}
+
+test "a line that couldn't be read is written anew, and one that was wrong takes the fix" {
+    assert after("bar y=region x=sum(slaes) color=product", "x=sum(sales)") == "bar y=region x=sum(sales) color=product"
+    assert after("bar y=region x=sum(sales\nrule x=5", "1: bar y=region x=sum(sales)") == "bar y=region x=sum(sales) | rule x=5"
+    assert after("bar y=region x=sum(sales) color=product color=year", "color=product") == "bar y=region x=sum(sales) color=product"
+    assert after("bar y=region x=sum(sales)", "color product") == "bar y=region x=sum(sales) color product"
+    assert after("bar y=region x=sum(sales)", "product").starts_with("NO `product` is a column, so give it a key")
+    assert after("bar y=region x=sum(sales)", "colr=product").starts_with("NO no key `colr=`. Did you mean `color`?")
+    assert after("bar y=region x=sum(sales)*k k=1..2 by=k", "k=1..3") == "bar y=region x=sum(sales)*k k=1..3 by=k"
+    assert after("bar y=region x=sum(sales)", "-label").starts_with("NO there is no `label` in this picture")
+}
+
+test "a minus between values stays a sum" {
+    assert after("bar y=region x=sum(sales)", "x=sum(sales)-sum(cost)") == "bar y=region x=sum(sales)-sum(cost)"
+    assert after("bar y=region x=sum(sales)", "x=sum(sales) - sum(cost)") == "bar y=region x=sum(sales) - sum(cost)"
+    assert after("bar y=region x=sum(sales) color=product", "sort=-x -color") == "bar y=region x=sum(sales) sort=-x"
+    assert after("dot x=sales y=cost where sales>1", "where sales > -3") == "dot x=sales y=cost where sales > -3"
+}
+
+test "what stands twice on a line is changed as a whole" {
+    let nest = "box pack size=sales in=region in=product label=product"
+    assert after(nest, "in=product in=region") == "box pack size=sales in=product in=region label=product"
+    assert after(nest, "in=year") == "box pack size=sales in=year label=product"
+    let cut = "cell x=region y=product color=sum(sales) top 2 region by sum(sales) top 1 product by sum(sales)"
+    assert after(cut, "top 3 region by sum(sales)") == "cell x=region y=product color=sum(sales) top 3 region by sum(sales) top 1 product by sum(sales)"
+    assert after(cut, "-top") == "cell x=region y=product color=sum(sales)"
+    assert after("bar y=region x=sum(sales) top 2", "top 1 region by sum(sales)") == "bar y=region x=sum(sales) top 1 region by sum(sales)"
+    assert after("bar y=region x=sum(sales) color=product color=year", "1: color=region") == "bar y=region x=sum(sales) color=region"
+}
+
+test "a title in front of the mark and a set in backticks are seen" {
+    let base = "\"Sales\" bar y=region x=sum(sales)\n---\n\"Costs\" bar y=region x=sum(cost)"
+    assert after(base, "\"New\"") == "\"New\" bar y=region x=sum(sales) | --- | \"Costs\" bar y=region x=sum(cost)"
+    assert after(base, "--- costs\nx=max(cost)") == "\"Sales\" bar y=region x=sum(sales) | --- | \"Costs\" bar y=region x=max(cost)"
+    assert after(base, "3: \"Costs now\" color=product") == "\"Sales\" bar y=region x=sum(sales) | --- | \"Costs now\" bar y=region x=sum(cost) color=product"
+    assert after("`shops` bar y=region x=sum(sales)", "`shops` bar color=product") == "`shops` bar y=region x=sum(sales) color=product"
+}

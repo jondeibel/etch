@@ -28,6 +28,20 @@ line x=date y=price color=symbol
 > "The crash halved it" focus=GOOG where date>=2007
 ```
 
+## Changing a picture
+
+Every answer an agent gets ends with the picture's name, such as `#k3f9`. The next call can name it and send only what changes:
+
+```
+data: #k3f9
+spec: where region=Europe
+      style night
+```
+
+The rest stays as it was. `splat guide` has every kind of change.
+
+To know a picture again after T3 Code restarts the server, Splat keeps the last 400 specs in `%LOCALAPPDATA%\splat` (`~/.cache/splat` elsewhere), with the file path or the data that was written out in the call. Deleting that folder is safe: old pictures then can't be changed any more, only drawn anew.
+
 ## In T3 Code
 
 T3 Code starts `out/splat.exe mcp` as the MCP server `splat`, for every new session. To remove it, delete `splat` from the MCP servers in T3 Code's settings. Nothing in T3 Code itself was changed.
