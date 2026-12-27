@@ -1,18 +1,18 @@
 # Etch
 
-Turns any data into an interactive picture from a few short lines. The person gets the picture. The agent gets the facts in it as text, so it can check its work without looking.
+Etch draws charts and diagrams from a line or two of text. I built it so coding agents could show me things without writing a page of HTML every time, and it works fine by hand too.
+
+You give it a data file and say what goes where, and it writes an interactive HTML page. It also prints the main numbers in the picture, so an agent can check its work without looking at a screenshot.
 
 ```
-etch gapminder.json "dot x=fertility y=life_expect size=pop color=cluster label=country play=year" -o page.html
+$ etch stocks.csv "line x=date y=price color=symbol" -o page.html
+OK
+drew 5 lines from 560 rows of stocks
+GOOG: $102.37 in Aug 2004 to $560.19 in Mar 2010, up 447%; peak $707 in Oct 2007.
+...
 ```
 
-A public package would be called `etch-viz`, because `etch` is taken on npm, PyPI and crates.
-
-There are no chart types. Nine marks (`dot bar line area box cell arrow text rule`) combine with keys (`x= color= each= in= play=`) and places (`layers web tree pack map rail`), so charts, networks, treemaps, sequence diagrams, schemas, boards and maps are all written the same way.
-
-## What it draws
-
-Each picture is drawn by the lines under it. Most also got a title, and the first got names for its regions. On the page itself you can hover, zoom, filter and switch between views.
+## Examples
 
 <table>
 <tr>
@@ -74,42 +74,51 @@ bar polar=year x=date y=temp_min..temp_max color=temp_max each=year(date)
 </tr>
 </table>
 
-`bun docs/pictures/make.mjs` draws them again.
+Titles are left out of the code here, and so are the region names in the first one. The full versions are in [make.mjs](docs/pictures/make.mjs).
 
-## How it compares
+## Getting started
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="760" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="docs/pictures/compare-light.png"></picture>
-
-Against six chart tools and three diagram tools drawing the same pictures, Etch is the fastest and needs the fewest tokens for charts. Plotly and seaborn are still ahead on accuracy with a small model. [The numbers, and how they were measured](bench/README.md).
-
-## Try it
-
-From this folder, in Git Bash:
+There's no download yet, so you'll need to build it with [Blood](https://github.com/anomalyco/blood) 0.0.23 and clang. `env.sh` has the paths from my Windows machine, so change those to yours first.
 
 ```
-out/etch.exe gallery/data/gapminder.json                  # what the data holds, and a first picture to try
+. ./env.sh
+blood build app.main -o out/etch.exe
+```
+
+Then try it on the sample data.
+
+```
+out/etch.exe gallery/data/gapminder.json
 out/etch.exe gallery/data/miserables.json "box web color=group" -o out/page.html
-out/etch.exe guide                                        # the whole language on one page
+out/etch.exe guide
 ```
 
-Data can be CSV, JSON, YAML, TOML, XML, a log, a Markdown table, Mermaid, DOT, `a -> b: label` lines, or a performance profile. Give several files with commas between them.
+With only a file, Etch lists the columns and suggests a first picture. `guide` prints the whole language.
 
-## Live data
+It reads CSV, JSON, YAML, TOML, XML, logs, Markdown tables, Mermaid, DOT and CPU profiles. You can pass several files with commas between them.
 
-The word `live` makes a picture follow its files: it looks for new rows by itself, the scales move on, the lines grow at their tips and the latest values stand beside them.
+## Using it with an agent
+
+`etch mcp` runs Etch as an MCP server over stdin and stdout. It runs locally and doesn't send your data anywhere.
+
+Each reply ends with a name for the picture, like `#k3f9`. To change that picture, the agent sends the name and only what's different.
 
 ```
-data: C:/runs/*.jsonl
-spec: live line x=step y=loss color=file
+data: #k3f9
+spec: where region=Europe
 ```
 
-`live` alone starts with a picture that suits the data; for training logs that is every measure step by step, with a line for each run. A run that starts later joins in when its file fits the pattern. It reads JSON lines, CSV and the logs that Hugging Face, Keras, Lightning, nanoGPT and most hand-written loops print. Anything else can be followed by having a command append to a file.
+Etch keeps the last 400 specs in `%LOCALAPPDATA%\etch` so this still works after a restart. If the data was pasted in rather than read from a file, it's saved there too.
 
-The picture asks for news through the agent's session, about once a second while something changes and less often when nothing does, and only while it is on screen. If that session has ended it says so, and goes on after the next message in the thread. A click on the line under the title holds it still.
+## Other things it does
 
-## Stories
+**Live files.** Add `live` and the picture updates as the file grows, which is handy for training runs. This needs an agent session to stay open.
 
-Lines that start with `>` are steps of a story, played one after the other:
+```
+live line x=step y=loss color=file
+```
+
+**Steps.** Lines starting with `>` turn a picture into a walkthrough you click through.
 
 ```
 line x=date y=price color=symbol
@@ -117,55 +126,27 @@ line x=date y=price color=symbol
 > "The crash halved it" focus=GOOG where date>=2007
 ```
 
-## Changing a picture
-
-Every answer an agent gets ends with the picture's name, such as `#k3f9`. The next call can name it and send only what changes:
+**Notes.** A note highlights part of the picture and works out the number for it.
 
 ```
-data: #k3f9
-spec: where region=Europe
-      style night
-```
-
-The rest stays as it was. `etch guide` has every kind of change.
-
-To know a picture again after T3 Code restarts the server, Etch keeps the last 400 specs in `%LOCALAPPDATA%\etch` (`~/.cache/etch` elsewhere), with the file path or the data that was written out in the call. Deleting that folder is safe: old pictures then can't be changed any more, only drawn anew.
-
-## Profiles and questions
-
-A profile opens as a flame graph: `.cpuprofile` files (Node, Bun, Chrome), Chrome traces, samply and Firefox profiles (`.json.gz` too), speedscope and collapsed stacks. Click a box to zoom in, Escape to come back.
-
-```
-out/etch.exe app.cpuprofile "frames box tree size=total label=name
-note \"Parsing is half the work\" where name~parse|lex" -o out/page.html
-```
-
-A `note` lights what it is about, on any picture, and Etch works out the figure beside the words. An agent answers a question about an open picture by sending only the note. It is made of the same pieces as every other line:
-
-```
-note "{region} peaks at {y}" by=region where y=max(y)
-> "How we get to lineup" note where above(name=lineup)
 note "Strong and thirsty" box where power>190
-note "Halved" where date=2007-10 to date=2008-11
-note "Nobody gets here" x=150..230 y=30..45
-``` samply saves names only with `--unstable-presymbolicate`, in a `.syms.json` file beside the profile, which Etch reads along with it.
-
-## In T3 Code
-
-T3 Code starts `out/etch.exe mcp` as the MCP server `etch`, for every new session. To remove it, delete `etch` from the MCP servers in T3 Code's settings. Nothing in T3 Code itself was changed.
-
-The server runs on this computer and sends nothing out.
-
-## Build and test
-
-```
-. ./env.sh                                  # where Blood lives on this computer
-bun page/build.mjs                          # only after changing page/
-blood build app.main -o out/etch_new.exe    # then replace out/etch.exe with it
-blood test core                             # also data, app, place, geo
-bun page/check/check.mjs                    # the page in a real browser
-bun page/check/host.mjs                     # the page inside a host like T3 Code
-bun page/check/live.mjs                     # live pictures, with files that grow meanwhile
 ```
 
-`DESIGN.md` has the rules each part follows.
+**Profiles.** Profiles from Node, Bun, Chrome, Firefox, samply and speedscope open as flame graphs. Record samply with `--unstable-presymbolicate`, otherwise function names are missing.
+
+## Speed, tokens and accuracy
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="760" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="docs/pictures/compare-light.png"></picture>
+
+I timed Etch against nine other tools, and had two Claude models answer the same 12 questions with four of them. Etch was the fastest and took the fewest tokens to write, but Plotly and seaborn got every chart right and Etch missed two. An agent also has to read Etch's 5,300-token guide first. [Details and caveats](bench/README.md)
+
+## Working on it
+
+```
+blood test core                # also data, app, place, geo
+bun page/build.mjs             # after changing page/
+bun page/check/check.mjs       # browser tests, also host.mjs and live.mjs
+bun docs/pictures/make.mjs     # redraw the pictures above
+```
+
+[DESIGN.md](DESIGN.md) explains how the pieces fit together.

@@ -187,3 +187,8 @@ Look: 61 names hidden because they don't fit.
 - The host sends `ui/notifications/tool-input {arguments}`, `ui/notifications/tool-result`, `ui/notifications/host-context-changed`. The page sends `ui/initialize`, then `ui/notifications/initialized`, `ui/notifications/size-changed {width,height}`, and may use `tools/call`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `ui/download-file`. Page to host messages: 256 KB at most.
 - Theme arrives in `hostContext.theme` and `hostContext.styles.variables` (`--color-background-primary`, `--color-text-primary`, ...).
 - Page policy: inline script and style only, images from `data:` and `blob:`, no network, no WebAssembly.
+- T3 Code starts `out/etch.exe mcp` as the MCP server `etch`. Delete it from T3 Code's MCP settings to remove it.
+
+## Name
+
+`etch` is taken on npm, PyPI and crates, so a public package would be `etch-viz`.
