@@ -18,6 +18,14 @@ What it is judged on, in this order: correct, easy to understand, beautiful, wal
 
 `data`, `place`, `geo` and `core` do no I/O (`caps: []`). Everything is native: T3 Code's page rules block WebAssembly, so the page asks the server for new views and carries its first scenes inside itself.
 
+## Profiles and notes
+
+`data/profile.blood` turns every kind of profile into the same call tree, and that into ordinary sets: `frames` (a tree), `functions`, `calls` (links) and, for traces, `events`. The flame graph is `box tree size=total`, nothing of its own, so all of the language works on a profile. Time a thread spent waiting is left out where the profile says so.
+
+A `note` is a sheet of words plus a filter over the marks that are drawn. `core/note.blood` finds the marks, adds up what they stand for (time under a call inside itself counts once) and tells the agent the figure, the callers and the callees. Notes are kept out of the layers, so they never change scales, layout or title.
+
+The page zooms a flame graph without asking the server: the scene carries every frame's start, width and depth in millionths, also of those too thin to draw. A profile draws at most 2,500 boxes.
+
 ## Data (`namespace data`)
 
 ```blood

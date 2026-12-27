@@ -161,6 +161,24 @@ priv fn drawn_by(mut d: Desk, data: str, spec: str) -> str needs { std.sys.Fs } 
 }
 priv fn name_in(reply: str) -> str { let at = std.text.find(reply, "Picture #") ?? 0; reply[at + 8..reply.len()].clone() }
 
+test "a picture that opened by itself is changed as it was shown" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/p.txt", "main;load;read 20\nmain;load;parse 40\nmain;draw;parse 5\nmain;draw;paint 35\n")?
+        let d = Desk.new("/kept/etch")
+        let id = name_in(drawn_by(mut d, "/p.txt", ""))
+        let noted = drawn_by(mut d, id, "note \"Parsing\" where name=parse")
+        assert noted.contains("Note, \"Parsing\": parse: 45 samples, 45% in 2 places")
+        assert d.drawn[d.drawn.len() - 1].spec.starts_with("frames box tree size=total label=name")
+        // The next question goes to the same picture, without the last one's note.
+        let next = drawn_by(mut d, name_in(noted), "-note ;; note \"Painting\" where name=paint")
+        assert next.contains("Note, \"Painting\": paint: 35 samples, 35%") && !next.contains("Parsing")
+        assert drawn_by(mut d, id, "size=own").contains("size=own")
+        // A line that draws something itself is a new picture.
+        let _ = drawn_by(mut d, id, "functions bar y=name x=own")
+        assert d.drawn[d.drawn.len() - 1].spec == "functions bar y=name x=own"
+    }
+}
+
 test "a picture is changed by its name and only what changes" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/a.csv", "name,team,n\nx,A,1\ny,B,2\n")?

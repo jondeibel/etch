@@ -20,7 +20,7 @@ out/etch.exe gallery/data/miserables.json "box web color=group" -o out/page.html
 out/etch.exe guide                                        # the whole language on one page
 ```
 
-Data can be CSV, JSON, YAML, TOML, XML, a log, a Markdown table, Mermaid, DOT, or `a -> b: label` lines. Give several files with commas between them.
+Data can be CSV, JSON, YAML, TOML, XML, a log, a Markdown table, Mermaid, DOT, `a -> b: label` lines, or a performance profile. Give several files with commas between them.
 
 Lines that start with `>` are steps of a story, played one after the other:
 
@@ -43,6 +43,17 @@ spec: where region=Europe
 The rest stays as it was. `etch guide` has every kind of change.
 
 To know a picture again after T3 Code restarts the server, Etch keeps the last 400 specs in `%LOCALAPPDATA%\etch` (`~/.cache/etch` elsewhere), with the file path or the data that was written out in the call. Deleting that folder is safe: old pictures then can't be changed any more, only drawn anew.
+
+## Profiles and questions
+
+A profile opens as a flame graph: `.cpuprofile` files (Node, Bun, Chrome), Chrome traces, samply and Firefox profiles (`.json.gz` too), speedscope and collapsed stacks. Click a box to zoom in, Escape to come back.
+
+```
+out/etch.exe app.cpuprofile "frames box tree size=total label=name
+note \"Parsing is half the work\" where name~parse|lex" -o out/page.html
+```
+
+A `note` lights what it is about, on any picture, and Etch works out the figure beside the words. An agent answers a question about an open picture by sending only the note. samply saves names only with `--unstable-presymbolicate`, in a `.syms.json` file beside the profile, which Etch reads along with it.
 
 ## In T3 Code
 

@@ -1,0 +1,515 @@
+/// CPU profiles of every common kind as the same three sets: `frames` is the call tree, `functions` adds up every place a function runs in, `calls` says who calls whom.
+namespace data
+
+@derive(Copy, Eq, std.Hash) priv struct Step2 { priv up: u64, priv of: u64 }
+/// One function: what it is called, the library or file it belongs to, and where it is written.
+priv struct Fun { priv name: str, priv module: str, priv file: str }
+/// The call tree while it is put together. Node 0 is everything.
+priv struct Calls { priv funs: Vec<Fun>, priv known: Map<str, u64>, priv up: Vec<u64>, priv of: Vec<u64>, priv own: Vec<f64>, priv kids: Map<Step2, u64>, priv idle: f64 = 0.0, priv unit: str = "ms" }
+/// One thing that ran from one moment to another, in ms.
+priv struct Span2 { priv name: str, priv thread: u64, priv from: f64, priv to: f64, priv deep: u64 = 0 }
+
+priv fn Calls.new() -> Calls { Calls { funs: [Fun { name: "all", module: "", file: "" }], known: Map.new(), up: [0], of: [0], own: [0.0], kids: Map.new() } }
+priv fn Calls.fun(mut c: Calls, name: str, module: str, file: str) -> u64 {
+    let key = "$name\n$module\n$file"
+    if c.known.lookup(key) is .Some(i) { return i }
+    c.funs.push(Fun { name: name.clone(), module: module.clone(), file: file.clone() })
+    c.known.insert(key, c.funs.len() - 1)
+    c.funs.len() - 1
+}
+priv fn Calls.child(mut c: Calls, up: u64, of: u64) -> u64 {
+    let key = Step2 { up, of }
+    if c.kids.lookup(key) is .Some(i) { return i }
+    c.up.push(up); c.of.push(of); c.own.push(0.0)
+    c.kids.insert(key, c.up.len() - 1)
+    c.up.len() - 1
+}
+
+/// The profile in a JSON document, or none when it is any other kind of data.
+priv fn profile_in(doc: std.json.Doc) -> Option<Data> {
+    let n = doc.root()
+    if n.is_array() { return if trace_like(n) { traced(n) } else { .None } }
+    if !n.is_object() { return .None }
+    if n.get("traceEvents") is .Some(v) { if trace_like(v) { return traced(v) } }
+    if n.get("nodes") is .Some(v) { if n.get("samples").is_some() && v.is_array() && (if v.at(0) is .Some(q) { q.get("callFrame").is_some() } else { false }) {
+        let c = Calls.new()
+        let wait = if n.get("timeDeltas") is .Some(t) { floats(t) } else { [] }
+        sampled_nodes(mut c, 0, listed_nodes(v), floats(n.get("samples")?), wait)
+        return told_calls(move c, [], [])
+    } }
+    if n.get("profiles") is .Some(v) { if n.get("shared") is .Some(s) { if s.get("frames") is .Some(f) { return speedscope(v, f) } } }
+    if n.get("threads") is .Some(v) { if n.get("meta") is .Some(m) { return gecko(n, v, m) } }
+    .None
+}
+
+priv fn floats(n: std.json.DocNode) -> Vec<f64> {
+    let out: Vec<f64> = Vec.with_capacity(n.len())
+    if !n.is_array() { return out }
+    let it = n.elems()
+    while it.next(n) is .Some(x) { out.push(x.as_f64() ?? nan()) }
+    out
+}
+priv fn listed_nodes(n: std.json.DocNode) -> Vec<std.json.DocNode> from { n } {
+    let out: Vec<std.json.DocNode> = Vec.with_capacity(n.len())
+    let it = n.elems()
+    while it.next(n) is .Some(x) { out.push(x) }
+    out
+}
+priv fn text_in(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+priv fn num_in(n: std.json.DocNode, key: str) -> f64 { if n.get(key) is .Some(v) { v.as_f64() ?? nan() } else { nan() } }
+priv fn index_at(xs: Vec<f64>, i: u64) -> Option<u64> { if i < xs.len() && xs[i] >= 0.0 { .Some(xs[i].to_u64()) } else { .None } }
+
+/// `src/sim/quick.ts` of a script's address, with nothing in front that says where the project lies.
+priv fn script_name(url: str) -> str {
+    let t = url.replace("\\", "/")
+    if t.starts_with("file:///") { t = t[8..t.len()].clone() }
+    for i in 0..t.len() { if t.byte(i) == 63 { return t[0..i].clone() } }
+    t
+}
+priv fn leaf_of(path: str) -> str { let k = path.len(); while k > 0 && path.byte(k - 1) != 47 { k -= 1 }; path[k..path.len()].clone() }
+/// Whose code it is: a package, the runtime, or the file itself.
+priv fn module_of(file: str) -> str {
+    if file == "" { return "native" }
+    if file.starts_with("node:") || file.starts_with("internal:") || file.starts_with("bun:") || file.starts_with("ext:") { let k: str = file[0..(file.find(":") ?? 0)].clone(); return if k == "internal" { "node" } else { k } }
+    if (try std.text.rfind(file, "node_modules/")) is .Ok(k) {
+        let tail: str = file[k + 13..file.len()].clone()
+        let rest: Vec<str> = [w.clone() for w in tail.split("/")]
+        return if rest.len() > 1 && rest[0].starts_with("@") { "${rest[0]}/${rest[1]}" } else { rest[0].clone() }
+    }
+    leaf_of(file)
+}
+
+/// The function a V8 call frame stands for.
+priv fn v8_fun(mut c: Calls, f: std.json.DocNode) -> u64 {
+    let file = script_name(text_in(f, "url"))
+    let name = text_in(f, "functionName")
+    if name == "(garbage collector)" { return c.fun("garbage collection", "runtime", "") }
+    if name == "(program)" { return c.fun("outside JavaScript", "runtime", "") }
+    let line = num_in(f, "lineNumber")
+    let at = if file != "" && line >= 0.0 { "$file:${(line + 1.0).to_u64()}" } else { file.clone() }
+    if name == "" { name = if file == "" { "(anonymous)" } else { "(anonymous) ${leaf_of(at)}" } }
+    c.fun(name, module_of(file), at)
+}
+
+/// V8's nodes, each naming its children or its parent, with a list of which was running at every sample. `wait` is in µs.
+priv fn sampled_nodes(mut c: Calls, under: u64, nodes: Vec<std.json.DocNode>, samples: Vec<f64>, wait: Vec<f64>) {
+    let at: Map<u64, u64> = Map.new()
+    for i in 0..nodes.len() { at.insert(num_in(nodes[i], "id").to_u64(), i) }
+    let up: Vec<u64> = Vec.filled(nodes.len(), NO)
+    for i in 0..nodes.len() {
+        if nodes[i].get("parent") is .Some(p) { up[i] = at.lookup(p.as_u64() ?? 0) ?? NO }
+        if nodes[i].get("children") is .Some(k) { for x in floats(k) { if at.lookup(x.to_u64()) is .Some(j) { up[j] = i } } }
+    }
+    let to: Vec<u64> = Vec.filled(nodes.len(), NO)
+    let rests: Vec<bool> = Vec.filled(nodes.len(), false)
+    for i in 0..nodes.len() {
+        // Parents first, however the nodes are ordered.
+        let chain: Vec<u64> = []
+        let k = i
+        while k != NO && to[k] == NO && chain.len() <= nodes.len() { chain.push(k); k = up[k] }
+        for q in 0..chain.len() {
+            let j = chain[chain.len() - 1 - q]
+            let frame = nodes[j].get("callFrame") ?? nodes[j]
+            let name = text_in(frame, "functionName")
+            rests[j] = name == "(idle)"
+            to[j] = if name == "(root)" || rests[j] { under } else { let f = v8_fun(mut c, frame); c.child(if up[j] == NO { under } else { to[up[j]] }, f) }
+        }
+    }
+    // A sample holds until the next one is taken.
+    let sum: f64 = 0.0
+    for x in wait { if x > 0.0 { sum += x } }
+    let usual = if wait.len() > 0 { sum / wait.len().to_f64() } else { 1000.0 }
+    for i in 0..samples.len() {
+        let .Some(j) = at.lookup(samples[i].to_u64()) else { continue }
+        let ms = (if i + 1 < wait.len() { std.f64.max(wait[i + 1], 0.0) } else { usual }) / 1000.0
+        if rests[j] { c.idle += ms } else { c.own[to[j]] += ms }
+    }
+}
+
+priv fn speedscope(list: std.json.DocNode, frames: std.json.DocNode) -> Option<Data> {
+    let c = Calls.new()
+    let of: Vec<u64> = []
+    for f in listed_nodes(frames) {
+        let file = script_name(text_in(f, "file"))
+        let line = num_in(f, "line")
+        of.push(c.fun(text_in(f, "name"), if file == "" { "" } else { module_of(file) }, if file != "" && line > 0.0 { "$file:${line.to_u64()}" } else { file }))
+    }
+    let many = list.len() > 1
+    for p in listed_nodes(list) {
+        let scale: f64 = match text_in(p, "unit") { "nanoseconds" => 1e-6, "microseconds" => 0.001, "milliseconds" => 1.0, "seconds" => 1000.0, "bytes" => { c.unit = "bytes"; 1.0 }, _ => { c.unit = "samples"; 1.0 } }
+        let base = if many { let f = c.fun(text_in(p, "name"), "thread", ""); c.child(0, f) } else { 0 }
+        if p.get("samples") is .Some(s) {
+            let w = if p.get("weights") is .Some(q) { floats(q) } else { [] }
+            let i: u64 = 0
+            for one in listed_nodes(s) {
+                let at = base
+                for x in floats(one) { if x >= 0.0 && x.to_u64() < of.len() { at = c.child(at, of[x.to_u64()]) } }
+                c.own[at] += (if i < w.len() { w[i] } else { 1.0 }) * scale
+                i += 1
+            }
+        }
+        if p.get("events") is .Some(s) {
+            let at = base
+            let last = num_in(p, "startValue")
+            for e in listed_nodes(s) {
+                let now = num_in(e, "at")
+                if now > last { c.own[at] += (now - last) * scale }
+                last = now
+                let k = num_in(e, "frame")
+                if text_in(e, "type") == "O" { if k >= 0.0 && k.to_u64() < of.len() { at = c.child(at, of[k.to_u64()]) } } else { if at != base { at = c.up[at] } }
+            }
+        }
+    }
+    told_calls(move c, [], [])
+}
+
+/// A column of a Firefox table, which lies in the thread or, in newer files, beside all threads.
+priv fn gecko_col(root: std.json.DocNode, thread: std.json.DocNode, table: str, col: str) -> Vec<f64> {
+    for home in [Option.Some(thread), root.get("shared")] { if home is .Some(h) { if h.get(table) is .Some(t) { if t.get(col) is .Some(v) { return floats(v) } } } }
+    []
+}
+priv fn string_at(names: Vec<str>, k: Option<u64>) -> str { if k is .Some(i) { if i < names.len() { names[i].clone() } else { "" } } else { "" } }
+/// The functions of one library, by where they start.
+priv struct Named { priv from: Vec<f64>, priv size: Vec<f64>, priv name: Vec<str> }
+priv fn Named.at(k: Named, hex: str) -> Option<str> {
+    let x: f64 = 0.0
+    for i in 2..hex.len() { let b = hex.byte(i); x = x * 16.0 + (if b >= 97 { b - 87 } else { b - 48 }).to_f64() }
+    let (lo, hi): (u64, u64) = (0, k.from.len())
+    while lo < hi { let m = (lo + hi) / 2; if k.from[m] <= x { lo = m + 1 } else { hi = m } }
+    if lo == 0 || x >= k.from[lo - 1] + std.f64.max(k.size[lo - 1], 1.0) { .None } else { .Some(k.name[lo - 1].clone()) }
+}
+/// The names samply writes beside a profile, one list for each of its libraries. `app.source` hangs them into the document as `syms`.
+priv fn named_addresses(root: std.json.DocNode) -> Vec<Named> {
+    let out: Vec<Named> = []
+    let (Option.Some(libs), Option.Some(syms)) = (root.get("libs"), root.get("syms")) else { return out }
+    let (Option.Some(words), Option.Some(list)) = (syms.get("string_table"), syms.get("data")) else { return out }
+    let names: Vec<str> = [x.as_str() ?? "" for x in listed_nodes(words)]
+    let tables = listed_nodes(list)
+    for l in listed_nodes(libs) {
+        let one = Named { from: [], size: [], name: [] }
+        for t in tables { if text_in(t, "debug_name") == text_in(l, "debugName") && one.from.len() == 0 { if t.get("symbol_table") is .Some(v) {
+            let rows: Vec<(f64, f64, str)> = [(num_in(q, "rva"), num_in(q, "size"), string_at(names, .Some(num_in(q, "symbol").to_u64()))) for q in listed_nodes(v)]
+            rows.sort_by({ a, b => which_first(a.0, b.0) })
+            for q in rows { one.from.push(q.0); one.size.push(if q.1.is_finite() { q.1 } else { 1.0 }); one.name.push(q.2.clone()) }
+        } } }
+        out.push(move one)
+    }
+    out
+}
+
+/// What samply and the Firefox profiler save.
+priv fn gecko(root: std.json.DocNode, threads: std.json.DocNode, meta: std.json.DocNode) -> Option<Data> {
+    let c = Calls.new()
+    let every = num_in(meta, "interval")
+    if !(every > 0.0) { every = 1.0 }
+    let all = listed_nodes(threads)
+    let busy: u64 = 0
+    for t in all { if t.get("samples") is .Some(s) { if s.get("stack") is .Some(v) { if v.len() > 0 { busy += 1 } } } }
+    let bare: u64 = 0
+    let known = named_addresses(root)
+    let tick: f64 = if meta.get("sampleUnits") is .Some(u) { match text_in(u, "threadCPUDelta") { "ns" => 1e-6, "µs" => 0.001, _ => 0.0 } } else { 0.0 }
+    for t in all {
+        let Some(s) = t.get("samples") else { continue }
+        let Some(stack) = s.get("stack") else { continue }
+        if stack.len() == 0 { continue }
+        let names: Vec<str> = []
+        for home in [t.get("stringArray"), t.get("stringTable"), if root.get("shared") is .Some(h) { h.get("stringArray") } else { .None }] { if names.len() == 0 { if home is .Some(v) { if v.is_array() { for x in listed_nodes(v) { names.push(x.as_str() ?? "") } } } } }
+        let (fname, fres, ffile) = (gecko_col(root, t, "funcTable", "name"), gecko_col(root, t, "funcTable", "resource"), gecko_col(root, t, "funcTable", "fileName"))
+        let (rname, func, line) = (gecko_col(root, t, "resourceTable", "name"), gecko_col(root, t, "frameTable", "func"), gecko_col(root, t, "funcTable", "lineNumber"))
+        let rlib = gecko_col(root, t, "resourceTable", "lib")
+        let of: Vec<u64> = []
+        for k in 0..fname.len() {
+            let file = script_name(string_at(names, index_at(ffile, k)))
+            let lib = if index_at(fres, k) is .Some(r) { string_at(names, index_at(rname, r)) } else { "" }
+            let name = string_at(names, index_at(fname, k))
+            if name.starts_with("0x") { if index_at(fres, k) is .Some(r) { if index_at(rlib, r) is .Some(l) { if l < known.len() { if known[l].at(name) is .Some(t) { name = t } } } } }
+            if name.starts_with("0x") { bare += 1 }
+            let at = if file != "" && k < line.len() && line[k] > 0.0 { "$file:${line[k].to_u64()}" } else { file.clone() }
+            of.push(c.fun(name, if lib != "" { lib } else { module_of(file) }, at))
+        }
+        let base: u64 = 0
+        if busy > 1 {
+            let own = text_in(t, "name")
+            let f = c.fun(if own == "" { "thread" } else { own }, "thread", if t.get("tid") is .Some(v) { "thread ${v.as_str() ?? "${(v.as_f64() ?? 0.0).to_u64()}"}" } else { "" })
+            base = c.child(0, f)
+        }
+        // A stack comes after the one it grew from.
+        let (prefix, frame) = (gecko_col(root, t, "stackTable", "prefix"), gecko_col(root, t, "stackTable", "frame"))
+        let to: Vec<u64> = []
+        for k in 0..frame.len() {
+            let up = if index_at(prefix, k) is .Some(p) { if p < to.len() { to[p] } else { base } } else { base }
+            let f = if index_at(frame, k) is .Some(q) { index_at(func, q) } else { Option<u64>.None }
+            to.push(if f is .Some(q) { if q < of.len() { c.child(up, of[q]) } else { up } } else { up })
+        }
+        let at = floats(stack)
+        let weight = if s.get("weight") is .Some(w) { floats(w) } else { [] }
+        let scale = if text_in(s, "weightType").contains("ms") { 1.0 } else { every }
+        // A thread that waits is sampled too, so where the time on the processor is known, that is what counts.
+        let worked: Vec<f64> = if s.get("threadCPUDelta") is .Some(v) { floats(v) } else { [] }
+        if tick == 0.0 || !worked.any({ x => x > 0.0 }) { worked.truncate(0) }
+        for k in 0..at.len() { if index_at(at, k) is .Some(q) { if q < to.len() {
+            let span = (if k < weight.len() && weight[k].is_finite() { weight[k] } else { 1.0 }) * scale
+            if worked.len() == 0 { c.own[to[q]] += span; continue }
+            let ms = if k < worked.len() && worked[k] > 0.0 { worked[k] * tick } else { 0.0 }
+            c.own[to[q]] += ms
+            c.idle += std.f64.max(span - ms, 0.0)
+        } } }
+    }
+    let notes: Vec<str> = []
+    if known.len() == 0 && bare * 2 > c.funs.len() { notes.push("Most functions are bare addresses, since the profile was saved without names. `samply record --unstable-presymbolicate …` writes them to a .syms.json beside it, which is read along with it.") }
+    told_calls(move c, [], move notes)
+}
+
+priv fn trace_like(v: std.json.DocNode) -> bool {
+    if !v.is_array() || v.len() < 2 { return false }
+    let hits: u64 = 0
+    for i in 0..std.num.min(v.len(), 20) { if v.at(i) is .Some(e) { if e.get("ph").is_some() && (e.get("ts").is_some() || text_in(e, "ph") == "M") { hits += 1 } } }
+    hits * 10 >= std.num.min(v.len(), 20) * 8
+}
+priv fn id_text(n: std.json.DocNode, key: str) -> str { if n.get(key) is .Some(v) { v.encode() } else { "" } }
+
+/// Chrome's trace events: things that begin and end on threads, or a sampled profile sent in pieces.
+priv fn traced(list: std.json.DocNode) -> Option<Data> {
+    let c = Calls.new()
+    let all = listed_nodes(list)
+    let threads: Map<str, u64> = Map.new()
+    let names: Vec<str> = []
+    let spans: Vec<Span2> = []
+    let open: Vec<Vec<u64>> = []
+    let called: Map<str, str> = Map.new()
+    let chunks: Map<str, Vec<u64>> = Map.new()
+    for i in 0..all.len() {
+        let e = all[i]
+        let ph = text_in(e, "ph")
+        let who = "${id_text(e, "pid")}/${id_text(e, "tid")}"
+        if ph == "M" { if text_in(e, "name") == "thread_name" { if e.get("args") is .Some(a) { called.insert(who, text_in(a, "name")) } }; continue }
+        if ph == "P" { let k = "${id_text(e, "pid")}/${id_text(e, "id")}"; let had = chunks.lookup(k) ?? []; had.push(i); chunks.insert(k, move had); continue }
+        if ph != "X" && ph != "B" && ph != "E" { continue }
+        let t = threads.lookup(who) ?? names.len()
+        if t == names.len() { threads.insert(who.clone(), t); names.push(who); open.push([]) }
+        let from = num_in(e, "ts") / 1000.0
+        if ph == "E" { if open[t].len() > 0 { let k = open[t].pop() ?? 0; spans[k].to = from }; continue }
+        let dur = num_in(e, "dur") / 1000.0
+        if ph == "B" { open[t].push(spans.len()) } else { if !dur.is_finite() { continue } }
+        spans.push(Span2 { name: text_in(e, "name"), thread: t, from, to: if ph == "B" { from } else { from + dur } })
+    }
+    let best: Vec<u64> = []
+    for k in chunks.keys() { let l = chunks.lookup(k) ?? []; if l.len() > best.len() { best = move l } }
+    if best.len() > 1 {
+        let nodes: Vec<std.json.DocNode> = []
+        let samples: Vec<f64> = []
+        let wait: Vec<f64> = []
+        for i in best {
+            let .Some(a) = all[i].get("args") else { continue }
+            let .Some(q) = a.get("data") else { continue }
+            if q.get("cpuProfile") is .Some(p) {
+                if p.get("nodes") is .Some(v) { let it = v.elems(); while it.next(v) is .Some(x) { nodes.push(x) } }
+                if p.get("samples") is .Some(v) { for x in floats(v) { samples.push(x) } }
+            }
+            if q.get("timeDeltas") is .Some(v) { for x in floats(v) { wait.push(x) } }
+        }
+        if samples.len() > 20 { sampled_nodes(mut c, 0, nodes, samples, wait) }
+    }
+    for i in 0..names.len() { if called.lookup(names[i]) is .Some(t) { if t != "" { names[i] = t } else { names[i] = "thread ${names[i]}" } } else { names[i] = "thread ${names[i]}" } }
+    if spans.len() == 0 && c.up.len() == 1 { return .None }
+    let first = std.f64.INFINITY
+    for s in spans { first = std.f64.min(first, s.from) }
+    spans.sort_by({ a, b => if a.thread != b.thread { a.thread.cmp(b.thread) } else { if a.from != b.from { which_first(a.from, b.from) } else { which_first(b.to, a.to) } } })
+    let sampled = c.up.len() > 1
+    let many = names.len() > 1
+    let stack: Vec<(u64, f64)> = []
+    let now = NO
+    for i in 0..spans.len() {
+        let s = spans[i].clone()
+        if s.thread != now { stack = []; now = s.thread }
+        while stack.len() > 0 && stack[stack.len() - 1].1 <= s.from + 1e-6 { let _ = stack.pop() ?? (0, 0.0) }
+        spans[i].deep = stack.len()
+        spans[i].from -= first
+        spans[i].to -= first
+        let at: u64 = 0
+        if !sampled {
+            let f = c.fun(s.name, "", "")
+            let up = if stack.len() > 0 { stack[stack.len() - 1].0 } else { if many { let g = c.fun(names[s.thread], "thread", ""); c.child(0, g) } else { 0 } }
+            at = c.child(up, f)
+            c.own[at] += s.to - s.from
+            if stack.len() > 0 { c.own[up] -= s.to - s.from }
+        }
+        stack.push((at, s.to))
+    }
+    for i in 0..c.own.len() { if c.own[i] < 0.0 { c.own[i] = 0.0 } }
+    told_calls(move c, move spans, move names)
+}
+
+/// `main;loop;parse 412` on every line, as most profilers can write it.
+priv fn is_folded(ls: [str]) -> bool {
+    if ls.len() < 2 { return false }
+    let deep: u64 = 0
+    let hits: u64 = 0
+    for l in ls { if folded_at(l) is .Some(k) { hits += 1; if l[0..k].contains(";") { deep += 1 } } }
+    hits * 20 >= ls.len() * 19 && deep * 2 >= ls.len()
+}
+/// Where the stack ends and the space before its count.
+priv fn folded_at(l: str) -> Option<u64> {
+    let k = l.len()
+    while k > 0 && (digit(l.byte(k - 1)) || l.byte(k - 1) == 46) { k -= 1 }
+    if k == l.len() || k < 2 || l.byte(k - 1) != 32 { .None } else { .Some(k - 1) }
+}
+priv fn folded(text: str) -> Option<Data> {
+    let c = Calls.new()
+    c.unit = "samples"
+    for l in text.split("\n") {
+        let t = l.trim_end()
+        let .Some(k) = folded_at(t) else { continue }
+        let at: u64 = 0
+        let way: str = t[0..k].clone()
+        for w in way.split(";") { let f = c.fun(w.trim().clone(), "", ""); at = c.child(at, f) }
+        c.own[at] += std.num.parse_f64(t[k + 1..t.len()]) ?? 0.0
+    }
+    told_calls(move c, [], [])
+}
+
+priv fn tenths(v: f64) -> str { let q = std.f64.round(v * 10.0).to_u64(); if q % 10 == 0 { "${q / 10}" } else { "${q / 10}.${q % 10}" } }
+/// `412 ms`, `12.4 s`, `3,120 samples`.
+pub fn lasted_text(x: f64, unit: str) -> str {
+    if unit != "ms" { return "${count(std.f64.round(x).to_u64())} $unit" }
+    if x >= 1000.0 { "${tenths(x / 1000.0)} s" } else { if x >= 100.0 { "${count(std.f64.round(x).to_u64())} ms" } else { "${tenths(x)} ms" } }
+}
+pub fn percent_text(x: f64) -> str { if x >= 9.95 { "${std.f64.round(x).to_u64()}%" } else { let q = std.f64.round(x * 10.0).to_u64(); if q == 0 { "under 0.1%" } else { if q % 10 == 0 { "${q / 10}%" } else { "${q / 10}.${q % 10}%" } } } }
+
+priv fn words_col(name: str, move texts: Vec<str>) -> Col { Col { name: name.clone(), kind: .Text, nums: [], texts: move texts } }
+priv fn amounts(name: str, move nums: Vec<f64>, unit: str) -> Col { Col { name: name.clone(), kind: .Num, nums: move nums, texts: [], unit: unit.clone() } }
+/// The finished tree as sets, with an outline of where the time goes for whoever can't see the picture.
+priv fn told_calls(move c: Calls, move spans: Vec<Span2>, move extra: Vec<str>) -> Option<Data> {
+    let n = c.up.len()
+    let total = c.own.clone()
+    for q in 1..n { let i = n - q; total[c.up[i]] += total[i] }
+    let all = total[0]
+    if !(all > 0.0) { return .None }
+    // Projects lie deep in folders that say nothing: what all files share goes.
+    let dirs = shared_folder([f.file.clone() for f in c.funs if own_file(f.file)])
+    let twice: Map<str, u64> = Map.new()
+    for f in c.funs { let k = twice.lookup(f.name) ?? 0; twice.insert(f.name.clone(), k + 1) }
+    let shown: Vec<str> = []
+    let taken: std.Set<str> = std.Set.new()
+    for f in c.funs {
+        let t = f.name.clone()
+        if (twice.lookup(f.name) ?? 0) > 1 { let more = if f.file != "" { leaf_of(f.file) } else { f.module.clone() }; if more != "" && !t.contains(more) { t = "$t ($more)" } }
+        let k: u64 = 1
+        let own = t.clone()
+        while !taken.insert(own.clone()) { k += 1; own = "$t #$k" }
+        shown.push(own)
+    }
+    let files: Vec<str> = [if dirs > 0 && f.file.len() > dirs && own_file(f.file) { f.file[dirs..f.file.len()].clone() } else { f.file.clone() } for f in c.funs]
+    // From the top down, the heaviest first, so a parent's row always comes before its children's.
+    let kids: Vec<Vec<u64>> = Vec.from_fn(n, { _ => [] })
+    for i in 1..n { if total[i] > 0.0 { kids[c.up[i]].push(i) } }
+    for k in 0..n { let l = std.mem.replace(mut kids[k], []); l.sort_by({ a, b => which_first(total[b], total[a]) }); kids[k] = move l }
+    let seq: Vec<u64> = []
+    let deep: Vec<u64> = Vec.filled(n, 0)
+    let wait: Vec<u64> = [0]
+    while wait.len() > 0 {
+        let i = wait.pop() ?? 0
+        seq.push(i)
+        for q in 0..kids[i].len() { let j = kids[i][kids[i].len() - 1 - q]; deep[j] = deep[i] + 1; wait.push(j) }
+    }
+    let row: Vec<u64> = Vec.filled(n, 0)
+    for r in 0..seq.len() { row[seq[r]] = r }
+    let unit = if c.unit == "ms" { "ms" } else { "" }
+    let frames: Vec<Col> = [
+        amounts("id", [row[i].to_f64() for i in seq], ""),
+        amounts("parent", [if i == 0 { nan() } else { row[c.up[i]].to_f64() } for i in seq], ""),
+        words_col("name", [shown[c.of[i]].clone() for i in seq]),
+    ]
+    let several = c.funs.any({ f => f.module != "" && f.module != c.funs[c.funs.len() - 1].module })
+    if several { frames.push(words_col("module", [c.funs[c.of[i]].module.clone() for i in seq])) }
+    if files.any({ f => f != "" }) { frames.push(words_col("file", [files[c.of[i]].clone() for i in seq])) }
+    frames.push(amounts("total", [total[i] for i in seq], unit))
+    frames.push(amounts("own", [c.own[i] for i in seq], unit))
+    frames.push(Col { flat: true, ..amounts("share", [total[i] / all * 100.0 for i in seq], "%") })
+    frames.push(Col { flat: true, ..amounts("depth", [deep[i].to_f64() for i in seq], "") })
+    // A function that calls itself counts once along any way down.
+    let m = c.funs.len()
+    let (whole, own, places) = (Vec<f64>.filled(m, 0.0), Vec<f64>.filled(m, 0.0), Vec<f64>.filled(m, 0.0))
+    let pairs: Map<Step2, f64> = Map.new()
+    for i in seq {
+        let f = c.of[i]
+        own[f] += c.own[i]
+        places[f] += 1.0
+        let k = i
+        let inside = false
+        while k != 0 { k = c.up[k]; if c.of[k] == f { inside = true; break } }
+        if !inside { whole[f] += total[i] }
+        if i != 0 && c.up[i] != 0 && c.of[c.up[i]] != f { let key = Step2 { up: c.of[c.up[i]], of: f }; let had = pairs.lookup(key) ?? 0.0; pairs.insert(key, had + total[i]) }
+    }
+    let rank: Vec<u64> = [f for f in 1..m if whole[f] > 0.0 && c.funs[f].module != "thread"]
+    rank.sort_by({ a, b => which_first(own[b], own[a]) })
+    let functions: Vec<Col> = [words_col("name", [shown[f].clone() for f in rank])]
+    if several { functions.push(words_col("module", [c.funs[f].module.clone() for f in rank])) }
+    if files.any({ f => f != "" }) { functions.push(words_col("file", [files[f].clone() for f in rank])) }
+    functions.push(amounts("own", [own[f] for f in rank], unit))
+    functions.push(Col { flat: true, ..amounts("total", [whole[f] for f in rank], unit) })
+    functions.push(Col { flat: true, ..amounts("own share", [own[f] / all * 100.0 for f in rank], "%") })
+    functions.push(Col { flat: true, ..amounts("places", [places[f] for f in rank], "") })
+    let keys: Vec<Step2> = [k for k in pairs.keys() if c.funs[k.up].module != "thread"]
+    let sets: Vec<Set> = [Set { name: "frames", rows: seq.len(), cols: move frames, up: .None, link: .Some(Link { from: 1, to: 0, of: .Some(0), key: 0 }) }, Set { name: "functions", rows: rank.len(), cols: move functions, up: .None, link: .None }]
+    if keys.len() > 0 {
+        sets.push(Set { name: "calls", rows: keys.len(), cols: [words_col("caller", [shown[k.up].clone() for k in keys]), words_col("callee", [shown[k.of].clone() for k in keys]), amounts("total", [pairs.lookup(k) ?? 0.0 for k in keys], unit)], up: .None, link: .Some(Link { from: 0, to: 1, of: .Some(1), key: 0 }) })
+    }
+    if spans.len() > 0 {
+        let names: Vec<str> = if extra.len() > 0 { extra.clone() } else { [""] }
+        sets.push(Set { name: "events", rows: spans.len(), cols: [words_col("name", [s.name.clone() for s in spans]), words_col("thread", [names[s.thread].clone() for s in spans]), amounts("start", [s.from for s in spans], unit), amounts("end", [s.to for s in spans], unit), amounts("ms", [s.to - s.from for s in spans], unit), Col { flat: true, ..amounts("depth", [s.deep.to_f64() for s in spans], "") }], up: .None, link: .None })
+    }
+    let notes: Vec<str> = if spans.len() > 0 { [] } else { extra.clone() }
+    if c.idle > 0.0 { notes.push("${lasted_text(c.idle, c.unit)} of doing nothing is left out, so shares are of the time spent working.") }
+    // What an agent needs to answer questions without another look.
+    let brief = "Profile: ${lasted_text(all, c.unit)} in all. Most of its own time:\n"
+    for f in rank.slice(0, std.num.min(rank.len(), 12)) { if own[f] > 0.0 { brief.push("  ${percent_text(own[f] / all * 100.0)} ${clip(shown[f], 70)}${if files[f] == "" || shown[f].contains(leaf_of(files[f])) { "" } else { "  ${files[f]}" }}\n") } }
+    brief.push("Where it goes, with all that is called from there:\n")
+    let left: u64 = 40
+    outline(mut brief, 0, 0, kids, total, [shown[c.of[i]].clone() for i in 0..n], all, mut left)
+    .Some(Data { sets: move sets, notes: move notes, brief })
+}
+
+/// Branches of 2% and more. Steps that only pass on to the next are written on one line.
+priv fn outline(mut out: str, i: u64, pad: u64, kids: Vec<Vec<u64>>, total: Vec<f64>, names: Vec<str>, all: f64, mut left: u64) {
+    for j in kids[i] {
+        if total[j] < all * 0.02 || left == 0 { return }
+        left -= 1
+        for _ in 0..pad + 1 { out.push("  ") }
+        out.push("${percent_text(total[j] / all * 100.0)} ${clip(names[j], 60)}")
+        let at = j
+        let steps: u64 = 0
+        while kids[at].len() > 0 && total[kids[at][0]] > total[at] * 0.97 {
+            at = kids[at][0]
+            steps += 1
+            if steps <= 4 { out.push(" > ${clip(names[at], 40)}") }
+        }
+        if steps > 4 { out.push(" > … > ${clip(names[at], 40)}") }
+        out.push("\n")
+        if pad < 9 { outline(mut out, at, pad + 1, kids, total, names, all, mut left) }
+    }
+}
+
+/// Whether a file lies in a folder of the project, and not in a package or in the runtime.
+priv fn own_file(file: str) -> bool {
+    if !file.contains("/") || file.contains("node_modules/") { return false }
+    // `node:fs/promises` is no path; `C:/src` is.
+    if std.text.find_byte_from(file, 0, { c => c == 58 }) is .Some(k) { return k == 1 }
+    true
+}
+
+/// How many characters every path begins with, up to a slash.
+priv fn shared_folder(paths: Vec<str>) -> u64 {
+    if paths.len() == 0 { return 0 }
+    let same = paths[0].len()
+    for p in paths { let k: u64 = 0; while k < same && k < p.len() && p.byte(k) == paths[0].byte(k) { k += 1 }; same = k }
+    while same > 0 && paths[0].byte(same - 1) != 47 { same -= 1 }
+    same
+}
+
+/// Whether the first stretch of a JSON file has the words that only profiles use, so that other files aren't read twice.
+priv fn maybe_profile(head: str) -> bool {
+    head.contains("\"traceEvents\"") || head.contains("\"callFrame\"") || head.contains("\"ph\"") || head.contains("speedscope") || (head.contains("\"meta\"") && head.contains("\"interval\""))
+}
+
+priv fn which_first(a: f64, b: f64) -> Ordering { if a < b { .Less } else { if a > b { .Greater } else { .Equal } } }

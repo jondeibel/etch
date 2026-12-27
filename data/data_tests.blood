@@ -464,3 +464,37 @@ test "mermaid's tables, classes, schedules and pies" {
     let p = read("pie title Pets\n  \"Dogs\" : 386\n  \"Cats\" : 85.9\n", "p")?
     assert describe(p).contains("85.9..386")
 }
+
+/// Two functions: `main` runs 30 ms of which `work` is 20, in every format.
+priv fn told_of(text: str, name: str) -> str {
+    let d = try { read(text, name)? } catch { _ => return "unread" }
+    if d.sets[0].name != "frames" { return "not a profile" }
+    std.text.join(["${cells_of(d, 0, "name").replace(" ", "_")}", cells_of(d, 0, "total"), cells_of(d, 0, "own")], " / ")
+}
+
+test "profiles of every kind become the same tree" {
+    let want = "all|main|work / 30|30|20 / 0|10|20"
+    assert told_of("{\"nodes\":[{\"id\":1,\"callFrame\":{\"functionName\":\"(root)\",\"url\":\"\",\"lineNumber\":-1},\"children\":[2,4]},{\"id\":2,\"callFrame\":{\"functionName\":\"main\",\"url\":\"file:///C:/p/a.js\",\"lineNumber\":0},\"children\":[3]},{\"id\":3,\"callFrame\":{\"functionName\":\"work\",\"url\":\"file:///C:/p/a.js\",\"lineNumber\":4}},{\"id\":4,\"callFrame\":{\"functionName\":\"(idle)\",\"url\":\"\",\"lineNumber\":-1}}],\"samples\":[2,3,3,4],\"timeDeltas\":[0,10000,10000,10000],\"startTime\":0,\"endTime\":40000}", "v8") == want
+    assert told_of("{\"$$schema\":\"https://www.speedscope.app/file-format-schema.json\",\"shared\":{\"frames\":[{\"name\":\"main\"},{\"name\":\"work\"}]},\"profiles\":[{\"type\":\"evented\",\"name\":\"p\",\"unit\":\"milliseconds\",\"startValue\":0,\"endValue\":30,\"events\":[{\"type\":\"O\",\"frame\":0,\"at\":0},{\"type\":\"O\",\"frame\":1,\"at\":5},{\"type\":\"C\",\"frame\":1,\"at\":25},{\"type\":\"C\",\"frame\":0,\"at\":30}]}]}", "speed") == want
+    assert told_of("{\"$$schema\":\"https://www.speedscope.app/file-format-schema.json\",\"shared\":{\"frames\":[{\"name\":\"main\"},{\"name\":\"work\"}]},\"profiles\":[{\"type\":\"sampled\",\"name\":\"p\",\"unit\":\"microseconds\",\"startValue\":0,\"endValue\":30000,\"samples\":[[0],[0,1]],\"weights\":[10000,20000]}]}", "speed") == want
+    assert told_of("{\"traceEvents\":[{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":1,\"tid\":1,\"ts\":0,\"args\":{\"name\":\"Main\"}},{\"ph\":\"X\",\"name\":\"main\",\"pid\":1,\"tid\":1,\"ts\":1000,\"dur\":30000},{\"ph\":\"B\",\"name\":\"work\",\"pid\":1,\"tid\":1,\"ts\":5000},{\"ph\":\"E\",\"name\":\"work\",\"pid\":1,\"tid\":1,\"ts\":25000}]}", "trace") == want
+    assert told_of("main 10\nmain;work 20\n", "folded") == want
+    assert told_of("{\"meta\":{\"interval\":1,\"product\":\"x\"},\"libs\":[],\"threads\":[{\"name\":\"t\",\"tid\":7,\"stringArray\":[\"main\",\"work\",\"app.exe\"],\"funcTable\":{\"name\":[0,1],\"resource\":[0,0],\"fileName\":[null,null],\"lineNumber\":[null,null],\"length\":2},\"resourceTable\":{\"name\":[2],\"length\":1},\"frameTable\":{\"func\":[0,1],\"length\":2},\"stackTable\":{\"prefix\":[null,0],\"frame\":[0,1],\"length\":2},\"samples\":{\"stack\":[0,1,1],\"weight\":[10,10,10],\"weightType\":\"samples\",\"length\":3}}]}", "gecko") == want
+}
+
+test "what is packed with gzip reads like the file inside it" {
+    // `main 10\nmain;work 20\n`, packed with codes of its own, with the fixed ones, and not at all.
+    let p0: Vec<u8> = [31u8, 139, 8, 0, 0, 0, 0, 0, 4, 10, 203, 77, 204, 204, 83, 48, 52, 224, 2, 209, 214, 229, 249, 69, 217, 10, 70, 6, 92, 0, 88, 255, 35, 157, 21, 0, 0, 0]
+    assert std.text.from_utf8_lossy(ungzip(p0) ?? []) == "main 10\nmain;work 20\n"
+    let p1: Vec<u8> = [31u8, 139, 8, 0, 0, 0, 0, 0, 4, 10, 1, 21, 0, 234, 255, 109, 97, 105, 110, 32, 49, 48, 10, 109, 97, 105, 110, 59, 119, 111, 114, 107, 32, 50, 48, 10, 88, 255, 35, 157, 21, 0, 0, 0]
+    assert std.text.from_utf8_lossy(ungzip(p1) ?? []) == "main 10\nmain;work 20\n"
+    let p2: Vec<u8> = [31u8, 139, 8, 0, 0, 0, 0, 0, 2, 10, 101, 143, 65, 110, 67, 81, 8, 196, 246, 57, 197, 28, 1, 0, 94, 130, 114, 154, 44, 90, 169, 106, 219, 74, 221, 244, 250, 149, 190, 66, 31, 154, 191, 181, 0, 236, 207, 199, 219, 215, 253, 247, 251, 231, 93, 238, 31, 47, 143, 87, 129, 94, 254, 145, 30, 72, 97, 27, 217, 129, 2, 190, 145, 31, 168, 16, 27, 197, 129, 18, 185, 81, 30, 200, 177, 54, 90, 79, 116, 221, 72, 158, 139, 55, 150, 40, 212, 89, 66, 133, 45, 20, 58, 252, 163, 147, 70, 64, 246, 220, 40, 88, 125, 47, 216, 164, 160, 201, 42, 9, 93, 236, 226, 208, 81, 225, 205, 70, 70, 244, 110, 177, 75, 193, 228, 236, 98, 202, 46, 10, 51, 118, 17, 216, 232, 176, 158, 27, 29, 222, 247, 70, 71, 244, 223, 197, 46, 9, 187, 178, 139, 195, 70, 135, 52, 43, 118, 73, 184, 176, 75, 193, 245, 236, 226, 198, 46, 10, 119, 118, 17, 248, 232, 88, 61, 55, 58, 164, 239, 141, 14, 237, 191, 163, 195, 218, 239, 198, 46, 14, 47, 118, 113, 132, 176, 75, 34, 148, 93, 10, 97, 103, 151, 112, 118, 81, 68, 176, 139, 32, 70, 135, 247, 220, 232, 136, 190, 55, 58, 178, 255, 142, 142, 213, 126, 197, 46, 142, 28, 29, 218, 76, 217, 37, 145, 198, 46, 133, 244, 179, 75, 6, 187, 40, 50, 217, 69, 144, 163, 67, 122, 110, 116, 104, 223, 27, 29, 214, 127, 139, 93, 18, 75, 46, 127, 228, 17, 223, 140, 167, 4, 0, 0]
+    assert std.text.from_utf8_lossy(ungzip(p2) ?? []) == std.text.join(["main;work${k % 7};leaf${k * k % 11} ${k + 1}\n" for k in 0u64..60], "")
+    assert !is_gzip([1u8, 2, 3])
+}
+
+test "samply's bare addresses get the names beside them, and waiting is no work" {
+    let d = read("{\"meta\":{\"interval\":1,\"sampleUnits\":{\"threadCPUDelta\":\"µs\"}},\"libs\":[{\"debugName\":\"app.pdb\"}],\"threads\":[{\"name\":\"t\",\"tid\":7,\"stringArray\":[\"0x10\",\"0x2a\",\"app.exe\"],\"funcTable\":{\"name\":[0,1],\"resource\":[0,0],\"fileName\":[null,null],\"lineNumber\":[null,null]},\"resourceTable\":{\"name\":[2],\"lib\":[0]},\"frameTable\":{\"func\":[0,1]},\"stackTable\":{\"prefix\":[null,0],\"frame\":[0,1]},\"samples\":{\"stack\":[0,1,1],\"weight\":[10,20,500],\"weightType\":\"samples\",\"threadCPUDelta\":[10000,20000,0]}}],\"syms\":{\"string_table\":[\"work\",\"main\"],\"data\":[{\"debug_name\":\"app.pdb\",\"symbol_table\":[{\"rva\":40,\"size\":8,\"symbol\":0},{\"rva\":8,\"size\":16,\"symbol\":1}]}]}}", "p")?
+    assert cells_of(d, 0, "name") == "all|main|work" && cells_of(d, 0, "total") == "30|30|20"
+    assert d.notes.any({ n => n.starts_with("500 ms of doing nothing is left out") })
+}

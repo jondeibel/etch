@@ -898,7 +898,7 @@ pub fn Out.link_tip(mut o: Out, d: data.Data, a: Ready, j: Join, nodes: Ready) -
 }
 
 /// A tree whose boxes have a size: every box is as wide as its share and hangs under its parent, as in a flame graph.
-priv fn flame(d: data.Data, w: Drawn, parent: [u64], z: Vals, at: place.Rect, mut o: Out) -> f64 {
+priv fn flame(d: data.Data, w: Drawn, parent: [u64], z: Vals, at: place.Rect, mut o: Out, mut s: Said) -> f64 {
     let n = w.r.n
     let depth: Vec<u64> = Vec.from_fn(n, { i => let k = i; let q: u64 = 0; while parent[k] != k { k = parent[k]; q += 1 }; q })
     let seq: Vec<u64> = Vec.from_fn(n, { i => i })
@@ -919,27 +919,56 @@ priv fn flame(d: data.Data, w: Drawn, parent: [u64], z: Vals, at: place.Rect, mu
     let next: Vec<f64> = Vec.filled(n, at.x)
     let left = at.x
     let deep: u64 = 0
+    // A profile says what part of the time each box is; other trees say how much.
+    let timed = is_profile(d, w.r)
+    // Too thin to see from here, though not after zooming in.
+    let most = total.clone()
+    most.sort_by({ a, b => order(b, a) })
+    let least = if n > MOST_BOXES { most[MOST_BOXES] } else { all * 1e-5 }
+    let rows: Vec<str> = []
+
+    let far = [1u64 for x in total if x > 0.0 && x < least].len()
+    if n > MOST_BOXES && far > 0 { add(mut s.look, "${commas("$far")} of ${commas("$n")} boxes are too small to send, each under ${data.percent_text(least / all * 100.0)}; `where` on part of the tree shows them") }
     for i in seq {
         let wide = total[i] * one
         let p = parent[i]
         let x = if p == i { left } else { next[p] }
         if p == i { left += wide } else { next[p] += wide }
         next[i] = x
-        deep = std.num.max(deep, depth[i])
+        if total[i] < least { continue }
         let b = place.Rect { x, y: at.y + depth[i].to_f64() * (tall + 2.0), w: std.f64.max(wide - 1.5, 0.6), h: tall }
         let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "s1" }
         let id = w.r.ids[i].clone()
-        o.rect(b, Look { c: c.clone(), id: id.clone(), tip: o.tell(d, w.r, i), r: std.f64.min(3.0, b.w / 2.0) })
-        keep_spot(mut o, w.r, i, b)
         let name = name_of(d, w.r, i).replace("\n", " ")
-        let worth = "$name  ${brief(z, total[i])}"
+        let amount = if timed { data.percent_text(total[i] / all * 100.0) } else { brief(z, total[i]) }
+        let tip = if timed { o.tip(name, frame_tip(d, w.r, i, total[i], all)) } else { o.tell(d, w.r, i) }
+        if !o.lifting && o.bend.is_none() { rows.push("[${quoted(id)},${px((x - at.x) / at.w * 1e6)},${px(wide / at.w * 1e6)},${depth[i]},${quoted(name)},\"$c\",${quoted(amount)},${tip - 1}]") }
+        if wide < 0.35 { continue }
+        deep = std.num.max(deep, depth[i])
+        o.rect(b, Look { c: c.clone(), id: id.clone(), tip, r: std.f64.min(3.0, b.w / 2.0) })
+        keep_spot(mut o, w.r, i, b)
+        let worth = "$name  $amount"
         let room = b.w - 12.0
         let t = if width_of(worth, "inside") <= room { worth } else { name }
         let short = cut(t, room, "inside")
         // Two letters and a dot say nothing; hovering names it.
         if room > 24.0 && (short == t || short.len() >= 7) { o.text(b.x + 6.0, b.y + b.h / 2.0, short, "start", "inside", id, c) }
     }
+    if rows.len() > 0 && o.flame == "" { o.flame = "{\"x\":${px(at.x)},\"y\":${px(at.y)},\"w\":${px(at.w)},\"tall\":${px(tall)},\"step\":${px(tall + 2.0)},\"rows\":[${std.text.join(rows, ",")}]}" }
     (deep + 1).to_f64() * (tall + 2.0) + 2.0
+}
+
+/// How many boxes of a flame graph go to the page, the widest first.
+priv const MOST_BOXES: u64 = 2500
+
+/// What pointing at one call of a profile shows.
+priv fn frame_tip(d: data.Data, r: Ready, i: u64, total: f64, all: f64) -> Vec<(str, str)> {
+    let set = d.sets[r.set]
+    let row = r.row[i].to_u64()
+    let out: Vec<(str, str)> = [("Total", "${spent(d, r, total)}, ${data.percent_text(total / all * 100.0)}")]
+    if find_col(set, "own") is .Some(c) { let x = set.cols[c].nums[row]; out.push(("Its own", if x > 0.0 { "${spent(d, r, x)}, ${data.percent_text(x / all * 100.0)}" } else { "none" })) }
+    for name in ["module", "file"] { if find_col(set, name) is .Some(c) { let t = cell(set.cols[c], row); if t != "" { out.push((pretty(name), t)) } } }
+    out
 }
 
 priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
@@ -958,7 +987,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
         } }
     }
     for i in 0..n { let k = i; let steps: u64 = 0; while parent[k] != k { k = parent[k]; steps += 1; if steps > n { parent[i] = i; break } } }
-    if w.r.mark == .Box { if w.r.size is .Some(z) { if z.kind == .Num { return flame(d, w, parent, z, at, mut o) } } }
+    if w.r.mark == .Box { if w.r.size is .Some(z) { if z.kind == .Num { return flame(d, w, parent, z, at, mut o, mut s) } } }
     let names: Vec<str> = Vec.from_fn(n, { i => name_of(d, w.r, i) })
     let has_kid: Vec<bool> = Vec.filled(n, false)
     for i in 0..n { if parent[i] != i { has_kid[parent[i]] = true } }

@@ -359,6 +359,59 @@ test('drawing: a speck is easy to hit and does not dim the picture', SPOKEN, asy
 test('drawing: what has nothing to say does not answer', SPOKEN, async t => {
   for (const [x, y] of [[40, 286], [550, 240]]) { await t.move(...await spot(t, x, y)); await t.wait(80); is([await t.eval(TIP), await t.eval(FADE), await t.eval(LIT)], ['', 1, 0], `at ${x}, ${y}`) }
 })
+const box = (scene, name) => { const f = scene.flame.rows.find(r => r[4] === name); return [f, scene.items.find(i => i.k === 'rect' && i.id === f[0])] }
+const NOTES = `[...document.querySelectorAll('.note')].map(n=>n.innerText.replace(/\\s+/g,' ').trim())`
+const WORDS = `[...document.querySelectorAll('.main text')].map(t=>t.textContent)`
+test('flame: a click makes one call as wide as the picture, the top box and Escape bring everything back', 'flame', async (t, p) => {
+  const scene = p.wide[0].scene, [f, r] = box(scene, 'draw'), before = await t.eval(WORDS)
+  ok(before.includes('draw  40%') && before.includes('load  60%'), 'names with their share: ' + before)
+  await t.click(...await spot(t, r.x + r.w - 6, r.y + 13))
+  await quiet(t)
+  const after = await t.eval(WORDS)
+  ok(after.includes('← Show everything') && after.includes('draw  40%') && !after.some(w => w.startsWith('load')), 'only what hangs together with it: ' + after)
+  ok(after.includes('main  100%') && after.some(w => w.startsWith('paint  34%')), 'shares stay shares of everything')
+  is(await t.eval(`document.querySelector('.unseen').textContent`), 'draw, 40%, fills the picture', 'said aloud')
+  // The top row leads back.
+  await t.click(...await spot(t, 700, scene.flame.y + 13)); await quiet(t)
+  is(await t.eval(WORDS), before, 'all of it again')
+  await t.click(...await spot(t, r.x + r.w - 6, r.y + 13)); await quiet(t)
+  await t.press('Escape'); await quiet(t)
+  is(await t.eval(WORDS), before, 'Escape too')
+})
+test('flame: pointing outlines the same function everywhere and fades nothing more', 'flame', async (t, p) => {
+  const [, r] = box(p.wide[0].scene, 'parse'), fade = await t.eval(FADE)
+  await t.move(...await spot(t, r.x + 8, r.y + 13))
+  await t.until(TIP + `.includes('Its own')`)
+  ok((await t.eval(TIP)).includes('40 samples, 40%'), 'what it took: ' + await t.eval(TIP))
+  is(await t.eval(`document.querySelectorAll('.front g:last-of-type path').length`), 2, 'both places')
+  is(await t.eval(FADE), fade, 'the notes keep their light')
+})
+test('notes: words above, their marks bright and numbered, one alone under the pointer', 'flame', async (t, p) => {
+  is(await t.eval(NOTES), ['1 Parsing is half the work parse: 45 samples, 45% in 2 places', '2 Painting is a third paint: 34 samples, 34%'], 'the notes')
+  is(await t.eval(FADE), 0.35, 'the rest steps back')
+  is(await t.eval(`[...document.querySelectorAll('.over g:not(.out) .badge')].map(b=>b.textContent)`), ['1', '2'], 'numbers')
+  // What runs under a call belongs to it.
+  ok((await t.eval(LITTEXT)).some(w => w.startsWith('lex')), 'lex lights up with parse')
+  const [x, y] = await t.eval(`(()=>{const r=document.querySelectorAll('.note')[1].getBoundingClientRect();return [r.left+60,r.top+10]})()`)
+  await t.move(x, y); await t.wait(60)
+  is((await t.eval(LITTEXT)).filter(w => /[a-z]/.test(w)), ['paint  34%'], 'only the second')
+  await t.click(x, y); await quiet(t)
+  ok((await t.eval(WORDS)).includes('← Show everything'), 'a click goes there')
+  await t.click(x, y); await quiet(t)
+  ok(!(await t.eval(WORDS)).includes('← Show everything'), 'and back')
+})
+test('notes: what is too small to see opens closer', 'flame_small', async t => {
+  const words = await t.eval(WORDS)
+  ok(words.includes('← Show everything') && words.some(w => w.startsWith('flush')), 'opens with what it lies in: ' + words)
+})
+test('notes: on bars, hovering and pinning still work', 'notes', async (t, p) => {
+  is(await t.eval(NOTES), ['1 Two products carry it Tea, Milk: 80, 80% of all', '2 Rice hardly sells Rice: 5, 5% of all'], 'the notes')
+  const bar = p.wide[0].scene.items.filter(i => i.k === 'rect' && i.id)[2]
+  await t.move(...await spot(t, bar.x + 5, bar.y + bar.h / 2))
+  await t.until(TIP + `.includes('Jam')`)
+  await t.move(2, 2); await t.wait(80)
+  is(await t.eval(FADE), 0.35, 'the notes come back')
+})
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 
 let failed = 0

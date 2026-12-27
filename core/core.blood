@@ -258,7 +258,7 @@ priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
 }
 
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
-priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>> }
+priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [] }
 
 /// Links often start or end at something the list of boxes leaves out, such as "Internet". A few such names get a box of their own.
 priv fn with_strays(d: data.Data, layers: [Layer]) -> Option<(data.Data, Vec<str>)> {
@@ -452,7 +452,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     // What contours say comes before what the dots under them say.
     let risen = rs.any({ r => r.mark == .Level })
     let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
-    for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) }; if risen { s.first = was } } }
+    for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if is_profile(d, r) { profile_facts(d, r, mut s) } else { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } }; if risen { s.first = was } } }
     apart_by_unit(mut rs, mut s)
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[lead_of(d, rs)]) } else { "" } }
     if c.title == "" && rs.len() > 0 { if rs[0].z is .Some(z) { if z.title != "" && (if rs[0].color is .Some(k) { k.title != z.title } else { true }) && !lower(title).contains(lower(z.title)) { title = "$title, ${soft(z.title)} as height" } } }
@@ -469,6 +469,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     o.lifting = up is .Some(_)
     o.moving = c.layers.any({ l => l.moving && l.mark == .Arrow && !l.has(.Lap) || l.kids.any({ k => k.moving && k.mark == .Arrow && !k.has(.Lap) }) })
     set_going(rs, mut o, mut s)
+    read_notes(d, c.notes, rs, mut o, mut s)
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
     if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
     let h = h + o.write_small(head + h)
@@ -506,6 +507,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
 priv struct Film { priv steps: Vec<Step>, priv check: str, priv title: str, priv wrong: Vec<str>, priv phone: str = "" }
 
 priv fn tell_all(mut check: str, s: Said) {
+    for f in s.notes { check.push("$f\n") }
     for f in s.facts { check.push("$f\n") }
     if s.guess.len() > 0 { check.push("Guessed: ${std.text.join(s.guess, "; ")}.\n") }
     if s.look.len() > 0 { check.push("Look: ${std.text.join(s.look, "; ")}.\n") }
@@ -529,7 +531,7 @@ priv fn said_so(facts: [str]) -> str {
 /// Draws one step; a layer with `play=` makes it run through every moment.
 priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film: Film) {
     let clock = try { moments(d, c.layers)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
-    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [] }
+    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone() }
     if clock.len() < 2 {
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
@@ -621,11 +623,15 @@ priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
     out
 }
 
+pub fn is_bare(spec: str) -> bool { spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") }) }
+/// What is drawn when nothing was asked for, in the look that was.
+pub fn opening(d: data.Data, look: str) -> str { "${look.trim()}\n${std.text.join(first_specs(d), "\n---\n")}".trim().clone() }
+
 /// Draws every view in `spec` for a page `w` pixels wide. An empty spec describes the data and draws a first picture.
 /// `only` is a filter over the whole drawing, for a person who is looking at one part.
 pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
     // Only a look and nothing to draw: the first picture in that look.
-    let bare = spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") })
+    let bare = is_bare(spec)
     // Tables and nothing drawn from them: a first picture of the last one.
     if !bare && spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") || lower(l.trim()).starts_with("def ") || is_set_line(l) }) {
         let lines: Vec<str> = [l.clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines()]
@@ -640,8 +646,9 @@ pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
     }
     if bare {
         let ideas = first_specs(d)
-        let a = draw_spec(d, "${spec.trim()}\n${std.text.join(ideas, "\n---\n")}", w, only)
+        let a = draw_spec(d, opening(d, spec), w, only)
         let check = "OK\n${data.describe(d)}"
+        if d.brief != "" { check.push(d.brief) }
         for n in d.notes { check.push("Note: $n\n") }
         if ideas.len() > 0 { check.push("Shown as a start:\n${std.text.join(ideas, "\n---\n")}\n") }
         return Answer { ok: true, check, views: a.views }
@@ -1028,7 +1035,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         let more: Vec<View> = []
         for i in 1..others.len() {
             let alt = Film { steps: [], check: "", title: "", wrong: [] }
-            shoot(d, Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && sh.title == "", layers: others[i].layers.clone(), rows: [] }, 0, w, mut pal, mut alt)
+            shoot(d, Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && sh.title == "", layers: others[i].layers.clone(), rows: [], notes: sh.notes.clone() }, 0, w, mut pal, mut alt)
             if alt.wrong.len() > 0 || alt.steps.len() != 1 { continue }
             more.push(View { name: name.clone(), spec: "", scene: alt.steps[0].scene.clone(), made: true, way: others[i].name.clone() })
         }
@@ -1079,7 +1086,7 @@ priv fn shown_parts(sh: Sheet) -> Vec<Part> {
     let out: Vec<Part> = []
     let still = !sh.layers.any({ l => l.has(.Play) })
     if sh.layers.len() > 0 && !(still && sh.sub == "" && sh.shots.len() > 0 && !sh.shots[0].fresh && sh.shots[0].caption != "" && sh.shots[0].change.is_none() && sh.shots[0].layers.len() == 0) {
-        out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [] }, fresh: true, free: [] })
+        out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [], notes: sh.notes.clone() }, fresh: true, free: [] })
     }
     let scripts = steps_of(sh)
     let base = sh.layers.clone()

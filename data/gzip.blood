@@ -1,0 +1,120 @@
+/// Reads gzip, which profilers and browsers pack their files with.
+namespace data
+
+pub fn is_gzip(b: [u8]) -> bool { b.len > 18 && b[0] == 31 && b[1] == 139 && b[2] == 8 }
+
+/// How many codes there are of each length, and what they stand for in order.
+priv struct Codes { priv count: Vec<u32>, priv of: Vec<u32> }
+priv struct Bits { priv at: u64, priv held: u64 = 0, priv n: u64 = 0, priv bad: bool = false }
+
+priv fn Bits.take(mut q: Bits, b: [u8], n: u64) -> u64 {
+    while q.n < n {
+        if q.at >= b.len { q.bad = true; return 0 }
+        q.held = q.held | (b[q.at].to_u64() << q.n)
+        q.at += 1
+        q.n += 8
+    }
+    let v = q.held & ((1u64 << n) - 1)
+    q.held = q.held >> n
+    q.n -= n
+    v
+}
+
+priv fn codes_of(lens: [u32]) -> Codes {
+    let count: Vec<u32> = Vec.filled(16, 0)
+    for l in lens { count[l.to_u64()] += 1 }
+    count[0] = 0
+    let at: Vec<u32> = Vec.filled(17, 0)
+    for i in 1u64..16 { at[i + 1] = at[i] + count[i] }
+    let of: Vec<u32> = Vec.filled(lens.len, 0)
+    for i in 0..lens.len { let l = lens[i].to_u64(); if l > 0 { of[at[l].to_u64()] = i.to_u32(); at[l] += 1 } }
+    Codes { count, of }
+}
+
+priv fn Bits.code(mut q: Bits, b: [u8], c: Codes) -> u64 {
+    let (code, first, index): (u64, u64, u64) = (0, 0, 0)
+    for l in 1u64..16 {
+        code = code | q.take(b, 1)
+        let n = c.count[l].to_u64()
+        if code < first + n { return c.of[index + code - first].to_u64() }
+        index += n
+        first = (first + n) << 1
+        code = code << 1
+        if q.bad { return 0 }
+    }
+    q.bad = true
+    0
+}
+
+priv const BASE: [u32; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+priv const MORE: [u32; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+priv const FAR: [u32; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+priv const FAR_MORE: [u32; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+priv const ORDER: [u64; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// What was packed, or none when the file is broken.
+pub fn ungzip(b: [u8]) -> Option<Vec<u8>> {
+    if !is_gzip(b) { return .None }
+    let flags = b[3]
+    let at: u64 = 10
+    if flags & 4 != 0 { at += 2 + b[10].to_u64() + b[11].to_u64() * 256 }
+    for f in [8u8, 16] { if flags & f != 0 { while at < b.len && b[at] != 0 { at += 1 }; at += 1 } }
+    if flags & 2 != 0 { at += 2 }
+    let q = Bits { at }
+    let out: Vec<u8> = Vec.with_capacity(b.len * 6)
+    while true {
+        let last = q.take(b, 1) == 1
+        let kind = q.take(b, 2)
+        if q.bad || kind == 3 { return .None }
+        if kind == 0 {
+            q.held = 0
+            q.n = 0
+            if q.at + 4 > b.len { return .None }
+            let n = b[q.at].to_u64() + b[q.at + 1].to_u64() * 256
+            q.at += 4
+            if q.at + n > b.len { return .None }
+            for i in 0..n { out.push(b[q.at + i]) }
+            q.at += n
+        } else {
+            let lens: Vec<u32> = []
+            let split_at: u64 = 288
+            if kind == 1 {
+                for i in 0u64..288 { lens.push(if i < 144 { 8 } else { if i < 256 { 9 } else { if i < 280 { 7 } else { 8 } } }) }
+                for _ in 0u64..30 { lens.push(5) }
+            } else {
+                split_at = q.take(b, 5) + 257
+                let far = q.take(b, 5) + 1
+                let few = q.take(b, 4) + 4
+                let small: Vec<u32> = Vec.filled(19, 0)
+                for i in 0..few { small[ORDER[i]] = q.take(b, 3).to_u32() }
+                let c = codes_of(small)
+                while lens.len() < split_at + far {
+                    let s = q.code(b, c)
+                    if q.bad { return .None }
+                    if s < 16 { lens.push(s.to_u32()); continue }
+                    let again: u32 = if s == 16 { if lens.len() == 0 { return .None }; lens[lens.len() - 1] } else { 0 }
+                    let n = if s == 16 { 3 + q.take(b, 2) } else { if s == 17 { 3 + q.take(b, 3) } else { 11 + q.take(b, 7) } }
+                    for _ in 0..n { lens.push(again) }
+                }
+                if lens.len() != split_at + far { return .None }
+            }
+            let (whole, away) = (codes_of(lens[0..split_at]), codes_of(lens[split_at..lens.len()]))
+            while true {
+                let s = q.code(b, whole)
+                if q.bad { return .None }
+                if s == 256 { break }
+                if s < 256 { out.push(s.to_u8()); continue }
+                if s > 285 { return .None }
+                let n = BASE[s - 257].to_u64() + q.take(b, MORE[s - 257].to_u64())
+                let d = q.code(b, away)
+                if d > 29 { return .None }
+                let back = FAR[d].to_u64() + q.take(b, FAR_MORE[d].to_u64())
+                if q.bad || back > out.len() { return .None }
+                let from = out.len() - back
+                for i in 0..n { let x = out[from + i]; out.push(x) }
+            }
+        }
+        if last { return .Some(out) }
+    }
+    .None
+}

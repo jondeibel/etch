@@ -1,0 +1,176 @@
+/// `note "…" where …`: words about some of the marks, with the figures behind them worked out here so that nobody has to quote them right. Profiles are read here too.
+namespace core
+
+/// A profile's call tree, drawn as a flame graph.
+pub fn is_profile(d: data.Data, r: Ready) -> bool { d.brief != "" && r.mark == .Box && r.place == .Tree && d.sets[r.set].name == "frames" && r.single && r.size.is_some() }
+
+/// An amount of a profile, such as "4.5 s" or "1,204 samples".
+priv fn spent(d: data.Data, r: Ready, x: f64) -> str {
+    let .Some(z) = r.size else { return "" }
+    if is_profile(d, r) {
+        if find_col(d.sets[r.set], z.title) is .Some(c) { if d.sets[r.set].cols[c].unit == "ms" { return data.lasted_text(x, "ms") } }
+        if z.title.ends_with("(ms)") { return data.lasted_text(x, "ms") }
+        if d.brief.contains(" samples in all") { return data.lasted_text(x, "samples") }
+    }
+    say(z, x)
+}
+
+/// Which item each item hangs under, itself when it is a root.
+priv fn hung(d: data.Data, r: Ready) -> Option<Vec<u64>> {
+    if r.mark != .Box || r.place != .Tree || r.size.is_none() || !r.single { return .None }
+    let up = parents_among(d, r.set, r.row)?
+    for i in 0..r.n { let k = i; let steps: u64 = 0; while up[k] != k { k = up[k]; steps += 1; if steps > r.n { up[i] = i; break } } }
+    .Some(up)
+}
+priv fn held_amounts(r: Ready) -> Vec<f64> { if r.size is .Some(z) { [if std.f64.is_finite(x) { std.f64.max(x, 0.0) } else { 0.0 } for x in z.nums] } else { [] } }
+
+priv fn add_to(mut to: Map<str, f64>, k: str, x: f64) { let had = to.lookup(k) ?? 0.0; to.insert(k.clone(), had + x) }
+/// The largest first, each with its share of `all`; what is under a hundredth is left out.
+priv fn largest(of: Map<str, f64>, all: f64, most: u64) -> str {
+    let list = of.entries()
+    list.sort_by({ a, b => order(b.1, a.1) })
+    std.text.join(["${cut(list[i].0, 260.0, "label")} ${data.percent_text(list[i].1 / all * 100.0)}" for i in 0..std.num.min(list.len(), most) if list[i].1 >= all * 0.01], ", ")
+}
+
+priv fn profile_whole(d: data.Data, r: Ready) -> f64 {
+    let own = held_amounts(r)
+    let all: f64 = 0.0
+    if hung(d, r) is .Some(up) { for i in 0..r.n { if up[i] == i { all += own[i] } } }
+    all
+}
+pub fn profile_title(d: data.Data, r: Ready) -> str { "Where ${spent(d, r, profile_whole(d, r))} went" }
+
+/// What takes the time by itself, which the widths of a flame graph don't show at a glance.
+pub fn profile_facts(d: data.Data, r: Ready, mut s: Said) {
+    let set = d.sets[r.set]
+    let (Option.Some(name), Option.Some(own)) = (find_col(set, "name"), find_col(set, "own")) else { return }
+    let of: Map<str, f64> = Map.new()
+    for k in r.row { let i = k.to_u64(); if set.cols[own].nums[i] > 0.0 { add_to(mut of, cell(set.cols[name], i), set.cols[own].nums[i]) } }
+    let all = profile_whole(d, r)
+    if all <= 0.0 { return }
+    s.lead("Busiest by itself: ${largest(of, all, 3)}")
+    add(mut s.facts, "${spent(d, r, all)} in all. Busiest by itself, without what it calls: ${largest(of, all, 6)}.")
+}
+
+/// Finds what every note is about among what is drawn, and writes it for the page and for the reply.
+pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], mut o: Out, mut s: Said) {
+    for k in 0..notes.len() {
+        let l = notes[k].clone()
+        let at = if notes.len() > 1 { "Note ${k + 1}" } else { "Note" }
+        if l.filter.is_none() && l.tops.len() == 0 {
+            o.notes.push("{\"t\":${quoted(l.quote)},\"ids\":[]}")
+            continue
+        }
+        let quiet = Said.new()
+        let near: Option<u64> = .None
+        for r in rs { if near.is_none() && r.mark != .Arrow && r.mark != .Rule && r.mark != .Text { near = .Some(r.set) } }
+        // What is drawn and has the columns comes before a set that nobody sees.
+        let cols: Vec<str> = []
+        if l.filter is .Some(f) { tested(f, mut cols) }
+        for t in l.tops { if t.by is .Some(b) { names_in(b, mut cols) }; if t.of is .Some(b) { names_in(b, mut cols) } }
+        let set = if l.set.is_some() { l.set } else { near }
+        if l.set.is_none() { for r in rs { if cols.all({ c => reach(d, r.set, c).is_some() }) { set = .Some(r.set); break } } }
+        let probe = Layer { at: l.at, depth: 0, set, mark: .Box, place: .Grid, chans: [], filter: l.filter.clone(), tops: l.tops.clone(), kids: [] }
+        let got = try { ready(d, probe, near, .None, mut quiet)? } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why"); continue } }
+        let want: Set<u32> = Set.new()
+        for i in 0..got.n { if got.rows.len() > i && got.rows[i].len() > 0 { for q in got.rows[i] { want.insert(q) } } else { want.insert(got.row[i]) } }
+        if want.len() == 0 { add(mut s.wrong, "line ${l.at}: this `note` is about nothing, no row of `${d.sets[got.set].name}` passes its `where`"); continue }
+        let ids: Vec<str> = []
+        let said = ""
+        let told = ""
+        for r in rs {
+            if r.set != got.set || r.mark == .Rule { continue }
+            let hit: Vec<bool> = Vec.from_fn(r.n, { i => if !r.single && i < r.rows.len() && r.rows[i].len() > 0 { r.rows[i].any({ q => want.contains(q) }) } else { want.contains(r.row[i]) } })
+            if !hit.any({ h => h }) { continue }
+            if hung(d, r) is .Some(up) {
+                let (a, b, c) = in_flame(d, r, up, hit)
+                for t in c { ids.push(t.clone()) }
+                if said == "" { said = a; told = b }
+                continue
+            }
+            let own = r.ids.clone()
+            if r.mark == .Line || r.mark == .Area {
+                let v: Option<Vals> = if r.by is .Some(b) { .Some(b.clone()) } else { r.color.clone() }
+                own = ["${if r.mark == .Line { "line" } else { "area" }}/${r.set}/${if v is .Some(q) { say_at(q, i) } else { "" }}/" for i in 0..r.n]
+            }
+            for i in 0..r.n { if hit[i] && !ids.contains(own[i]) { ids.push(own[i].clone()) } }
+            if said == "" && r.mark != .Text { said = plain_figure(d, r, hit); told = said.clone() }
+        }
+        if ids.len() == 0 { add(mut s.wrong, "line ${l.at}: this `note` is about ${want.len()} ${if want.len() == 1 { "row" } else { "rows" }} of `${d.sets[got.set].name}`, and none of them is drawn here"); continue }
+        o.notes.push("{\"t\":${quoted(l.quote)},\"say\":${quoted(said)},\"ids\":[${std.text.join([quoted(t) for t in ids], ",")}]}")
+        s.notes.push("$at, \"${l.quote}\": $told${if told.ends_with(".") { "" } else { "." }}")
+    }
+}
+
+/// Up to three names, or how many there are.
+priv fn few_names(names: [str], kind: str) -> str {
+    if names.len() <= 3 { return std.text.join([cut(t, 200.0, "label") for t in names], ", ") }
+    "${names.len()} $kind"
+}
+
+/// What the page says beside a note on ordinary marks: who, how much, and which part of all of it.
+priv fn plain_figure(d: data.Data, r: Ready, hit: [bool]) -> str {
+    let idx: Vec<u64> = [i for i in 0..r.n if hit[i]]
+    let v: Option<Vals> = .None
+    let (x, y) = (r.on(true), r.on(false))
+    if r.size is .Some(z) { if z.kind == .Num { v = .Some(z.clone()) } }
+    if v.is_none() { if y is .Some(q) { if q.kind == .Num && !(if x is .Some(p) { p.kind == .Num && r.mark == .Dot } else { false }) { v = .Some(q.to_owned()) } } }
+    if v.is_none() { if x is .Some(q) { if q.kind == .Num && !(if y is .Some(p) { p.kind == .Num } else { false }) { v = .Some(q.to_owned()) } } }
+    if v.is_none() { if r.color is .Some(q) { if q.kind == .Num { v = .Some(q.clone()) } } }
+    let title = if v is .Some(q) { q.title.clone() } else { "" }
+    let names: Vec<str> = []
+    if r.mark == .Line || r.mark == .Area {
+        let b: Option<Vals> = if r.by is .Some(q) { .Some(q.clone()) } else { r.color.clone() }
+        if b is .Some(q) { for i in idx { let t = say_at(q, i); if !names.contains(t) { names.push(t) } } }
+    } else { for i in idx { let t = who(d, r, i, title); if t != "" && !names.contains(t) { names.push(t); if names.len() > 400 { break } } } }
+    let lead = few_names(names, soft(pretty(unnumbered(d.sets[r.set].name))))
+    let .Some(m) = v else { return lead }
+    let own: Vec<f64> = [m.nums[i] for i in idx if std.f64.is_finite(m.nums[i])]
+    if own.len() == 0 { return lead }
+    let all: f64 = 0.0
+    let least = std.f64.INFINITY
+    for q in m.nums { if std.f64.is_finite(q) { all += q; least = std.f64.min(least, q) } }
+    let sum: f64 = 0.0
+    for q in own { sum += q }
+    let amount = if (m.adds || m.counted) && m.unit != .Percent && m.unit != .Year && !m.pairs && r.mark != .Line && !holds_children(d, r, m) {
+        let whole = std.f64.max(r.whole ?? all, all)
+        "${say(m, sum)}${if least >= 0.0 && whole > 0.0 && sum < whole { ", ${data.percent_text(sum / whole * 100.0)} of all" } else { "" }}"
+    } else { let (lo, hi) = range_of(own); if lo == hi { say(m, lo) } else { "${say(m, lo)} to ${say(m, hi)}" } }
+    if lead == "" { amount } else { "$lead: $amount" }
+}
+
+/// Boxes of a flame graph: only the outermost count, so nothing is added up twice. Gives the page's words, the reply's and the ids.
+priv fn in_flame(d: data.Data, r: Ready, up: [u64], hit: [bool]) -> (str, str, Vec<str>) {
+    let own = held_amounts(r)
+    let outer: Vec<u64> = []
+    for i in 0..r.n {
+        if !hit[i] { continue }
+        let k = i
+        let under = false
+        while up[k] != k { k = up[k]; if hit[k] { under = true; break } }
+        if !under { outer.push(i) }
+    }
+    outer.sort_by({ a, b => order(own[b], own[a]) })
+    let (sum, all): (f64, f64) = (0.0, 0.0)
+    for i in outer { sum += own[i] }
+    for i in 0..r.n { if up[i] == i { all += own[i] } }
+    let names: Vec<str> = []
+    for i in outer { let t = name_of(d, r, i); if !names.contains(t) { names.push(t) } }
+    let say = "${few_names(names, "functions")}: ${spent(d, r, sum)}${if all > 0.0 { ", ${data.percent_text(sum / all * 100.0)}" } else { "" }}${if outer.len() > names.len() { " in ${outer.len()} places" } else { "" }}"
+    let told = say.clone()
+    let ids = [r.ids[i].clone() for i in outer]
+    if sum <= 0.0 { return (say, told, ids) }
+    // Where it goes from there, and what it was called from.
+    let (below, above): (Map<str, f64>, Map<str, f64>) = (Map.new(), Map.new())
+    let kids: Vec<f64> = Vec.filled(r.n, 0.0)
+    for i in 0..r.n { if up[i] != i { kids[up[i]] += own[i]; if hit[up[i]] && !hit[i] { add_to(mut below, name_of(d, r, i), own[i]) } } }
+    let alone: f64 = 0.0
+    for i in 0..r.n { if hit[i] { alone += std.f64.max(own[i] - kids[i], 0.0) } }
+    for i in outer { if up[i] != i { add_to(mut above, name_of(d, r, up[i]), own[i]) } }
+    let rest = largest(below, sum, 5)
+    told.push(". Of that ${data.percent_text(alone / sum * 100.0)} is its own work${if rest == "" { "" } else { " and it calls $rest" }}")
+    let from = if above.len() == 1 { cut(above.keys()[0], 260.0, "label") } else { largest(above, sum, 4) }
+    if from != "" { told.push(". Called from $from") }
+    if names.len() > 3 { let each: Map<str, f64> = Map.new(); for i in outer { add_to(mut each, name_of(d, r, i), own[i]) }; told.push(". Largest: ${largest(each, sum, 6)}") }
+    (say, told, ids)
+}

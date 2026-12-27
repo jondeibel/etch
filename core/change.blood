@@ -37,6 +37,22 @@ pub fn changed_spec(given: data.Data, base: str, by: str) -> Change {
     Change { text: std.text.join(out, "\n"), said: lines_said(k.lines), wrong: "" }
 }
 
+/// The spec that a change to `was` is laid over. A picture that opened without a spec is changed as it was shown;
+/// it is empty, for a whole new one, when `by` draws something itself.
+pub fn changed_from(given: data.Data, was: str, by: str) -> str {
+    if !is_bare(was) { return was.clone() }
+    let own: Vec<str> = [s.name.clone() for s in given.sets]
+    let k = sheaf_of(given, spec_lines(own_named(given, by, own)), [])
+    for l in k.lines {
+        let t = l.text.trim()
+        if t.starts_with("+") || t.starts_with("-") || t.starts_with(">") || with_number(t).is_some() { continue }
+        if l.kind == .Table { return "" }
+        let head = head_of(l)
+        if l.kind == .Layer && head != "" && l.bits.len() > 1 && !one_of(head, ["note", "rule"]) { return "" }
+    }
+    opening(given, was)
+}
+
 /// The lines that are new or different. When numbers have moved, all of them.
 priv fn lines_said(lines: [SpecLine]) -> str {
     let kept: Vec<SpecLine> = [l.clone() for l in lines if !l.gone]
@@ -243,8 +259,9 @@ priv fn one_bit(k: Sheaf, mut f: Feed, kind: LineKind, change: bool) -> Option<(
     if next == "(" { f.i = past_close(f.toks, i + 1); return .Some((Is.Head, w)) }
     if i + 1 < f.toks.len() && f.toks[i + 1].t == .Word && set_of(raw, k.sets).is_some() {
         let after = lower(f.toks[i + 1].s)
-        if mark_of(after).is_some() || k.pieces.any({ p => p.drawn && p.name == after }) { f.i += 1; return .Some((Is.Set, w)) }
+        if mark_of(after).is_some() || i == 0 && starts_note(f.toks, k.sets) || k.pieces.any({ p => p.drawn && p.name == after }) { f.i += 1; return .Some((Is.Set, w)) }
     }
+    if w == "note" && i < 2 && starts_note(f.toks, k.sets) { f.i += 1; return .Some((Is.Head, "note")) }
     if mark_of(w) is .Some(m) { f.i += 1; return .Some((Is.Head, mark_word(m))) }
     if feel(w) != "" && set_of(raw, k.sets).is_none() { f.i += 1; return .Some((Is.Word, feel(w))) }
     if plain_flag(w) != "" { f.i += 1; return .Some((Is.Word, plain_flag(w))) }
@@ -318,7 +335,7 @@ priv fn here(k: Sheaf, v: u64, kinds: [LineKind]) -> Vec<u64> {
     [i for i in 0..k.lines.len() if at[i] == v && !k.lines[i].gone && one_kind(k.lines[i].kind, kinds)]
 }
 priv fn head_of(l: SpecLine) -> str { for b in l.bits { if b.is == .Head { return b.name.clone() } }; "" }
-priv fn is_note(l: SpecLine) -> bool { one_of(head_of(l), ["rule", "text"]) }
+priv fn is_note(l: SpecLine) -> bool { one_of(head_of(l), ["rule", "text", "note"]) }
 priv fn inset(l: SpecLine) -> bool { indent_of(l.text) > 0 }
 /// The line that a change without a number is about.
 priv fn main_of(k: Sheaf, v: u64) -> Option<u64> {
@@ -717,6 +734,8 @@ priv fn on_mark(mut k: Sheaf, text: str, bits: [Chunk], mut now: Spot) fails { F
     let v = now.view ?? 0
     let (name, set, said) = ("", "", "")
     for b in bits { if b.is == .Head && name == "" { name = b.name.clone(); said = text[b.from..b.to].clone(); if (try std.text.find(said, "(")) is .Ok(c) { said = said[0..c].clone() } }; if b.is == .Set { set = b.name.clone() } }
+    // One answer may need several notes.
+    if name == "note" { put_line(mut k, text, mut now); return }
     let rows: Vec<u64> = []
     for i in here(k, v, [.Layer]) {
         let l = k.lines[i]
@@ -799,7 +818,7 @@ priv fn cut_text_of(l: SpecLine, name: str) -> str {
     for b in l.bits { if (b.is == .Key || b.is == .Word) && b.name == name || b.is == .Top && name == "top" || b.is == .Where && name == "where" { return l.text[b.from..b.to].clone() } }
     ""
 }
-priv fn having(k: Sheaf, v: u64, kinds: [LineKind], name: str) -> Vec<u64> { [i for i in here(k, v, kinds) if cuts_for(k, k.lines[i], name).len() > 0] }
+priv fn having(k: Sheaf, v: u64, kinds: [LineKind], name: str) -> Vec<u64> { [i for i in here(k, v, kinds) if head_of(k.lines[i]) != "note" && cuts_for(k, k.lines[i], name).len() > 0] }
 
 /// Takes the place of the tests on the same columns wherever they stand; tests on other columns are added.
 priv fn spread(mut k: Sheaf, views: [u64], tests: [Test], mut now: Spot) fails { Fault } {
@@ -818,13 +837,13 @@ priv fn spread(mut k: Sheaf, views: [u64], tests: [Test], mut now: Spot) fails {
         for i in 0..k.lines.len() {
             let l = k.lines[i]
             let spot = l.kind == .Table || (l.kind == .Layer || l.kind == .View) && in_views(views, at[i])
-            if l.gone || !spot || rows.contains(i) { continue }
+            if l.gone || !spot || rows.contains(i) || head_of(l) == "note" { continue }
             for b in l.bits { if b.is == .Where { if tests_in(k, where_text(l.text, b))?.any({ t => tests_again(g.0, t) }) && !rows.contains(i) { rows.push(i) } } }
         }
         if rows.len() > 0 { for i in rows { lay(mut k, i, text, one)? }; continue }
         let done = false
         for v in views {
-            let layers: Vec<u64> = [i for i in here(k, v, [.Layer]) if head_of(k.lines[i]) != "rule" && !(head_of(k.lines[i]) == "text" && cut_text(k, i, "label") == "" && !k.lines[i].bits.any({ b => b.is == .Quote && k.lines[i].text[b.from..b.to].contains("{") }))]
+            let layers: Vec<u64> = [i for i in here(k, v, [.Layer]) if head_of(k.lines[i]) != "rule" && head_of(k.lines[i]) != "note" && !(head_of(k.lines[i]) == "text" && cut_text(k, i, "label") == "" && !k.lines[i].bits.any({ b => b.is == .Quote && k.lines[i].text[b.from..b.to].contains("{") }))]
             if layers.len() == 0 { continue }
             if !layers.any({ i => set_holds(k, k.lines[i].home, g.0) }) {
                 // The columns went into a table that the picture made: the rows are picked there.

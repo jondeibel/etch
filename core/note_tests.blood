@@ -1,0 +1,61 @@
+/// Notes on parts of a picture, and flame graphs from profiles.
+namespace core
+
+priv const STACKS: str = "main;load;read 20\nmain;load;parse;lex 30\nmain;load;parse 10\nmain;draw;layout;parse 5\nmain;draw;paint 35\n"
+priv const GOODS: str = "product,region,sales\nTea,EU,60\nMilk,EU,20\nJam,US,15\nRice,US,5\n"
+priv const VISITS: str = "day,shop,visits\n2026-01-01,North,5\n2026-01-02,North,9\n2026-01-03,North,7\n2026-01-01,South,3\n2026-01-02,South,4\n2026-01-03,South,8\n"
+/// The list of ids in the first note of the first view.
+priv fn ids_lit(a: Answer) -> str { let p = a.views[0].scene.split("\"notes\":["); if p.len() < 2 { "" } else { p[1].split("\"ids\":[")[1].split("]")[0].clone() } }
+
+test "a profile opens as a flame graph that says where the time goes" {
+    let a = reply(STACKS, "")
+    assert a.ok && a.check.contains("Profile: 100 samples in all") && a.check.contains("35% paint") && a.check.contains("Shown as a start:\nframes box tree size=total label=name")
+    let s = a.views[0].scene
+    assert s.contains("\"title\":\"Where 100 samples went\"") && s.contains("Busiest by itself: paint 35%, lex 30%, read 20%")
+    // Each box: its id, where it starts and how wide it is in millionths, how deep, its name.
+    assert s.contains("\"flame\":{") && s.contains("[\"frames:0\",0,1000000,0,\"all\"") && s.contains(",0,600000,2,\"load\"")
+    assert s.contains("[\"Total\",\"60 samples, 60%\"],[\"Its own\",\"none\"]")
+}
+
+test "a note on a flame graph counts what is under a call once and says where it goes" {
+    let a = reply(STACKS, "frames box tree size=total label=name\nnote \"Parsing is half the work\" where name~parse|lex")
+    assert a.ok && a.check.contains("Note, \"Parsing is half the work\": parse: 45 samples, 45% in 2 places.")
+    assert a.check.contains("Called from load 89%, draw") || a.check.contains("Called from load 89%, layout 11%")
+    assert ids_lit(a).split(",").len() == 2
+    let b = reply(STACKS, "frames box tree size=total label=name\nnote \"Parsing\" where name=parse")
+    assert b.check.contains("Of that 33% is its own work and it calls lex 67%")
+    // A name that isn't there is a mistake and not an empty note.
+    let c = reply(STACKS, "frames box tree size=total label=name\nnote \"Parsing\" where name=prase")
+    assert !c.ok && c.check.contains("prase")
+}
+
+test "a note on bars, dots and lines lights them and works out the figure" {
+    let a = reply(GOODS, "bar y=product x=sales\nnote \"Two products carry it\" top 2 by sales")
+    assert a.ok && a.check.contains("Note, \"Two products carry it\": Tea, Milk: 80, 80% of all.") && ids_lit(a).split(",").len() == 2
+    let b = reply(GOODS, "bar y=region x=sum(sales)\nnote \"Europe leads\" where region=EU\nnote \"The rest\" where region=US\nnote \"Nothing more to see\"")
+    assert b.ok && b.check.contains("Note 1, \"Europe leads\": EU: 80, 80% of all.") && b.check.contains("Note 2, \"The rest\": US: 20, 20% of all.")
+    assert b.views[0].scene.contains("{\"t\":\"Nothing more to see\",\"ids\":[]}")
+    let c = reply(VISITS, "line x=day y=visits color=shop\nnote \"North peaks early\" where shop=North")
+    assert c.ok && c.check.contains("North: 5 to 9") && c.views[0].scene.contains("\"id\":${ids_lit(c)}")
+    // Bars don't make a note a layer of the picture, so its title stays what it was.
+    assert a.views[0].scene.split("\"title\":")[1].split(",")[0] == reply(GOODS, "bar y=product x=sales").views[0].scene.split("\"title\":")[1].split(",")[0]
+}
+
+test "a note says what is wrong with it" {
+    assert reply(GOODS, "bar y=product x=sales\nnote where region=EU").check.contains("a `note` needs words")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" where region=EU color=region").check.contains("no other keys")
+    assert reply(GOODS, "bar y=product x=sales where region=EU\nnote \"Gone\" where region=US").check.contains("none of them is drawn here")
+    assert reply(GOODS, "bar y=product x=sales\n> \"Then\" note \"No\" where region=EU").check.contains("a line of its own above the steps")
+}
+
+test "a question adds a note to the picture, and the notes go again" {
+    let base = "bar y=region x=sum(sales) where year=2024"
+    assert after(base, "note \"Europe leads\" where region=EU") == "$base | note \"Europe leads\" where region=EU"
+    let one = "bar y=region x=sum(sales) where year=2024\nnote \"Europe leads\" where region=EU"
+    assert after(one, "note \"Asia trails\" where region=Asia") == "${one.replace("\n", " | ")} | note \"Asia trails\" where region=Asia"
+    assert after(one, "-note") == base
+    assert after(one, "where region=EU,US") == "bar y=region x=sum(sales) where year=2024 and region=EU,US | note \"Europe leads\" where region=EU"
+    assert after(one, "color=product") == "bar y=region x=sum(sales) color=product where year=2024 | note \"Europe leads\" where region=EU"
+    assert after(one, "2: \"Europe is ahead\"") == "$base | note \"Europe is ahead\" where region=EU"
+    assert still_draws(base, "note \"Europe leads\" where region=EU")
+}

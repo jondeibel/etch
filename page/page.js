@@ -609,7 +609,7 @@ const haloOf = p => (p.bare ? surface : p.it.s === 'inside' ? null : p.on ? tone
 // ---- What is on the screen
 
 const top = {
-  tabs: el('div', 'tabs'), title: el('h1'), ways: el('div', 'ways'), sub: el('p', 'sub'), legend: el('div', 'legend'), only: el('div', 'cuts'), ramp: el('div', 'ramp'),
+  tabs: el('div', 'tabs'), title: el('h1'), ways: el('div', 'ways'), sub: el('p', 'sub'), legend: el('div', 'legend'), only: el('div', 'cuts'), notes: el('div', 'notes'), ramp: el('div', 'ramp'),
   stage: el('div', 'stage'), pane: el('div', 'pane'), player: el('div', 'player'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
 }
 top.pane.append(top.stage)
@@ -1048,6 +1048,145 @@ function follow() {
   pane.scrollTo({ left: Math.max(0, (lo + hi) / 2 - room / 2), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
 }
 
+// ---- Flame graphs: a click makes one box as wide as the picture
+
+let zoom = null, zoomedOnce = false
+const framesOf = s => { const f = s && s.flame; if (!f) return null; if (!f.map) f.map = new Map(f.rows.map(r => [r[0], r])); return f.map }
+/** Whether one box lies under another, or is the same one. Starts and widths are parts in a million, with one decimal. */
+const under = (r, top) => r === top || r[3] > top[3] && r[1] >= top[1] - 0.06 && r[1] + r[2] <= top[1] + top[2] + 0.16
+function fitted_name(name, amount, room) {
+  const full = name + '  ' + amount
+  if (textWidth(full, 'inside') <= room) return full
+  if (textWidth(name, 'inside') <= room) return name
+  let n = name.length
+  while (n > 0 && textWidth(name.slice(0, n) + '…', 'inside') > room) n--
+  return n > 5 ? name.slice(0, n).trimEnd() + '…' : ''
+}
+/** The same picture with `id` across all of it, what it was called by above and what it calls below. */
+function zoomed(scene, id) {
+  const map = framesOf(scene), me = map && id != null && map.get(id), f = scene.flame
+  if (!me || me[2] > 999999) return scene
+  if (!f.made) f.made = new Map()
+  if (f.made.has(id)) return f.made.get(id)
+  const items = scene.items.filter(it => !map.has(it.id)), k = f.w / me[2]
+  let low = scene.h
+  for (const q of f.rows) {
+    const [who, from, wide, deep, name, c, amount, tip] = q, above = q !== me && under(me, q)
+    if (!above && !under(q, me)) continue
+    const w = above ? f.w : wide * k
+    if (w < 0.35) continue
+    const x = f.x + (above ? 0 : (from - me[1]) * k), y = f.y + deep * f.step, b = Math.max(w - 1.5, 0.6)
+    low = Math.max(low, y + f.step + 4)
+    items.push({ k: 'rect', x, y, w: b, h: f.tall, r: Math.min(3, b / 2), c, id: who, tip, ...(above ? { o: 0.5 } : null) })
+    const t = b < 36 ? '' : fitted_name(above && !deep ? '← Show everything' : name, above && !deep ? '' : amount, b - 12).trimEnd()
+    if (t) items.push({ k: 'text', x: x + 6, y: y + f.tall / 2 + 4.2, t, s: 'inside', id: who, on: c })
+  }
+  const next = { ...scene, items, h: low }
+  f.made.set(id, next)
+  return next
+}
+function zoomTo(id) {
+  const scene = sceneOf(views()[at]), map = framesOf(scene), me = map && map.get(id)
+  id = !me || me[2] > 999999 || id === zoom ? null : id
+  if (id === zoom) return
+  zoom = id; zoomedOnce = true; pointer = null; keyed_at = null
+  show(zoomed(scene, zoom), 'move')
+  top.said.textContent = zoom ? `${me[4]}, ${me[6]}, fills the picture` : 'Everything is shown'
+}
+/** Something too small to read among everything opens with what it lies in. */
+function openingZoom(scene) {
+  const map = framesOf(scene), list = map ? (scene.notes || []).flatMap(n => n.ids).map(id => map.get(id)).filter(Boolean) : []
+  if (!list.length || Math.max(...list.map(r => r[2])) / 1e6 * scene.flame.w >= 60) return null
+  const sum = list.reduce((a, r) => a + r[2], 0)
+  // With some room around it where that leaves it readable, or else right under what calls it.
+  const holds = least => scene.flame.rows.reduce((best, r) => (r[2] >= least && !list.includes(r) && list.every(q => under(q, r)) && (!best || r[3] > best[3]) ? r : best), null)
+  const roomy = holds(sum * 1.7), best = roomy && Math.max(...list.map(r => r[2])) / roomy[2] * scene.flame.w >= 40 ? roomy : holds(0)
+  return best && best[2] < 7e5 ? best[0] : null
+}
+
+// ---- Notes: what was found, and the marks it is about
+
+let noted = null, chosen = null, turn = 0
+const notesOf = () => (now && now.scene.notes) || []
+/** The marks of a note. In a flame graph all that runs under them belongs to them. */
+function idsOf(list) {
+  const map = framesOf(now.scene), out = new Set()
+  for (const n of list) for (const id of n.ids) {
+    const me = map && map.get(id)
+    if (!me) out.add(id)
+    else for (const r of now.scene.flame.rows) if (under(r, me)) out.add(r[0])
+  }
+  return [...out]
+}
+function drawNotes(scene) {
+  const list = scene.notes || [], many = list.filter(n => n.ids.length).length > 1
+  noted = chosen = null
+  top.notes.hidden = !list.length
+  let k = 0
+  top.notes.replaceChildren(...list.map((n, i) => {
+    const b = el(n.ids.length ? 'button' : 'p', 'note'), words = el('span', '', n.t)
+    if (n.say) words.append(' ', el('small', '', n.say))
+    if (many && n.ids.length) b.append(el('i', '', String(++k)))
+    b.append(words)
+    if (!n.ids.length) return b
+    b.type = 'button'
+    b.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') { noted = i; light() } })
+    b.addEventListener('pointerleave', () => { noted = null; light() })
+    b.addEventListener('focus', () => { if (b.matches(':focus-visible')) { noted = i; light() } })
+    b.addEventListener('blur', () => { noted = null; light() })
+    b.addEventListener('click', () => {
+      if (motion || playing) return
+      const map = framesOf(now.scene)
+      if (map) {
+        // Each further press goes to the next place it was called from.
+        const all = n.ids.filter(id => map.has(id) && map.get(id)[2] < 999999)
+        turn = chosen === i ? turn + 1 : 0
+        chosen = turn < all.length ? i : null
+        zoomTo(chosen === null ? null : all[turn])
+      } else { chosen = chosen === i ? null : i; pinned = null; light() }
+      for (const [j, q] of [...top.notes.children].entries()) q.classList.toggle('on', j === chosen)
+    })
+    return b
+  }))
+}
+/** What the notes light up while nothing else is picked out. */
+function noteLight() {
+  const all = notesOf(), i = noted ?? (framesOf(now.scene) ? null : chosen), list = (i === null ? all : [all[i]]).filter(n => n && n.ids.length)
+  return list.length ? { ids: idsOf(list), box: 'note ' + (i ?? 'all') + zoom, notes: list } : null
+}
+/** Outlines around what a note is about, and its number when there are several. */
+function drawBadges(g, list) {
+  const numbered = notesOf().filter(n => n.ids.length)
+  for (const n of list) {
+    const wide = p => (p.b[2] - p.b[0]) * (p.b[3] - p.b[1]), parts = n.ids.flatMap(id => now.byId.get(id) || []).filter(p => p.g !== 'text').sort((a, b) => wide(b) - wide(a))
+    if (!parts.length) continue
+    // Around slivers side by side the outlines would be all there is to see.
+    for (const p of parts.slice(0, 80)) if (p.g !== 'path' && (p === parts[0] || (p.b[2] - p.b[0]) * scale >= 6)) {
+      const o = svg('path')
+      o.setAttribute('d', p.g === 'shape' ? box(p.v) : p.it.d)
+      o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', 1.5)
+      g.append(o)
+    }
+    const p = parts[0], small = Math.max(p.b[2] - p.b[0], p.b[3] - p.b[1]) * scale
+    // One speck in a large picture is only found with a ring around it.
+    if (numbered.length < 2 && small < 30 && parts.length < 4) {
+      const c = svg('circle')
+      c.setAttribute('cx', (p.b[0] + p.b[2]) / 2); c.setAttribute('cy', (p.b[1] + p.b[3]) / 2); c.setAttribute('r', small / scale / 2 + 8)
+      c.setAttribute('fill', 'none'); c.setAttribute('stroke', css(ink)); c.setAttribute('stroke-width', 2)
+      g.append(c)
+    }
+    if (numbered.length < 2) continue
+    const l = p.g === 'path' && p.f[0]
+    const x = clamp(l ? l[l.length - 2] : p.b[2] - (p.it.k === 'dot' ? 0 : 5), 9, now.w - 9), y = clamp(l ? l[l.length - 1] : p.b[1] + (p.it.k === 'dot' ? 0 : 1), 9, shownHeight - 9)
+    const c = svg('circle'), t = svg('text')
+    c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', 8.5)
+    c.setAttribute('fill', css(ink)); c.setAttribute('stroke', css(surface)); c.setAttribute('stroke-width', 1.5)
+    t.setAttribute('x', x); t.setAttribute('y', y + 3.8); t.setAttribute('text-anchor', 'middle'); t.setAttribute('fill', css(surface)); t.setAttribute('class', 'badge')
+    t.textContent = numbered.indexOf(n) + 1
+    g.append(c, t)
+  }
+}
+
 // ---- Picking things out: hover, focus, pin, follow
 
 let hovered = null, pinned = null, pointer = null, lit = null
@@ -1116,7 +1255,9 @@ function around(s, id) {
 /** Shows `want` at full strength over a faded picture. The fading is one layer's opacity, so it costs the same with 3,000 marks as with 3. */
 function light() {
   if (!now || motion || playing) return
-  const pick = held && held.ids ? held : pinned || (hovered && hovered.cross ? hovered.near && { id: hovered.near } : hovered) || null
+  const flames = framesOf(now.scene), over = hovered && hovered.cross ? hovered.near && { id: hovered.near } : hovered
+  // Boxes of a flame graph only get an outline: fading everything at each of hundreds would flicker.
+  const pick = held && held.ids ? held : pinned || (noted === null && !(flames && over && flames.has(over.id)) && over) || noteLight()
   const key = pick && (pick.ids ? 'held ' + pick.box : pick.tone ? 'tone ' + pick.tone : 'id ' + pick.id) + (pinned ? ' pinned' : '')
   mark(pick)
   if (key === lit) return
@@ -1129,7 +1270,7 @@ function light() {
   if (!pick) { layers.main.style.opacity = ''; return }
   const s = now, g = svg('g')
   let far
-  if (pick.ids) { far = new Map(); for (const id of pick.ids) far.set(id, 0) } else if (pick.tone) {
+  if (pick.ids) { far = new Map(); for (const id of pick.ids) far.set(id, 0); if (pick.notes && zoom && flames) for (const r of now.scene.flame.rows) if (!r[3]) far.set(r[0], 0) } else if (pick.tone) {
     far = new Map()
     for (const p of s.parts) if (p.it.c === pick.tone && p.layer === 'main') far.set(p.who ?? p, 0)
   } else far = pinned ? flow(s, pick.id).far : around(s, pick.id)
@@ -1170,8 +1311,9 @@ function light() {
     o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', 1.5)
     g.append(o)
   }
+  if (pick.notes) drawBadges(g, pick.notes)
   layers.over.append(g)
-  layers.main.style.opacity = quiet ? '' : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
+  layers.main.style.opacity = quiet ? '' : pick.notes ? 0.35 : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
 }
 /** The legend and the ramp answer too. */
 function mark(pick) {
@@ -1256,10 +1398,24 @@ function hover(h) {
   hovered = h
   crossline.replaceChildren()
   if (h && h.cross) readCross(h)
-  else if (h) readTip(h)
+  else if (h) { readTip(h); ringFrames(h.id) }
   else if (pinned && !pinned.tone) readTip({ id: pinned.id })
   else hideTip()
   light()
+}
+/** The box pointed at, and thinner the same function wherever else it runs. */
+function ringFrames(id) {
+  const map = framesOf(now.scene), me = map && map.get(id)
+  if (!me) return
+  for (const r of now.scene.flame.rows) {
+    if (r[4] !== me[4]) continue
+    const p = (now.byId.get(r[0]) || []).find(q => q.g === 'shape')
+    if (!p) continue
+    const o = svg('path')
+    o.setAttribute('d', box(p.v)); o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', r === me ? 2 : 1)
+    if (r !== me) o.setAttribute('opacity', 0.7)
+    crossline.append(o)
+  }
 }
 function point(e) {
   if (!now || motion || playing || held || dragged) return
@@ -1321,6 +1477,8 @@ function readTip(h) {
     if (near1) words.push(`leads to ${near1}${all(near1, far1)}`)
     list.push(el('p', '', words.join(', ')))
   }
+  const frame = !zoomedOnce && framesOf(s.scene) && framesOf(s.scene).get(h.id)
+  if (frame && frame[2] < 999999 && h.id !== zoom) list.push(el('p', '', 'Click to zoom in'))
   if (!list.length) { hideTip(); return }
   const small = p.g === 'shape' && p.v[2] < 120 && p.v[3] < 120, b = p.b
   const free = !h.p || small || p.g === 'text'
@@ -1637,6 +1795,7 @@ document.addEventListener('click', e => {
       if (l) want = l.who !== undefined && !legendTones.has(l.it.c) ? { id: l.who } : { tone: l.it.c }
     } else { const p = nearest(x, y); if (p) want = { id: p.who, p, x, y } }
   }
+  if (want && !want.tone && framesOf(now.scene) && framesOf(now.scene).has(want.id)) { pinned = null; chosen = null; for (const q of top.notes.children) q.classList.remove('on'); zoomTo(want.id); return }
   const same = want && pinned && (want.tone ? want.tone === pinned.tone : want.id === pinned.id)
   if (!want && !pinned) return
   pin(same ? null : want)
@@ -1644,6 +1803,7 @@ document.addEventListener('click', e => {
 })
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && held) { letGo(); e.preventDefault(); return }
+  if (e.key === 'Escape' && zoom) { zoomTo(null); e.preventDefault(); return }
   if (e.key === 'Escape' && (pinned || hovered)) { pinned = null; hover(null); e.preventDefault() }
 })
 let keyed_at = null
@@ -1663,7 +1823,7 @@ top.stage.addEventListener('keydown', e => {
   let marks = now.pick.filter(p => (p.g !== 'text' || (now.kin.has(p.who) && !now.kin.get(p.who).ids.some(id => (now.byId.get(id) || []).some(q => q.g !== 'text')))) && !p.it.ends)
   if (!marks.length) marks = now.pick
   if (!marks.length) return
-  if (!way) { const p = keyed_at && now.byId.has(keyed_at) ? keyed_at : null; if (p) pin(pinned && pinned.id === p ? null : { id: p }); return }
+  if (!way) { const p = keyed_at && now.byId.has(keyed_at) ? keyed_at : null; if (p && framesOf(now.scene) && framesOf(now.scene).has(p)) { zoomTo(p); return }; if (p) pin(pinned && pinned.id === p ? null : { id: p }); return }
   const mid = p => [(p.b[0] + p.b[2]) / 2, (p.b[1] + p.b[3]) / 2]
   const from = marks.find(p => p.who === keyed_at)
   let best = null, least = Infinity
@@ -1968,11 +2128,12 @@ function draw(how, pacing) {
   const list = views()
   at = clamp(at, 0, Math.max(0, list.length - 1))
   const view = list[at]
-  if (!view) { now = null; for (const k of ['tabs', 'title', 'ways', 'sub', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; return }
+  if (!view) { now = null; for (const k of ['tabs', 'title', 'ways', 'sub', 'notes', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; return }
   const steps = stepsOf(view)
   beat = steps ? clamp(beat, 0, steps.length - 1) : 0
   floor = steps ? steps.reduce((h, s) => Math.max(h, s.scene.h || 0), 0) : 0
   const scene = sceneOf(view)
+  if (!framesOf(scene)?.has(zoom)) zoom = openingZoom(scene)
   if (wearLook(scene.style) && motion) { cancelAnimationFrame(motion.frame); motion = null }
   top.stage.hidden = false
   setText(top.lost, '')
@@ -1983,14 +2144,15 @@ function draw(how, pacing) {
   const legend = JSON.stringify([scene.legend, scene.ramp, scene.sizes, mode, look])
   if (!pacing || legend !== legendOf) { legendOf = legend; drawLegend(scene) }
   if (!pacing) drawOnly()
+  if (!pacing) drawNotes(scene)
   drawPlayer(steps)
-  show(scene, how, pacing)
+  show(zoomed(scene, zoom), how, pacing)
   if (!playing) drawMore()
 }
 function go(i) {
   if (i === at) return
   stop()
-  at = i
+  at = i; zoom = null
   beat = opening(views()[at])
   played = false
   draw('move')
@@ -2045,6 +2207,7 @@ function whole(p) {
 }
 function load(p, how) {
   stop()
+  zoom = null
   const { name, way } = views()[at] || {}
   picture = whole(p)
   const same = views().findIndex(v => v.name === name && v.way === way)
@@ -2114,7 +2277,7 @@ async function redraw(data, spec, swap) {
   if (p && p.check && !/^OK\b/.test(p.check)) reply = p.check
   if (trouble) reply = trouble
   if (p && p.wide && p.wide.length) { draft = reply ? spec : null; load(p, swap ? 'cut' : 'move') }
-  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'ways', 'sub', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
+  else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'ways', 'sub', 'notes', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
   else { draft = spec; drawMore() }
   return !!(p && p.wide && p.wide.length)
 }
@@ -2147,7 +2310,7 @@ const headline = el('div', 'headline')
 headline.append(top.title, top.ways)
 const keys = el('div', 'keys')
 keys.append(top.ramp, top.legend)
-for (const e of [top.tabs, headline, top.sub, keys, top.only, top.pane, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
+for (const e of [top.tabs, headline, top.sub, top.notes, keys, top.only, top.pane, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = whole(p) } catch { /* No picture yet: the host's tool-input brings one. */ }
