@@ -1,4 +1,4 @@
-// The real server behind a fake host page that speaks MCP Apps, under T3 Code's page policy: `bun page/check/host.mjs [splat.exe]`.
+// The real server behind a fake host page that speaks MCP Apps, under T3 Code's page policy: `bun page/check/host.mjs [etch.exe]`.
 // Every message between the page and the server goes over the server's own stdin and stdout.
 import { spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { browser } from './chrome.mjs'
 
 const at = p => fileURLToPath(new URL('../../' + p, import.meta.url)).replace(/\\/g, '/')
-const exe = process.argv[2] || at('out/splat.exe')
+const exe = process.argv[2] || at('out/etch.exe')
 mkdirSync(at('out/host'), { recursive: true })
 writeFileSync(at('out/host/a.csv'), 'name,n\nx,1\ny,2\n')
 writeFileSync(at('out/host/b.csv'), 'name,n\nz,3\n')
@@ -20,7 +20,7 @@ run.stdout.setEncoding('utf8')
 run.stdout.on('data', d => { held += d; const l = held.split('\n'); held = l.pop(); for (const s of l) { const m = JSON.parse(s); waiting.get(m.id)?.(m); waiting.delete(m.id) } })
 const ask = (method, params) => new Promise(done => { waiting.set(++id, done); run.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
 const draw = (data, spec) => ask('tools/call', { name: 'draw', arguments: { data, spec } })
-const read = async () => (await ask('resources/read', { uri: 'ui://splat/view' })).result.contents[0].text
+const read = async () => (await ask('resources/read', { uri: 'ui://etch/view' })).result.contents[0].text
 
 /** The host: one sandboxed frame, a log of what the page says, and `server` for tool calls. */
 const host = (html, args, theme) => `<!doctype html><meta charset="utf-8"><body style="margin:0;background:${theme === 'dark' ? '#101418' : '#fff'}">
@@ -72,7 +72,7 @@ async function open(name, html, args, { theme = 'light', width = 728 } = {}) {
 const A = at('out/host/a.csv'), B = at('out/host/b.csv')
 await check('the server says hello, lists and ignores notifications', async () => {
   const hi = await ask('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'check', version: '1' } })
-  ok(hi.result.serverInfo.name === 'splat', JSON.stringify(hi))
+  ok(hi.result.serverInfo.name === 'etch', JSON.stringify(hi))
   run.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
   run.stdin.write('garbage\n\n')
   const { tools } = (await ask('tools/list', {})).result

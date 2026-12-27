@@ -1,10 +1,10 @@
 // Are the pictures true? `bun page/check/truth.mjs [exe] [seconds] [workers] [seed]`
-// Makes a table whose values it knows, asks Splat for random pictures of it, works out every group again in plain
-// JavaScript, and compares both the numbers a mark tells and where the mark is drawn. It shares no code with Splat.
+// Makes a table whose values it knows, asks Etch for random pictures of it, works out every group again in plain
+// JavaScript, and compares both the numbers a mark tells and where the mark is drawn. It shares no code with Etch.
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const EXE = process.argv[2] || fileURLToPath(new URL('../../out/splat.exe', import.meta.url))
+const EXE = process.argv[2] || fileURLToPath(new URL('../../out/etch.exe', import.meta.url))
 const secs = +(process.argv[3] || 30), workers = +(process.argv[4] || 6)
 let seed = +(process.argv[5] || Date.now() % 1e6)
 const first = seed
@@ -271,7 +271,7 @@ async function worker() {
       const slow = setTimeout(() => run.kill(), 4000)
       const r = await new Promise(ok => { done = ok; run.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'redraw', arguments: { data: t.text, spec: p.spec } } }) + '\n') })
       clearTimeout(slow)
-      if (!r) { bad.set('died|' + p.spec, [p.spec, 'Splat stopped, or had no answer after 4 seconds', t.text]); worse.push([p.spec, t.text]); return worker() }
+      if (!r) { bad.set('died|' + p.spec, [p.spec, 'Etch stopped, or had no answer after 4 seconds', t.text]); worse.push([p.spec, t.text]); return worker() }
       const pics = r.result?.structuredContent?.wide, said = JSON.stringify(r.result?.structuredContent?.check ?? '')
       if (said.includes('WRONG')) { if (p.rows > 1 && p.want.size && !/`mirror` puts/.test(said)) refused.set(p.spec.split(' ')[0] + said.replace(/[\d.]+/g, '').slice(12, 60), [p.spec, said.slice(0, 300)]); else empty++; continue }
       if (!pics) { if (p.rows < 2 || p.want.size < 1) empty++; else { const why = JSON.stringify(r.result?.content ?? r.error).slice(0, 220); refused.set(why.slice(20, 70), [p.spec, why]) } continue }

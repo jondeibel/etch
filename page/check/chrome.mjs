@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application/chrome.exe'
 
 export async function browser() {
-  const home = mkdtempSync(join(tmpdir(), 'splat-chrome-'))
+  const home = mkdtempSync(join(tmpdir(), 'etch-chrome-'))
   const run = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${home}`, '--no-first-run', '--hide-scrollbars', '--force-color-profile=srgb', '--disable-features=IsolateSandboxedIframes',
     '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
   const url = await new Promise((done, fail) => {

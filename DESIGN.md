@@ -1,6 +1,6 @@
-# Splat
+# Etch
 
-An agent points at any data and writes a few short lines. Splat answers in one call with an interactive picture for the person and a text check for the agent. The language has no chart types, only pieces that combine.
+An agent points at any data and writes a few short lines. Etch answers in one call with an interactive picture for the person and a text check for the agent. The language has no chart types, only pieces that combine.
 
 What it is judged on, in this order: correct, easy to understand, beautiful, wall time from question to picture, tokens.
 
@@ -64,16 +64,16 @@ packages box pack=lines in=group color=group label=name
 - **Filter:** `where price>100 and region=EU`, `top 10 by lines`
 - **Reference and notes:** `rule y=50 "target"`, `text x=2020-03 "lockdown"`
 - **Nesting:** an indented line is drawn inside every item of the line above it, with the rows that belong to that item.
-- **Link sets** draw with `arrow`. Ends attach to the layer that shows those things; without one, Splat makes the set `ends` itself. `rail` gives each thing a line to hang calls on (sequence diagrams).
+- **Link sets** draw with `arrow`. Ends attach to the layer that shows those things; without one, Etch makes the set `ends` itself. `rail` gives each thing a line to hang calls on (sequence diagrams).
 - A line in quotes is the title. `---` starts another view of the same data; views become tabs.
 
-Rules that come from how agents fail with these languages (arXiv 2610.01873): every channel is a named key with one meaning everywhere; Splat owns all spacing; every guess is reported; anything unknown or unsupported is an error that names the nearest valid thing, never a silent drop or a lookalike.
+Rules that come from how agents fail with these languages (arXiv 2610.01873): every channel is a named key with one meaning everywhere; Etch owns all spacing; every guess is reported; anything unknown or unsupported is an error that names the nearest valid thing, never a silent drop or a lookalike.
 
 ### Changes
 
 `core/change.blood` lays a change over the text of a spec, and the new text is read like any other. So a changed picture is the same as one drawn from the whole spec, and every rule holds for both.
 
-- Splat never guesses between two meanings. A mark on several lines, or a whole new line without `+`, comes back as WRONG with the ways to say it, and the picture stays as it was.
+- Etch never guesses between two meanings. A mark on several lines, or a whole new line without `+`, comes back as WRONG with the ways to say it, and the picture stays as it was.
 - A key goes to the main line, which is the first that isn't a rule, a text or an arrow, and to the lines that said exactly the same.
 - A filter takes the place of tests on the same columns wherever they stand, also inside a `set`. Otherwise it holds for the whole view, and for every view when no tab is named.
 - Line numbers are those of the spec before the change. The answer lists the changed lines under their new numbers.
@@ -85,7 +85,7 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - **Ways:** `core/ways.blood` rewrites the spec into other honest pictures of the same rows (bars, share, line, table, blocks, map) and offers them beside the title. They are drawn up front, so switching never asks the server.
 - **Cuts:** dragging over a picture compares or filters. Filtering calls the page tool `redraw` with `only`, a condition that is added to every line.
 
-## What Splat decides by itself
+## What Etch decides by itself
 
 - **Log scale** for at least 12 plain dots that are all above zero, span 1,000 times or more and mostly sit in the lowest 3% of the range. `x=0+v` keeps it even.
 - **Yes and no** columns: yes has the first colour, no is grey, and the legend says "Critical / Not critical".
@@ -160,7 +160,7 @@ Look: 61 names hidden because they don't fit.
 
 ## Core API
 
-`core.draw(data, spec, width, only="") -> Answer { ok, check, views }`, each view `{ name, spec, scene, made }`. `made: true` marks an alternative Splat suggests; the page offers those as quiet one-click choices beside the agent's own tabs. The app calls `draw` twice, for 720 and 360 wide, and embeds both.
+`core.draw(data, spec, width, only="") -> Answer { ok, check, views }`, each view `{ name, spec, scene, made }`. `made: true` marks an alternative Etch suggests; the page offers those as quiet one-click choices beside the agent's own tabs. The app calls `draw` twice, for 720 and 360 wide, and embeds both.
 
 ## T3 Code page rules (read from the installed app)
 
