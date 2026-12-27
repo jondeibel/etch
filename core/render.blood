@@ -115,6 +115,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     let count = std.num.max(panels.len(), 1)
     // A drawing has no axes, and one step across is as long as one step up.
     let canvas = ws.any({ w => w.r.canvas }) && frame.x.kind == .Amount && frame.y.kind == .Amount
+    if canvas && !mini { o.free = true }
     let own_x = count > 1 && own_ranges(ws, frame, count)
     let free_x = count > 1 && !tracks && !canvas && own_scale(ws, frame.x)
     let free_y = count > 1 && !canvas && own_scale(ws, frame.y)
@@ -298,7 +299,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     }
     let used = head + tops[rows] - row_gap + foot
     if !mini { buried(ws, mut s) }
-    if canvas && !mini { o.free = true }
+    if canvas && !mini { tie_kin(d, ws, mut o) }
     if x_title { o.text(at.x + left + (at.w - left - ends) / 2.0, at.y + used + 7.0, frame.x.title, "middle", "axis", "", ""); used += 16.0 }
     if !mini {
         for w in ws {
@@ -625,8 +626,18 @@ priv fn hue(w: Drawn, i: u64) -> str {
     w.paint.tokens[0].clone()
 }
 
+/// The colour it would have if nothing else were in focus, for a drawing whose greyed parts can be picked out.
+priv fn own_hue(w: Drawn, i: u64) -> str {
+    if !w.r.canvas || w.r.focus.len() <= i { return "" }
+    if w.r.color is .Some(c) { w.paint.of(c, i) } else { "" }
+}
+
 pub fn Out.tell(mut o: Out, d: data.Data, r: Ready, i: u64) -> u64 {
-    let (title, pairs) = tell(d, r, i)
+    if r.plain { return 0 }
+    let drawn = r.canvas || o.free
+    let (title, pairs) = tell_in(d, r, i, drawn)
+    // A name alone says nothing that isn't there to be read.
+    if drawn && title == "" && pairs.len() == 0 { return 0 }
     o.tip(title, pairs)
 }
 

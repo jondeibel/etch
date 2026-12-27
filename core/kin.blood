@@ -1,0 +1,143 @@
+/// What belongs together in a free drawing: one thing drawn by several lines, and the parts of a thing, such as everything a person says.
+namespace core
+
+/// A thing that several rows or lines stand for. Items are the place of a line in the drawing and the place of an item in it.
+priv struct Whole { name: str, col: str, items: Vec<(u64, u64)> = [], parts: Vec<(u64, u64)> = [] }
+
+/// The columns whose values name one item of this line and no other.
+priv fn naming(d: data.Data, r: Ready) -> Vec<u64> {
+    if !r.single {
+        if r.n < 2 { return [] }
+        for c in r.keys {
+            let q = d.sets[r.set].cols[c]
+            if q.kind != .Text { continue }
+            let seen: Set<str> = Set.new()
+            if r.row.all({ k => q.texts[k.to_u64()] != "" && seen.insert(q.texts[k.to_u64()].clone()) }) { return [c] }
+        }
+        return []
+    }
+    if own_name(d, r.set) is .Some(c) { return [c] }
+    names_together(d.sets[r.set])
+}
+
+/// The columns that say the same for every row of an item and could name something.
+priv fn traits(d: data.Data, r: Ready) -> Vec<u64> {
+    let s = d.sets[r.set]
+    let all: Vec<u64> = if r.single { Vec.from_fn(s.cols.len(), { c => c }) } else { r.keys.clone() }
+    [c for c in all if !s.cols[c].aid && !s.cols[c].run && (s.cols[c].kind == .Text || s.cols[c].kind == .Time || s.cols[c].years)]
+}
+
+/// "1,155" and "62%" as numbers.
+priv fn loose_number(t: str) -> f64 {
+    let out = ""
+    for c in t.chars() { if (c >= 48 && c <= 57) || c == 46 || (c == 45 && out == "") { out.push(std.text.from_scalar(c)) } else { if c != 44 && c != 37 && c != 36 { return std.f64.NAN } } }
+    std.num.parse_f64(out) ?? std.f64.NAN
+}
+
+/// What a part is called within its whole: Gondor, among all that Gandalf says.
+priv fn part_name(d: data.Data, r: Ready, i: u64, names: [u64], w: Whole, title: str) -> str {
+    let s = d.sets[r.set]
+    let own: Vec<str> = [plain_cell(s.cols[c], r.row[i].to_u64()) for c in names if lower(s.cols[c].name) != w.col]
+    if own.len() > 0 { return std.text.join(own, ", ") }
+    // Copies made by counting, such as the leaves of one plant, have no names.
+    if s.cols.any({ c => c.run }) { return "" }
+    std.text.join([q.clone() for q in title.split(", ") if q != w.name], ", ")
+}
+
+/// The tooltip of a thing: its own numbers, then its largest parts.
+priv fn tell_whole(d: data.Data, ws: [Drawn], names: [Vec<u64>], w: Whole) -> Vec<(str, str)> {
+    // Who wrote `tip=` said it best; a shape knows more than the words beside it.
+    let lead: Option<(u64, u64)> = .None
+    for want in 0u64..3 { for q in w.items { let r = ws[q.0].r; if lead.is_none() && (want == 0 && r.tips.len() > 0 || want == 1 && r.mark != .Text || want == 2) { lead = .Some(q) } } }
+    let out: Vec<(str, str)> = []
+    if lead is .Some(q) { let (_, ps) = tell_in(d, ws[q.0].r, q.1, true); for p in ps { if p.1 != w.name { out.push(p.clone()) } } }
+    let seen: Set<str> = Set.new()
+    let called: Vec<str> = []
+    let says: Vec<Vec<(str, str)>> = []
+    for text in [false, true] { for q in w.parts {
+        let r = ws[q.0].r
+        if (r.mark == .Text) != text || (text && r.tips.len() == 0) { continue }
+        let (title, ps) = tell_in(d, r, q.1, true)
+        let name = part_name(d, r, q.1, names[q.0], w, title)
+        if name == "" || !seen.insert(name.clone()) { continue }
+        called.push(name)
+        says.push([p.clone() for p in ps if std.f64.is_finite(loose_number(p.1))])
+    } }
+    if called.len() == 0 { return out }
+    // What the whole and its parts both tell comes first: 4,794 words, of which 1,155 in Gondor.
+    let measure = ""
+    let repeats = false
+    let tries: Vec<str> = [p.0.clone() for p in out]
+    for p in says[0] { tries.push(p.0.clone()) }
+    for m in tries {
+        if m == "" || !says.all({ ps => ps.any({ p => p.0 == m }) }) { continue }
+        // Pieces that all repeat a number of the whole add nothing to it.
+        if says.all({ ps => ps.any({ p => out.any({ q => q.0 == m && q.0 == p.0 && q.1 == p.1 }) }) }) { repeats = true; continue }
+        measure = m.clone()
+        break
+    }
+    if measure == "" {
+        if repeats { return out }
+        let few = std.text.join(called.slice(0, std.num.min(called.len(), 6)), ", ")
+        out.push(("", if called.len() > 6 { "$few and ${called.len() - 6} more" } else { few }))
+        return out
+    }
+    let list: Vec<(str, str, f64)> = []
+    for k in 0..called.len() { for p in says[k] { if p.0 == measure { list.push((called[k].clone(), p.1.clone(), loose_number(p.1))); break } } }
+    list.sort_by({ a, b => order(b.2, a.2) })
+    // The numbers of the parts need to say what they count, unless the line right above does.
+    if out.len() == 0 || out[out.len() - 1].0 != measure { out.push(("", measure)) }
+    let show = if list.len() > 7 { 6u64 } else { list.len() }
+    for q in list.slice(0, show) { out.push((q.0.clone(), q.1.clone())) }
+    if list.len() > show { out.push(("", "${list.len() - show} more")) }
+    out
+}
+
+/// Tells the page which items light up together, and what the names among them stand for.
+priv fn tie_kin(d: data.Data, ws: [Drawn], mut o: Out) {
+    let takes: Vec<bool> = [w.r.mark != .Arrow && w.r.mark != .Level && w.r.quote == "" && !w.r.plain && w.r.fields < 2 && w.r.n > 0 for w in ws]
+    let names: Vec<Vec<u64>> = Vec.from_fn(ws.len(), { k => if takes[k] { naming(d, ws[k].r) } else { Vec.new<u64>() } })
+    let at: Map<str, u64> = Map.new()
+    let all: Vec<Whole> = []
+    let cols: Set<str> = Set.new()
+    for k in 0..ws.len() {
+        if names[k].len() == 0 { continue }
+        let r = ws[k].r
+        let s = d.sets[r.set]
+        for i in 0..r.n {
+            let row = r.row[i].to_u64()
+            let bits: Vec<str> = ["${lower(s.cols[c].name)}\n${plain_cell(s.cols[c], row)}" for c in names[k]]
+            bits.sort()
+            let key = std.text.join(bits, "\n")
+            let g = at.lookup(key) ?? all.len()
+            if g == all.len() {
+                at.insert(key, g)
+                all.push(Whole { name: std.text.join([plain_cell(s.cols[c], row) for c in names[k]], ", "), col: if names[k].len() == 1 { lower(s.cols[names[k][0]].name) } else { "" } })
+            }
+            all[g].items.push((k, i))
+        }
+        if names[k].len() == 1 { cols.insert(lower(s.cols[names[k][0]].name)) }
+    }
+    let ties: u64 = 0
+    for k in 0..ws.len() {
+        if !takes[k] { continue }
+        let r = ws[k].r
+        for c in traits(d, r) {
+            let q = d.sets[r.set].cols[c]
+            if !cols.contains(lower(q.name)) || (names[k].len() == 1 && names[k][0] == c) { continue }
+            for i in 0..r.n { if at.lookup("${lower(q.name)}\n${plain_cell(q, r.row[i].to_u64())}") is .Some(g) { if ties < 6000 { all[g].parts.push((k, i)); ties += 1 } } }
+        }
+    }
+    for w in all {
+        let ids: Vec<str> = []
+        for q in w.items { let t = ws[q.0].r.ids[q.1]; if t != "" && !ids.contains(t) { ids.push(t.clone()) } }
+        // A name with something to say, even if nothing else belongs to it.
+        let speaks = w.items.any({ q => ws[q.0].r.mark == .Text && ws[q.0].r.tips.len() > 0 })
+        if ids.len() == 0 || (ids.len() < 2 && w.parts.len() == 0 && !speaks) { continue }
+        let seen: Set<str> = Set.new()
+        let of: Vec<str> = [quoted(ws[q.0].r.ids[q.1]) for q in w.parts if seen.insert(ws[q.0].r.ids[q.1].clone())]
+        let told = tell_whole(d, ws, names, w)
+        let tip = o.tip(w.name, told)
+        o.kin.push("{\"ids\":[${std.text.join([quoted(t) for t in ids], ",")}]${if of.len() > 0 { ",\"of\":[${std.text.join(of, ",")}]" } else { "" }},\"tip\":${tip - 1}}")
+    }
+}

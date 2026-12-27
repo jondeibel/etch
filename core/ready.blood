@@ -73,6 +73,10 @@ pub struct Ready {
     pub shape: Option<Shape> = .None
     /// x and y are places in a drawing: the same scale both ways, and no axes.
     pub canvas: bool = false
+    /// A shape of a drawing that goes by no data at all, such as a rule around everything.
+    pub plain: bool = false
+    /// The columns that say the same for every row of an item, when an item stands for several rows of a drawing.
+    pub keys: Vec<u64> = []
     /// No names but the ones asked for, which side of its place a text begins on, and whether it is heavy.
     /// x or y comes from columns made up to draw with, so its numbers mean nothing; `sources` are the measures behind them.
     pub loose_x: bool = false
@@ -735,7 +739,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if outline.len() > 0 && n > 0 { trace(d, sc, l, outline, g, mut r)? }
     // Places in a drawing measure nothing.
     if r.canvas { for side_x in [true, false] { if r.on(side_x) is .Some(v) { let w = Vals { title: "", base: "", adds: false, counted: false, unit: .Plain, ..v.to_owned() }; if side_x { r.x = .Some(w) } else { r.y = .Some(w) } } } }
-    r.ids = ids_of(d, r)
+    r.plain = freely && !grouped && r.n == 1 && r.tips.len() == 0 && !l.chans.any({ c => uses_rows(d, set, c) }) && !outline.any({ c => uses_rows(d, set, c) })
+    if (freely || l.mark == .Text) && grouped { r.keys = same_within(d.sets[set], sc.items.row, gs) }
+    r.ids = if r.plain { [""] } else { ids_of(d, r) }
     if r.mark == .Line && !r.live && !r.polar && n > 1 {
         let runs = series_of(r, true)
         let seen: Set<u32> = Set.new()
@@ -987,12 +993,32 @@ pub fn series_of(r: Ready, panels: bool) -> Vec<u32> {
     of
 }
 
+/// The columns whose value is the same in every row of a group.
+priv fn same_within(s: data.Set, rows: [u32], gs: Groups) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for c in 0..s.cols.len() {
+        let q = s.cols[c]
+        let same = true
+        for i in 0..gs.of.len() {
+            let (a, b) = (rows[i].to_u64(), rows[gs.first[gs.of[i].to_u64()].to_u64()].to_u64())
+            if if q.kind == .Text { q.texts[a] != q.texts[b] } else { q.nums[a].to_bits() != q.nums[b].to_bits() } { same = false; break }
+        }
+        if same { out.push(c) }
+    }
+    out
+}
+
 priv fn ids_of(d: data.Data, r: Ready) -> Vec<str> {
     let name = d.sets[r.set].name
     if r.single && r.live {
         let c = d.sets[r.set].cols[name_col(d.sets[r.set])]
         if c.kind == .Text { let seen: Map<str, u64> = Map.new(); return Vec.from_fn(r.n, { i => let t = "$name/${c.texts[r.row[i].to_u64()]}"; let k = seen.lookup(t) ?? 0; seen.insert(t.clone(), k + 1); if k > 0 { "$t#$k" } else { t } }) }
-    } else { if r.single { return ["$name:$k" for k in r.row] } }
+    } else { if r.single {
+        // The copies that `k=1..5` makes of a row are not the other rows of its table.
+        let s = d.sets[r.set]
+        if s.up is .Some(u) { if s.cols.any({ c => c.run }) && u.row.len() == s.rows { return ["$name:${u.row[k.to_u64()]}/$k" for k in r.row] } }
+        return ["$name:$k" for k in r.row]
+    } }
     let seen: Map<str, u64> = Map.new()
     Vec.from_fn(r.n, { i =>
         let s = name.clone()

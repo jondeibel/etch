@@ -303,10 +303,61 @@ test('moving: with reduced motion everything stands still and whole', GOING, asy
 const LIGHT = (() => { const scene = { title: 'Light', sub: '', w: 400, h: 200, free: 1, legend: [], tips: [], items: [
   { k: 'rect', x: 10, y: 10, w: 200, h: 40, c: '#ee9db5' }, { k: 'rect', x: 20, y: 30, w: 20, h: 60, c: '#ee9db5' }, { k: 'rect', x: 250, y: 10, w: 40, h: 40, c: 'q0.5' }, { k: 'rect', x: 300, y: 10, w: 40, h: 40, c: '#336699' }] }; return { wide: [{ name: '', scene }], narrow: [{ name: '', scene }], data: '', spec: '' } })()
 test('light: touching pieces of one colour share it, and amounts keep their shade', LIGHT, async t => {
-  const fills = await t.eval(`[...document.querySelectorAll('.main path')].map(e => e.getAttribute('fill')).filter(Boolean)`)
+  const fills = await t.eval(`[...document.querySelectorAll('.stage > svg.back path, .main path, .front path')].map(e => e.getAttribute('fill')).filter(Boolean)`)
   const url = fills.filter(f => f.startsWith('url'))
   ok(url.length === 3 && fills.length === 4, 'three of four are lit: ' + fills)
   is(new Set(url).size, 2, 'icing and drip in one light')
+})
+/** Ann and Bob, what each says at two places, heights under it all, a small planet and a pill that only holds its name. */
+const SPOKEN = (() => {
+  const line = (id, y0, y1, own) => ({ k: 'path', d: `M100 ${y0}L300 ${y1}`, c: own ? 'other' : 's1', ...(own ? { own } : {}), sw: 6, id, tip: +id[2] })
+  const disc = (x, y, r) => `M${x + r} ${y}` + [1, 2, 3, 4, 5, 6, 7, 8].map(k => `L${(x + r * Math.cos(k * Math.PI / 4)).toFixed(1)} ${(y + r * Math.sin(k * Math.PI / 4)).toFixed(1)}`).join('') + 'Z'
+  const items = [
+    { k: 'area', d: disc(550, 150, 120), c: 'q20', id: 'level/0/2', tip: 6 }, { k: 'area', d: disc(550, 150, 70), c: 'q60', id: 'level/0/4', tip: 7 },
+    line('s:0', 60, 60), line('s:1', 60, 160), line('s:2', 160, 60, 's3'), line('s:3', 160, 160),
+    { k: 'text', x: 90, y: 64, t: 'Ann', s: 'label', a: 'end', id: 'p:0' }, { k: 'text', x: 90, y: 164, t: 'Bob', s: 'label', a: 'end', id: 'p:1' },
+    { k: 'text', x: 310, y: 64, t: 'Hill', s: 'label', id: 'q:0' }, { k: 'text', x: 310, y: 164, t: 'Lake', s: 'label', id: 'q:1' },
+    { k: 'area', d: disc(550, 150, 3), c: '#ffffff', id: 'w:0', tip: 8 },
+    { k: 'area', d: disc(550, 240, 18), c: '#223344', id: 'n:0', tip: 9 }, { k: 'text', x: 550, y: 244, t: 'Gap', s: 'label', a: 'middle', id: 'n:0' },
+    { k: 'text', x: 20, y: 290, t: 'A note', s: 'label', id: 'z:0' }]
+  // A crowd of them, out of the way.
+  for (let i = 1; i < 45; i++) items.push({ k: 'area', d: disc(100 + i * 9, 270, 3), c: '#ffffff', id: 'w:' + i, tip: 8 })
+  const kin = [{ ids: ['p:0'], of: ['s:0', 's:1'], tip: 4 }, { ids: ['p:1'], of: ['s:2', 's:3'], tip: 5 }, { ids: ['q:0'], of: ['s:0', 's:2'], tip: 0 }, { ids: ['q:1'], of: ['s:1', 's:3'], tip: 1 }]
+  const tips = [['Ann, Hill', ['Words', '30']], ['Ann, Lake', ['Words', '1,200']], ['Bob, Hill', ['Words', '5']], ['Bob, Lake', ['Words', '60']], ['Ann', ['Words', '1,230'], ['Lake', '1,200'], ['Hill', '30']], ['Bob', ['Words', '65'], ['Lake', '60'], ['Hill', '5']], ['', ['Nearby', '2 to 4']], ['', ['Nearby', '4 to 6']], ['Kepler', ['Days', '12']], ['Gap']]
+  return { wide: [{ name: '', scene: { title: '', sub: '', w: 720, h: 300, free: 1, kin, items, tips } }], narrow: [], data: '', spec: '' }
+})()
+test('drawing: a name lights what is said of it, where to, and lists it', SPOKEN, async t => {
+  await t.move(...await spot(t, 80, 60))
+  await t.until(TIP + `.includes('1,230')`)
+  ok(/Lake\s+1,200\s+Hill\s+30/.test(await t.eval(TIP)), 'the parts are listed')
+  is(await t.eval(LITTEXT), ['Ann', 'Hill', 'Lake'], 'names that are lit')
+  is(await t.eval(`document.querySelectorAll('.over g:not(.out) > path').length`), 2, 'both of its lines')
+  await t.click(...await spot(t, 80, 60)); await t.move(2, 2); await t.wait(60)
+  is(await t.eval(LITTEXT), ['Ann', 'Hill', 'Lake'], 'and stay lit after a click')
+})
+test('drawing: a part lights both of its ends, in the colour the story took from it', SPOKEN, async t => {
+  await t.move(...await spot(t, 120, 150))
+  await t.until(TIP + `.includes('Bob, Hill')`)
+  is(await t.eval(LITTEXT), ['Bob', 'Hill'], 'its two names')
+  const [on, off] = await t.eval(`[getComputedStyle(document.querySelector('.over g:not(.out) > path')).stroke, getComputedStyle(document.querySelectorAll('.main path')[4]).stroke]`)
+  ok(on !== off, 'still grey')
+})
+test('drawing: a height gets an outline and hides nothing', SPOKEN, async t => {
+  await t.move(...await spot(t, 550, 100))
+  await t.until(TIP + `.includes('4 to 6')`)
+  is(await t.eval(FADE), 1, 'nothing fades')
+  is(await t.eval(`[...document.querySelectorAll('.over g:not(.out) > path')].map(e => e.getAttribute('fill'))`), ['none'], 'only a line')
+})
+test('drawing: a speck is easy to hit and does not dim the picture', SPOKEN, async t => {
+  await t.move(...await spot(t, 555, 154))
+  await t.until(TIP + `.includes('Kepler')`)
+  is([await t.eval(FADE), await t.eval(LIT)], [1, 1], 'a ring and nothing else')
+  ok(!/NaN/.test(await t.eval(`document.querySelector('.over g:not(.out) > path').getAttribute('d')`)), 'the ring is a circle')
+  await t.click(...await spot(t, 555, 154))
+  is(await t.eval(FADE), 1, 'nor when it is kept')
+})
+test('drawing: what has nothing to say does not answer', SPOKEN, async t => {
+  for (const [x, y] of [[40, 286], [550, 240]]) { await t.move(...await spot(t, x, y)); await t.wait(80); is([await t.eval(TIP), await t.eval(FADE), await t.eval(LIT)], ['', 1, 0], `at ${x}, ${y}`) }
 })
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 

@@ -1,0 +1,46 @@
+/// What belongs together in a free drawing, and what a hover says about it.
+namespace core
+
+priv const SAID: str = "who,place,words\nAnn,Hill,30\nAnn,Lake,1200\nBob,Hill,5\nBob,Lake,60\n"
+priv const TALK: str = "set p = who words=sum(words) row=i\nset q = place words=sum(words) row=i\nset s = d row=if(who=\"Ann\",0,1) to=if(place=\"Hill\",0,1)\ns path canvas x=0,50 y=row*20,to*20 thick=3\np text x=-5 y=row*20 label=who tip=words\nq circle(4) x=55 y=row*20 label=none\n"
+
+priv fn spoken(spec: str, w: f64 = 720.0) -> str {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(SAID, "d")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    let a = draw(d, spec, w)
+    if a.views.len() == 0 { a.check.clone() } else { a.views[0].scene.clone() }
+}
+/// The things that belong together, as the page gets them.
+priv fn kin_in(scene: str) -> str { let q = scene.split("\"kin\":["); if q.len() < 2 { "" } else { q[1].split(",\"items\":")[0].clone() } }
+priv fn tips_in(scene: str) -> str { let q = scene.split("\"tips\":["); if q.len() < 2 { "" } else { q[1].clone() } }
+
+test "a name goes with everything it is said of" {
+    let k = kin_in(spoken(TALK))
+    assert k.contains("{\"ids\":[\"p:0\"],\"of\":[\"s:0\",\"s:1\"]")
+    assert k.contains("{\"ids\":[\"q:1\"],\"of\":[\"s:1\",\"s:3\"]")
+}
+test "its tooltip lists the parts by the other name, the largest first" {
+    assert tips_in(spoken(TALK)).contains("[\"Ann\",[\"Words\",\"1,230\"],[\"Lake\",\"1,200\"],[\"Hill\",\"30\"]]")
+}
+test "one thing drawn from two tables is one thing" {
+    let k = kin_in(spoken("set p = who words=sum(words) row=i\nset far = p where words>100\np circle(4) canvas x=0 y=row*20\nfar text x=20 y=row*20 label=\"{who} talks\"\n"))
+    assert k.contains("\"ids\":[\"p:0\",\"far:0\"]")
+}
+test "a shape that goes by no data has neither a name nor a tooltip" {
+    let s = spoken("path canvas x=40*cos(t) y=40*sin(t) t=0..tau\nd circle(3) x=words/40 y=0\n")
+    let first = s.split("\"items\":[")[1].split("}")[0].clone()
+    assert !first.contains("\"id\"") && !first.contains("\"tip\"")
+}
+test "places and sizes made to draw with stay out of tooltips" {
+    let t = tips_in(spoken("set pill = s=\"One\",\"Two\" x=0,90 y=0,40 w=50,60 worth=3,4\npill shape canvas x=x+w/2*cos(t) y=y+9*sin(t) t=0..tau\n"))
+    assert t.contains("Worth") && !t.contains("[\"X\"") && !t.contains("[\"W\"") && !t.contains("[\"Y\"")
+}
+test "copies made by counting are not taken for other rows" {
+    let s = spoken("set p = who words=sum(words) row=i\np circle(4) canvas x=0 y=row*20\np circle(1) x=k*3 y=row*20 k=1..3\n")
+    assert s.contains("\"id\":\"p:1\"") && s.contains("\"id\":\"p:0/1\"") && s.contains("\"id\":\"p:1/3\"")
+}
+test "what a story leaves grey still has its own colour" {
+    let s = spoken("d shape canvas x=words/20+4*cos(t) y=4*sin(t) t=0..tau color=who focus=Ann\n")
+    assert s.contains("\"c\":\"other\"") && s.contains("\"own\":\"s2\"")
+}
+test "charts with axes know nothing of this" { assert kin_in(spoken("d dot x=words y=place color=who\n")) == "" }

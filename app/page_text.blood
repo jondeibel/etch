@@ -712,8 +712,17 @@ function prepare(scene) {
     return p
   })
   s.glow = glowing <= 150
+  // What belongs together in a drawing: the ids one thing goes by, its parts, and what to say about it.
+  s.kin = new Map(); s.wholes = new Map()
+  for (const k of scene.kin || []) {
+    for (const id of k.ids) s.kin.set(id, k)
+    for (const id of k.of || []) (s.wholes.get(id) || s.wholes.set(id, []).get(id)).push(k)
+  }
+  const tones = new Set((scene.legend || []).map(l => l.c)), told = it => { const t = it.tip != null && s.tips[it.tip]; return !!t && (t.length > 1 || t[0] !== '' && !(s.byId.get(who(it)) || []).some(p => p.g === 'text' && p.it.t === t[0])) }
+  // In a drawing, what has nothing to say beyond the name written on it is only there to be looked at.
+  const alive = id => !scene.free || s.kin.has(id) || s.wholes.has(id) || s.linked.has(id) || (s.byId.get(id) || []).some(p => p.it.ends || told(p.it))
   // Grid and axes don't fade when something is picked out: they are how the rest is read.
-  const context = p => p.who === undefined && !p.it.ends && !/^(s\d|q|d-?\d|#)/.test(p.it.c || '')
+  const context = scene.free ? p => !p.it.ends && !(p.who !== undefined && alive(p.who)) && !tones.has(p.it.c) : p => p.who === undefined && !p.it.ends && !/^(s\d|q|d-?\d|#)/.test(p.it.c || '')
   let a = 0, b = s.parts.length
   while (a < b && context(s.parts[a])) a++
   while (b > a && context(s.parts[b - 1])) b--
@@ -762,10 +771,14 @@ function prepare(scene) {
       if (p.lit[0] !== y0 || p.lit[1] !== y1 || q.lit[0] !== y0 || q.lit[1] !== y1) { p.lit = [y0, y1]; q.lit = [y0, y1]; more = true }
     }
   }
-  s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2])
+  s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2] && alive(p.who))
+  s.many = new Set(s.pick.map(p => p.who)).size > 40
+  // What lies under a solid shape can't be pointed at through it, even if that shape has nothing to say.
+  s.cover = scene.free ? s.parts.filter(p => (p.g === 'area' || p.g === 'shape') && !p.open && (p.it.o ?? 1) * (p.fade || 1) >= 0.75 && !(p.who !== undefined && alive(p.who))) : []
   const named = id => { const l = s.byId.get(id) || [], t = l.find(p => p.it.tip != null && s.tips[p.it.tip]); return t ? s.tips[t.it.tip][0] : l.find(p => p.g === 'text')?.it.t }
   s.tipOf = id => {
-    const l = s.byId.get(id) || []
+    const l = s.byId.get(id) || [], k = s.kin.get(id)
+    if (k) return s.tips[k.tip]
     for (const p of l) if (p.it.tip != null && s.tips[p.it.tip]) return s.tips[p.it.tip]
     const arrow = l.find(p => p.it.ends), ends = arrow && arrow.it.ends.map(named)
     if (ends && ends[0] && ends[1]) return [`${ends[0]} → ${ends[1]}`]
@@ -1236,6 +1249,16 @@ function follow() {
 
 let hovered = null, pinned = null, pointer = null, lit = null
 
+/** The same thing under its other ids, what it is made of, and what it is a part of. */
+function kinfolk(s, id, far) {
+  const own = s.kin.get(id), same = own ? own.ids : [id], add = (list, hop) => { for (const a of list) if (!far.has(a)) far.set(a, hop) }
+  add(same, 0)
+  const parts = own && own.of || []
+  add(parts, 0.5)
+  for (const a of [...same, ...parts]) for (const k of s.wholes.get(a) || []) add(k.ids, 1)
+  for (const a of parts) add((s.kin.get(a) || { ids: [] }).ids, 0.5)
+  return far
+}
 /** Everything on the way to and from these ids, with how many steps away it is. */
 function flow(s, id) {
   const far = new Map(), counts = [0, 0]
@@ -1259,7 +1282,7 @@ function flow(s, id) {
     return seen.size - seeds.length
   }
   const next = (seeds, out) => new Set(seeds.flatMap(a => (s.linked.get(a) || []).filter(p => p.it.ends[out ? 0 : 1] === a).map(p => p.it.ends[out ? 1 : 0])).filter(b => !seeds.includes(b))).size
-  far.set(id, 0)
+  kinfolk(s, id, far)
   if (start.length) {
     const [a, b] = start[0].it.ends
     far.set(a, 0.5); far.set(b, 0.5)
@@ -1274,7 +1297,7 @@ function flow(s, id) {
   return { far, counts }
 }
 function around(s, id) {
-  const far = new Map([[id, 0]])
+  const far = kinfolk(s, id, new Map())
   const own = s.byId.get(id) || [], ids = [id]
   for (const p of own) {
     if (p.it.ends) for (const e of p.it.ends) far.set(e, 1)
@@ -1307,8 +1330,12 @@ function light() {
     far = new Map()
     for (const p of s.parts) if (p.it.c === pick.tone && p.layer === 'main') far.set(p.who ?? p, 0)
   } else far = pinned ? flow(s, pick.id).far : around(s, pick.id)
+  const free = !!s.scene.free, same = pick.tone || pick.ids ? [] : (s.kin.get(pick.id) || { ids: [pick.id] }).ids, own = same.flatMap(id => s.byId.get(id) || [])
+  const wide = p => Math.max(p.b[2] - p.b[0], p.b[3] - p.b[1]) * scale
+  // A height among contours, or one thing in a crowd, gets a line around it. Dimming the whole picture for each of hundreds would only flicker.
+  const height = /^level\//.test(pick.id), quiet = height || free && s.many && own.length > 0 && far.size <= same.length
   let links = false
-  for (const n of nodes) {
+  if (!quiet) for (const n of nodes) {
     const p = n.p, hop = far.get(p) ?? (p.who !== undefined ? far.get(p.who) : undefined)
     if (hop === undefined || p.layer !== 'main') continue
     if (p.it.ends) links = true
@@ -1316,18 +1343,32 @@ function light() {
       const c = e.cloneNode(true)
       if (pinned && hop > 0) { c.classList.add('hop'); c.style.animationDelay = Math.min(hop * 70, 700) + 'ms' }
       if (!pick.tone && p.who === pick.id && e === n.e && p.g === 'path' && !p.it.ends) c.setAttribute('stroke-width', p.sw + 1)
+      // Greyed because the story is about something else; picked out it shows its own colour.
+      if (p.it.own && p.it.c === 'other' && e === n.e) paint({ p: { ...p, it: { ...p.it, c: p.it.own } }, e: c }, tone(p.it.own), n.o)
       g.append(c)
     }
     if (moves(p) && !(calm.matches && p.it.mv)) g.append(traffic(p))
   }
-  if (!pick.tone) for (const p of s.byId.get(pick.id) || []) if (p.g === 'shape' || p.g === 'area') {
+  // Of circles in circles only the outermost needs a line around it.
+  const filled = own.filter(p => p.g === 'shape' || p.g === 'area' || height), covers = (q, p) => q !== p && q.b[0] <= p.b[0] + 1 && q.b[1] <= p.b[1] + 1 && q.b[2] >= p.b[2] - 1 && q.b[3] >= p.b[3] - 1 && (q.i > p.i || wide(q) > wide(p) + 1)
+  let ringed = filled.filter(p => !free || height || filled.length > 40 || !filled.some(q => covers(q, p)))
+  if (quiet && !height) {
+    // What is only a few pixels wide gets a ring, and small pieces that touch share one.
+    const near = []
+    for (const p of ringed) { const b = [...p.b], hit = near.find(q => q.b[0] <= b[2] + 1 && q.b[2] >= b[0] - 1 && q.b[1] <= b[3] + 1 && q.b[3] >= b[1] - 1); if (hit) { hit.b = [Math.min(hit.b[0], b[0]), Math.min(hit.b[1], b[1]), Math.max(hit.b[2], b[2]), Math.max(hit.b[3], b[3])]; hit.of.push(p) } else near.push({ b, of: [p] }) }
+    ringed = near.flatMap(q => wide(q) < (q.of.length > 1 ? 44 : 16) ? [q] : q.of)
+  }
+  if (!pick.tone) for (const p of ringed) {
     const o = svg('path')
-    o.setAttribute('d', p.g === 'shape' ? box(p.v) : p.it.d)
+    if (p.of) {
+      const w = Math.max((p.b[2] - p.b[0]) / 2 + 3 / scale, 6 / scale), h = Math.max((p.b[3] - p.b[1]) / 2 + 3 / scale, 6 / scale), r = Math.min(w, h)
+      o.setAttribute('d', box([(p.b[0] + p.b[2]) / 2 - w, (p.b[1] + p.b[3]) / 2 - h, w * 2, h * 2, r, r, r, r]))
+    } else o.setAttribute('d', p.g === 'shape' ? box(p.v) : p.it.d)
     o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', 1.5)
     g.append(o)
   }
   layers.over.append(g)
-  layers.main.style.opacity = pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
+  layers.main.style.opacity = quiet ? '' : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
 }
 /** The legend and the ramp answer too. */
 function mark(pick) {
@@ -1363,19 +1404,25 @@ function within(f, x, y) {
   }
   return odd
 }
-/** The mark under the pointer, or the nearest small one within a 24 px target. */
+/** A shape of a drawing too small to hit without help, such as a planet among hundreds. */
+const speck = p => !!now.scene.free && (p.g === 'area' || p.g === 'shape') && Math.max(p.b[2] - p.b[0], p.b[3] - p.b[1]) * scale < 20
 function nearest(x, y) {
+  const p = closest(x, y)
+  return p && now.cover.some(q => q.i > p.i && x >= q.b[0] && x <= q.b[2] && y >= q.b[1] && y <= q.b[3] && (q.g === 'shape' || within(q.f, x, y))) ? null : p
+}
+/** The mark under the pointer, or the nearest small one within a 24 px target. */
+function closest(x, y) {
   const reach = 12 / scale
   let under = null, near = null, close = reach
   for (const p of now.pick) {
     const b = p.b
     if (x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach) continue
-    if (p.it.k === 'dot') {
-      const d = Math.hypot(x - p.it.x, y - p.it.y)
-      if (d <= Math.max(reach, p.v[2] / 2)) { const over = d <= p.v[2] / 2 ? d / 1000 : d; if (over <= close) { close = over; near = p } }
+    if (p.it.k === 'dot' || speck(p)) {
+      const half = Math.max(b[2] - b[0], b[3] - b[1]) / 2, d = Math.hypot(x - (b[0] + b[2]) / 2, y - (b[1] + b[3]) / 2)
+      if (d <= Math.max(p.it.k === 'dot' ? reach : 8 / scale, half)) { const over = d <= half ? d / 1000 : d; if (over <= close) { close = over; near = p } }
     } else if (p.g === 'path') {
       const d = toLine(p.f, x, y)
-      if (d < close) { close = d; near = p }
+      if (d < close && !(d * scale > 3 && /^level\//.test(p.who))) { close = d; near = p }
     } else if (p.g === 'area') { if (within(p.f, x, y)) under = p }
     else {
       const dx = Math.max(b[0] - x, 0, x - b[2]), dy = Math.max(b[1] - y, 0, y - b[3]), d = Math.hypot(dx, dy)
@@ -1384,7 +1431,7 @@ function nearest(x, y) {
   }
   if (!under || !near) return near || under
   if (near.i < under.i) return under
-  return near.it.k === 'dot' || close <= 3 || inside(now, under).some(q => q.who !== undefined && q.g !== 'text') ? near : under
+  return near.it.k === 'dot' || speck(near) || close <= 3 || inside(now, under).some(q => q.who !== undefined && q.g !== 'text') ? near : under
 }
 function yAt(p, x) {
   for (const l of p.f) for (let i = 0; i + 3 < l.length; i += 2) {
@@ -1473,9 +1520,11 @@ function readTip(h) {
   }
   if (!list.length) { hideTip(); return }
   const small = p.g === 'shape' && p.v[2] < 120 && p.v[3] < 120, b = p.b
-  const free = !h.p || small
+  const free = !h.p || small || p.g === 'text'
   const spot = free ? [(b[0] + b[2]) / 2, b[1], b[3]] : [h.x, h.y - 4, h.y + 12]
   placeTip(list, spot[0], spot[1], spot[2])
+  // What lights up with it should stay in sight.
+  if (s.kin.has(h.id) || s.wholes.has(h.id)) asideTip(s, around(s, h.id), free ? b : [h.x - 4, h.y - 4, h.x + 4, h.y + 12])
 }
 /** Pictures stacked over the same axis are read together: the one pointed at first, then the others. */
 function stackOf(cross) {
@@ -1522,6 +1571,25 @@ function readCross({ cross, i, y }) {
   const list = [el('b', '', name), dl]
   if (hidden > 0) list.push(el('p', '', `${hidden} more`))
   placeTip(list, x, y ?? cross.y0 + 20, null)
+}
+/** Moves the tooltip to the side of `b` where it hides the least of what is lit. */
+function asideTip(s, far, b) {
+  const t = top.tip, r = top.stage.getBoundingClientRect(), w = t.offsetWidth, h = t.offsetHeight, W = root.clientWidth, H = window.innerHeight
+  const spots = []
+  for (const [id, hop] of far) for (const p of s.byId.get(id) || []) {
+    if (p.g === 'path' || p.g === 'area') { for (const l of p.f) { const step = Math.max(2, Math.ceil(l.length / 60) * 2); for (let i = 0; i < l.length; i += step) spots.push([l[i], l[i + 1], 1]) } } else for (const k of [0.1, 0.5, 0.9]) spots.push([mix(p.b[0], p.b[2], k), (p.b[1] + p.b[3]) / 2, hop ? 4 : 8])
+  }
+  const x0 = r.left + b[0] * scale, x1 = r.left + b[2] * scale, y0 = r.top + b[1] * scale, y1 = r.top + b[3] * scale, mx = (x0 + x1) / 2, my = (y0 + y1) / 2
+  let best = null, least = Infinity
+  // On a phone there may be no room beside anything, only over or under the whole drawing.
+  for (const [x, y, off = 0] of [[mx - w / 2, y0 - 10 - h], [mx - w / 2, y1 + 10], [x1 + 14, my - h / 2], [x0 - 14 - w, my - h / 2], [x1 + 10, y0 - 6 - h], [x0 - 10 - w, y0 - 6 - h], [x1 + 10, y1 + 6], [x0 - 10 - w, y1 + 6], [mx - w / 2, r.bottom + 4, 12], [mx - w / 2, r.top - h - 4, 16]]) {
+    const u = clamp(x, 4, Math.max(4, W - w - 4)), v = clamp(y, 2, Math.max(2, H - h - 2))
+    // Pushed in from the edge it may lie on the thing itself, which is worse than on anything that goes with it.
+    let sum = off + (u < x1 && u + w > x0 && v < y1 && v + h > y0 ? 1e4 : 0)
+    for (const [a, c, much] of spots) { const X = r.left + a * scale, Y = r.top + c * scale; if (X > u && X < u + w && Y > v && Y < v + h) sum += much }
+    if (sum < least - 2) { least = sum; best = [u, v] }
+  }
+  if (best) t.style.transform = `translate(${Math.round(best[0])}px,${Math.round(best[1])}px)`
 }
 /** `low` is where a tooltip that doesn't fit above may start; without it the tooltip goes beside x. */
 function placeTip(list, x, y, low) {
@@ -1789,7 +1857,7 @@ top.stage.addEventListener('keydown', e => {
     top.said.textContent = [name, ...vals.map(v => `${v[1]} ${v[2]}`)].join(', ')
     return
   }
-  let marks = now.pick.filter(p => p.g !== 'text' && !p.it.ends)
+  let marks = now.pick.filter(p => (p.g !== 'text' || (now.kin.has(p.who) && !now.kin.get(p.who).ids.some(id => (now.byId.get(id) || []).some(q => q.g !== 'text')))) && !p.it.ends)
   if (!marks.length) marks = now.pick
   if (!marks.length) return
   if (!way) { const p = keyed_at && now.byId.has(keyed_at) ? keyed_at : null; if (p) pin(pinned && pinned.id === p ? null : { id: p }); return }
