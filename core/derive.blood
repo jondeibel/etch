@@ -228,6 +228,11 @@ priv fn known_by(e: Expr, fields: [Field], have: [str], own: [str]) -> bool {
     names.all({ n => let w = lower(n); have.any({ h => h == w }) || own.any({ o => lower(o) == w }) || !fields.any({ q => lower(q.name) == w }) })
 }
 
+/// The columns of the old table that no new one takes the place of: `v=sum(v) sort=-v` goes by the totals. A running total goes by the old one, as it needs the order itself.
+priv fn still_old(fields: [Field], own: [str]) -> Vec<str> {
+    [o.clone() for o in own if !fields.any({ f => lower(f.name) == lower(o) && !(f.vals.len() == 1 && f.to.is_none() && (has_own_window(f.vals[0]) || looks_back(f.vals[0], [lower(f.name)]) || (if f.vals[0] is .Name(n) { lower(n) == lower(o) } else { false }))) })]
+}
+
 priv struct Table { priv set: u64, priv part: Vec<u32>, priv have: Vec<str>, priv filter: Option<Expr>, priv tops: Vec<Top>, priv sort: Option<Chan>, priv own: Vec<str> }
 
 priv fn scope_all(d: data.Data, set: u64) -> Scope { scope_in(d, set, []) }
@@ -298,7 +303,7 @@ priv fn settle_rows(mut d: data.Data, mut t: Table, m: Making, last: bool) fails
         d.sets[t.set] = move next
         t.tops = []
     } }
-    if t.sort.clone() is .Some(c) { if known_by(c.vals[0], m.fields, t.have, t.own) || last {
+    if t.sort.clone() is .Some(c) { if known_by(c.vals[0], m.fields, t.have, still_old(m.fields, t.own)) || last {
         let v = eval(d, scope_all(d, t.set), meant(d, t.set, c.vals[0])?, .None, Run { part: [], ord: [] })?
         let idx: Vec<u32> = Vec.from_fn(v.nums.len(), { i => i.to_u32() })
         idx.sort_by({ a, b => let (p, q) = (a.to_u64(), b.to_u64()); if v.kind == .Text { if std.f64.is_nan(v.nums[p]) || std.f64.is_nan(v.nums[q]) { order(v.nums[p], v.nums[q]) } else { if v.ordered { if c.down { falling(v.nums[p], v.nums[q]) } else { order(v.nums[p], v.nums[q]) } } else { if c.down { std.text.cmp(v.levels[v.nums[q].to_u64()], v.levels[v.nums[p].to_u64()]) } else { std.text.cmp(v.levels[v.nums[p].to_u64()], v.levels[v.nums[q].to_u64()]) } } } } else { if c.down { falling(v.nums[p], v.nums[q]) } else { order(v.nums[p], v.nums[q]) } } })
@@ -387,18 +392,34 @@ priv fn list_out(mut d: data.Data, set: u64, f: Field, mut nth: Vec<u64>, mut lo
 }
 
 /// Totals next to a value of each row, as in `v/max(v)`, are totals of all rows.
-priv fn mixes(d: data.Data, set: u64, e: Expr, fields: [Field], keys: [str]) -> bool {
-    let whole = opened_fields(e, fields)
+priv fn mixes(d: data.Data, set: u64, f: Field, fields: [Field], keys: [str]) -> bool {
+    let whole = opened_fields(f.vals[0], in_sight(fields, f.name))
     if !has_agg(whole) { return false }
     let bare: Vec<str> = []
     bare_names(whole, mut bare)
     bare.any({ n => !one_of(lower(n), keys) && (reach(d, set, n).is_some() || fields.any({ q => lower(q.name) == lower(n) })) })
 }
 
+/// Whether a column takes the place of the one it is made from: `v=sum(v)`.
+priv fn takes_over(f: Field) -> bool {
+    if f.vals.len() != 1 || f.to.is_some() || looks_back(f.vals[0], [lower(f.name)]) { return false }
+    let names: Vec<str> = []
+    names_in(f.vals[0], mut names)
+    names.any({ n => lower(n) == lower(f.name) })
+}
+
+/// The new columns that the formula of `name` can mean. One that takes the place of an old column is the old one until then.
+priv fn in_sight(fields: [Field], name: str) -> Vec<Field> {
+    let here = false
+    let out: Vec<Field> = []
+    for f in fields { here = here || lower(f.name) == lower(name); if !(here && takes_over(f)) { out.push(f.clone()) } }
+    out
+}
+
 /// A formula with the columns that are totals written out in it.
 priv fn opened_fields(e: Expr, fields: [Field]) -> Expr {
     match e {
-        .Name(s) => { for q in fields { if lower(q.name) == lower(s) && q.vals.len() == 1 && q.to.is_none() { let names: Vec<str> = []; names_in(q.vals[0], mut names); if !names.any({ n => lower(n) == lower(s) }) { let w = opened_fields(q.vals[0], [k.clone() for k in fields if lower(k.name) != lower(q.name)]); if has_agg(w) { return w } } } }; e.clone() }
+        .Name(s) => { for q in fields { if lower(q.name) == lower(s) && q.vals.len() == 1 && q.to.is_none() { let w = opened_fields(q.vals[0], [k.clone() for k in in_sight(fields, q.name) if lower(k.name) != lower(q.name)]); if has_agg(w) { return w } } }; e.clone() }
         // What links carry is looked up in the links, also when a column here has the same name.
         .Call { f, args } => if one_of(f, ["into", "out", "hops"]) { e.clone() } else { .Call { f: f.clone(), args: [opened_fields(a, fields) for a in args] } }
         .Two { op, a, b } => .Two { op, a: Box.new(opened_fields(a.view(), fields)), b: Box.new(opened_fields(b.view(), fields)) }
@@ -431,7 +452,7 @@ priv fn make_table(mut d: data.Data, given: Making) -> str fails { Fault } {
     for c in probe.chans { for v in c.vals { names_in(v, mut used); if has_agg(v) { counts = true } }; if c.to is .Some(t) { names_in(t, mut used) } }
     if m.filter is .Some(f) { names_in(f, mut used) }
     let new: Vec<str> = [lower(f.name) for f in m.fields]
-    let from_data = m.source.is_some() || (counts && !m.fields.any({ f => f.to.is_some() || f.vals.len() > 1 })) || used.any({ n => !(new.contains(lower(n)) && !m.fields.any({ f => lower(f.name) == lower(n) && f.vals.any({ v => v is .Name(q) && lower(q) == lower(n) }) })) && Vec.from_fn(d.sets.len(), { i => i }).any({ s => reach(d, s, n).is_some() }) })
+    let from_data = m.source.is_some() || (counts && !m.fields.any({ f => f.to.is_some() || f.vals.len() > 1 })) || used.any({ n => !(new.contains(lower(n)) && !m.fields.any({ f => lower(f.name) == lower(n) && (takes_over(f) || f.vals.any({ v => v is .Name(q) && lower(q) == lower(n) })) })) && Vec.from_fn(d.sets.len(), { i => i }).any({ s => reach(d, s, n).is_some() }) })
     if !from_data && (m.filter.is_none() || m.fields.len() > 0) && m.fields.len() == 0 { fail .Say { text: "`set ${m.name} =` names no set, no column and no values" } }
     let home = d.sets.len()
     let base: u64 = if from_data { set_for(d, probe, .None) } else { 0 }
@@ -460,15 +481,15 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     // Names that stand alone beside totals are what the totals are grouped by.
     let keys: Vec<str> = []
     let totals = false
-    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() { if has_agg(opened_fields(f.vals[0], m.fields)) { totals = true } else { keys.push(lower(f.name)); if f.vals[0] is .Name(n) { keys.push(lower(n)) } } } else { keys.push(lower(f.name)) } }
-    let plain = m.fields.any({ f => f.vals.len() > 1 || f.to.is_some() || !has_agg(opened_fields(f.vals[0], m.fields)) && !has_own_window(f.vals[0]) })
-    let wide = totals && !plain && m.fields.any({ f => mixes(d, home, f.vals[0], m.fields, []) }) || totals && m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && mixes(d, home, f.vals[0], m.fields, keys) && !one_each(d, home, f.vals[0], m, keys) })
+    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() { if has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) { totals = true } else { keys.push(lower(f.name)); if f.vals[0] is .Name(n) { keys.push(lower(n)) } } } else { keys.push(lower(f.name)) } }
+    let plain = m.fields.any({ f => f.vals.len() > 1 || f.to.is_some() || !has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) && !has_own_window(f.vals[0]) })
+    let wide = totals && !plain && m.fields.any({ f => mixes(d, home, f, m.fields, []) }) || totals && m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && mixes(d, home, f, m.fields, keys) && !one_each(d, home, f, m, keys) })
     let grouped = totals && !wide
     // `by=country p=last(pop)` has a row for each country, with its name in it.
     let more: Vec<Field> = []
     if grouped { for e in m.by { let name = col_name(e); if !m.fields.any({ f => lower(f.name) == lower(name) }) && !by_later(d, home, e, m) { more.push(Field { name, vals: [e.clone()], to: .None, step: .None }) } } }
     if more.len() > 0 {
-        let alone = !m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], m.fields)) })
+        let alone = !m.fields.any({ f => f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) })
         let q = m.clone()
         for f in m.fields { more.push(f.clone()) }
         q.fields = move more
@@ -486,7 +507,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
         settle_rows(mut d, mut t, m, false)?
         if f.to is .Some(to) { run_out(mut d, home, f, to)?; nth = []; long = 0; t.have.push(lower(f.name)); i += 1; continue }
         if f.vals.len() > 1 { list_out(mut d, home, f, mut nth, mut long)?; t.have.push(lower(f.name)); i += 1; continue }
-        if grouped && has_agg(opened_fields(f.vals[0], m.fields)) { late.push(lower(f.name)); i += 1; continue }
+        if grouped && has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) { late.push(lower(f.name)); i += 1; continue }
         // Row by row, when a column goes by what stands in it, or in one that comes later, one row above.
         let missing: Vec<str> = [lower(q.name) for q in m.fields[i..m.fields.len()] if find_col(d.sets[home], q.name).is_none() || lower(q.name) == lower(f.name)]
         if looks_back(f.vals[0], missing) {
@@ -509,7 +530,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
             c.name = f.name.clone()
             put_col(mut d.sets[home], move c)
         } else {
-            let e = meant(d, home, if wide { opened_fields(f.vals[0], m.fields) } else { f.vals[0].clone() })?
+            let e = meant(d, home, if wide { opened_fields(f.vals[0], [q.clone() for q in m.fields if !takes_over(q)]) } else { f.vals[0].clone() })?
             let made = told_col(d, home, f.vals[0], answer_of(d, sc, e, .None, run)?, f.name)
             put_col(mut d.sets[home], move made)
         }
@@ -552,7 +573,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     sc.vars = [(v.0.clone(), Vec.from_fn(n, { k => v.1[ord[k].to_u64()] })) for v in ranks]
     for f in m.fields {
         if !late.contains(lower(f.name)) { if find_col(small, f.name) is .Some(k) { keep.push(small.cols[k].clone()) }; continue }
-        let e = meant(d, home, opened_fields(f.vals[0], m.fields))?
+        let e = meant(d, home, opened_fields(f.vals[0], in_sight(m.fields, f.name)))?
         let made = told_col(d, home, e, eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone() })?, f.name)
         if made.aid { let from = goes_by(f.vals[0], keep); if from.len() > 0 { made.from = move from } }
         keep.push(move made)
@@ -569,14 +590,14 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
 }
 
 /// Whether the columns in `e` that nothing is grouped by have a single value in each group, so that value can stand for it.
-priv fn one_each(d: data.Data, set: u64, e: Expr, m: Making, keys: [str]) -> bool {
+priv fn one_each(d: data.Data, set: u64, own: Field, m: Making, keys: [str]) -> bool {
     let names: Vec<str> = []
-    bare_names(opened_fields(e, m.fields), mut names)
+    bare_names(opened_fields(own.vals[0], in_sight(m.fields, own.name)), mut names)
     let sc = scope_all(d, set)
     let none = Run { part: [], ord: [] }
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let any = false
-    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], m.fields)) { let v = try { eval(d, sc, f.vals[0], .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v); any = true } }
+    for f in m.fields { if f.vals.len() == 1 && f.to.is_none() && !has_agg(opened_fields(f.vals[0], in_sight(m.fields, f.name))) { let v = try { eval(d, sc, f.vals[0], .None, none)? } catch { Fault.Say { .. } => continue }; split(mut of, v); any = true } }
     if !any { return false }
     let gs = groups_of(of)
     // `peak=max(price) half=price/peak day=date by=symbol`: with a row each there is nothing to total, so the totals go along `by=`.

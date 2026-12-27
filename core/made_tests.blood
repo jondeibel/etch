@@ -32,6 +32,23 @@ test "a table made in the spec has its rows, order and running sums" {
     assert b.ok && b.check.contains("Made floor: 30 rows")
 }
 
+test "a sort goes by the new column when it takes the name of an old one" {
+    // Aby has the most in all, Bro the biggest single row.
+    let rows = "town,v\nBro,9\nAby,5\nAby,5\n"
+    let a = reply(rows, "set w = town v=sum(v) sort=-v left=cum(v)-v\nbar y=town x=left..left+v")
+    assert a.ok && a.check.contains("left 0..10")
+    let b = reply(rows, "set w = v=0-v sort=v k=i\nbar y=k x=v where k=0")
+    assert b.ok && b.check.contains("-9")
+    // A column before the total means the rows it is made of, one after it the total.
+    let d = reply(rows, "set w = town n=max(v) v=sum(v) more=v+100\nbar y=town x=more")
+    assert d.ok && d.check.contains("n 5..9, v 9..10, more 109..110")
+    // A formula without a name goes by the column in it, by itself as beside others.
+    assert reply(rows, "set w = v*2\nbar y=town x=v").check.contains("v 10..18") && reply(rows, "set w = town v*2\nbar y=town x=v").check.contains("v 10..18")
+    // A running total still runs in the order of the old one.
+    let c = reply(rows, "set w = town v=cum(v) sort=-v\nbar y=town x=v")
+    assert c.ok && c.check.contains("v 9..19")
+}
+
 test "a column can go on from the row before it" {
     let a = reply(TOWNS, "set grow = day=0..10 had=2*prev(had,.5)\nline x=day y=had")
     assert a.ok && a.check.contains("had 1..1,024")
@@ -41,7 +58,8 @@ test "a column can go on from the row before it" {
 }
 
 test "what a made table is missing is said in words" {
-    assert reply(TOWNS, "set a = people*2\nbar y=town x=people").check.contains("WRONG")
+    let a = reply(TOWNS, "set a = town twice=people*2\nbar y=town x=thrice")
+    assert !a.ok && a.check.contains("thrice") && a.check.contains("twice")
     let b = reply(TOWNS, "set a = twice=peple*2\nbar y=town x=twice")
     assert !b.ok && b.check.contains("peple") && b.check.contains("people")
 }
