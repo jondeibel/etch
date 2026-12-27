@@ -448,8 +448,10 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     // A smoothed line repeats what the marks under it say, unless it stands alone.
     // A few dots on top of lines point something out; how they lean means nothing.
     let lined = rs.any({ r => r.mark == .Line && !r.smooth })
+    // What contours say comes before what the dots under them say.
+    let risen = rs.any({ r => r.mark == .Level })
     let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
-    for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } } }
+    for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) }; if risen { s.first = was } } }
     apart_by_unit(mut rs, mut s)
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[lead_of(d, rs)]) } else { "" } }
     if c.title == "" && rs.len() > 0 { if rs[0].z is .Some(z) { if z.title != "" && (if rs[0].color is .Some(k) { k.title != z.title } else { true }) && !lower(title).contains(lower(z.title)) { title = "$title, ${soft(z.title)} as height" } } }
@@ -564,7 +566,8 @@ priv fn has_spot(v: Option<Vals>, i: u64) -> bool { if v is .Some(k) { i >= k.nu
 priv fn shows(d: data.Data, r: Ready) -> str {
     let name = soft(pretty(unnumbered(d.sets[r.set].name)))
     if r.shape is .Some(q) { if q.flow { return "the currents through ${commas("${r.n}")} spots of $name" } }
-    let marks = match r.mark { .Dot => "dots", .Bar => "bars", .Line => "lines", .Area => "areas", .Box => "boxes", .Cell => "cells", .Arrow => "arrows", .Text => "labels", .Rule => "rules", .Path => "shapes" }
+    if r.mark == .Level { return "contours through ${commas("${r.n}")} ${if r.n == 1 { "row" } else { "rows" }} of $name" }
+    let marks = match r.mark { .Dot => "dots", .Bar => "bars", .Line => "lines", .Area => "areas", .Box => "boxes", .Cell => "cells", .Arrow => "arrows", .Text => "labels", .Rule => "rules", .Path => "shapes", .Level => "contours" }
     let n = if r.mark == .Line || r.mark == .Area { let m: u64 = 0; for k in series_of(r, true) { m = std.num.max(m, k.to_u64() + 1) }; m } else { if r.mark == .Dot || r.mark == .Bar { [1u64 for i in 0..r.n if has_spot(r.x, i) && has_spot(r.y, i)].len() } else { if r.mark == .Arrow { r.n - blank_ends(d, r) } else { r.n } } }
     let rows: u64 = 0
     for c in r.count { rows += c.to_u64() }

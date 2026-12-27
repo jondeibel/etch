@@ -25,6 +25,8 @@ pub struct Drawn {
     pub lanes: u64 = 1
     /// Words that took their height from a line.
     pub onto: bool = false
+    /// The contours of a layer that has them.
+    pub relief: Option<Relief> = .None
 }
 
 pub struct Frame { pub x: Axis, pub y: Axis }
@@ -382,6 +384,12 @@ pub fn draws(d: data.Data, move rs: Vec<Ready>, w: f64, mut o: Out, mut s: Said,
         if solid { let mode = w.r.pile; let each: Vec<f64> = if w.r.each is .Some(e) { e.nums.clone() } else { [] }; pile(mut w, mode, each) }
         out.push(move w)
     }
+    let maps = is_map(Frame { x: ax.clone(), y: ay.clone() })
+    for w in mut out { if w.r.mark == .Level {
+        let q = relief_of(d, w.r, w.x, w.y, ax, ay, maps, mut pal, mut s)
+        if q is .Some(k) { if k.toned { w.paint = k.paint.clone() }; if telling(w.r, pal) { relief_facts(d, w.r, k, ax, ay, mut s) } }
+        w.relief = move q
+    } }
     side_by_side(mut out, ax, ay)
     words_on_lines(mut out)
     if pal.hold.is_none() { for w in out { if w.onto { let off = [1u64 for y in w.y if std.f64.is_nan(y)].len(); if off > 0 { add(mut s.look, "$off of ${w.r.n} labels fall outside the line and aren't drawn") } } } }
@@ -565,6 +573,7 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
         for w in ws {
             for v in if side_x { w.x.view_of() } else { w.y.view_of() } { all.push(v) }
             for v in if side_x { w.x2.view_of() } else { w.y2.view_of() } { all.push(v) }
+            relief_ends(w, side_x, mut all)
             if w.r.shape is .Some(q) {
                 // Cells are as large as their largest shape, whether the outermost ones fill theirs or not.
                 if q.cells.len() > 0 { let rows = ((q.cells.len() - 1) / q.across).to_f64(); if side_x { all.push(-q.far); all.push(q.far * 2.4 * (std.num.min(q.across, q.cells.len()) - 1).to_f64() + q.far) } else { all.push(q.high); all.push(-q.tall * rows - q.high - (q.tall - q.high * 2.0 - q.far * 0.3)) } } else {
@@ -581,8 +590,10 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
         if w.r.shape is .Some(q) { if !q.spot { for v in if side_x { q.xs.view_of() } else { q.ys.view_of() } { if std.f64.is_finite(v) { all.push(v) } } } }
         let a = if side_x { w.x.view_of() } else { w.y.view_of() }
         let b = if side_x { w.x2.view_of() } else { w.y2.view_of() }
-        for v in a { all.push(v) }
+        // Contours fill the frame; a stray row far off is told and not shown.
+        if w.relief.is_none() { for v in a { all.push(v) } }
         for v in b { all.push(v) }
+        relief_ends(w, side_x, mut all)
         let along = (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x
         if along && w.r.x2.is_none() && w.r.y2.is_none() { zero = true }
         let wide = if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }
@@ -600,7 +611,7 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     let binned = ws.any({ w => w.r.mark == .Bar && (if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }) > 0.0 && w.up == side_x })
     // How many of something is read from none at all, unless it barely changes.
     if !zero && ax.kind == .Amount && ws.all({ w => if w.r.on(side_x) is .Some(v) { v.counted || w.r.mark == .Rule } else { w.r.mark == .Rule } }) && ws.any({ w => w.r.mark == .Line }) { let (lo, hi) = range_of(all); if lo > 0.0 && lo < hi * 0.75 { all.push(0.0) } }
-    let field = ws.any({ w => w.r.mark == .Cell && (if w.r.on(side_x) is .Some(v) { v.kind == .Num && v.step == 0.0 } else { false }) || (if w.r.shape is .Some(q) { q.flow } else { false }) }) && !zero
+    let field = ws.any({ w => w.r.mark == .Cell && (if w.r.on(side_x) is .Some(v) { v.kind == .Num && v.step == 0.0 } else { false }) || (if w.r.shape is .Some(q) { q.flow } else { false }) || (if w.relief is .Some(q) { q.heap == .Plain || q.heap == .Mean } else { false }) }) && !zero
     ax.fit(all, zero, maps || field || (binned && !zero), !maps && !field && (!binned || zero))
     if ws.any({ w => w.r.mark == .Dot }) && !maps && ax.kind == .Time { let pad = (ax.hi - ax.lo) * 0.015; ax.lo -= pad; ax.hi += pad } else {
         // A task that starts and ends on the last day is a dot, which needs its other half too.
@@ -609,6 +620,15 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
     if maps { let pad = (ax.hi - ax.lo) * 0.03; ax.lo -= pad; ax.hi += pad }
     // A dot on the very last value would hang over the edge of the page.
     if side_x && !maps && ax.kind == .Amount && !ax.log && range_of(all).1 >= ax.hi && ws.any({ w => w.r.mark == .Dot || (w.r.mark == .Bar && w.r.x2.is_some()) }) { ax.hi += (ax.hi - ax.lo) * 0.012 }
+}
+
+/// How far the contours that are drawn reach.
+priv fn relief_ends(w: Drawn, side_x: bool, mut all: Vec<f64>) {
+    let .Some(q) = w.relief else { return }
+    for h in q.hills { for k in 0..h.rings.len() {
+        if w.r.pile != .Fill && k == 0 && (q.heap == .Mean || q.heap == .Plain) { continue }
+        for l in h.rings[k] { let (lo, hi) = range_of(if side_x { l.xs } else { l.ys }); all.push(lo); all.push(hi) }
+    } }
 }
 
 /// Width of a bar or cell in axis units when the axis is a number line.
@@ -695,7 +715,7 @@ priv fn wide_scale(mut ax: Axis, rs: [Ready], side_x: bool, mut s: Said) {
     for r in rs {
         let v = r.on(side_x)
         let .Some(k) = v else { continue }
-        if (r.mark != .Dot && r.mark != .Text) || !k.as_is || k.kind != .Num || r.polar || r.wind.is_some() { return }
+        if (r.mark != .Dot && r.mark != .Text && r.mark != .Level) || !k.as_is || k.kind != .Num || r.polar || r.wind.is_some() { return }
         for x in k.nums { if !std.f64.is_nan(x) { all.push(x) } }
     }
     if all.len() < 12 || all.any({ x => x <= 0.0 }) { return }

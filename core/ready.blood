@@ -33,6 +33,11 @@ pub struct Ready {
     pub z: Option<Vals> = .None
     pub side: u64 = 0
     pub curtain: bool = false
+    /// The height of each row that contours go by, what they make of it, how far apart they are and how smooth.
+    pub level: Option<Vals> = .None
+    pub heap: Heap = .Near
+    pub rung: f64 = 0.0
+    pub even: f64 = 1.0
     pub pointed: bool = false
     pub moving: bool = false
     /// How long going once along each mark takes, or when a line is at each of its points.
@@ -317,6 +322,9 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if l.mark == .Cell && l.place == .Free { if l.chan(.Color) is .Some(c) { if (c.to.is_some() || all_amounts(d, set, c.vals)) && (l.has(.X) != l.has(.Y)) { l.chans.push(Chan { key: if l.has(.Y) { .X } else { .Y }, vals: [Expr.Name("field")], to: .None, down: false }) } } }
     // The messages of a sequence go between the ends of the links, unless others are named.
     if l.rail && l.mark == .Arrow { if d.sets[set].link is .Some(k) { for p in [(Key.From, k.from), (Key.To, k.to)] { if !l.has(p.0) { l.chans.push(Chan { key: p.0, vals: [Expr.Name(d.sets[set].cols[p.1].name.clone())], to: .None, down: false }) } } } }
+    let (heap, rung) = heap_of(mut l)?
+    // The bands have the colour of their height already.
+    if l.mark == .Level { if l.chan(.Color) is .Some(c) { if l.chan(.Level) is .Some(q) { if expr_name(c.vals[0]) == expr_name(q.vals[0]) || agg_chan(c) && c.vals[0] is .Call { args, .. } && args.len() == 0 { l.chans.retain({ k => k.key != .Color }) } } } }
     let by_field = names_field(l)
     for i in 0..l.chans.len() {
         let c = l.chans[i].clone()
@@ -632,6 +640,15 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                     v.adds = false
                     r.lap = .Some(v)
                 }
+                .Level => {
+                    v.title = match heap { .Near => pretty("${things(d.sets[set])} nearby"), .Sum => "Total ${soft(v.title)} nearby", .Mean => "Average ${soft(v.title)}", _ => v.title.clone() }
+                    v.adds = false
+                    v.counted = heap == .Near
+                    r.level = .Some(v)
+                    r.heap = heap
+                    r.rung = rung
+                    r.even = l.even
+                }
                 .Play | .Dx | .Dy | .T | .Tip => {}
                 .Focus => {
                     let written_out = c.vals.all({ e => e is .Quote(_) })
@@ -693,6 +710,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if x.kind == .Num && y.kind == .Num && y.as_is && y.step == 0.0 && x.unit != .Year && (y.unit == .Year || x.base != "") && distinct(y) <= 40 { r.y = .Some(as_levels(y)) }
     } } }
     name_blanks(mut r)
+    if r.mark == .Level { fits_level(r)? }
     if r.pile == .Mirror { for v in [r.x.clone(), r.y.clone()] { if v is .Some(k) { if k.kind == .Num && k.nums.any({ q => q < 0.0 }) { fail .Say { text: "`mirror` puts one side left and the other right, so it needs amounts above zero; ${soft(k.title)} goes down to ${say(k, range_of(k.nums).0)}. Leave `mirror` out to see both signs" } } } } }
     // Nothing on earth lies past 90 degrees north or 180 east.
     if r.mark == .Dot && l.place == .Map { if r.x is .Some(x) { if r.y is .Some(y) { if x.kind == .Num && y.kind == .Num {
@@ -853,7 +871,7 @@ priv fn push_name(mut s: str, v: Option<Vals>, i: u64) {
     if v is .Some(k) { if (k.kind == .Text || k.kind == .Time) && !std.f64.is_nan(k.nums[i]) { s.push("/"); s.push(say_at(k, i)) } }
 }
 
-pub fn show_mark(m: Mark) -> str { match m { .Dot => "dot", .Bar => "bar", .Line => "line", .Area => "area", .Box => "box", .Cell => "cell", .Arrow => "arrow", .Text => "text", .Rule => "rule", .Path => "path" } }
+pub fn show_mark(m: Mark) -> str { match m { .Dot => "dot", .Bar => "bar", .Line => "line", .Area => "area", .Box => "box", .Cell => "cell", .Arrow => "arrow", .Text => "text", .Rule => "rule", .Path => "path", .Level => "contour" } }
 
 /// Adds the sum or average a mark needs when many rows land on one spot.
 priv fn pre_agg(d: data.Data, sc: Scope, mut l: Layer, mut say_to: Said) fails { Fault } {

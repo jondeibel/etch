@@ -1,8 +1,8 @@
 /// The language: text in, layers out. Every complaint names the line, the word and the nearest valid thing.
 namespace core
 
-@derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z, Lap }
+@derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path, Level }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z, Lap, Level }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm, Map }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -74,6 +74,8 @@ pub struct Layer {
     pub side: u64 = 0
     /// The line has a wall under it, down to the ground.
     pub curtain: bool = false
+    /// `smooth=2`: contours look twice as far around each spot.
+    pub even: f64 = 1.0
     pub teach: Option<Teach> = .None
 }
 
@@ -686,6 +688,24 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             fail .Say { text: "didn't expect `$raw`; a line is a mark plus `key=value` pairs" }
         }
         if next_eq {
+            if (w == "level" || w == "smooth") && contoured(f.toks, loose) {
+                let from = f.i
+                f.i += 2
+                let c = chan(mut f, .Level)?
+                // `level=1..5` for a name the line uses itself is a run like any other.
+                if c.to.is_none() && c.vals.len() == 1 {
+                    if w == "level" {
+                        if l.has(.Level) { fail .Say { text: "`level=` is given twice" } }
+                        l.chans.push(move c)
+                        continue
+                    }
+                    let .Some(k) = plain_num(c.vals[0]) else { fail .Say { text: "`smooth=` takes a number: 2 looks twice as far around each spot, .5 half as far" } }
+                    if !(k > 0.0) || k > 20.0 { fail .Say { text: "`smooth=` takes a number above zero: 2 looks twice as far around each spot, .5 half as far" } }
+                    l.even = k
+                    continue
+                }
+                f.i = from
+            }
             if key_of(w) is .Some(k) {
                 f.i += 2
                 if k == .T {
@@ -734,6 +754,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 f.i = from
             }
             if w == "top" { f.i += 2 } else {
+                if w == "level" || w == "smooth" { fail .Say { text: "`$w=` is for contours, which `path` draws as lines and `shape` as filled bands: `shape x=A y=B level=count()`" } }
                 let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip", "z", "align", "moving"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
@@ -815,6 +836,11 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         if w == "set" || w == "def" { fail .Say { text: "`$w` has a line of its own" } }
         fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule path" }
     }
+    // An outline with a height is a contour, drawn wherever that height is passed.
+    if marked && l.mark == .Path && l.has(.Level) {
+        for k in [Key.Dx, Key.Dy] { if l.has(k) { fail .Say { text: "`level=` finds its own outlines, so `dx=` and `dy=` have nothing to do; give `x=` and `y=` one value for each row" } } }
+        l.mark = .Level
+    }
     if turn is .Some(q) {
         if l.mark == .Path && marked { l.chans.push(Chan { key: .T, vals: q.vals.clone(), to: q.to.clone(), down: false }) } else {
             if q.to.is_none() && q.vals.len() < 2 { fail .Say { text: "`t=` runs from one number to another, as in `line x=t y=sin(t) t=0..10`" } }
@@ -844,7 +870,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         // With another run to go along, `color=j` tells the lines apart.
         let other = l.runs.any({ q => lower(q.name) != name && names_run(l, q.name, [.X, .Y]) && !names_run(l, q.name, [.Color, .By, .Each, .Play, .Label, .Focus]) })
         let along = l.mark == .Line && names_run(l, name, [.X, .Y]) && !names_run(l, name, [.By, .Each, .Play, .Label, .Focus]) && !(other && names_run(l, name, [.Color]))
-        if along || !names_run(l, name, [.Color, .By, .Each, .Play, .Label, .Focus]) || l.mark == .Cell || l.mark == .Arrow { l.runs[i] = smooth_run(l.mark, l.runs[i]) }
+        if along || !names_run(l, name, [.Color, .By, .Each, .Play, .Label, .Focus]) || l.mark == .Cell || l.mark == .Level || l.mark == .Arrow { l.runs[i] = smooth_run(if l.mark == .Level { .Cell } else { l.mark }, l.runs[i]) }
     }
     if loose { l.marked = marked; return l }
     // So do `canvas`, `nokey` and `polar=month`.
@@ -890,6 +916,12 @@ priv fn wind_of(spiral: bool, e: Expr) -> Wind fails { Fault } {
     }
     if plain_num(e) is .Some(n) { if n > 0.0 { return Wind { spiral, n } } }
     fail .Say { text: "`$word=` takes how much goes once around: year, quarter, month, week, day, hour, or a number such as `$word=24`" }
+}
+
+/// Whether a line draws contours, as `path` and `shape` can. A step of a story may leave the mark out.
+priv fn contoured(toks: [Tok], loose: bool) -> bool {
+    let marks: Vec<bool> = [mark_of(lower(toks[i].s)) == .Some(.Path) for i in 0..toks.len() if toks[i].t == .Word && mark_of(lower(toks[i].s)).is_some() && !(i + 1 < toks.len() && toks[i + 1].s == "=")]
+    marks.any({ p => p }) || loose && marks.len() == 0
 }
 
 priv fn one_name(w: str, names: [str]) -> bool { names.any({ n => lower(n) == w }) }

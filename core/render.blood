@@ -299,6 +299,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     if x_title { o.text(at.x + left + (at.w - left - ends) / 2.0, at.y + used + 7.0, frame.x.title, "middle", "axis", "", ""); used += 16.0 }
     if !mini {
         for w in ws {
+            if w.relief is .Some(q) { if q.toned { o.key(w.paint, q.like, []) } }
             if w.r.color is .Some(v) {
                 let named_ends = ends > 0.0 && (w.r.mark == .Line && !shades_along(w.r) || bands(w))
                 if named_ends || w.r.mark == .Text { continue }
@@ -553,7 +554,7 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
         for t in ts {
             let x = p.x.pos(t.at)
             if x < b.x - 1.0 || x > b.x + b.w + 1.0 { continue }
-            if p.x.kind == .Amount && ws.any({ w => w.r.mark == .Dot || w.r.mark == .Rule || (w.r.mark == .Bar && !w.up) }) { grid.push("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}") }
+            if p.x.kind == .Amount && ws.any({ w => w.r.mark == .Dot || w.r.mark == .Rule || w.r.mark == .Level || (w.r.mark == .Bar && !w.up) }) { grid.push("M${px(x)} ${px(b.y)}V${px(b.y + b.h)}") }
             let w = width_of(t.text, "tick")
             // Beside another picture the outer numbers move in a little, so they don't run into each other.
             let near_l = if first_col { at.x } else { b.x - 5.0 }
@@ -649,6 +650,7 @@ priv fn layer_on(d: data.Data, w: Drawn, p: Panel, ws: [Drawn], mini: bool, quie
         .Text => draw_words(w, p, idx, ws, mut o)
         .Arrow => draw_joins(d, w, p, idx, ws, mut o, mut s)
         .Path => draw_shapes(d, w, p, idx, ws, mut o)
+        .Level => draw_levels(w, p, is_map(Frame { x: p.x.clone(), y: p.y.clone() }), mut o)
     }
     o.limit = .None
     o.worn = 0
@@ -823,6 +825,9 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         for c in count { n = std.f64.max(n, c) }
     }
     let base = if mini { 2.5 } else { if n <= 60.0 { 5.5 } else { if n <= 250.0 { 4.5 } else { if n <= 900.0 { 3.5 } else { 2.5 } } } }
+    // Dots on contours are there to be seen through.
+    let on_hills = w.r.color.is_none() && w.r.size.is_none() && w.r.focus.len() == 0 && ws.any({ q => q.relief.is_some() })
+    if on_hills { base = std.f64.min(base, if n <= 60.0 { 4.0 } else { if n <= 250.0 { 2.6 } else { 1.6 } }) }
     let most: f64 = 0.0
     if w.r.size is .Some(z) { most = std.f64.max(range_of(z.nums).1, 0.0) }
     if w.most > 0.0 { most = w.most }
@@ -899,7 +904,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         if !std.f64.is_finite(xs[i]) || !std.f64.is_finite(ys[i]) || rs[i] <= 0.0 { continue }
         let tip = o.tell(d, w.r, i)
         let r = rs[i]
-        o.dot(xs[i], ys[i], r, Look { c: if on_bars { "ink" } else { hue(w, i) }, id: w.r.ids[i].clone(), tip, o: faint })
+        o.dot(xs[i], ys[i], r, Look { c: if on_bars || on_hills { "ink" } else { hue(w, i) }, id: w.r.ids[i].clone(), tip, o: if on_hills { faint * 0.7 } else { faint } })
         let box = place.Rect { x: xs[i] - r, y: ys[i] - r, w: r * 2.0, h: r * 2.0 }
         if n <= 1500.0 { o.solid.push(box) }
         keep_spot(mut o, w.r, i, box)

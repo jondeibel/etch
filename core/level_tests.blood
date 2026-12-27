@@ -1,0 +1,103 @@
+/// Contours: where rows lie thick, sums and averages around a spot, and heights on a grid.
+namespace core
+
+/// Two clouds of rows, the one around 10, 20 twice as thick as the one around 30, 40.
+priv fn two_clouds() -> str {
+    let t = "a,b,v,who\n"
+    for i in 0u64..300 {
+        let first = i % 3 != 0
+        let (x, y) = if first { (10.0f64, 20.0f64) } else { (30.0f64, 40.0f64) }
+        let (r, w) = (std.f64.sqrt((i * 37 % 101).to_f64() / 101.0) * 4.0, i.to_f64() * 2.39996)
+        t.push("${x + r * std.f64.cos(w)},${y + r * std.f64.sin(w)},${if first { "1" } else { "5" }},${if first { "Ann" } else { "Bob" }}\n")
+    }
+    t
+}
+/// A hill of height 100 in the middle of a grid of 11 by 11 places.
+priv fn hill_() -> str {
+    let t = "x,y,h\n"
+    for i in 0u64..121 { let (x, y) = ((i % 11).to_f64(), (i / 11).to_f64()); t.push("$x,$y,${100.0 - 2.0 * ((x - 5.0) * (x - 5.0) + (y - 5.0) * (y - 5.0))}\n") }
+    t
+}
+priv fn bands_in(a: Answer) -> u64 { a.views[0].scene.split("\"id\":\"level/").len() - 1 }
+
+test "contours find both clouds and say how many rows lie there" {
+    let a = answer_to(two_clouds(), "shape x=a y=b level=count()")
+    assert a.ok && bands_in(a) > 3
+    assert a.check.contains("contours through 300 rows") && a.check.contains("Most rows lie around A 9.8 and B 19.4") && a.check.contains("there is another peak at A 29.3 and B 39.9")
+    assert a.views[0].scene.contains("\"k\":\"area\"") && a.views[0].scene.contains("nearby")
+}
+
+test "a path draws the lines of the levels and writes their height on them" {
+    let s = answer_to(two_clouds(), "path x=a y=b level=count()").views[0].scene
+    assert s.contains("\"k\":\"path\"") && !s.contains("\"k\":\"area\"") && s.contains("\"id\":\"level/")
+}
+
+test "sums count some rows for more, averages stay within the values" {
+    let most = answer_to(two_clouds(), "shape x=a y=b level=sum(v)").check
+    assert most.contains("largest around A 29.3 and B 39.9") && most.contains("another peak at A 9.8")
+    let mean = answer_to(two_clouds(), "shape x=a y=b level=avg(v)").check
+    assert mean.contains("Average V runs from 1 ") && mean.contains(" to 5 ")
+}
+
+test "heights on a grid are taken as they are" {
+    let a = answer_to(hill_(), "shape x=x y=y level=h")
+    assert a.ok && a.check.contains("H runs from 0 ") && a.check.contains("to 100 at X 5 and Y 5") && !a.check.contains("Guessed")
+    let even = answer_to(hill_(), "path x=x y=y level=bin(h,25)")
+    assert even.ok && bands_in(even) < bands_in(a)
+}
+
+test "heights at scattered places are averaged and said to be a guess" {
+    assert answer_to(two_clouds(), "shape x=a y=b level=v").check.contains("Guessed")
+}
+
+test "a formula of x and y needs no rows" {
+    let a = answer_to("k,v\na,1\n", "shape x=-3..3 y=-3..3 level=sin(x)*cos(y)")
+    assert a.ok && bands_in(a) > 4
+}
+
+test "names give each group its own contours, in one picture or a panel each" {
+    let a = answer_to(two_clouds(), "shape x=a y=b level=count() color=who")
+    assert a.ok && a.check.contains("Ann: most rows lie around A 1") && a.check.contains("Bob: most rows lie around A 28.8")
+    assert answer_to(two_clouds(), "shape x=a y=b level=count() each=who").ok
+    assert answer_to(two_clouds(), "shape x=a y=b level=count() play=who").ok
+}
+
+test "a wider look has fewer places apart from each other" {
+    let close = answer_to(two_clouds(), "shape x=a y=b level=count() smooth=.3").check
+    let far = answer_to(two_clouds(), "shape x=a y=b level=count() smooth=8").check
+    assert close.contains("more peaks") || close.contains("another peak")
+    assert !far.contains("more peaks") && !far.contains("another peak")
+}
+
+test "a level can still be the name of a run or a column" {
+    assert answer_to("k,v\na,1\n", "shape x=level*cos(t) y=level*sin(t) t=0..tau by=level level=1..5").check.contains("5 shapes")
+    assert answer_to("level,v\n1,3\n2,5\n", "bar x=level y=v").ok
+}
+
+test "contours that can't be drawn say why" {
+    let t = two_clouds()
+    for (spec, why) in [
+        ("shape x=who y=b level=count()", "numbers or dates both ways"), ("shape x=a level=count()", "`x=` and `y=`"),
+        ("shape x=a y=b level=median(v)", "`count()`"), ("shape x=a y=b level=count() color=a", "from their level"),
+        ("shape x=a y=b level=who", "holds no numbers"), ("shape x=a y=b level=bin(v,0)", "above zero"),
+        ("dot x=a y=b level=count()", "shape"), ("shape polar x=a y=b level=count()", "polar"),
+    ] {
+        let a = answer_to(t, spec)
+        assert !a.ok && a.check.contains(why)
+    }
+}
+
+test "a step of a story and a change by name keep the contours" {
+    let a = answer_to(two_clouds(), "shape x=a y=b level=count()\n> \"Everyone\"\n> \"Only Bob\" where who=Bob")
+    assert a.ok && a.check.contains("Only Bob: Most rows lie around A 28.8")
+    assert after("bar x=region y=sum(sales)", "shape x=sales y=cost level=count()").contains("level=count()")
+    assert still_draws("shape x=sales y=cost level=count()", "smooth=2")
+}
+
+test "a table that only adds columns keeps the name of what its rows are" {
+    let d = data.Data { sets: [data.Set { name: "planets", ..(try { data.read(two_clouds(), "planets")? } catch { _ => return }).sets[0] }], notes: [] }
+    let one = draw(d, "set p = planets q=a*2\np shape x=q y=b level=count()", 720.0, "")
+    assert one.ok && one.views[0].scene.contains("Planets nearby")
+    let more = draw(d, "set p = planets k=1..3 q=a*k\np shape x=q y=b level=count()", 720.0, "")
+    assert more.ok && !more.views[0].scene.contains("Planets nearby")
+}

@@ -1,0 +1,693 @@
+/// Contours: lines or bands of equal height over two number scales. The height is how many rows lie near a spot, what they add up to or average there, or what was measured on a grid.
+namespace core
+
+@derive(Copy, Eq, Show) pub enum Heap { Near, Sum, Mean, Plain }
+
+/// One closed curve in the numbers of the two scales. `edge` marks the points from which the way to the next only follows the end of the data.
+pub struct Ring { pub xs: Vec<f64>, pub ys: Vec<f64>, pub edge: Vec<bool> }
+pub struct Peak { pub x: f64, pub y: f64, pub v: f64 }
+/// The heights over one group of rows: its first row, its curves for each band, and its highest spots.
+pub struct Hill { pub first: u64, pub panel: f64, pub rings: Vec<Vec<Ring>>, pub peaks: Vec<Peak>, pub low: Peak }
+/// Heights from `lo` to `hi`. Bands below zero are drawn from the bottom up to `hi`.
+pub struct Shelf { pub lo: f64, pub hi: f64, pub below: bool = false }
+pub struct Relief { pub heap: Heap, pub like: Vals, pub shelves: Vec<Shelf>, pub hills: Vec<Hill>, pub paint: Paint, pub toned: bool, pub near_x: f64 = 0.0, pub near_y: f64 = 0.0, pub outside: u64 = 0 }
+
+/// Heights on a net of places, in even units of both scales. `s` says how much data there is; below `least` there is no height.
+/// `step_x` and `step_y` are how many places lie between two measured ones, for heights that were rounded to whole steps.
+priv struct Net { priv xs: Vec<f64>, priv ys: Vec<f64>, priv f: Vec<f64>, priv s: Vec<f64>, priv least: f64, priv step_x: f64 = 0.0, priv step_y: f64 = 0.0 }
+
+priv fn Net.has(g: Net, i: u64) -> bool { g.s.len() == 0 || g.s[i] >= g.least }
+
+/// The height at any place inside the net.
+priv fn height_at(g: Net, x: f64, y: f64) -> f64 {
+    let (nx, ny) = (g.xs.len(), g.ys.len())
+    let (a, b) = ((x - g.xs[0]) / (g.xs[1] - g.xs[0]), (y - g.ys[0]) / (g.ys[1] - g.ys[0]))
+    let (i, j) = (std.num.min(std.f64.max(a, 0.0).to_u64(), nx - 2), std.num.min(std.f64.max(b, 0.0).to_u64(), ny - 2))
+    let (p, q) = (a - i.to_f64(), b - j.to_f64())
+    (g.f[j * nx + i] * (1.0 - p) + g.f[j * nx + i + 1] * p) * (1.0 - q) + (g.f[(j + 1) * nx + i] * (1.0 - p) + g.f[(j + 1) * nx + i + 1] * p) * q
+}
+
+/// Reads `level=count()`, `level=bin(avg(v), 5)` and the like off a line and leaves a plain value for each row in its place.
+priv fn heap_of(mut l: Layer) -> (Heap, f64) fails { Fault } {
+    let .Some(c) = l.chan(.Level) else { return (Heap.Near, 0.0) }
+    let e = c.vals[0].clone()
+    let step: f64 = 0.0
+    if e is .Call { f, args } { if f == "bin" && args.len() > 0 && args.len() < 3 {
+        if args.len() == 2 {
+            let .Some(k) = plain_num(args[1]) else { fail .Say { text: "`level=bin(VALUE, STEP)` needs a number for how far apart the levels are" } }
+            if !(k > 0.0) { fail .Say { text: "`level=bin(VALUE, STEP)` needs a step above zero" } }
+            step = k
+        }
+        e = args[0].clone()
+    } }
+    let heap = Heap.Plain
+    if e is .Call { f, args } {
+        if f == "count" { heap = .Near; e = .Num(1.0) } else if (f == "sum" || f == "avg") && args.len() == 1 && !has_agg(args[0]) { heap = if f == "sum" { .Sum } else { .Mean }; e = args[0].clone() }
+    }
+    if has_agg(e) || has_window(e) { fail .Say { text: "`level=` takes `count()`, `sum(VALUE)`, `avg(VALUE)` or a plain value; work anything else out first with `set`" } }
+    for q in mut l.chans { if q.key == .Level { q.vals = [e.clone()] } }
+    (heap, step)
+}
+
+/// Contours lie between two scales of numbers or dates, and the levels give them their colour unless names do.
+priv fn fits_level(r: Ready) fails { Fault } {
+    let (Option.Some(x), Option.Some(y), Option.Some(v)) = (r.on(true), r.on(false), r.level.clone()) else { fail .Say { text: "contours need both `x=` and `y=`" } }
+    for q in [x, y] { if q.kind != .Num && q.kind != .Time { fail .Say { text: "contours need numbers or dates both ways, and ${soft(q.title)} is made of names; `cell x= y= color=` shows a value for each pair of names" } } }
+    if v.kind != .Num { fail .Say { text: "`level=` is a height, and ${soft(v.title)} holds no numbers" } }
+    if r.x2.is_some() || r.y2.is_some() { fail .Say { text: "contours take one `x=` and one `y=` for each row, not a range" } }
+    if r.polar || r.wind.is_some() { fail .Say { text: "contours can't be bent round a circle; leave `polar` out" } }
+    if r.size.is_some() { fail .Say { text: "`size=` does nothing on contours; `level=sum(VALUE)` counts some rows for more than others, and `thick=2` makes the lines wider" } }
+    if r.color is .Some(c) { if c.kind != .Text && c.kind != .Flag { fail .Say { text: "contours take their colour from their level; `color=` gives them one colour, or names that get contours each" } } }
+}
+
+/// How far around a spot a row still counts: wider for few rows, narrower for many.
+priv fn blur_of(u: [f64], heap: Heap) -> f64 {
+    let s: Vec<f64> = [q for q in u if std.f64.is_finite(q)]
+    if s.len() < 2 { return 0.0 }
+    s.sort_by({ a, b => order(a, b) })
+    let n = s.len().to_f64()
+    let mid: f64 = 0.0
+    for q in s { mid += q / n }
+    let sd: f64 = 0.0
+    for q in s { sd += (q - mid) * (q - mid) / n }
+    sd = std.f64.sqrt(sd)
+    let core_ = (quantile(s, 0.75) - quantile(s, 0.25)) / 1.34
+    let w = if core_ > 0.0 { std.f64.min(sd, core_) } else { sd }
+    if heap == .Mean { std.f64.max(3.46 * w / std.f64.sqrt(n), 0.35 * w * std.f64.pow(n, -1.0 / 6.0)) } else { 0.85 * w * std.f64.pow(n, -1.0 / 6.0) }
+}
+
+/// Whole numbers stand in rows with nothing between them, which is no gap in the data.
+priv fn gap_on(u: [f64]) -> f64 {
+    let s = places_on(u)
+    if s.len() > 1 && s.len() <= 80 { (s[s.len() - 1] - s[0]) / (s.len() - 1).to_f64() * 0.75 } else { 0.0 }
+}
+
+/// How much closer together the rows lie than one cloud of the same width would: 1 for a single cloud, less for several far apart, which would run into each other.
+priv fn crowding(u: [f64], v: [f64], sx: f64, sy: f64) -> f64 {
+    let n = u.len()
+    if n < 8 || sx <= 0.0 || sy <= 0.0 { return 1.0 }
+    // The usual distance within which as many others lie as a single cloud would have near its middle.
+    let skip = std.num.max(n / 20000, 1)
+    let near_: Vec<f64> = []
+    let k = (0.72 * std.f64.pow((n / skip).to_f64(), 0.6667)).to_u64()
+    for q in 0u64..std.num.min(n, 200) {
+        let i = q * n / std.num.min(n, 200)
+        // Only distances up to 2 matter, in steps of a fiftieth.
+        let within: Vec<u64> = Vec.filled(101, 0)
+        let j: u64 = 0
+        while j < n { let (a, b) = ((u[j] - u[i]) / sx, (v[j] - v[i]) / sy); let r = std.f64.sqrt(a * a + b * b) * 50.0; if r < 100.0 { within[r.to_u64()] += 1 }; j += skip }
+        let (sum, at): (u64, u64) = (0, 0)
+        while at < 100 && sum + within[at] <= k { sum += within[at]; at += 1 }
+        near_.push(at.to_f64() / 50.0)
+    }
+    near_.sort_by({ a, b => order(a, b) })
+    std.f64.clamp(quantile(near_, 0.5) / 2.0, 0.15, 1.0)
+}
+
+/// Spreads every row out over the places around it, fading with distance. A row counts in full right where it is.
+priv fn heaped(u: [f64], v: [f64], w: [f64], sx: f64, sy: f64, heap: Heap, in_x: Span, in_y: Span) -> Net {
+    let (x0, x1) = range_of(u)
+    let (y0, y1) = range_of(v)
+    // An average says nothing about places past the last of the data.
+    let reach_ = if heap == .Mean { 0.0f64 } else { 3.3 }
+    let xs = net_side(x0, x1, sx, sx * reach_, in_x)
+    let ys = net_side(y0, y1, sy, sy * reach_, in_y)
+    let (nx, ny) = (xs.len(), ys.len())
+    let (hx, hy) = (xs[1] - xs[0], ys[1] - ys[0])
+    let mass: Vec<f64> = Vec.filled(nx * ny, 0.0)
+    let sum: Vec<f64> = if heap == .Near { [] } else { Vec.filled(nx * ny, 0.0) }
+    for i in 0..u.len() {
+        if !std.f64.is_finite(u[i]) || !std.f64.is_finite(v[i]) || !std.f64.is_finite(w[i]) { continue }
+        let (px_, py_) = ((u[i] - xs[0]) / hx, (v[i] - ys[0]) / hy)
+        let (a, b) = (std.num.min(px_.to_u64(), nx - 2), std.num.min(py_.to_u64(), ny - 2))
+        let (fx, fy) = (px_ - a.to_f64(), py_ - b.to_f64())
+        for c in [(a, b, (1.0 - fx) * (1.0 - fy)), (a + 1, b, fx * (1.0 - fy)), (a, b + 1, (1.0 - fx) * fy), (a + 1, b + 1, fx * fy)] {
+            mass[c.1 * nx + c.0] += c.2
+            if heap != .Near { sum[c.1 * nx + c.0] += c.2 * w[i] }
+        }
+    }
+    smear(mut mass, nx, ny, sx / hx, sy / hy)
+    if heap == .Near { return Net { xs, ys, f: mass, s: [], least: 0.0 } }
+    smear(mut sum, nx, ny, sx / hx, sy / hy)
+    if heap == .Sum { return Net { xs, ys, f: sum, s: [], least: 0.0 } }
+    let f = Vec.from_fn(nx * ny, { k => if mass[k] > 1e-6 { sum[k] / mass[k] } else { 0.0 } })
+    Net { xs, ys, f, s: mass, least: 0.6 }
+}
+
+/// Where there can be anything at all: on the globe, and not below zero for what never is.
+priv fn room_for(a: Axis, free: bool, globe: f64, all: [f64]) -> Span {
+    if globe > 0.0 { return Span { lo: 0.0 - globe, hi: globe } }
+    let none = !free && !a.log && a.kind == .Amount && range_of(all).0 >= 0.0
+    Span { lo: if none { 0.0 } else { std.f64.NEG_INFINITY }, hi: std.f64.INFINITY }
+}
+
+/// Places a quarter of the fading distance apart, past both ends of the data as far as there can be any.
+priv fn net_side(lo: f64, hi: f64, s: f64, past: f64, within: Span) -> Vec<f64> {
+    let a = std.f64.max(lo - past, std.f64.min(within.lo, lo))
+    let z = std.f64.min(hi + past, std.f64.max(within.hi, hi))
+    let n = std.f64.clamp(std.f64.ceil((z - a) / s * 4.0), 120.0, 260.0).to_u64()
+    Vec.from_fn(n + 1, { i => a + (z - a) * i.to_f64() / n.to_f64() })
+}
+
+priv fn smear(mut a: Vec<f64>, nx: u64, ny: u64, sx: f64, sy: f64) {
+    for along_x in [true, false] {
+        let s = if along_x { sx } else { sy }
+        let n = if along_x { nx } else { ny }
+        let lines = if along_x { ny } else { nx }
+        let k = std.num.min(std.f64.ceil(s * 3.3).to_u64(), n - 1)
+        let w: Vec<f64> = Vec.from_fn(k + 1, { i => std.f64.exp(-0.5 * (i.to_f64() / s) * (i.to_f64() / s)) })
+        let old: Vec<f64> = Vec.filled(n, 0.0)
+        for q in 0..lines {
+            let some = false
+            for i in 0..n { old[i] = a[if along_x { q * nx + i } else { i * nx + q }]; if old[i] != 0.0 { some = true } }
+            if !some { continue }
+            for i in 0..n {
+                let t = old[i]
+                for j in 1..k + 1 {
+                    if i >= j { t += old[i - j] * w[j] }
+                    if i + j < n { t += old[i + j] * w[j] }
+                }
+                a[if along_x { q * nx + i } else { i * nx + q }] = t
+            }
+        }
+    }
+}
+
+/// The different places along one side, in order.
+priv fn places_on(u: [f64]) -> Vec<f64> {
+    let s: Vec<f64> = [q for q in u if std.f64.is_finite(q)]
+    s.sort_by({ a, b => order(a, b) })
+    if s.len() == 0 { return s }
+    let least = (s[s.len() - 1] - s[0]) * 1e-9
+    let out: Vec<f64> = [s[0]]
+    for q in s { if q - out[out.len() - 1] > least { out.push(q) } }
+    out
+}
+
+priv fn net_place(xs: [f64], q: f64) -> u64 {
+    let (a, z): (u64, u64) = (0, xs.len() - 1)
+    while a < z { let m = (a + z) / 2; if xs[m] < q { a = m + 1 } else { z = m } }
+    if a > 0 && std.f64.abs(xs[a - 1] - q) < std.f64.abs(xs[a] - q) { a - 1 } else { a }
+}
+
+/// Heights measured on a grid are taken as they are, with a smooth surface through them that never goes past its neighbours. None when the places form no grid.
+priv fn gridded(u: [f64], v: [f64], w: [f64]) -> Option<Net> {
+    let (xs, ys) = (places_on(u), places_on(v))
+    let (nx, ny) = (xs.len(), ys.len())
+    if nx < 3 || ny < 3 || nx * ny * 6 > u.len() * 10 { return .None }
+    let f: Vec<f64> = Vec.filled(nx * ny, 0.0)
+    let many: Vec<f64> = Vec.filled(nx * ny, 0.0)
+    for i in 0..u.len() {
+        if !std.f64.is_finite(u[i]) || !std.f64.is_finite(v[i]) || !std.f64.is_finite(w[i]) { continue }
+        let k = net_place(ys, v[i]) * nx + net_place(xs, u[i])
+        f[k] += w[i]
+        many[k] += 1.0
+    }
+    if [1u64 for q in many if q > 0.0].len() * 10 < nx * ny * 6 { return .None }
+    for k in 0..f.len() { if many[k] > 0.0 { f[k] /= many[k] } }
+    let (mx, my) = (std.num.clamp(160 / nx, 1, 12), std.num.clamp(160 / ny, 1, 12))
+    // Many neighbours of the very same height were rounded, and a curve along them would be a staircase.
+    let (pairs, alike): (u64, u64) = (0, 0)
+    for j in 0..ny { for i in 1..nx { let k = j * nx + i; if many[k] > 0.0 && many[k - 1] > 0.0 { pairs += 1; if f[k] == f[k - 1] { alike += 1 } } } }
+    let steps: (f64, f64) = if alike * 7 > pairs { (mx.to_f64() * 0.8, my.to_f64() * 0.8) } else { (0.0, 0.0) }
+    if mx == 1 && my == 1 { return .Some(Net { xs, ys, f, s: many, least: 0.5, step_x: steps.0, step_y: steps.1 }) }
+    let (wx, wy) = ((nx - 1) * mx + 1, (ny - 1) * my + 1)
+    let out: Vec<f64> = Vec.filled(wx * wy, 0.0)
+    let s: Vec<f64> = Vec.filled(wx * wy, 0.0)
+    // First along x for every row that was measured, then between the rows.
+    let row: Vec<f64> = Vec.filled(wx * ny, std.f64.NAN)
+    for j in 0..ny { for i in 0..wx { row[j * wx + i] = between(f, many, j * nx, 1, nx, i / mx, (i % mx).to_f64() / mx.to_f64()) } }
+    let there: Vec<f64> = [if std.f64.is_nan(q) { 0.0 } else { 1.0 } for q in row]
+    for i in 0..wx { for j in 0..wy {
+        let q = between(row, there, i, wx, ny, j / my, (j % my).to_f64() / my.to_f64())
+        if !std.f64.is_nan(q) { out[j * wx + i] = q; s[j * wx + i] = 1.0 }
+    } }
+    .Some(Net { xs: filled_in(xs, mx), ys: filled_in(ys, my), f: out, s, least: 1.0, step_x: steps.0, step_y: steps.1 })
+}
+
+/// Takes the staircases out of rounded heights, by less than one place of the grid.
+priv fn evened(g: Net) -> Net {
+    if g.step_x <= 0.0 { return g.clone() }
+    let there: Vec<f64> = Vec.from_fn(g.f.len(), { k => if g.has(k) { 1.0 } else { 0.0 } })
+    let sum: Vec<f64> = Vec.from_fn(g.f.len(), { k => if g.has(k) { g.f[k] } else { 0.0 } })
+    smear(mut there, g.xs.len(), g.ys.len(), g.step_x, g.step_y)
+    smear(mut sum, g.xs.len(), g.ys.len(), g.step_x, g.step_y)
+    Net { f: Vec.from_fn(g.f.len(), { k => if g.has(k) { sum[k] / there[k] } else { g.f[k] } }), ..g.clone() }
+}
+
+/// Every gap cut into `m` equal steps.
+priv fn filled_in(p: [f64], m: u64) -> Vec<f64> { Vec.from_fn((p.len() - 1) * m + 1, { i => let k = i / m; if i % m == 0 { p[k] } else { p[k] + (p[k + 1] - p[k]) * (i % m).to_f64() / m.to_f64() } }) }
+
+/// A value a part `t` of the way from place `k` to the next, on a curve through the places around it. Nothing between a place that was measured and one that wasn't.
+priv fn between(f: [f64], has: [f64], from: u64, step: u64, n: u64, k: u64, t: f64) -> f64 {
+    let a = from + k * step
+    if !(has[a] > 0.0) { return std.f64.NAN }
+    if t == 0.0 { return f[a] }
+    let b = a + step
+    if !(has[b] > 0.0) { return std.f64.NAN }
+    let (p1, p2) = (f[a], f[b])
+    let p0 = if k > 0 && has[a - step] > 0.0 { f[a - step] } else { 2.0 * p1 - p2 }
+    let p3 = if k + 2 < n && has[b + step] > 0.0 { f[b + step] } else { 2.0 * p2 - p1 }
+    let q = p1 + 0.5 * t * (p2 - p0 + t * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3 + t * (3.0 * (p1 - p2) + p3 - p0)))
+    std.f64.clamp(q, std.f64.min(p1, p2), std.f64.max(p1, p2))
+}
+
+priv const NOWHERE: u32 = 4294967295
+
+/// The curves around every place at least as high as `level`, or at most as high with `below`. What is higher lies on the left of the way round.
+priv fn rings_at(g: Net, level: f64, below: bool) -> Vec<Ring> {
+    let (nx, ny) = (g.xs.len(), g.ys.len())
+    let (wx, wy) = (nx + 2, ny + 2)
+    // A border of nothing around the net closes every curve.
+    let d: Vec<f64> = Vec.filled(wx * wy, std.f64.NAN)
+    for j in 0..ny { for i in 0..nx { let k = j * nx + i; if g.has(k) { d[(j + 1) * wx + i + 1] = if below { level - g.f[k] } else { g.f[k] - level } } } }
+    let next: Vec<u32> = Vec.filled(wx * wy * 2, NOWHERE)
+    let starts: Vec<u32> = []
+    for j in 0..wy - 1 { for i in 0..wx - 1 {
+        let a = j * wx + i
+        let q = [d[a], d[a + 1], d[a + wx + 1], d[a + wx]]
+        let kind: u64 = 0
+        for k in 0u64..4 { if q[k] >= 0.0 { kind += 1u64 << k } }
+        if kind == 0 || kind == 15 { continue }
+        let (b, r, t, l) = ((a * 2).to_u32(), ((a + 1) * 2 + 1).to_u32(), ((a + wx) * 2).to_u32(), (a * 2 + 1).to_u32())
+        let joined = (kind == 5 || kind == 10) && q[0] + q[1] + q[2] + q[3] >= 0.0
+        let ways: Vec<(u32, u32)> = match kind {
+            1 => [(b, l)]
+            2 => [(r, b)]
+            3 => [(r, l)]
+            4 => [(t, r)]
+            5 => if joined { [(b, r), (t, l)] } else { [(b, l), (t, r)] }
+            6 => [(t, b)]
+            7 => [(t, l)]
+            8 => [(l, t)]
+            9 => [(b, t)]
+            10 => if joined { [(l, b), (r, t)] } else { [(r, b), (l, t)] }
+            11 => [(r, t)]
+            12 => [(l, r)]
+            13 => [(b, r)]
+            _ => [(l, b)]
+        }
+        for w in ways { next[w.0.to_u64()] = w.1; starts.push(w.0) }
+    } }
+    let out: Vec<Ring> = []
+    for s in starts {
+        if next[s.to_u64()] == NOWHERE { continue }
+        let ring = Ring { xs: [], ys: [], edge: [] }
+        let real: Vec<bool> = []
+        let at = s
+        while next[at.to_u64()] != NOWHERE {
+            let k = at.to_u64()
+            let (x, y, true_one) = crossing(g, d, wx, k / 2, if k % 2 == 0 { k / 2 + 1 } else { k / 2 + wx })
+            ring.xs.push(x)
+            ring.ys.push(y)
+            real.push(true_one)
+            at = next[k]
+            next[k] = NOWHERE
+        }
+        let n = real.len()
+        if n < 3 { continue }
+        ring.edge = Vec.from_fn(n, { i => !(real[i] && real[(i + 1) % n]) })
+        out.push(move ring)
+    }
+    out
+}
+
+priv fn net_spot(g: Net, k: u64, wx: u64) -> (f64, f64) { (g.xs[std.num.clamp(k % wx, 1, g.xs.len()) - 1], g.ys[std.num.clamp(k / wx, 1, g.ys.len()) - 1]) }
+
+/// Where the height passes the level between two places of the net, and whether it does so or the data ends there.
+priv fn crossing(g: Net, d: [f64], wx: u64, a: u64, b: u64) -> (f64, f64, bool) {
+    let (nx, ny) = (g.xs.len(), g.ys.len())
+    let (p, q) = if d[a] >= 0.0 { (a, b) } else { (b, a) }
+    let real = !std.f64.is_nan(d[q])
+    let from = net_spot(g, p, wx)
+    let to = net_spot(g, q, wx)
+    let t: f64 = 0.0
+    if real { t = d[p] / (d[p] - d[q]) } else if g.s.len() > 0 {
+        if q % wx >= 1 && q % wx <= nx && q / wx >= 1 && q / wx <= ny {
+            let (m0, m1) = (g.s[(p / wx - 1) * nx + p % wx - 1], g.s[(q / wx - 1) * nx + q % wx - 1])
+            if m0 > m1 { t = std.f64.clamp((m0 - g.least) / (m0 - m1), 0.0, 1.0) }
+        }
+    }
+    (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t, real)
+}
+
+/// The spots higher than everything around them, highest first. A bump that hardly stands out from a higher one beside it is left out.
+priv fn peaks_of(g: Net, span: f64) -> Vec<Peak> {
+    let nx = g.xs.len()
+    let ids: Vec<u64> = [k for k in 0..g.f.len() if g.has(k)]
+    ids.sort_by({ a, b => order(g.f[b], g.f[a]) })
+    let up: Vec<u32> = Vec.filled(g.f.len(), NOWHERE)
+    let kept: Vec<u64> = []
+    for k in ids {
+        up[k] = k.to_u32()
+        let (i, j) = (k % nx, k / nx)
+        let best = k
+        for q in [(if i > 0 { k - 1 } else { k }), (if i + 1 < nx { k + 1 } else { k }), (if j > 0 { k - nx } else { k }), (if j + 1 < g.ys.len() { k + nx } else { k })] {
+            if q == k || up[q] == NOWHERE { continue }
+            let top = root_of(mut up, q)
+            let mine_ = root_of(mut up, k)
+            if top == mine_ { continue }
+            // The lower of the two hills ends where they meet.
+            let (hi, lo) = if g.f[top] >= g.f[mine_] { (top, mine_) } else { (mine_, top) }
+            if lo != k && g.f[lo] - g.f[k] >= span * 0.15 { kept.push(lo) }
+            up[lo] = hi.to_u32()
+            best = hi
+        }
+    }
+    for k in ids { if up[k].to_u64() == k { kept.push(k) } }
+    kept.sort_by({ a, b => order(g.f[b], g.f[a]) })
+    [Peak { x: g.xs[k % nx], y: g.ys[k / nx], v: g.f[k] } for k in kept if g.f[k] >= span * 0.15 || k == kept[0]]
+}
+
+priv fn root_of(mut up: Vec<u32>, from: u64) -> u64 {
+    let k = from
+    while up[k].to_u64() != k { let q = up[k].to_u64(); up[k] = up[q]; k = q }
+    k
+}
+
+priv fn logged(xs: [f64], log: bool) -> Vec<f64> { if log { [if q > 0.0 { std.f64.log10(q) } else { std.f64.NAN } for q in xs] } else { xs.to_vec() } }
+priv fn unlogged(x: f64, log: bool) -> f64 { if log { std.f64.pow(10.0, x) } else { x } }
+
+/// Works out the contours of one layer. `free` is a drawing, where one step across is as long as one step up; `maps` have a round earth under them.
+priv fn relief_of(d: data.Data, r: Ready, x: [f64], y: [f64], ax: Axis, ay: Axis, maps: bool, mut pal: Palette, mut s: Said) -> Option<Relief> {
+    let .Some(v) = r.level.clone() else { return .None }
+    let heap = r.heap
+    let (u, w) = (logged(x, ax.log), logged(y, ay.log))
+    let run = series_of(r, true)
+    let many: u64 = 0
+    for k in run { many = std.num.max(many, k.to_u64() + 1) }
+    let rows: Vec<Vec<u64>> = Vec.from_fn(many, { _ => Vec.new<u64>() })
+    for i in 0..r.n { if std.f64.is_finite(u[i]) && std.f64.is_finite(w[i]) && std.f64.is_finite(v.nums[i]) { rows[run[i].to_u64()].push(i) } }
+    rows.retain({ q => q.len() > 0 })
+    if rows.len() == 0 { return .None }
+    let nets: Vec<Net> = []
+    if heap == .Plain && r.even == 1.0 { for q in rows { if gridded([u[i] for i in q], [w[i] for i in q], [v.nums[i] for i in q]) is .Some(g) { nets.push(move g) } } }
+    let (sx, sy): (f64, f64) = (0.0, 0.0)
+    if nets.len() < rows.len() {
+        nets = []
+        if heap == .Plain { heap = .Mean; if r.even == 1.0 { add(mut s.guess, "each height is the average of the ones near, since the places form no grid (`smooth=.5` follows them more closely)") } }
+        // Every group is smoothed alike, or their heights couldn't be compared.
+        let all: f64 = 0.0
+        for q in rows {
+            if q.len() < 3 { continue }
+            let n = q.len().to_f64()
+            let (a, b): (Vec<f64>, Vec<f64>) = ([u[i] for i in q], [w[i] for i in q])
+            let (p, t) = (blur_of(a, heap), blur_of(b, heap))
+            let k = if heap == .Mean { 1.0 } else { crowding(a, b, p, t) }
+            sx += std.f64.max(p * k, gap_on(a)) * n
+            sy += std.f64.max(t * k, gap_on(b)) * n
+            all += n
+        }
+        if all == 0.0 { return .None }
+        sx = sx / all * r.even
+        sy = sy / all * r.even
+        if sx <= 0.0 || sy <= 0.0 { add(mut s.look, "every row has the same ${soft(if sx <= 0.0 { ax.title } else { ay.title })}, so there is nothing to draw contours through"); return .None }
+        if r.canvas { sx = std.f64.sqrt(sx * sy); sy = sx }
+        if maps { let mid = range_of(w); sy = std.f64.sqrt(sx * sy); sx = sy / std.f64.max(std.f64.cos((mid.0 + mid.1) / 2.0 * std.f64.PI / 180.0), 0.2) }
+        if pal.hold is .Some(h) {
+            // What counts as near stays the same while the picture plays.
+            let q = h.clone()
+            let (key, times) = ("near ${v.title}", "times near ${v.title}")
+            let was = q.tints.lookup(key) ?? Span { lo: 0.0, hi: 0.0 }
+            let n = (q.tints.lookup(times) ?? Span { lo: 0.0, hi: 0.0 }).hi
+            if q.looking { q.tints.insert(key, Span { lo: was.lo + sx, hi: was.hi + sy }); q.tints.insert(times, Span { lo: 0.0, hi: n + 1.0 }) } else { if n > 0.0 { sx = was.lo / n; sy = was.hi / n } }
+            pal.hold = .Some(move q)
+        }
+        let (in_x, in_y) = (room_for(ax, r.canvas, if maps { 180.0 } else { 0.0 }, u), room_for(ay, r.canvas, if maps { 90.0 } else { 0.0 }, w))
+        for q in rows { nets.push(heaped([u[i] for i in q], [w[i] for i in q], [v.nums[i] for i in q], sx, sy, heap, in_x, in_y)) }
+    }
+    let (lo, hi) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    let least_top = std.f64.INFINITY
+    let tops: Vec<(Peak, Peak)> = []
+    for g in nets {
+        let (a, z) = (Peak { x: 0.0, y: 0.0, v: std.f64.INFINITY }, Peak { x: 0.0, y: 0.0, v: std.f64.NEG_INFINITY })
+        let nx = g.xs.len()
+        for k in 0..g.f.len() { if g.has(k) { if g.f[k] < a.v { a = Peak { x: g.xs[k % nx], y: g.ys[k / nx], v: g.f[k] } }; if g.f[k] > z.v { z = Peak { x: g.xs[k % nx], y: g.ys[k / nx], v: g.f[k] } } } }
+        if a.v > z.v { a.v = 0.0; z.v = 0.0 }
+        lo = std.f64.min(lo, a.v)
+        hi = std.f64.max(hi, z.v)
+        if z.v > 0.0 { least_top = std.f64.min(least_top, z.v) }
+        tops.push((a, z))
+    }
+    let flat = heap == .Mean || heap == .Plain
+    if !flat && lo > -0.02 * hi { lo = 0.0 }
+    if hi <= lo { add(mut s.look, "${v.title} is the same everywhere, so there are no contours"); return .None }
+    let ends = Span { lo, hi }
+    if pal.hold is .Some(h) {
+        let q = h.clone()
+        let key = "level ${v.title}"
+        if q.looking { let was = q.tints.lookup(key) ?? ends; q.tints.insert(key, was.wider(lo, hi)) } else { if q.tints.lookup(key) is .Some(t) { ends = t } }
+        pal.hold = .Some(move q)
+    }
+    let step = r.rung
+    if step == 0.0 {
+        step = nice_step(if flat { ends.lo } else { std.f64.min(ends.lo, 0.0) }, ends.hi, 14.0)
+        // A small group beside a large one still gets a curve or two.
+        if !flat && nets.len() > 1 && least_top < step * 2.5 { step = std.f64.max(nice_step(0.0, least_top, 2.5), nice_step(0.0, ends.hi, 24.0)) }
+        if heap == .Near && step < 0.5 && ends.hi > 1.0 { step = 0.5 }
+    }
+    if (ends.hi - ends.lo) / step > 60.0 { step = nice_step(ends.lo, ends.hi, 40.0); add(mut s.look, "that would be more than 60 levels, so they are ${brief(v, step)} apart") }
+    let shelves: Vec<Shelf> = []
+    if flat {
+        let base = std.f64.floor(ends.lo / step + 1e-9) * step
+        let k: f64 = 0.0
+        while base + k * step < ends.hi - step * 1e-9 { shelves.push(Shelf { lo: base + k * step, hi: base + (k + 1.0) * step }); k += 1.0 }
+    } else {
+        let k: f64 = 1.0
+        while k * step < ends.hi { shelves.push(Shelf { lo: k * step, hi: (k + 1.0) * step }); k += 1.0 }
+        k = -1.0
+        while k * step > ends.lo { shelves.push(Shelf { lo: (k - 1.0) * step, hi: k * step, below: true }); k -= 1.0 }
+        if shelves.len() == 0 { shelves.push(Shelf { lo: ends.hi / 2.0, hi: ends.hi }) }
+    }
+    let hills: Vec<Hill> = []
+    for q in 0..nets.len() {
+        let g = nets[q]
+        let first = rows[q][0]
+        let even = evened(g)
+        let rings: Vec<Vec<Ring>> = [rings_at(even, if b.below { b.hi } else { b.lo }, b.below) for b in shelves]
+        for one in mut rings { for l in mut one { l.xs = [unlogged(t, ax.log) for t in l.xs]; l.ys = [unlogged(t, ay.log) for t in l.ys] } }
+        let peaks = if telling(r, pal) { peaks_of(g, if flat { tops[q].1.v - tops[q].0.v } else { tops[q].1.v }) } else { [] }
+        hills.push(Hill { first, panel: if r.each is .Some(e) { e.nums[first] } else { -1.0 }, rings, peaks: [real_spot(p, ax, ay) for p in peaks], low: real_spot(tops[q].0, ax, ay) })
+    }
+    // Rows where too few are near for even the lowest curve.
+    let outside: u64 = 0
+    if !flat { for q in 0..nets.len() { for i in rows[q] {
+        let h = height_at(nets[q], u[i], w[i])
+        if !shelves.any({ b => if b.below { h <= b.hi } else { h >= b.lo } }) { outside += 1 }
+    } } }
+    if heap == .Plain { let rags: u64 = 0; for h in hills { for one in h.rings { rags += one.len() } }; if rags > shelves.len() * 40 { add(mut s.look, "the heights jump about from one place to the next; `level=avg(${if v.col == "" { "VALUE" } else { v.col }})` smooths them") } }
+    let toned = r.color.is_none() && r.wear.tint == ""
+    let floor_ = if flat { shelves[0].lo } else { std.f64.min(ends.lo, 0.0) }
+    let top: f64 = 0.0
+    for b in shelves { if !b.below { top = std.f64.max(top, b.hi) } }
+    let like = Vals { nums: [floor_, top], step: 0.0, ..v.clone() }
+    let paint = if toned { pal.heights(like) } else { one_paint("s1") }
+    .Some(Relief { heap, like, shelves, hills, paint, toned, near_x: sx, near_y: sy, outside })
+}
+
+priv fn real_spot(p: Peak, ax: Axis, ay: Axis) -> Peak { Peak { x: unlogged(p.x, ax.log), y: unlogged(p.y, ay.log), v: p.v } }
+
+/// A ramp for heights, or two of them away from zero when they lie on both sides of it.
+priv fn Palette.heights(mut p: Palette, v: Vals) -> Paint {
+    let made = paint_of(v, [], [], false)
+    if made.job == .Amount { made.lo = v.nums[0]; made.hi = v.nums[1] }
+    p.style.tinted(mut made)
+    made
+}
+
+/// Leaves out the points of a curve that nobody would miss: those within a hair of the straight way between the ones kept.
+priv fn slimmed(xs: [f64], ys: [f64], least: f64) -> Vec<u64> {
+    let n = xs.len()
+    let keep: Vec<bool> = Vec.filled(n, false)
+    if n == 0 { return [] }
+    keep[0] = true
+    keep[n - 1] = true
+    let todo: Vec<(u64, u64)> = [(0, n - 1)]
+    // A ring starts where it ends, so it is cut in two at its far side first.
+    if n > 3 { let far: u64 = 0; let most: f64 = -1.0; for i in 1..n - 1 { let q = std.f64.hypot(xs[i] - xs[0], ys[i] - ys[0]); if q > most { most = q; far = i } }; keep[far] = true; todo = [(0, far), (far, n - 1)] }
+    while todo.try_pop() is .Some(q) {
+        let (a, z) = q
+        if z <= a + 1 { continue }
+        let (dx, dy) = (xs[z] - xs[a], ys[z] - ys[a])
+        let len = std.f64.max(std.f64.hypot(dx, dy), 1e-9)
+        let far = a
+        let most = least
+        for i in a + 1..z { let off = std.f64.abs((xs[i] - xs[a]) * dy - (ys[i] - ys[a]) * dx) / len; if off > most { most = off; far = i } }
+        if far == a { continue }
+        keep[far] = true
+        todo.push((a, far))
+        todo.push((far, z))
+    }
+    [i for i in 0..n if keep[i]]
+}
+
+/// A curve on the page: closed when it holds a fill, else only the parts where there is data on both sides.
+priv fn traced(l: Ring, p: Panel, filled: bool) -> str {
+    let n = l.xs.len()
+    let xs: Vec<f64> = [std.f64.clamp(p.x.pos(q), p.box.x - 1.0, p.box.x + p.box.w + 1.0) for q in l.xs]
+    let ys: Vec<f64> = [std.f64.clamp(p.y.pos(q), p.box.y - 1.0, p.box.y + p.box.h + 1.0) for q in l.ys]
+    let out = ""
+    let whole = filled || !l.edge.any({ e => e })
+    let parts: Vec<Vec<u64>> = []
+    if whole { let all: Vec<u64> = Vec.from_fn(n, { i => i }); all.push(0); parts.push(all) } else {
+        let from: u64 = 0
+        while !l.edge[from] { from += 1 }
+        let now: Vec<u64> = []
+        for k in 1..n + 1 { let i = (from + k) % n; now.push(i); if l.edge[i] { if now.len() > 1 { parts.push(now.clone()) }; now = [] } }
+    }
+    for q in parts {
+        let (a, b): (Vec<f64>, Vec<f64>) = ([xs[i] for i in q], [ys[i] for i in q])
+        let kept = slimmed(a, b, 0.12)
+        if whole && kept.len() < 4 { continue }
+        for k in 0..kept.len() {
+            if whole && k + 1 == kept.len() { out.push("Z"); break }
+            out.push("${if k == 0 { "M" } else { "L" }}${px(a[kept[k]])} ${px(b[kept[k]])}")
+        }
+    }
+    out
+}
+
+/// "Penguins nearby" and "20 to 30".
+priv fn shelf_says(q: Relief, b: Shelf, filled: bool) -> str {
+    if !filled { return exact_height(q.like, if b.below { b.hi } else { b.lo }) }
+    "${exact_height(q.like, b.lo)} to ${exact_height(q.like, b.hi)}"
+}
+priv fn exact_height(v: Vals, x: f64) -> str { exact_at(Vals { nums: [std.f64.round(x * 1e9) / 1e9], ..v.clone() }, 0) }
+
+priv fn draw_levels(w: Drawn, p: Panel, over_land: bool, mut o: Out) {
+    let .Some(q) = w.relief else { return }
+    let filled = w.r.pile == .Fill
+    let n = q.shelves.len().to_f64()
+    // One colour gets its depth from the bands lying on each other, up to three quarters at the top.
+    let film = if q.toned { if over_land { 0.72 } else { 1.0 } } else { 1.0 - std.f64.pow(0.25, 1.0 / n) }
+    for h in q.hills {
+        if p.level >= 0.0 && h.panel >= 0.0 && h.panel != p.level { continue }
+        let name = ""
+        for v in [w.r.color.clone(), w.r.by.clone()] { if v is .Some(k) { let t = say_at(k, h.first); if t != "" && name != t { name = if name == "" { t } else { "$name, $t" } } } }
+        let whose = "${if name == "" { "" } else { "/$name" }}${if h.panel >= 0.0 { "/${px(h.panel)}" } else { "" }}"
+        for k in 0..q.shelves.len() {
+            let b = q.shelves[k]
+            let path = ""
+            for l in h.rings[k] { path.push(traced(l, p, filled)) }
+            if path == "" { continue }
+            let mid = if filled { (b.lo + b.hi) / 2.0 } else { if b.below { b.hi } else { b.lo } }
+            let c = if q.toned { tone_of(q, mid, filled) } else { hue(w, h.first) }
+            let tip = o.tip(name, [(q.like.title.clone(), shelf_says(q, b, filled))])
+            let id = "level/${w.r.set}$whose/${number(if b.below { b.hi } else { b.lo })}"
+            if filled {
+                o.area(path, Look { c: c.clone(), id: id.clone(), tip, o: film })
+                if !q.toned && (k == 0 || b.below && !q.shelves[k - 1].below) { o.path(path, Look { c, id, sw: 1.2, o: 0.8 }) }
+            } else { o.path(path, Look { c, id, tip, sw: 1.4 }) }
+        }
+        if !filled && q.toned && p.box.w > 200.0 { heights_on(q, h, p, mut o) }
+    }
+}
+
+/// Writes its height on every line that is long enough, where the line runs most level, as on a hiking map.
+priv fn heights_on(q: Relief, h: Hill, p: Panel, mut o: Out) {
+    let taken: Vec<place.Rect> = []
+    for k in 0..q.shelves.len() {
+        let b = q.shelves[k]
+        let t = exact_height(q.like, if b.below { b.hi } else { b.lo })
+        let (tw, th) = (width_of(t, "tick") + 4.0, 13.0f64)
+        let best: Option<place.Rect> = .None
+        let least: f64 = 0.6
+        for l in h.rings[k] {
+            let n = l.xs.len()
+            let xs: Vec<f64> = [p.x.pos(v) for v in l.xs]
+            let ys: Vec<f64> = [p.y.pos(v) for v in l.ys]
+            let long: f64 = 0.0
+            for i in 1..n { if !l.edge[i - 1] { long += std.f64.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]) } }
+            if long < tw * 4.0 { continue }
+            for i in 0..n {
+                let (a, z) = ((i + n - 3) % n, (i + 3) % n)
+                if l.edge[a] || l.edge[i] || l.edge[(z + n - 1) % n] { continue }
+                let slope = std.f64.abs(ys[z] - ys[a]) / std.f64.max(std.f64.hypot(xs[z] - xs[a], ys[z] - ys[a]), 0.01)
+                let r = place.Rect { x: xs[i] - tw / 2.0, y: ys[i] - th / 2.0, w: tw, h: th }
+                // Longer lines come first, and of equal spots the one nearest the middle.
+                let score = slope + std.f64.abs(xs[i] - p.box.x - p.box.w / 2.0) / p.box.w * 0.2 - std.f64.min(long / 4000.0, 0.3)
+                if score >= least || r.x < p.box.x + 6.0 || r.y < p.box.y + 6.0 || r.x + r.w > p.box.x + p.box.w - 6.0 || r.y + r.h > p.box.y + p.box.h - 6.0 { continue }
+                if taken.any({ c => c.x < r.x + r.w + 8.0 && r.x < c.x + c.w + 8.0 && c.y < r.y + r.h + 3.0 && r.y < c.y + c.h + 3.0 }) { continue }
+                least = score
+                best = .Some(r)
+            }
+        }
+        if best is .Some(r) { o.text(r.x + r.w / 2.0, r.y + r.h / 2.0, t, "middle", "tick", "", ""); taken.push(r.clone()); o.solid.push(r.clone()) }
+    }
+}
+
+/// The colour of a height. Thin lines start further up the ramp, where they can still be seen.
+priv fn tone_of(q: Relief, x: f64, filled: bool) -> str {
+    let one = Vals { nums: [x], ..q.like.clone() }
+    if !filled && q.paint.job == .Side && x != 0.0 { let t = 35.0 + 65.0 * std.f64.min(std.f64.abs(x) / q.paint.hi, 1.0); return "d${std.f64.round(if x < 0.0 { 0.0 - t } else { t }).to_i64()}" }
+    if filled || q.paint.job != .Amount { return q.paint.of(one, 0) }
+    let t = if q.paint.hi > q.paint.lo { std.f64.clamp((x - q.paint.lo) / (q.paint.hi - q.paint.lo), 0.0, 1.0) } else { 1.0 }
+    "q${std.f64.round(35.0 + 65.0 * t).to_u64()}"
+}
+
+/// Whether anyone reads what is said about this picture: not while frames are only looked at, nor about each of many.
+priv fn telling(r: Ready, pal: Palette) -> bool { !r.live && (if pal.hold is .Some(h) { !h.looking } else { true }) }
+
+/// Where the heights are highest, and what "near" means.
+priv fn relief_facts(d: data.Data, r: Ready, q: Relief, ax: Axis, ay: Axis, mut s: Said) {
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return }
+    let flat = q.heap == .Mean || q.heap == .Plain
+    let who = things(d.sets[r.set])
+    let lines: Vec<str> = []
+    // What is in focus comes first.
+    let turn: Vec<u64> = Vec.from_fn(q.hills.len(), { i => i })
+    if r.focus.len() > 0 { turn.sort_by({ a, b => order(r.focus[q.hills[b].first], r.focus[q.hills[a].first]) }) }
+    for i in turn {
+        let h = q.hills[i]
+        if lines.len() >= 6 { break }
+        let name = ""
+        for v in [r.color.clone(), r.by.clone(), r.each.clone()] { if v is .Some(k) { let t = say_at(k, h.first); if t != "" && !name.contains(t) { name = if name == "" { t } else { "$name, $t" } } } }
+        if h.peaks.len() == 0 { continue }
+        let top = h.peaks[0]
+        let head = if name == "" { "" } else { "$name: " }
+        if flat { lines.push("$head${opened(soft(q.like.title))} runs from ${peak_says(q, h.low.v)} at ${spot_says(r, x, y, h.low)} to ${peak_says(q, top.v)} at ${spot_says(r, x, y, top)}"); continue }
+        let more: Vec<str> = ["${spot_says(r, x, y, h.peaks[k])} (${peak_says(q, h.peaks[k].v)})" for k in 1..std.num.min(h.peaks.len(), 3)]
+        let what = if q.heap == .Near { "most $who lie around ${spot_says(r, x, y, top)}, about ${peak_says(q, top.v)} of them near" } else { "${soft(q.like.title)} is largest around ${spot_says(r, x, y, top)}, ${peak_says(q, top.v)}" }
+        lines.push("$head${if head == "" { opened(what) } else { what }}${if more.len() > 0 { "; there ${if more.len() == 1 { "is another peak" } else { "are more peaks" }} at ${std.text.join(more, " and at ")}" } else { "" }}")
+    }
+    for t in lines { add(mut s.facts, "$t.") }
+    if lines.len() > 0 && !r.canvas { s.lead(lines[0].split(";")[0].clone()) }
+    if q.outside > 0 {
+        let least = std.f64.INFINITY
+        for b in q.shelves { if !b.below { least = std.f64.min(least, b.lo) } }
+        add(mut s.facts, "${commas("${q.outside}")} of ${commas("${r.n}")} $who lie outside the contours${if std.f64.is_finite(least) { ", where ${if q.heap == .Near { "fewer than ${number(least)} are near" } else { "${soft(q.like.title)} is under ${say(q.like, least)}" }}" } else { "" }}.")
+    }
+    if q.near_x > 0.0 && !r.canvas {
+        // As many rows as lie inside this distance are what a spot gets where they are spread evenly.
+        add(mut s.facts, "Near means within ${near_says(x, q.near_x, ax.log)} in ${soft(x.title)} and ${near_says(y, q.near_y, ay.log)} in ${soft(y.title)} (`smooth=.5` looks closer, `smooth=2` further around).")
+    }
+}
+
+/// How many are near is told in whole ones.
+priv fn peak_says(q: Relief, v: f64) -> str { if q.heap == .Near && v >= 2.0 { number(std.f64.round(rough_to(v, 2))) } else { say(q.like, rough(q.like, v)) } }
+
+priv fn near_says(v: Vals, s: f64, log: bool) -> str { if log { "${number(rough_to(std.f64.pow(10.0, s * 1.414), 2))} times" } else if v.kind == .Time { "${number(rough_to(s * 1.414 / DAY, 2))} days" } else { say(v, rough_to(s * 1.414, 2)) } }
+
+/// "period 3.4 days and radius 2.2".
+priv fn spot_says(r: Ready, x: Vals, y: Vals, p: Peak) -> str {
+    if r.canvas { return "${number(rough(x, p.x))}, ${number(rough(y, p.y))}" }
+    "${side_says(x, p.x)} and ${side_says(y, p.y)}"
+}
+
+/// "Beak length (mm)" and 40.5 read as "beak length 40.5 mm".
+priv fn side_says(v: Vals, at: f64) -> str {
+    let t = soft(v.title)
+    let n = say(v, rough(v, at))
+    if v.kind == .Time { return n }
+    if t.ends_with(")") { let parts: Vec<str> = [q.clone() for q in t.split(" (")]; if parts.len() == 2 { return "${parts[0]} $n ${parts[1][0..parts[1].len() - 1]}" } }
+    "$t $n".trim().clone()
+}
+
+/// A place on a smooth surface is no more exact than a few digits.
+priv fn rough(v: Vals, x: f64) -> f64 { if v.kind == .Time || v.unit == .Year { x } else { rough_to(x, 3) } }
+priv fn rough_to(x: f64, digits: i64) -> f64 {
+    if x == 0.0 || !std.f64.is_finite(x) { return x }
+    let k = std.f64.pow(10.0, std.f64.floor(std.f64.log10(std.f64.abs(x))) + 1.0 - digits.to_f64())
+    let q = std.f64.round(x / k) * k
+    if std.f64.abs(q) < 1e12 { std.f64.round(q * 1e9) / 1e9 } else { q }
+}
