@@ -13,7 +13,9 @@ priv struct Chunk { priv is: Is, priv name: str, priv from: u64, priv to: u64 }
 @derive(Copy, Eq, Show) priv enum LineKind { Blank, Piece, Table, Look, Tab, Step, Title, View, Layer }
 /// `no` is the line's number in the picture as it was, 0 for a new one. `home` is the set it takes its rows from. `lost`: it couldn't be read.
 priv struct SpecLine { priv text: str, priv no: u64, priv kind: LineKind, priv bits: Vec<Chunk> = [], priv home: Option<u64> = .None, priv lost: bool = false, priv touched: bool = false, priv gone: bool = false }
-priv struct Sheaf { priv lines: Vec<SpecLine>, priv d: data.Data, priv sets: Vec<str>, priv names: Vec<str>, priv odd: Vec<str>, priv values: Vec<str>, priv pieces: Vec<Piece> }
+priv struct Sheaf { priv lines: Vec<SpecLine>, priv d: data.Data, priv sets: Vec<str>, priv names: Vec<str>, priv odd: Vec<str>, priv values: Vec<str>, priv pieces: Vec<Piece>,
+    /// While a change to a note is read: `box` is something to draw there, and `to` starts a test.
+    priv asks: bool = false }
 /// Where the next change goes: to which view, right behind which step or indented line, or to a tab that is new.
 priv struct Spot { priv view: Option<u64> = .None, priv behind: Option<u64> = .None, priv last: Option<u64> = .None, priv raw: bool = false }
 /// One test of a filter, and the columns it looks at.
@@ -40,6 +42,7 @@ pub fn changed_spec(given: data.Data, base: str, by: str) -> Change {
 /// The spec that a change to `was` is laid over. A picture that opened without a spec is changed as it was shown;
 /// it is empty, for a whole new one, when `by` draws something itself.
 pub fn changed_from(given: data.Data, was: str, by: str) -> str {
+    if only_asks(was) { return asked(given, was) }
     if !is_bare(was) { return was.clone() }
     let own: Vec<str> = [s.name.clone() for s in given.sets]
     let k = sheaf_of(given, spec_lines(own_named(given, by, own)), [])
@@ -261,7 +264,12 @@ priv fn one_bit(k: Sheaf, mut f: Feed, kind: LineKind, change: bool) -> Option<(
         let after = lower(f.toks[i + 1].s)
         if mark_of(after).is_some() || i == 0 && starts_note(f.toks, k.sets) || k.pieces.any({ p => p.drawn && p.name == after }) { f.i += 1; return .Some((Is.Set, w)) }
     }
-    if w == "note" && i < 2 && starts_note(f.toks, k.sets) { f.i += 1; return .Some((Is.Head, "note")) }
+    if w == "note" && (i < 2 && starts_note(f.toks, k.sets) || kind == .Step && i == 1 && f.toks[0].t == .Quote && starts_note(f.toks[1..f.toks.len()], k.sets)) { f.i += 1; return .Some((Is.Head, "note")) }
+    // Behind `note`, `box` and `arrow` are what it draws, and `to` starts a test.
+    if k.asks || i > 0 && f.toks[0..i].any({ q => q.t == .Word && lower(q.s) == "note" }) {
+        if markup(w) != "" { f.i += 1; return .Some((Is.Word, markup(w))) }
+        if w == "to" { f.i += 1; let _ = any_of(mut f)?; return .Some((Is.Key, "to")) }
+    }
     if mark_of(w) is .Some(m) { f.i += 1; return .Some((Is.Head, mark_word(m))) }
     if feel(w) != "" && set_of(raw, k.sets).is_none() { f.i += 1; return .Some((Is.Word, feel(w))) }
     if plain_flag(w) != "" { f.i += 1; return .Some((Is.Word, plain_flag(w))) }
@@ -716,7 +724,10 @@ priv fn change_line(mut k: Sheaf, i: u64, by: str, mut now: Spot) fails { Fault 
         cut_line(mut k, i, [(from, to, words)])
         return
     }
-    let bits = bits_of(k, words, 0, words.len(), l.kind, true)?
+    k.asks = head_of(l) == "note"
+    let read = try { Option<Vec<Chunk>>.Some(bits_of(k, words, 0, words.len(), l.kind, true)?) } catch { Fault.Say { text: why } => { k.asks = false; fail Fault.Say { text: why } } }
+    k.asks = false
+    let bits = read ?? []
     let titled = l.kind == .Layer && !is_note(l) && !inset(l)
     let v = views_of(k)[i]
     lay(mut k, i, words, [b.clone() for b in bits if !(titled && b.is == .Quote)])?
@@ -878,7 +889,31 @@ priv fn table_with(k: Sheaf, home: Option<u64>, cols: [str]) -> Option<u64> {
 }
 
 /// `-label`, `-where`, `-title`, `-glow`, `-region`, `-text`: takes it away wherever it is.
+/// Every note goes, those told in steps too, and with them the steps that only showed a note. Without notes there is nothing to do: the next question may be the first.
+priv fn drop_notes(mut k: Sheaf, v: u64) {
+    let step: Option<u64> = .None
+    let bare: Vec<u64> = []
+    for i in here(k, v, [.Layer, .Step]) {
+        let l = k.lines[i].clone()
+        if l.kind == .Step { step = .Some(i) }
+        let told = false
+        for b in l.bits {
+            if told || b.is != .Head || b.name != "note" { continue }
+            told = true
+            if l.kind == .Layer { take_line(mut k, i) } else { cut_line(mut k, i, [(b.from, l.text.len(), "")]) }
+        }
+        if told { if step is .Some(s) { bare.push(s) } }
+    }
+    let left = here(k, v, [.Layer, .Step])
+    for s in bare {
+        if k.lines[s].gone || k.lines[s].bits.any({ b => b.is != .Quote }) { continue }
+        let next = [i for i in left if i > s]
+        if next.len() == 0 || k.lines[next[0]].kind == .Step { k.lines[s].gone = true }
+    }
+}
+
 priv fn drop_it(mut k: Sheaf, v: u64, views: [u64], name: str, mut now: Spot) fails { Fault } {
+    if name == "note" { drop_notes(mut k, v); return }
     if name == "title" || name == "subtitle" {
         let had = title_slots(k, v)
         if had.len() == 0 || name == "subtitle" && had.len() < 2 { fail .Say { text: "there is no $name to take away" } }

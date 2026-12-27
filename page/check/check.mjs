@@ -404,6 +404,52 @@ test('notes: what is too small to see opens closer', 'flame_small', async t => {
   const words = await t.eval(WORDS)
   ok(words.includes('← Show everything') && words.some(w => w.startsWith('flush')), 'opens with what it lies in: ' + words)
 })
+test('notes: each step of a walk lights its own, and the picture stays where it is', 'walk', async (t, p) => {
+  const go = k => t.eval(`(()=>{const r=document.querySelector('.track');r.value=${k};r.dispatchEvent(new Event('input',{bubbles:true}))})()`), top = `Math.round(document.querySelector('.stage').getBoundingClientRect().top)`
+  ok(p.wide[0].steps[1].scene.like === 0, 'sent once')
+  await go(0); await quiet(t)
+  const at = await t.eval(top)
+  await go(1); await quiet(t); await t.wait(60)
+  is(await t.eval(FADE), 0.35, 'the rest steps back')
+  ok((await t.eval(LITTEXT)).some(w => w.startsWith('parse')), 'the first')
+  is(await t.eval(top), at, 'no jump')
+  await go(2); await quiet(t); await t.wait(60)
+  is((await t.eval(LITTEXT)).filter(w => /[a-z]/.test(w)).map(w => w.split(' ')[0]), ['all', 'draw', 'main'], 'only the way there')
+  is(await t.eval(top), at, 'still none')
+})
+test('notes: part of a line, a peak, and a colour of its own', 'stretch', async t => {
+  is(await t.eval(NOTES), ['1 The way down EU in Jan 2026, Feb 2026: 80 to 9, down 89%', '2 US peaks at 45'], 'the notes')
+  ok(await t.eval(`[...document.querySelectorAll('.over g:not(.out) > path')].some(e=>e.getAttribute('stroke-width')==='4'&&e.getAttribute('stroke')==='rgb(220,20,60)')`), 'the stretch')
+  is(await t.eval(`document.querySelectorAll('.over g:not(.out) .badge').length`), 2, 'numbers')
+  is(await t.eval(`getComputedStyle(document.querySelector('.note i')).backgroundColor`), 'rgb(220, 20, 60)', 'its number too')
+})
+test('notes: what a note draws, its words beside it and not above, on nothing it is about', 'markup', async (t, p) => {
+  const said = `[...document.querySelectorAll('.markup .callout')].map(g=>[...g.querySelectorAll('text')].map(e=>e.textContent).join(' '))`
+  is(await t.eval(said), ['Tea carries it Tea: 90, 43% of all', 'Fell away Tea to Rice: 90 to 14, down 84%', 'Hardly any'], 'the words')
+  is(await t.eval(`[...document.querySelectorAll('.note:not(.unseen)')].length`), 0, 'nothing twice')
+  is(await t.eval(`document.querySelector('.notes').getBoundingClientRect().height`), 0, 'no room kept above')
+  const hits = await t.eval(`(()=>{const b=e=>e.getBoundingClientRect(),over=(a,c)=>a.left<c.right-1&&c.left<a.right-1&&a.top<c.bottom-1&&c.top<a.bottom-1,all=[...document.querySelectorAll('.markup .callout')].map(b),words=[...document.querySelectorAll('.front > text, .back > text, .over g:not(.out) > text')].map(b);return [all.some((a,i)=>all.some((c,j)=>j>i&&over(a,c))),all.some(a=>words.some(c=>over(a,c)))]})()`)
+  is(hits, [false, false], 'words on words')
+  is(await t.eval(FADE), 0.5, 'the rest steps back a little')
+  // Pointing at one note leaves only that one bright; pointing at a bar still tells about the bar.
+  const dim = `[...document.querySelectorAll('.markup > g')].map(g=>g.style.opacity)`
+  const [x, y] = await t.eval(`(()=>{const r=document.querySelectorAll('.callout')[1].getBoundingClientRect();return [r.left+20,r.top+8]})()`)
+  await t.move(x, y); await t.wait(80)
+  is(await t.eval(dim), ['0.25', '', '0.25'], 'one of them')
+  const bar = p.wide[0].scene.items.filter(i => i.k === 'rect' && i.id)[1]
+  await t.move(...await spot(t, bar.x + bar.w / 2, bar.y + bar.h - 5))
+  await t.until(TIP + `.includes('Milk')`)
+  await t.move(2, 2); await t.wait(80)
+  is(await t.eval(dim), ['', '', ''], 'all again')
+})
+test('notes: each step draws its own, and nothing of the last one stays', 'marked_steps', async t => {
+  const go = k => t.eval(`(()=>{const r=document.querySelector('.track');r.value=${k};r.dispatchEvent(new Event('input',{bubbles:true}))})()`), drawn = `document.querySelectorAll('.markup > g').length+'/'+[...document.querySelectorAll('.markup .callout')].map(g=>g.textContent).join()`
+  const top = `Math.round(document.querySelector('.stage').getBoundingClientRect().top)`, at = await t.eval(top)
+  await go(0); await quiet(t); is(await t.eval(drawn), '0/', 'none yet')
+  await go(1); await quiet(t); is((await t.eval(drawn)).slice(0, 5), '1/Tea', 'the first')
+  await go(2); await quiet(t); is((await t.eval(drawn)).slice(0, 9), '1/Down by', 'the second')
+  is(await t.eval(top), at, 'no jump')
+})
 test('notes: on bars, hovering and pinning still work', 'notes', async (t, p) => {
   is(await t.eval(NOTES), ['1 Two products carry it Tea, Milk: 80, 80% of all', '2 Rice hardly sells Rice: 5, 5% of all'], 'the notes')
   const bar = p.wide[0].scene.items.filter(i => i.k === 'rect' && i.id)[2]

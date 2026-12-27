@@ -79,10 +79,31 @@ pub struct Layer {
     pub teach: Option<Teach> = .None
     /// `note "…" where …`: words about some of what is drawn, which stays bright while the rest steps back.
     pub note: bool = false
+    /// The words of a note, cut where a formula stands in them.
+    pub words: Vec<Expr> = []
+    /// What a note draws on the picture, such as `box` and `arrow`, the section it marks by its place on the axes, and the test for what its arrow goes to.
+    pub drawn: Vec<str> = []
+    pub span: Vec<Chan> = []
+    pub goal: Option<Expr> = .None
+}
+
+/// What a note can draw around, over or beside what it is about, by any of its usual names.
+pub fn markup(w: str) -> str {
+    match w {
+        "box" | "frame" | "boxed" => "box"
+        "circle" | "ellipse" | "circled" => "circle"
+        "highlight" | "marker" => "highlight"
+        "band" | "shade" => "band"
+        "bracket" | "brace" => "bracket"
+        "underline" => "underline"
+        "cross" | "strike" => "cross"
+        "arrow" => "arrow"
+        _ => ""
+    }
 }
 
 /// One step of a story, written `> "caption" changes`. A fresh one starts from its own layers, any other from the picture before the steps.
-pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer> }
+pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer>, pub notes: Vec<Layer> = [] }
 pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [], pub style: Style = Style.new(), pub shared: Vec<Layer> = [], pub notes: Vec<Layer> = [] }
 
 pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
@@ -162,6 +183,11 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
         if b == 34 || b == 39 || b == 96 {
             let end = std.text.find_byte_from(s, i + 1, { c => c == b })
             let .Some(e) = end else { fail .Say { text: "a quote is never closed: ${s[start..n]}" } }
+            // `"{sum(if(kind="a",n))} of a"`: a quote between braces belongs to the formula.
+            while in_open_brace(s, i + 1, e) {
+                let .Some(z) = std.text.find_byte_from(s, e + 1, { c => c == b }) else { break }
+                e = z
+            }
             // Backticks hold a name, so one that isn't there is told and not drawn as text. By itself on a line it's a title.
             let k = out.len()
             let named = b == 96 && k > 0 && !wants_value(out) && (if out[k - 1].t == .Sym { out[k - 1].s != ")" && out[k - 1].s != "]" } else { out[k - 1].t == .Word && one_of(lower(out[k - 1].s), ["where", "and", "or", "not", "by"]) })
@@ -334,7 +360,17 @@ priv fn call_name(s: str) -> str {
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "under", "above", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick"]
+}
+
+/// Whether a brace opened after `from` is still open at `to` and is closed later on, with a formula in it.
+priv fn in_open_brace(s: str, from: u64, to: u64) -> bool {
+    let k = to
+    while k > from { k -= 1; let c = s.byte(k); if c == 125 { return false }; if c == 123 { break } }
+    if k >= to || s.byte(k) != 123 || !s[k..to].contains("(") { return false }
+    let j = to
+    while j < s.len() { let c = s.byte(j); if c == 123 { return false }; if c == 125 { return true }; j += 1 }
+    false
 }
 
 /// What stands between two braces: a column, or a formula such as `year(date)`.
@@ -345,6 +381,42 @@ priv fn in_braces(s: str, odd: [str]) -> Expr fails { Fault } {
     let e = any_of(mut f)?
     if !f.done() { fail .Say { text: "`{$s}` holds more than one value" } }
     e
+}
+
+/// A note as it was read, once its words and keys are ones it can have.
+priv fn as_note(move l: Layer, odd: [str], step: bool) -> Layer fails { Fault } {
+    if l.runs.len() > 0 { fail .Say { text: "a `note` can't be repeated with `k=`; `by=COLUMN` writes one for each value" } }
+    for c in l.chans { if c.key == .X || c.key == .Y { if c.vals.len() > 1 { fail .Say { text: "`${key_word(c.key)}=` on a `note` marks one section, such as `${key_word(c.key)}=A..B`" } }; l.span.push(c.clone()) } }
+    l.chans.retain({ c => c.key != .X && c.key != .Y })
+    if l.goal.is_some() && l.filter.is_none() && l.tops.len() == 0 && l.span.len() == 0 { fail .Say { text: "an arrow `to` something starts somewhere: `note \"…\" where date=2007 to date=2009`" } }
+    if l.goal.is_some() && !l.drawn.contains("arrow") { l.drawn.push("arrow") }
+    if l.span.len() > 0 && l.drawn.len() == 0 { l.drawn.push(if l.span.len() > 1 { "box" } else { "band" }) }
+    if l.drawn.len() > 0 && l.span.len() == 0 && l.filter.is_none() && l.tops.len() == 0 && !l.has(.By) && l.set.is_none() { fail .Say { text: "what should the `${l.drawn[0]}` go ${if l.drawn[0] == "arrow" { "to" } else { "around" }}? Say it with `where …`, `top …`, or a section such as `x=A..B`" } }
+    for c in l.chans {
+        if c.key != .By && c.key != .Label {
+            let k = key_word(c.key)
+            fail .Say { text: if c.key == .Color { "a `note` has one colour of its own, such as `color=crimson`; `by=` writes one note for each value" } else { if k == "size" { "a `note` picks marks by a test: `where $k=…` goes by what the picture shows there, `where $k=max($k)` finds the highest" } else { "a `note` has no `$k=`; it takes words, `where`, `top N by …`, `by=`, `label=`, `color=`, a section `x=A..B y=C..D`, and what to draw: box circle highlight band bracket underline cross arrow" } } }
+        }
+        if c.key == .By && (c.vals.len() != 1 || c.to.is_some()) { fail .Say { text: "`by=` takes one column on a `note`" } }
+    }
+    if l.wear.words.len() > 0 || l.wear.round >= 0.0 || l.wear.thick > 0.0 || l.wear.to != "" { fail .Say { text: "of looks a `note` takes only a colour, such as `color=crimson`" } }
+    if l.quote != "" { l.words = said_parts(l.quote, odd)? }
+    if !step && l.words.len() == 0 && !l.has(.By) && l.drawn.len() == 0 { fail .Say { text: "a `note` needs words: `note \"What was found\" where COLUMN=VALUE`" } }
+    l
+}
+
+/// The pieces of `"{shop} sold {sum(n)}"`, words as quotes and the rest as formulas.
+priv fn said_parts(s: str, odd: [str]) -> Vec<Expr> fails { Fault } {
+    let all: Vec<Expr> = []
+    let parts: Vec<str> = [p.clone() for p in s.split("{")]
+    if parts[0] != "" { all.push(.Quote(parts[0].clone())) }
+    for i in 1..parts.len() {
+        let two: Vec<str> = [p.clone() for p in parts[i].split("}")]
+        if two.len() != 2 || two[0].trim() == "" { return [Expr.Quote(s.clone())] }
+        all.push(in_braces(two[0].trim(), odd)?)
+        if two[1] != "" { all.push(.Quote(two[1].clone())) }
+    }
+    all
 }
 
 /// `"{name} ({type})"` is the text with each column's value put in. Braces that don't close stay as they are.
@@ -671,7 +743,7 @@ priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
 pub fn starts_note(toks: [Tok], sets: [str]) -> bool {
     let at: u64 = if toks.len() > 1 && toks[0].t != .Sym && lower(toks[0].s) != "note" && set_of(toks[0].s, sets).is_some() { 1 } else { 0 }
     if at >= toks.len() || toks[at].t != .Word || lower(toks[at].s) != "note" { return false }
-    at + 1 == toks.len() || toks[at + 1].t == .Quote || lower(toks[at + 1].s) == "where" || lower(toks[at + 1].s) == "top"
+    at + 1 == toks.len() || toks[at + 1].t == .Quote || one_of(lower(toks[at + 1].s), ["where", "top"]) || toks[at + 1].t == .Word && markup(lower(toks[at + 1].s)) != "" || at + 2 < toks.len() && toks[at + 2].s == "=" && toks[at + 1].t == .Word
 }
 
 priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose: bool) -> Layer fails { Fault } {
@@ -769,6 +841,15 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
+        if l.note && !next_eq {
+            let m = markup(w)
+            if m != "" { if !l.drawn.contains(m) { l.drawn.push(m) }; continue }
+            if w == "to" {
+                if l.goal.is_some() { fail .Say { text: "a `note` goes `to` one thing" } }
+                l.goal = .Some(any_of(mut f)?)
+                continue
+            }
+        }
         if w == "where" { let more = any_of(mut f)?; l.filter = .Some(both(l.filter, more)); continue }
         if w == "top" {
             if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
@@ -1040,7 +1121,11 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
                     for q in written_out(unquoted(toks, pieces), pieces, [])? {
                         let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
                         let l = layer(mut feed, no, q.depth, sets, names, true)?
-                        if l.note { fail Fault.Say { text: "a `note` has a line of its own above the steps; inside a step the caption says it, with `focus=` or `where`" } }
+                        if l.note {
+                            if next.caption == "" { next.caption = l.quote.clone(); l.quote = "" }
+                            next.notes.push(as_note(move l, odd, true)?)
+                            continue
+                        }
                         if next.caption == "" { next.caption = l.quote.clone(); if l.mark != .Rule && l.mark != .Text { l.quote = "" } }
                         if !l.marked { next.change = .Some(move l) } else {
                             next.fresh = next.fresh || l.mark != .Rule && l.mark != .Text
@@ -1085,9 +1170,8 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
                 let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
                 let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
                 if l.note {
-                    if l.quote == "" { fail Fault.Say { text: "a `note` needs words: `note \"What was found\" where COLUMN=VALUE`" } }
-                    if l.chans.len() > 0 { fail Fault.Say { text: "a `note` takes words and `where …` or `top N by …`, no other keys" } }
-                    now.notes.push(move l)
+                    let made = as_note(move l, odd, false)?
+                    if shot is .Some(q) { let p = q.clone(); p.notes.push(move made); shot = .Some(move p) } else { now.notes.push(move made) }
                     continue
                 }
                 if !l.marked { now.shared.push(move l); continue }

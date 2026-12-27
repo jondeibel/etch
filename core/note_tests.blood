@@ -36,16 +36,23 @@ test "a note on bars, dots and lines lights them and works out the figure" {
     assert b.ok && b.check.contains("Note 1, \"Europe leads\": EU: 80, 80% of all.") && b.check.contains("Note 2, \"The rest\": US: 20, 20% of all.")
     assert b.views[0].scene.contains("{\"t\":\"Nothing more to see\",\"ids\":[]}")
     let c = reply(VISITS, "line x=day y=visits color=shop\nnote \"North peaks early\" where shop=North")
-    assert c.ok && c.check.contains("North: 5 to 9") && c.views[0].scene.contains("\"id\":${ids_lit(c)}")
+    assert c.ok && c.check.contains("North: 5 to 7, up 40%") && c.views[0].scene.contains("\"id\":${ids_lit(c)}")
     // Bars don't make a note a layer of the picture, so its title stays what it was.
     assert a.views[0].scene.split("\"title\":")[1].split(",")[0] == reply(GOODS, "bar y=product x=sales").views[0].scene.split("\"title\":")[1].split(",")[0]
 }
 
 test "a note says what is wrong with it" {
     assert reply(GOODS, "bar y=product x=sales\nnote where region=EU").check.contains("a `note` needs words")
-    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" where region=EU color=region").check.contains("no other keys")
-    assert reply(GOODS, "bar y=product x=sales where region=EU\nnote \"Gone\" where region=US").check.contains("none of them is drawn here")
-    assert reply(GOODS, "bar y=product x=sales\n> \"Then\" note \"No\" where region=EU").check.contains("a line of its own above the steps")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" where region=EU color=region").check.contains("one colour of its own")
+    assert reply(GOODS, "bar y=product x=sales where region=EU\nnote \"Gone\" where region=US").check.contains("none of what is drawn from")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" where region=EU glow").check.contains("takes only a colour")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" size=50").check.contains("`where size=…`")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" box").check.contains("what should the `box` go around?")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" to product=Tea").check.contains("starts somewhere")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" where product=Tea to product=Coffee").check.contains("goes to nothing")
+    assert reply(GOODS, "bar x=product y=sales\nnote \"Big\" x=99").check.contains("`99` isn't there: Tea, Milk, Jam, Rice")
+    assert reply(GOODS, "box pack size=sales label=product\nnote \"Big\" x=0..3").check.contains("this picture has none there")
+    assert reply(GOODS, "bar y=product x=sales\nnote \"{nope}\" where region=EU").check.contains("no `nope`")
 }
 
 test "a question adds a note to the picture, and the notes go again" {
@@ -54,8 +61,147 @@ test "a question adds a note to the picture, and the notes go again" {
     let one = "bar y=region x=sum(sales) where year=2024\nnote \"Europe leads\" where region=EU"
     assert after(one, "note \"Asia trails\" where region=Asia") == "${one.replace("\n", " | ")} | note \"Asia trails\" where region=Asia"
     assert after(one, "-note") == base
+    assert after(base, "-note") == base
+    // Notes told in steps go too, with the steps that only showed one.
+    let story = "$base\n> \"Europe\" note where region=EU\n> \"By product\" color=product\nnote \"n\" where region=US\n> note \"Asia\" where region=Asia\n> \"Last\"\nnote \"m\" where region=EU"
+    assert after(story, "-note") == "$base | > \"By product\" color=product"
+    assert after(story, "-note ;; note \"Asia trails\" where region=Asia") == "$base | note \"Asia trails\" where region=Asia | > \"By product\" color=product"
     assert after(one, "where region=EU,US") == "bar y=region x=sum(sales) where year=2024 and region=EU,US | note \"Europe leads\" where region=EU"
     assert after(one, "color=product") == "bar y=region x=sum(sales) color=product where year=2024 | note \"Europe leads\" where region=EU"
     assert after(one, "2: \"Europe is ahead\"") == "$base | note \"Europe is ahead\" where region=EU"
     assert still_draws(base, "note \"Europe leads\" where region=EU")
+}
+
+priv const TRADE: str = "product,region,month,sales,cost\nTea,EU,2026-01,60,20\nTea,US,2026-02,30,20\nMilk,EU,2026-01,20,9\nMilk,US,2026-03,45,30\nJam,US,2026-02,15,4\nJam,EU,2026-03,25,14\nRice,US,2026-01,5,2\nRice,EU,2026-02,9,5\n"
+priv const PLANT: str = "Web -> API: calls\nAPI -> DB: reads\nAPI -> Cache: asks\nCache -> DB: fills\nJobs -> DB: writes\n"
+/// What the reply says about the notes, a line each.
+priv fn noted(data: str, spec: str) -> str { let a = reply(data, spec); if !a.ok { return a.check.clone() }; std.text.join([l.clone() for l in a.check.lines() if l.starts_with("Note")], " | ") }
+
+test "a test in a note sees every row behind a bar, and a total counts within each bar" {
+    let bars = "bar y=product x=sum(sales)\n"
+    assert noted(TRADE, "${bars}note \"n\" where region=US") == "Note, \"n\": 4 trades: 209." || ids_lit(reply(TRADE, "${bars}note \"n\" where region=US")).split(",").len() == 4
+    for by in ["where sum(sales)>50", "where x>50", "where x=50..100", "top 2 by x", "top 2 by sales", "top 2 product by sum(sales)", "top 2 product by x"] {
+        assert noted(TRADE, "${bars}note \"n\" $by") == "Note, \"n\": Tea, Milk: 155, 74% of all."
+    }
+    assert noted(TRADE, "${bars}note \"n\" where x=min(x)") == "Note, \"n\": Rice: 14, 6.7% of all."
+    // Three bars of Tea are Tea, whatever else sets them apart.
+    assert noted(TRADE, "bar y=product x=sum(sales) color=region\nnote \"n\" where product=Tea") == "Note, \"n\": Tea: 90, 43% of all."
+}
+
+test "the words of a note are a formula like any label" {
+    let bars = "bar y=product x=sum(sales)\n"
+    assert noted(TRADE, "${bars}note \"{product} sold {sum(sales)}, {share()} of it\" where product=Tea") == "Note, \"Tea sold 90, 43% of it\": Tea: 90, 43% of all."
+    assert noted(TRADE, "${bars}note \"{sum(sales)-sum(cost)} left\" top 2 by x") == "Note, \"76 left\": Tea, Milk: 155, 74% of all."
+    assert noted(TRADE, "${bars}note \"Tea {sum(if(product=\"Tea\",sales))}, the rest {sum(if(product!=Tea,sales))}\"") == "Note, \"Tea 90, the rest 119\"."
+    let a = reply(TRADE, "${bars}note \"Tea\" where product=Tea label=\"{sum(cost)} spent\" color=crimson")
+    assert a.views[0].scene.contains("\"say\":\"$$40 spent\"") && a.views[0].scene.contains("\"c\":\"#")
+    assert !reply(TRADE, "${bars}note \"Tea\" where product=Tea label=none").views[0].scene.contains("\"say\"")
+    assert noted(STACKS, "frames box tree size=total label=name\nnote \"{sum(own)} by itself, {share(own)}\" where name=parse").starts_with("Note, \"15 samples by itself, 15%\"")
+}
+
+test "by= writes a note for each value" {
+    assert noted(TRADE, "bar y=product x=sum(sales) color=region\nnote by=product top 2 product by sum(sales)") == "Note 1, \"Tea\": Tea: 90, 43% of all. | Note 2, \"Milk\": Milk: 65, 31% of all."
+    // Each has its own highest.
+    let a = reply(TRADE, "line x=month y=sum(sales) color=region\nnote \"{region} peaks at {y}\" by=region where y=max(y)")
+    assert a.check.contains("\"EU peaks at 80\": EU in Jan 2026: 80.") && a.check.contains("\"US peaks at 45\"")
+    let many = "name,n\n${std.text.join(["p$i,$i" for i in 1..20], "\n")}\n"
+    assert reply(many, "bar y=name x=n\nnote by=name").check.contains("would write 19 notes")
+}
+
+test "a note on part of a line marks that part" {
+    let a = reply(TRADE, "line x=month y=sum(sales) color=region\nnote \"n\" where region=EU and month=2026-01..2026-02")
+    assert a.check.contains("80 to 9, down 89%") && a.views[0].scene.contains("\"at\":[[\"line/0/EU/\",\"M")
+    let whole = reply(TRADE, "line x=month y=sum(sales) color=region\nnote \"n\" where region=EU").views[0].scene
+    assert whole.contains("\"ids\":[\"line/0/EU/\"]") && !whole.contains("\"at\":[")
+    assert reply(TRADE, "line x=month y=sum(sales) each=region\nnote \"n\" where region=EU").views[0].scene.contains("\"ids\":[\"line/0/")
+    assert reply(TRADE, "area x=month y=sum(sales)\nnote \"n\" where month>=2026-02").views[0].scene.contains("\"at\":[[\"area/0/")
+}
+
+test "rows of another table light what goes by the same names" {
+    let bars = "bar y=product x=sum(sales)\n"
+    assert noted(TRADE, "set big = product t=sum(sales)\n${bars}big note \"n\" where t>50") == "Note, \"n\": Tea, Milk: 155, 74% of all."
+    assert noted(STACKS, "frames box tree size=total label=name\nfunctions note \"n\" top 2 by own").starts_with("Note, \"n\": paint, lex: 65 samples, 65%")
+    assert noted(PLANT, "box layers\narrow\nlinks note \"n\" where to=DB") == "Note, \"n\": API to DB, Cache to DB, Jobs to DB."
+}
+
+test "under and above follow a tree or links, in notes and in every filter" {
+    assert noted(PLANT, "box layers\narrow\nnote \"n\" where under(API)") == "Note, \"n\": DB, Cache."
+    assert ids_lit(reply(PLANT, "box layers\narrow\nnote \"n\" where above(name=DB)")).split(",").len() == 4
+    let flame = "frames box tree size=total label=name\n"
+    assert noted(STACKS, "${flame}note \"n\" where above(name=lex)") == "Note, \"n\": all > main > load > parse."
+    assert reply(STACKS, "${flame}note \"n\" where above(name=lex)").views[0].scene.contains("\"only\":1")
+    assert reply(STACKS, "frames bar y=name x=own where under(name=load)").check.contains("drew 3 bars")
+    assert reply(STACKS, "frames bar y=name x=own where under(laod)").check.contains("`load`")
+    assert reply(TRADE, "bar y=product x=sales where under(product=Tea)").check.contains("neither")
+}
+
+/// What the page is told to draw for the notes of the first picture.
+priv fn marked(data: str, spec: str) -> str { let a = reply(data, spec); if !a.ok { return a.check.clone() }; let p = a.views[0].scene.split("\"notes\":["); p[1].split(",\"items\":")[0].clone() }
+
+test "a note draws boxes, circles and arrows on what it is about, in any order and together" {
+    let bars = "bar y=product x=sum(sales)\n"
+    assert marked(TRADE, "${bars}note \"n\" box where product=Tea").contains("\"as\":[\"box\"]")
+    assert marked(TRADE, "${bars}note circle arrow \"n\" top 1 by x color=crimson").contains("\"as\":[\"circle\",\"arrow\"]")
+    assert marked(TRADE, "${bars}note where product=Tea \"n\" highlight underline").contains("\"as\":[\"highlight\",\"underline\"]")
+    // Without words it only draws, and a band is told how far the plot goes.
+    let band = marked(TRADE, "${bars}note band where product=Tea")
+    assert band.contains("\"t\":\"\"") && band.contains("\"as\":[\"band\"]") && band.contains("\"flat\":1") && band.contains("\"rooms\":[[")
+    // The figure still stands beside the words, and a bare name doesn't.
+    assert band.contains("\"say\":\"Tea: 90, 43% of all\"")
+    assert !marked(PLANT, "box layers\narrow\nnote \"n\" box where name=API").contains("\"say\"")
+    // Outside of a note these are still marks.
+    assert reply(TRADE, "box size=sales label=product\nnote \"n\" box where product=Tea").check.contains("drew 8 boxes")
+}
+
+test "a note marks a section of the axes, with or without anything in it" {
+    let line = "line x=day y=visits color=shop\n"
+    let a = marked(VISITS, "${line}note \"n\" x=2026-01-02..2026-01-03")
+    assert a.contains("\"as\":[\"band\"],\"in\":[[") && a.contains("\"at\":[[")
+    assert marked(VISITS, "${line}note \"n\" x=2026-01-02..2026-01-03 y=5..9").contains("\"as\":[\"box\"],\"in\":[[")
+    assert marked(VISITS, "${line}note \"n\" x=2026-01-02 circle").contains("\"as\":[\"circle\"],\"in\":[[")
+    // The axis reaches a section that nothing got to, and the reply says it is empty.
+    let far = reply(VISITS, "${line}note \"Nobody\" y=20..25")
+    assert far.ok && far.check.contains("Note, \"Nobody\": nothing that is drawn lies in this section.") && far.views[0].scene.contains("\"in\":[[")
+    assert marked(TRADE, "bar x=product y=sum(sales)\nnote \"n\" x=Milk").contains("\"in\":[[")
+    // One for every small picture.
+    assert marked(VISITS, "line x=day y=visits each=shop\nnote \"n\" x=2026-01-02..2026-01-03").split("\"in\":")[1].split("],[").len() == 2
+}
+
+test "an arrow goes from what a note is about to something else, and says how they differ" {
+    let bars = reply(TRADE, "bar y=product x=sum(sales)\nnote \"Fell away\" where product=Tea to product=Rice")
+    assert bars.check.contains("Note, \"Fell away\": Tea to Rice: 90 to 14, down 84%.") && bars.views[0].scene.contains("\"as\":[\"arrow\"],\"to\":{\"ids\":[\"")
+    let line = reply(VISITS, "line x=day y=visits color=shop\nnote \"n\" where shop=South and y=min(y) to shop=South and y=max(y)")
+    assert line.check.contains("up 167%") && line.views[0].scene.contains("\"to\":{\"ids\":[") && line.views[0].scene.split("\"to\":{")[1].contains("\"at\":[[")
+    assert noted(PLANT, "box layers\narrow\nnote \"n\" where name=Web to name=DB") == "Note, \"n\": Web to DB."
+}
+
+test "what a note draws is changed like any other word" {
+    let one = "bar y=region x=sum(sales)\nnote \"Europe\" box where region=EU"
+    assert after(one, "2: -box circle") == "bar y=region x=sum(sales) | note \"Europe\" circle where region=EU"
+    assert after(one, "2: arrow") == "bar y=region x=sum(sales) | note \"Europe\" box arrow where region=EU"
+    assert after(one, "2: to region=US").contains("to region=US")
+    assert after(one, "-note ;; note circle \"US\" where region=US") == "bar y=region x=sum(sales) | note circle \"US\" where region=US"
+}
+
+test "notes that come with the data stand on the first picture" {
+    let a = reply(STACKS, "note \"Parsing\" box where name=parse")
+    assert a.ok && a.check.contains("Note, \"Parsing\": parse: 45 samples") && a.views[0].scene.contains("\"flame\":{")
+}
+
+test "steps can carry notes, and send the picture once" {
+    let a = reply(TRADE, "bar y=product x=sum(sales)\n> \"First Tea\" note where product=Tea\n> note \"Then {x} of Milk\" where product=Milk\n> \"Only Europe\" where region=EU")
+    assert a.ok && a.views[0].steps.len() == 4
+    let s = a.views[0].steps
+    assert s[1].say == "First Tea" && s[1].scene.starts_with("{\"like\":0,") && s[1].scene.contains("\"ids\":[\"")
+    assert s[2].scene.starts_with("{\"like\":0,") && !s[3].scene.contains("\"like\"")
+    assert a.check.contains("> First Tea\nNote: Tea: 90, 43% of all.\n")
+}
+
+test "notes hold on every kind of picture" {
+    for l in ["dot x=cost y=sales", "cell x=region y=product color=sum(sales)", "box pack size=sales in=region label=product", "box grid label=product", "bar ring y=sales color=product", "bar polar x=product y=sum(sales)", "bar x=bin(sales)", "bar y=product x=sum(sales) each=region", "circle(sqrt(sales)) grid label=product", "path x=0,1 y=norm(sales),norm(cost) color=product", "text y=month label=product", "bar y=product x=sum(sales) play=month", "line x=month y=sales color=product", "line x=month y=sales color=product z=cost", "area x=month y=sum(sales) color=product"] {
+        let a = reply(TRADE, "$l\nnote \"n\" where product=Tea")
+        assert a.ok && a.check.contains("Note, \"n\": ")
+        let lit = (if a.views[0].steps.len() > 0 { a.views[0].steps[0].scene } else { a.views[0].scene }).split("\"notes\":[")[1].split("\"ids\":[")[1].split("]")[0].clone()
+        assert lit != ""
+    }
 }

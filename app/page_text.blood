@@ -57,6 +57,12 @@ button.note:hover, button.note.on { background: var(--wash); }
 .note small { font-size: 12px; color: var(--soft); font-variant-numeric: lining-nums tabular-nums; margin-left: 4px; }
 .note i { flex: none; width: 17px; height: 17px; margin-top: 1.5px; border-radius: 50%; background: var(--ink); color: var(--surface); font: 600 10.5px/17px var(--font); text-align: center; }
 .badge { font: 600 10.5px var(--font); }
+.notes.none { margin: 0; }
+.markup > g { transition: opacity .15s ease-out; }
+.markup.later > g { animation: drawn .25s ease-out both; }
+.callout { pointer-events: auto; cursor: default; }
+@keyframes drawn { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .markup.later > g { animation: none; } }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 8px 0 0 -4px; font-size: 12px; }
 .legend button { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 4px; transition: opacity .15s; }
 .legend.some button:not(.on) { opacity: .45; }
@@ -958,7 +964,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   const moving = how === 'move' && !first && !calm.matches && document.visibilityState !== 'hidden'
   const from = moving ? keyed(old) : new Map()
   now = s
-  for (const l of Object.values(layers)) l.replaceChildren()
+  for (const l of [...Object.values(layers), drawnOn, underlay]) l.replaceChildren()
   ghosts.replaceChildren()
   leaving = []
   // Past this many shapes the move is drawn on a canvas, and the shapes become elements again when they arrive.
@@ -1001,7 +1007,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   for (const m of old) if (moving && !used.has(m) && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
   layers.main.append(ghosts)
   for (const [name, list] of Object.entries(group)) layers[name].append(...list)
-  layers.front.append(band, crossline)
+  layers.front.append(drawnOn, band, crossline); layers.back.append(underlay)
   const tall = Math.max(floor, moving && motion ? Math.max(motion.h, s.h) : moving ? Math.max(shownHeight, s.h) : s.h)
   fit(tall)
   if (!moving) { motion = null; crowd.hidden = true; settled(); return }
@@ -1037,7 +1043,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
         if (n.head) full[n.p.layer].push(n.head)
       }
       for (const [name, list] of Object.entries(full)) layers[name].replaceChildren(...list)
-      layers.front.append(band, crossline)
+      layers.front.append(drawnOn, band, crossline); layers.back.append(underlay)
       crowd.hidden = true
     }
     fit(Math.max(s.h, floor))
@@ -1191,6 +1197,7 @@ function settled() {
     all.slice(0, all.some(p => p.it.mv) ? 150 : 600).forEach((p, k) => { p.lane = k; layers.main.append(traffic(p)) })
   }
   if (pinned && !(pinned.tone ? now.parts.some(p => p.it.c === pinned.tone) : now.byId.has(pinned.id))) pinned = null
+  drawMarkup()
   light()
   if (pointer) point(pointer)
 }
@@ -1315,21 +1322,26 @@ const notesOf = () => (now && now.scene.notes) || []
 function idsOf(list) {
   const map = framesOf(now.scene), out = new Set()
   for (const n of list) for (const id of n.ids) {
-    const me = map && map.get(id)
-    if (!me) out.add(id)
+    const me = map && !n.only && map.get(id)
+    if (!me) { out.add(id); if (n.to) for (const q of n.to.ids) out.add(q) }
     else for (const r of now.scene.flame.rows) if (under(r, me)) out.add(r[0])
   }
   return [...out]
 }
 function drawNotes(scene) {
-  const list = scene.notes || [], many = list.filter(n => n.ids.length).length > 1
+  const list = scene.notes || [], many = list.filter(n => n.ids.length && !n.as).length > 1
   noted = chosen = null
-  top.notes.hidden = !list.length
+  // Steps with a note each keep the room of the one with the most, so the picture stays where it is.
+  const most = Math.max(...(stepsOf(views()[at]) || [{ scene }]).map(s => (s.scene.notes || []).filter(n => (n.t || n.say) && !n.as).length))
+  top.notes.hidden = !most
+  top.notes.style.minHeight = most ? most * 28 + 'px' : ''
   let k = 0
   top.notes.replaceChildren(...list.map((n, i) => {
     const b = el(n.ids.length ? 'button' : 'p', 'note'), words = el('span', '', n.t)
     if (n.say) words.append(' ', el('small', '', n.say))
-    if (many && n.ids.length) b.append(el('i', '', String(++k)))
+    b.hidden = !n.t && !n.say
+    if (n.as) b.classList.add('unseen')
+    if (many && n.ids.length && !n.as) { const e = el('i', '', String(++k)); if (n.c) { e.style.background = css(tone(n.c)); e.style.color = css(against(n.c)) } b.append(e) }
     b.append(words)
     if (!n.ids.length) return b
     b.type = 'button'
@@ -1359,15 +1371,34 @@ function noteLight() {
 }
 /** Outlines around what a note is about, and its number when there are several. */
 function drawBadges(g, list) {
-  const numbered = notesOf().filter(n => n.ids.length)
+  const numbered = notesOf().filter(n => n.ids.length && !n.as)
   for (const n of list) {
+    const own = n.c ? tone(n.c) : ink, on = n.c ? against(n.c) : surface
+    // The stretch of a line that a note is about, or a single point of it.
+    for (const [id, d] of [...n.at || [], ...n.to && n.to.at || []]) {
+      const line = (now.byId.get(id) || []).find(p => p.g === 'path' && p.it.c !== 'axis'), one = !d.includes('L'), c = n.c ? own : line ? tone(line.it.c) : ink
+      const spot = d.slice(1).split('L')[0].split(' ')
+      for (const [paint, more] of [[surface, 3], [c, 0]]) {
+        const o = svg(one ? 'circle' : 'path')
+        if (one) { o.setAttribute('cx', spot[0]); o.setAttribute('cy', spot[1]); o.setAttribute('r', 5 + more / 2); o.setAttribute('fill', css(paint)) } else { o.setAttribute('d', d); o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(paint)); o.setAttribute('stroke-width', 4 + more); o.setAttribute('stroke-linecap', 'round'); o.setAttribute('stroke-linejoin', 'round') }
+        g.append(o)
+      }
+    }
+    if (n.as) continue
+    if (n.at && n.at.length && numbered.length > 1) {
+      const pts = n.at[0][1].slice(1).split('L').map(q => q.split(' ').map(Number)), q = pts.length === 2 ? [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] : pts[pts.length >> 1]
+      // Beside it where the name of the axis stands above.
+      const high = q[1] < 36
+      badge(g, q[0] + (high ? (q[0] > now.w - 40 ? -17 : 17) : 0), q[1] - (high ? 0 : 15), numbered.indexOf(n) + 1, own, on)
+    }
+    if (n.at && n.at.length) continue
     const wide = p => (p.b[2] - p.b[0]) * (p.b[3] - p.b[1]), parts = n.ids.flatMap(id => now.byId.get(id) || []).filter(p => p.g !== 'text').sort((a, b) => wide(b) - wide(a))
     if (!parts.length) continue
     // Around slivers side by side the outlines would be all there is to see.
     for (const p of parts.slice(0, 80)) if (p.g !== 'path' && (p === parts[0] || (p.b[2] - p.b[0]) * scale >= 6)) {
       const o = svg('path')
       o.setAttribute('d', p.g === 'shape' ? box(p.v) : p.it.d)
-      o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', 1.5)
+      o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(own)); o.setAttribute('stroke-width', n.c ? 2 : 1.5)
       g.append(o)
     }
     const p = parts[0], small = Math.max(p.b[2] - p.b[0], p.b[3] - p.b[1]) * scale
@@ -1375,20 +1406,270 @@ function drawBadges(g, list) {
     if (numbered.length < 2 && small < 30 && parts.length < 4) {
       const c = svg('circle')
       c.setAttribute('cx', (p.b[0] + p.b[2]) / 2); c.setAttribute('cy', (p.b[1] + p.b[3]) / 2); c.setAttribute('r', small / scale / 2 + 8)
-      c.setAttribute('fill', 'none'); c.setAttribute('stroke', css(ink)); c.setAttribute('stroke-width', 2)
+      c.setAttribute('fill', 'none'); c.setAttribute('stroke', css(own)); c.setAttribute('stroke-width', 2)
       g.append(c)
     }
     if (numbered.length < 2) continue
     const l = p.g === 'path' && p.f[0]
-    const x = clamp(l ? l[l.length - 2] : p.b[2] - (p.it.k === 'dot' ? 0 : 5), 9, now.w - 9), y = clamp(l ? l[l.length - 1] : p.b[1] + (p.it.k === 'dot' ? 0 : 1), 9, shownHeight - 9)
-    const c = svg('circle'), t = svg('text')
-    c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', 8.5)
-    c.setAttribute('fill', css(ink)); c.setAttribute('stroke', css(surface)); c.setAttribute('stroke-width', 1.5)
-    t.setAttribute('x', x); t.setAttribute('y', y + 3.8); t.setAttribute('text-anchor', 'middle'); t.setAttribute('fill', css(surface)); t.setAttribute('class', 'badge')
-    t.textContent = numbered.indexOf(n) + 1
-    g.append(c, t)
+    badge(g, l ? l[l.length - 2] : p.b[2] - (p.it.k === 'dot' ? 0 : 5), l ? l[l.length - 1] : p.b[1] + (p.it.k === 'dot' ? 0 : 1), numbered.indexOf(n) + 1, own, on)
   }
 }
+// ---- What a note draws on the picture: boxes, circles, underlay, brackets and arrows, with its words beside them
+
+const drawnOn = svg('g', 'markup'), underlay = svg('g')
+/** The notes whose words stand in the picture itself; the others keep theirs above it. */
+let inPicture = new Set()
+const grown = (b, by) => [b[0] - by, b[1] - by, b[2] + by, b[3] + by]
+const spanOf = list => list.reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity])
+const liesIn = (b, o) => o[0] >= b[0] - 0.5 && o[1] >= b[1] - 0.5 && o[2] <= b[2] + 0.5 && o[3] <= b[3] + 0.5
+const overlap = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]))
+const pointsOf = d => d.slice(1).split('L').map(q => q.split(' ').map(Number))
+/** Whether the line from p to q comes into the box. */
+function enters(p0, p1, q0, q1, b) {
+  let lo = 0, hi = 1
+  for (const [p, d, a, z] of [[p0, q0 - p0, b[0], b[2]], [p1, q1 - p1, b[1], b[3]]]) {
+    if (Math.abs(d) < 1e-9) { if (p < a || p > z) return false; continue }
+    const s = (a - p) / d, t = (z - p) / d
+    lo = Math.max(lo, Math.min(s, t)); hi = Math.min(hi, Math.max(s, t))
+  }
+  return lo <= hi
+}
+/** Where the marks of an aim lie, as boxes. */
+function placesOf(aim) {
+  if (aim.at && aim.at.length) return aim.at.map(([, d]) => spanOf(pointsOf(d).map(([x, y]) => [x - 5, y - 5, x + 5, y + 5])))
+  const out = []
+  for (const id of aim.ids) {
+    const all = now.byId.get(id) || [], marks = all.filter(p => p.g !== 'text')
+    let b = spanOf((marks.length ? marks : all).map(p => p.b))
+    // The name or number written on a mark belongs to it.
+    if (marks.length && !marks.some(p => p.g === 'path')) for (const p of all) if (p.g === 'text' && p.it.s !== 'tick' && p.it.s !== 'axis' && overlap(grown(b, 12), p.b) > 0) b = spanOf([b, p.b])
+    if (b[0] <= b[2] && b[2] > 0 && b[0] < now.w) out.push([Math.max(b[0], 0), b[1], Math.min(b[2], now.w), b[3]])
+  }
+  return out
+}
+/** Things that lie together are marked as one, as long as nothing else would be taken in with them. */
+function gathered(list, ids) {
+  if (list.length < 2) return list
+  const others = now.parts.filter(p => p.g !== 'text' && p.g !== 'path' && p.layer === 'main' && p.who !== undefined && !ids.has(p.who)).map(p => p.b)
+  const alone = b => !others.some(o => liesIn(b, o))
+  const whole = spanOf(list)
+  if (alone(whole)) return [whole]
+  let near = []
+  for (const b of list) {
+    let mine = b
+    const apart = []
+    for (const q of near) if (overlap(grown(q, 5), grown(mine, 5)) > 0 && alone(spanOf([q, mine]))) mine = spanOf([q, mine]); else apart.push(q)
+    near = [...apart, mine]
+  }
+  for (let again = near.length <= 14; again;) {
+    again = false
+    for (let i = 0; i < near.length && !again; i++) for (let j = i + 1; j < near.length && !again; j++) {
+      const b = spanOf([near[i], near[j]])
+      if (alone(b)) { near = near.filter((_, k) => k !== i && k !== j).concat([b]); again = true }
+    }
+  }
+  // Outlines that would run into each other become one, whatever lies between.
+  for (let was = 0; was !== near.length;) {
+    was = near.length
+    for (let i = 0; i < near.length; i++) for (let j = near.length - 1; j > i; j--) if (overlap(grown(near[i], 6), grown(near[j], 6)) > 0) { near[i] = spanOf([near[i], near[j]]); near.splice(j, 1) }
+  }
+  return near
+}
+const roundBox = (b, r) => box([b[0], b[1], b[2] - b[0], b[3] - b[1], ...Array(4).fill(Math.max(0, Math.min(r, (b[2] - b[0]) / 2, (b[3] - b[1]) / 2)))])
+function inkLine(g, d, c, w, under) {
+  for (const [paint, more] of under ? [[surface, 3], [c, 0]] : [[c, 0]]) {
+    const o = svg('path')
+    for (const [k, v] of Object.entries({ d, fill: 'none', stroke: css(paint), 'stroke-width': w + more, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })) o.setAttribute(k, v)
+    if (paint === surface) o.setAttribute('stroke-opacity', 0.8)
+    g.append(o)
+  }
+}
+function washOver(b, c, o, r) {
+  const p = svg('path')
+  p.setAttribute('d', roundBox(b, r)); p.setAttribute('fill', css(c)); p.setAttribute('fill-opacity', o)
+  underlay.append(p)
+}
+/** The point of a box nearest to another one, from which an arrow leaves. */
+const edgeTo = (b, x, y) => [clamp(x, b[0], b[2]), clamp(y, b[1], b[3])]
+function bentArrow(g, from, to, c, out) {
+  const dx = to[0] - from[0], dy = to[1] - from[1], far = Math.hypot(dx, dy)
+  if (far < 5) return
+  // A little bent, so that it doesn't look like a line of the picture.
+  const bend = Math.min(far * 0.14, 26) * (dx * dy > 0 ? 1 : -1), wide = Math.min(far * 0.3, 50)
+  const mid = out ? [out[0] ? Math.max(from[0], to[0]) + wide : (from[0] + to[0]) / 2, out[1] ? Math.min(from[1], to[1]) - wide * 0.6 : (from[1] + to[1]) / 2] : [(from[0] + to[0]) / 2 - dy / far * bend, (from[1] + to[1]) / 2 + dx / far * bend]
+  if (out) mid[0] = Math.min(mid[0], now.w - 2)
+  const on = k => [0, 1].map(i => (1 - k) ** 2 * from[i] + 2 * k * (1 - k) * mid[i] + k * k * to[i])
+  const a = Math.atan2(to[1] - mid[1], to[0] - mid[0]), n = Math.min(8, far * 0.45), wing = s => `${n2(to[0] - n * Math.cos(a + s))} ${n2(to[1] - n * Math.sin(a + s))}`
+  inkLine(g, `M${n2(from[0])} ${n2(from[1])}Q${n2(mid[0])} ${n2(mid[1])} ${n2(to[0])} ${n2(to[1])}M${wing(0.5)}L${n2(to[0])} ${n2(to[1])}L${wing(-0.5)}`, c, 1.75, true)
+  return Array.from({ length: 15 }, (_, i) => on(i / 14))
+}
+function lined(t, style, room) {
+  const out = []
+  let line = ''
+  for (const w of t.split(/\s+/)) { const next = line ? line + ' ' + w : w; if (line && textWidth(next, style) > room) { out.push(line); line = w } else line = next }
+  if (line) out.push(line)
+  return out
+}
+/** Where an arrow meets a shape that doesn't fill its box, such as a slice or a country. */
+function rimOf(n, b, from) {
+  if (n.as.length > 1) return null
+  const all = n.ids.flatMap(id => now.byId.get(id) || []).filter(p => p.g === 'area' && overlap(p.b, b) > 0)
+  let best = null, least = Infinity
+  for (const p of all) for (const l of p.f) for (let k = 0; k < l.length; k += 2) { const d = Math.hypot(l[k] - from[0], l[k + 1] - from[1]); if (d < least) { least = d; best = [l[k], l[k + 1]] } }
+  return best && least > 8 ? [best[0] + (from[0] - best[0]) / least * 4, best[1] + (from[1] - best[1]) / least * 4] : null
+}
+/** The best place for a note's words: near what they are about, on nothing that is read. */
+function placeWords(w, h, about, far, taken, inner, lit, zones) {
+  const W = now.w, H = Math.max(now.h, shownHeight), [x0, y0, x1, y1] = about, list = []
+  const add = (x, y, cost) => { if (x >= 0 && y >= 0 && x + w <= W && y + h <= H) list.push([x, y, cost]) }
+  if (inner && x1 - x0 >= w + 12) for (const y of [y0 + 5, y1 - h - 5]) if (y1 - y0 >= h + 10) for (const x of [(x0 + x1 - w) / 2, x0 + 7, x1 - w - 7]) add(x, y, 0)
+  for (const [k, gap] of (far ? [30, 46, 66, 92, 126, 170] : [7, 18, 34, 56, 86, 124]).entries()) {
+    const cost = 0.05 + k * 0.09
+    // Beside something tall the words can stand anywhere along it.
+    if (y1 - y0 > h * 3) for (const x of [x1 + gap, x0 - gap - w]) for (let y = y0 + h; y < y1 - h; y += Math.max(16, (y1 - y0) / 10)) add(x, y, cost + 0.02 + (y - y0) / (y1 - y0) * 0.1)
+    for (const y of [y0 - gap - h, y1 + gap]) for (const [x, more] of [[(x0 + x1 - w) / 2, 0], [x0, 0.01], [x1 - w, 0.01], [x0 - w - gap * 0.6, 0.05], [x1 + gap * 0.6, 0.05], [clamp((x0 + x1 - w) / 2, 2, W - w - 2), 0.04]]) add(x, y, cost + more)
+    for (const x of [x1 + gap, x0 - gap - w]) for (const [y, more] of [[(y0 + y1 - h) / 2, 0.02], [y0, 0.03], [y1 - h, 0.03]]) add(x, y, cost + more)
+  }
+  let best = null, least = Infinity
+  const parts = now.parts.filter(p => (p.layer !== 'back' || p.g === 'text') && !p.off)
+  for (const [x, y, cost] of list) {
+    const b = [x - 3, y - 2, x + w + 3, y + h + 2], all = (b[2] - b[0]) * (b[3] - b[1])
+    let sum = cost
+    if (cost > 0.2) { const p = edgeTo(b, (x0 + x1) / 2, (y0 + y1) / 2), z = edgeTo(about, ...p); if (taken.some(q => overlap(q, about) === 0 && enters(...p, ...z, q))) sum += 0.8 }
+    for (const q of zones) sum += overlap(b, q) / all * 0.8
+    for (const q of taken) sum += overlap(b, q) / all * 14 + (overlap(b, q) > 0 ? 5 : 0)
+    for (const p of parts) {
+      if (sum >= least) break
+      const o = p.b
+      if (o[0] > b[2] || o[2] < b[0] || o[1] > b[3] || o[3] < b[1]) continue
+      const mine = lit.has(p.who)
+      if (p.g === 'text') sum += (mine ? 3 : 1.6) * overlap(b, o) / all + (mine ? 2.4 : 2)
+      else if (p.g === 'path') { let hits = 0; for (const l of p.f) for (let k = 2; k < l.length && hits < 6; k += 2) if (enters(l[k - 2], l[k - 1], l[k], l[k + 1], b)) hits++; sum += (mine ? 0.7 : 0.16) * Math.min(hits, 6) }
+      else sum += (mine ? 1.6 : 0.4) * overlap(b, o) / all + (mine ? 0.3 : 0.05)
+    }
+    if (sum < least) { least = sum; best = [x, y] }
+  }
+  return best
+}
+function drawMarkup() {
+  drawnOn.replaceChildren(); underlay.replaceChildren()
+  // A picture opens with its notes on it; later ones come in softly.
+  drawnOn.classList.toggle('later', performance.now() > 1500)
+  inPicture = new Set()
+  if (!now) return
+  const list = notesOf(), taken = [], works = [], k = scale < 1 ? 1 / Math.max(scale, 0.6) : 1
+  for (const [i, n] of list.entries()) {
+    if (!n.as) continue
+    const g = svg('g'), own = n.c ? tone(n.c) : ink, has = w => n.as.includes(w), lit = new Set(idsOf([n]))
+    const aim = placesOf(n), spans = n.in || [], goal = n.to ? gathered(placesOf(n.to), new Set(n.to.ids)) : []
+    if (!aim.length && !spans.length) continue
+    g.dataset.note = i
+    const inside = b => [Math.max(b[0], 1), Math.max(b[1], 1), Math.min(b[2], now.w - 1), b[3]]
+    const around = spans.length && !has('arrow') ? spans : gathered(aim.length ? aim : spans, new Set(n.ids))
+    // A band runs through the whole plot; without one it is a wash over the thing itself.
+    if (has('band')) for (const b of spans.length ? spans : around) {
+      const rooms = spans.length ? [b] : (n.rooms || []).filter(r => overlap(grown(r, 6), grown(b, 1)) > 0), pad = 3
+      if (b[2] - b[0] < 1.5 || b[3] - b[1] < 1.5) { inkLine(g, `M${n2(b[0])} ${n2(b[1])}L${n2(b[2])} ${n2(b[3])}`, own, 1.75); continue }
+      for (const r of rooms.length ? rooms : [grown(b, 4)]) washOver(spans.length || !rooms.length ? r : n.flat ? [r[0], b[1] - pad, r[2], b[3] + pad] : [b[0] - pad, r[1], b[2] + pad, r[3]], own, n.c ? 0.16 : 0.08, spans.length ? 0 : 2)
+    }
+    if (has('highlight')) for (const b of around) washOver(inside(grown(b, 4)), n.c ? own : mode === 'dark' ? [214, 158, 20] : [255, 214, 64], mode === 'dark' ? 0.3 : 0.38, 5)
+    let edge = around
+    if (has('box')) { edge = around.map(b => (spans.includes(b) ? b : inside(grown(b, framesOf(now.scene) ? 2 : 5)))); for (const b of edge) if (spans.includes(b)) inkLine(underlay, roundBox(b, 5), own, 2); else inkLine(g, roundBox(b, 5), own, 2, true) }
+    if (has('circle')) {
+      const rings = around.map(b => { const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = Math.max((b[2] - b[0]) / 2 * 1.22 + 5, 10), ry = Math.max((b[3] - b[1]) / 2 * 1.22 + 5, 10), m = b[2] - b[0] < 26 && b[3] - b[1] < 26 ? Math.max(rx, ry) : 0; return [cx - (m || rx), cy - (m || ry), cx + (m || rx), cy + (m || ry)] })
+      for (const [j, b] of rings.entries()) {
+        const q = around[j], long = (q[2] - q[0]) / (q[3] - q[1] || 1)
+        // Around something long and thin a pill sits closer than an ellipse.
+        if (Math.max(q[2] - q[0], q[3] - q[1]) > 40 && (long > 2.6 || long < 0.38)) { rings[j] = grown(q, 7); inkLine(g, roundBox(rings[j], 99), own, 2, true); continue }
+        const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, rx = (b[2] - b[0]) / 2, ry = (b[3] - b[1]) / 2; inkLine(g, `M${n2(cx - rx)} ${n2(cy)}A${n2(rx)} ${n2(ry)} 0 1 1 ${n2(cx + rx)} ${n2(cy)}A${n2(rx)} ${n2(ry)} 0 1 1 ${n2(cx - rx)} ${n2(cy)}Z`, own, 2, true) }
+      edge = has('box') ? edge.map((b, j) => spanOf([b, rings[j]])) : rings
+    }
+    if (has('underline')) for (const b of around) { inkLine(g, `M${n2(b[0])} ${n2(b[3] + 4)}H${n2(b[2])}`, own, 2.5, true); edge = edge.map(q => (q === b ? [b[0], b[1], b[2], b[3] + 6] : q)) }
+    if (has('cross')) for (const b of around) inkLine(g, `M${n2(b[0])} ${n2(b[1])}L${n2(b[2])} ${n2(b[3])}M${n2(b[2])} ${n2(b[1])}L${n2(b[0])} ${n2(b[3])}`, own, 2, true)
+    if (has('bracket')) edge = edge.map(b => {
+      const r = 5
+      // Beside the longest bar there may be no room for it.
+      if (n.flat && b[2] + 16 >= now.w) { const q = grown(b, 5); inkLine(g, roundBox(q, 5), own, 2, true); return q }
+      if (n.flat || !n.at && b[3] - b[1] > (b[2] - b[0]) * 1.4) {
+        const right = b[2] + 16 < now.w, x = right ? b[2] + 6 : b[0] - 6, s = right ? 1 : -1, y = (b[1] + b[3]) / 2, h = Math.max(b[3] - b[1], 14) / 2
+        inkLine(g, `M${n2(x)} ${n2(y - h)}Q${n2(x + s * r)} ${n2(y - h)} ${n2(x + s * r)} ${n2(y - h + r)}V${n2(y + h - r)}Q${n2(x + s * r)} ${n2(y + h)} ${n2(x)} ${n2(y + h)}M${n2(x + s * r)} ${n2(y)}H${n2(x + s * (r + 5))}`, own, 2, true)
+        return right ? [b[0], b[1], x + r + 6, b[3]] : [x - r - 6, b[1], b[2], b[3]]
+      }
+      const over = b[1] > 30, y = over ? b[1] - 6 : b[3] + 6, s = over ? -1 : 1, x = (b[0] + b[2]) / 2, w = Math.max(b[2] - b[0], 14) / 2
+      inkLine(g, `M${n2(x - w)} ${n2(y)}Q${n2(x - w)} ${n2(y + s * r)} ${n2(x - w + r)} ${n2(y + s * r)}H${n2(x + w - r)}Q${n2(x + w)} ${n2(y + s * r)} ${n2(x + w)} ${n2(y)}M${n2(x)} ${n2(y + s * r)}V${n2(y + s * (r + 5))}`, own, 2, true)
+      return over ? [b[0], y - r - 6, b[2], b[3]] : [b[0], b[1], b[2], y + r + 6]
+    })
+    let mid = null
+    if (goal.length) {
+      // Between bars it goes from end to end, since that is where they differ.
+      const end = b => (n.flat ? [b[2], b[1], b[2], b[3]] : n.tall ? [b[0], b[1], b[2], b[1]] : b), a = end(edge[0]), c = [(a[0] + a[2]) / 2, (a[1] + a[3]) / 2]
+      if (n.flat || n.tall) for (const q of goal.map(end)) mid = bentArrow(g, n.flat ? [a[2] + 5, c[1]] : [c[0], a[1] - 5], n.flat ? [q[2] + 5, (q[1] + q[3]) / 2] : [(q[0] + q[2]) / 2, q[1] - 5], own, n.flat ? [1, 0] : [0, 1]) || mid
+      else for (const b of goal.slice(0, 6)) { const z = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], q = grown(b, 4), p = bentArrow(g, edgeTo(grown(a, 3), ...z), edgeTo(q, ...c), own); mid = mid || p }
+      taken.push(...goal.map(b => grown(b, 3)), ...(mid || []).map(([x, y]) => [x - 5, y - 5, x + 5, y + 5]))
+      mid = mid && mid[7]
+    }
+    taken.push(...edge.map(b => (spans.includes(b) || has('band') ? [b[0], b[1], b[0], b[1]] : b)))
+    works.push({ n, i, g, own, edge, lit, mid, spans, pointing: has('arrow') && !goal.length, inner: spans.length > 0 && !goal.length })
+  }
+  for (const { n, i, g, own, edge, lit, mid, inner, pointing } of works) {
+    drawnOn.append(g)
+    const big = edge.reduce((a, b) => (!a || (b[2] - b[0]) * (b[3] - b[1]) > (a[2] - a[0]) * (a[3] - a[1]) ? b : a), null)
+    const room = Math.min(now.w * 0.46, 220) , said = n.t ? lined(n.t, 'strong', room) : [], more = n.say ? lined(n.say, 'label', room) : []
+    if (!said.length && !more.length) { inPicture.add(i); continue }
+    const w = Math.max(...said.map(t => textWidth(t, 'strong')), ...more.map(t => textWidth(t, 'label'))) * k + 10, h = (said.length * 16 + more.length * 15) * k + 6
+    const about = mid ? [mid[0] - 4, mid[1] - 4, mid[0] + 4, mid[1] + 4] : big
+    const at = placeWords(w, h, about, pointing, taken, inner, lit, works.filter(q => q.i !== i).flatMap(q => q.spans))
+    if (!at) continue
+    inPicture.add(i)
+    const b = [at[0], at[1], at[0] + w, at[1] + h], c = svg('g', 'callout'), back = svg('path')
+    back.setAttribute('d', roundBox(b, 4)); back.setAttribute('fill', css(surface)); back.setAttribute('fill-opacity', 0.86)
+    c.append(back)
+    let y = at[1] + 3
+    const middle = Math.abs((b[0] + b[2]) / 2 - (about[0] + about[2]) / 2) < 4, x = middle ? at[0] + w / 2 : b[2] <= about[0] ? b[2] - 5 : at[0] + 5, side = middle ? 'middle' : b[2] <= about[0] ? 'end' : 'start'
+    for (const [lines, style, tall] of [[said, 'strong', 16], [more, 'label', 15]]) for (const t of lines) {
+      const e = svg('text', style)
+      y += tall * k
+      e.setAttribute('x', n2(x)); e.setAttribute('y', n2(y - 4 * k)); e.setAttribute('text-anchor', side)
+      if (k !== 1) e.style.fontSize = 12 * k + 'px'
+      e.setAttribute('fill', css(style === 'strong' ? readable(own) : tone('soft')))
+      e.textContent = t
+      c.append(e)
+    }
+    // An arrow leads from the words to every place; words that ended up further off get a thin line.
+    if (pointing) for (const q of edge.slice(0, 6)) { const z = [(q[0] + q[2]) / 2, (q[1] + q[3]) / 2], near = edgeTo(grown(b, 1), ...z); bentArrow(g, near, rimOf(n, q, near) || edgeTo(grown(q, 4), ...near), own) }
+    else if (!mid && !inner) { const p = edgeTo(b, (big[0] + big[2]) / 2, (big[1] + big[3]) / 2), q = edgeTo(big, ...p); if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 16) inkLine(g, `M${n2(p[0])} ${n2(p[1])}L${n2(q[0])} ${n2(q[1])}`, own, 1.25, true) }
+    g.append(c)
+    taken.push(grown(b, 2))
+    c.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') { noted = i; light() } })
+    c.addEventListener('pointerleave', () => { noted = null; light() })
+    for (const k of ['pointerdown', 'pointerup', 'pointermove']) c.addEventListener(k, e => e.stopPropagation())
+    c.addEventListener('click', e => { e.stopPropagation(); top.notes.children[i].click() })
+  }
+  placedNotes()
+}
+/** The colour of a note, dark or light enough to be read as words. */
+function readable(c) {
+  let q = c
+  for (let k = 0; k < 8 && contrast(q, surface) < 4.5; k++) q = blend(q, ink, 0.2)
+  return q
+}
+/** Words that stand in the picture aren't repeated above it. */
+function placedNotes() {
+  let above = 0
+  for (const [i, b] of [...top.notes.children].entries()) { b.classList.toggle('unseen', inPicture.has(i)); if (!inPicture.has(i) && !b.hidden) above++ }
+  top.notes.classList.toggle('none', !above && notesOf().length > 0 && notesOf().every(n => n.as))
+}
+function badge(g, x, y, no, own, on) {
+  const c = svg('circle'), t = svg('text')
+  x = clamp(x, 9, now.w - 9); y = clamp(y, 9, shownHeight - 9)
+  c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', 8.5)
+  c.setAttribute('fill', css(own)); c.setAttribute('stroke', css(surface)); c.setAttribute('stroke-width', 1.5)
+  t.setAttribute('x', x); t.setAttribute('y', y + 3.8); t.setAttribute('text-anchor', 'middle'); t.setAttribute('fill', css(on)); t.setAttribute('class', 'badge')
+  t.textContent = no
+  g.append(c, t)
+}
+/** Black or white, whichever is read more easily on a colour. */
+const against = c => { const [r, g, b] = tone(c); return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? [20, 20, 20] : [255, 255, 255] }
 
 // ---- Picking things out: hover, focus, pin, follow
 
@@ -1457,12 +1738,13 @@ function around(s, id) {
 
 /** Shows `want` at full strength over a faded picture. The fading is one layer's opacity, so it costs the same with 3,000 marks as with 3. */
 function light() {
-  if (!now || motion || playing) return
+  if (!now || motion || playing && !notesOf().length) return
   const flames = framesOf(now.scene), over = hovered && hovered.cross ? hovered.near && { id: hovered.near } : hovered
   // Boxes of a flame graph only get an outline: fading everything at each of hundreds would flicker.
-  const pick = held && held.ids ? held : pinned || (noted === null && !(flames && over && flames.has(over.id)) && over) || noteLight()
+  const pick = playing ? noteLight() : held && held.ids ? held : pinned || (noted === null && !(flames && over && flames.has(over.id)) && over) || noteLight()
   const key = pick && (pick.ids ? 'held ' + pick.box : pick.tone ? 'tone ' + pick.tone : 'id ' + pick.id) + (pinned ? ' pinned' : '')
   mark(pick)
+  for (const g of drawnOn.children) g.style.opacity = !pick || pick.notes && (noted === null || +g.dataset.note === noted) ? '' : 0.25
   if (key === lit) return
   lit = key
   for (const g of layers.over.children) {
@@ -1516,7 +1798,7 @@ function light() {
   }
   if (pick.notes) drawBadges(g, pick.notes)
   layers.over.append(g)
-  layers.main.style.opacity = quiet ? '' : pick.notes ? 0.35 : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
+  layers.main.style.opacity = quiet ? '' : pick.notes ? (pick.notes.every(n => n.as) ? 0.5 : 0.35) : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
 }
 /** The legend and the ramp answer too. */
 function mark(pick) {
@@ -2326,7 +2608,7 @@ function drawSub(view, scene) {
   for (const e of top.sub.children) { const on = e.textContent === say; e.classList.toggle('on', on); e.setAttribute('aria-hidden', String(!on)) }
 }
 
-let legendOf = ''
+let legendOf = '', notesOn = '', shownBeat = 0
 function draw(how, pacing) {
   const list = views()
   at = clamp(at, 0, Math.max(0, list.length - 1))
@@ -2336,7 +2618,8 @@ function draw(how, pacing) {
   beat = steps ? clamp(beat, 0, steps.length - 1) : 0
   floor = steps ? steps.reduce((h, s) => Math.max(h, s.scene.h || 0), 0) : 0
   const scene = sceneOf(view)
-  if (!framesOf(scene)?.has(zoom)) zoom = openingZoom(scene)
+  if (!framesOf(scene)?.has(zoom) || steps && shownBeat !== beat) zoom = openingZoom(scene)
+  shownBeat = beat
   if (wearLook(scene.style) && motion) { cancelAnimationFrame(motion.frame); motion = null }
   top.stage.hidden = false
   setText(top.lost, '')
@@ -2347,7 +2630,8 @@ function draw(how, pacing) {
   const legend = JSON.stringify([scene.legend, scene.ramp, scene.sizes, mode, look])
   if (!pacing || legend !== legendOf) { legendOf = legend; drawLegend(scene) }
   if (!pacing) drawOnly()
-  if (!pacing) drawNotes(scene)
+  const says = JSON.stringify(scene.notes || 0)
+  if (!pacing || says !== notesOn) { notesOn = says; drawNotes(scene) }
   drawPlayer(steps)
   show(zoomed(scene, zoom), how, pacing)
   if (!playing) drawMore()
@@ -2365,7 +2649,7 @@ function quieten(steps) {
   const same = (a, b) => a.d === b.d && a.c === b.c && ['x', 'y', 'w', 'h', 'r'].every(q => Math.abs((a[q] ?? 0) - (b[q] ?? 0)) < 0.6)
   for (let k = steps.length - (steps.length > 2 ? 2 : 1); k > 0; k--) {
     const was = new Map(), list = steps[k].scene.items || [], out = []
-    if (steps[k].at || list.some(it => it.c === 'other')) continue
+    if (steps[k].at || steps[k].same || (steps[k].scene.notes || []).length || list.some(it => it.c === 'other')) continue
     for (const it of steps[k - 1].scene.items || []) if (it.id !== undefined) was.set(it.k + it.id, it)
     // A step that starts over with less has nothing to set apart.
     if (list.some(it => it.k === 'path' && !it.ends && it.id !== undefined && (was.get('path' + it.id) || it).d.length > it.d.length)) continue
@@ -2404,6 +2688,8 @@ function railed(steps) {
 }
 // An outline used by several scenes is sent once, and items name it by number.
 function whole(p) {
+  // A step that only says something else about the same picture names the one it looks like.
+  for (const v of [...(p.wide || []), ...(p.narrow || [])]) for (const s of v.steps || []) if (s.scene && s.scene.like !== undefined) { const { like, ...own } = s.scene; s.scene = { ...v.steps[like].scene, notes: undefined, ...own }; s.same = true }
   if (p.paths) for (const v of [...(p.wide || []), ...(p.narrow || [])]) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (typeof it.d === 'number') it.d = p.paths[it.d]
   for (const v of [...(p.wide || []), ...(p.narrow || [])]) if (v.steps) { railed(v.steps); quieten(v.steps) }
   return p

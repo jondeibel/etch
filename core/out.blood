@@ -76,12 +76,59 @@ pub struct Out {
     /// Which items of a drawing are one thing, which are its parts and what to say about it, as JSON.
     pub kin: Vec<str> = []
     /// The words about parts of the picture, and every box of a flame graph so that the page can zoom into it, as JSON.
-    pub notes: Vec<str> = []
+    pub notes: Vec<Noted> = []
+    /// Points of lines that notes are about, and which notes.
+    pub sought: Map<str, Vec<u64>>
+    pub rooms: Vec<str> = []
     pub flame: str = ""
 }
 
+/// Words about parts of a picture. `c` is a colour of its own; `ids` are the marks they are about, and `at` the stretches of lines, as JSON.
+pub struct Noted { pub t: str, pub say: str = "", pub c: str = "", pub only: bool = false, pub on: Aim = Aim {}, pub goal: Aim = Aim {},
+    /// Which of the lines it was written on, what it draws, the sections it marks, and whether bars lie on their side there.
+    pub line: u64 = 0, pub drawn: Vec<str> = [], pub spans: Vec<str> = [], pub flat: bool = false, pub tall: bool = false }
+/// What a note points at.
+pub struct Aim { pub ids: Vec<str> = [], pub at: Vec<str> = [], pub has: Set<str> = Set.new() }
+pub fn Aim.add(mut a: Aim, id: str) -> bool { if !a.has.insert(id.clone()) { return false }; a.ids.push(id.clone()); true }
+/// A section of the picture that the note on line `line` marks.
+pub fn Out.span(mut o: Out, line: u64, at: place.Rect) {
+    let t = "[${px(at.x)},${px(at.y)},${px(at.x + at.w)},${px(at.y + at.h)}]"
+    for k in 0..o.notes.len() { if o.notes[k].line == line { if !o.notes[k].spans.contains(t) { o.notes[k].spans.push(t) }; return } }
+}
+/// The room of a plot, when a note wants to fill it from one side to the other.
+pub fn Out.room(mut o: Out, at: place.Rect) {
+    if !o.notes.any({ n => n.drawn.contains("band") }) { return }
+    let t = "[${px(at.x)},${px(at.y)},${px(at.x + at.w)},${px(at.y + at.h)}]"
+    if !o.rooms.contains(t) { o.rooms.push(t) }
+}
+
+/// Marks the stretch of a line that notes ask for. `id` is the whole line, `spots` where each of its points lies.
+pub fn Out.seek(mut o: Out, id: str, ids: [str], spots: [(f64, f64)]) {
+    if o.sought.len() == 0 { return }
+    let hits: Vec<Vec<u64>> = [if o.sought.get_cloned_str(q) is .Some(l) { l.clone() } else { [] } for q in ids]
+    // Even numbers are what a note is about, odd ones what its arrow goes to.
+    for k in 0..o.notes.len() * 2 {
+        let n = hits.count({ h => h.contains(k) })
+        if n == 0 { continue }
+        let to: Aim = if k % 2 == 1 { std.mem.replace(mut o.notes[k / 2].goal, Aim {}) } else { std.mem.replace(mut o.notes[k / 2].on, Aim {}) }
+        if n == ids.len() { to.ids.push(id.clone()) }
+        let i: u64 = 0
+        while i < ids.len() && n < ids.len() {
+            if !hits[i].contains(k) { i += 1; continue }
+            let path = ""
+            while i < ids.len() && hits[i].contains(k) {
+                if std.f64.is_finite(spots[i].0) && std.f64.is_finite(spots[i].1) { path.push("${if path == "" { "M" } else { "L" }}${px(spots[i].0)} ${px(spots[i].1)}") }
+                to.add(ids[i])
+                i += 1
+            }
+            if path != "" { to.at.push("[${quoted(id)},${quoted(path)}]") }
+        }
+        if k % 2 == 1 { o.notes[k / 2].goal = move to } else { o.notes[k / 2].on = move to }
+    }
+}
+
 pub fn Out.new(w: f64) -> Out {
-    Out { items: "", n: 0, tips: "", tip_n: 0, tags: [], solid: [], spots: Map.new(), rides: Map.new(), paces: Map.new(), w, h: 0.0, legend: [], ramp: "", cross: "", cuts: [], tint: "", free: false, raws: [], hidden: 0, land: false, shown: 0 }
+    Out { items: "", n: 0, tips: "", tip_n: 0, tags: [], solid: [], spots: Map.new(), rides: Map.new(), sought: Map.new(), paces: Map.new(), w, h: 0.0, legend: [], ramp: "", cross: "", cuts: [], tint: "", free: false, raws: [], hidden: 0, land: false, shown: 0 }
 }
 
 pub fn quoted(s: str) -> str {
@@ -362,11 +409,27 @@ pub fn Out.json(o: Out, title: str, sub: str) -> str {
     if o.tint != "" && o.legend.len() > 0 { s.push(",\"tint\":${quoted(o.tint)}"); }
     if o.free { s.push(",\"free\":1") }
     if o.kin.len() > 0 { s.push(",\"kin\":[${std.text.join(o.kin, ",")}]") }
-    if o.notes.len() > 0 { s.push(",\"notes\":[${std.text.join(o.notes, ",")}]") }
+    if o.notes.len() > 0 { s.push(",\"notes\":${o.notes_json()}") }
     if o.flame != "" { s.push(",\"flame\":${o.flame}") }
     if o.style != "" { s.push(",\"style\":${o.style}") }
     if o.wears.len() > 0 { s.push(",\"wears\":[${std.text.join(o.wears, ",")}]") }
     s.push(",\"items\":[${o.items}],\"tips\":[${o.tips}]}")
+    s
+}
+
+pub fn Out.notes_json(o: Out) -> str {
+    "[${std.text.join(["{\"t\":${quoted(n.t)}${if n.say == "" { "" } else { ",\"say\":${quoted(n.say)}" }}${if n.c == "" { "" } else { ",\"c\":${quoted(n.c)}" }},${aim_json(n.on)}${if n.only { ",\"only\":1" } else { "" }}${markup_json(o, n)}}" for n in o.notes], ",")}]"
+}
+
+priv fn aim_json(a: Aim) -> str { "\"ids\":[${std.text.join([quoted(q) for q in a.ids], ",")}]${if a.at.len() == 0 { "" } else { ",\"at\":[${std.text.join(a.at, ",")}]" }}" }
+priv fn markup_json(o: Out, n: Noted) -> str {
+    if n.drawn.len() == 0 { return "" }
+    let s = ",\"as\":[${std.text.join([quoted(q) for q in n.drawn], ",")}]"
+    if n.spans.len() > 0 { s.push(",\"in\":[${std.text.join(n.spans, ",")}]") }
+    if n.goal.ids.len() > 0 { s.push(",\"to\":{${aim_json(n.goal)}}") }
+    if n.flat { s.push(",\"flat\":1") }
+    if n.tall { s.push(",\"tall\":1") }
+    if n.drawn.contains("band") && n.spans.len() == 0 && o.rooms.len() > 0 { s.push(",\"rooms\":[${std.text.join(o.rooms, ",")}]") }
     s
 }
 

@@ -53,7 +53,15 @@ out/etch.exe app.cpuprofile "frames box tree size=total label=name
 note \"Parsing is half the work\" where name~parse|lex" -o out/page.html
 ```
 
-A `note` lights what it is about, on any picture, and Etch works out the figure beside the words. An agent answers a question about an open picture by sending only the note. samply saves names only with `--unstable-presymbolicate`, in a `.syms.json` file beside the profile, which Etch reads along with it.
+A `note` lights what it is about, on any picture, and Etch works out the figure beside the words. An agent answers a question about an open picture by sending only the note. It is made of the same pieces as every other line:
+
+```
+note "{region} peaks at {y}" by=region where y=max(y)
+> "How we get to lineup" note where above(name=lineup)
+note "Strong and thirsty" box where power>190
+note "Halved" where date=2007-10 to date=2008-11
+note "Nobody gets here" x=150..230 y=30..45
+``` samply saves names only with `--unstable-presymbolicate`, in a `.syms.json` file beside the profile, which Etch reads along with it.
 
 ## In T3 Code
 

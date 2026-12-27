@@ -63,8 +63,9 @@ pub struct Groups { pub of: Vec<u32>, pub first: Vec<u32> }
 /// Where expressions look things up.
 /// `pool` holds every row that passed the filter, before `top` kept a few of them.
 /// `vars` are the numbers that come with the drawing and not from the data: `i`, `n` and `t`, one for each thing drawn.
+/// `shown` is what a picture shows of each group under `x`, `y` and so on.
 /// `of` is the group each row is in, so that totals can use them too: `sum(exp(-(price-t)^2))`.
-pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [], pub vars: Vec<(str, Vec<f64>)> = [], pub of: Vec<u32> = [] }
+pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [], pub vars: Vec<(str, Vec<f64>)> = [], pub of: Vec<u32> = [], pub shown: Vec<(str, Vals)> = [] }
 
 pub const NONE: u32 = 4294967295
 
@@ -1018,6 +1019,41 @@ priv fn by_links(d: data.Data, sc: Scope, f: str, args: [Expr]) -> Vals fails { 
     Vals { adds: false, ..numbers([if row[k.to_u64()] == NONE { std.f64.NAN } else { n[row[k.to_u64()].to_u64()] } for k in sc.items.row], title) }
 }
 
+/// `under(name=api)` is everything that hangs below or is reached from what passes the test, `above()` all that leads to it: along parents in a tree, along links in a network.
+priv fn led_to(d: data.Data, sc: Scope, f: str, args: [Expr]) -> Vals fails { Fault } {
+    let (of, row) = net_of(d, sc.set)
+    let far = d.sets[of]
+    let next: Vec<Vec<u32>> = Vec.from_fn(far.rows, { _ => Vec.new<u32>() })
+    let ties = false
+    if parents_of(d, of) is .Some(up) {
+        ties = true
+        for i in 0..up.len() { if up[i] != i { if f == "under" { next[up[i]].push(i.to_u32()) } else { next[i].push(up[i].to_u32()) } } }
+    }
+    for s in 0..d.sets.len() { if s != of && (if d.sets[s].link is .Some(k) { k.of == .Some(of) } else { false }) { if ends_of(d, s) is .Some(e) {
+        ties = true
+        for i in 0..e.0.len() { if e.0[i] != NONE && e.1[i] != NONE { if f == "under" { next[e.0[i].to_u64()].push(e.1[i]) } else { next[e.1[i].to_u64()].push(e.0[i]) } } }
+    } } }
+    if !ties { fail .Say { text: "`$f()` follows a tree or links, and `${far.name}` has neither" } }
+    let word = if args[0] is .Quote(s) { s.clone() } else { if args[0] is .Name(s) { if reach(d, of, s).is_none() { s.clone() } else { "" } } else { "" } }
+    let from: Vec<bool> = if word != "" {
+        let c = far.cols[name_col(far)]
+        let hit: Vec<bool> = Vec.from_fn(far.rows, { i => lower(cell(c, i)) == lower(word) })
+        if !hit.any({ h => h }) { fail .Say { text: "none of `${far.name}` is called `$word`. ${nearest(word, [cell(c, i) for i in 0..far.rows])}" } }
+        hit
+    } else {
+        let v = eval(d, scope_all(d, of), args[0], .None, Run { part: [], ord: [] })?
+        [x == 1.0 || (v.kind == .Num && x > 0.0) for x in v.nums]
+    }
+    let seen: Vec<bool> = Vec.filled(far.rows, false)
+    let list: Vec<u32> = [i.to_u32() for i in 0..far.rows if from[i]]
+    let k: u64 = 0
+    while k < list.len() {
+        for q in next[list[k].to_u64()] { if !seen[q.to_u64()] { seen[q.to_u64()] = true; if !from[q.to_u64()] { list.push(q) } } }
+        k += 1
+    }
+    Vals { kind: .Flag, nums: [if row[q.to_u64()] == NONE { 0.0 } else { if seen[row[q.to_u64()].to_u64()] { 1.0 } else { 0.0 } } for q in sc.items.row], levels: [], title: if f == "under" { "Under ${if word == "" { "it" } else { word }}" } else { "Above ${if word == "" { "it" } else { word }}" }, adds: false }
+}
+
 priv fn link_names(e: Expr, mut out: Vec<str>) {
     match e {
         .Name(s) => { out.push(s.clone()) }
@@ -1044,6 +1080,7 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
                 return pick(move v, g)
             }
             if column(d, sc, s) is .Some(v) { return pick(move v, g) }
+            if g.is_some() { for v in sc.shown { if v.0 == lower(s) && v.1.nums.len() == n { return v.1.clone() } } }
             if one_of(lower(s), ["null", "none", "nan", "missing"]) { return numbers(Vec.filled(n, std.f64.NAN), "") }
             if lower(s) == "pi" { return numbers(Vec.filled(n, std.f64.PI), "") }
             if lower(s) == "tau" { return numbers(Vec.filled(n, std.f64.PI * 2.0), "") }
@@ -1083,7 +1120,7 @@ priv fn bare_end(t: str) -> str {
 /// A bare word that is no column means itself: `region=EU`.
 priv fn side(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     if e is .Name(s) {
-        if reach(d, sc.set, s).is_none() && !one_of(lower(s), ["field", "pi", "tau"]) && !sc.vars.any({ v => v.0 == lower(s) }) { return eval(d, sc, .Quote(s.clone()), g, run)? }
+        if reach(d, sc.set, s).is_none() && !one_of(lower(s), ["field", "pi", "tau"]) && !sc.vars.any({ v => v.0 == lower(s) }) && !sc.shown.any({ v => v.0 == lower(s) }) { return eval(d, sc, .Quote(s.clone()), g, run)? }
     }
     eval(d, sc, e, g, run)?
 }
@@ -1123,7 +1160,7 @@ priv fn within(op: Op, p: f64, from: f64, past: f64) -> bool {
 priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let math = op == .Add || op == .Sub || op == .Mul || op == .Div
     let x = if math { eval(d, sc, a, g, run)? } else {
-        if a is .Name(s) { if op != .And && op != .Or && reach(d, sc.set, s).is_none() && !one_of(lower(s), ["field", "pi", "tau"]) && !sc.vars.any({ v => v.0 == lower(s) }) { fail missing(d, sc, s) } }
+        if a is .Name(s) { if op != .And && op != .Or && reach(d, sc.set, s).is_none() && !one_of(lower(s), ["field", "pi", "tau"]) && !sc.vars.any({ v => v.0 == lower(s) }) && !sc.shown.any({ v => v.0 == lower(s) }) { fail missing(d, sc, s) } }
         eval(d, sc, a, g, run)?
     }
     if !math && (op == .Eq || op == .Ne) { if b is .Name(s) { if one_of(lower(s), ["null", "none", "missing", "empty", "nan"]) && reach(d, sc.set, s).is_none() && !x.levels.any({ t => lower(t) == lower(s) }) {
@@ -1335,6 +1372,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         let v = numbers([(k + 1).to_f64() for k in sc.items.row], "Step")
         return pick(move v, g)
     }
+    if f == "under" || f == "above" { return pick(led_to(d, sc, f, args)?, g) }
     if f == "degree" || f == "into" || f == "out" || f == "hops" { return pick(by_links(d, sc, f, args)?, g) }
     if f == "with" {
         if args.len() != 2 { fail .Say { text: "`with` takes two columns: `with(product,customer)` is every other product of the same customer" } }

@@ -179,6 +179,19 @@ test "a picture that opened by itself is changed as it was shown" {
     }
 }
 
+priv fn again(id: str, spec: str, only: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"redraw\",\"arguments\":{\"data\":\"$id\",\"spec\":\"$spec\",\"only\":\"$only\"}}}" }
+test "the page can ask for a picture by its name, with what changes, after a restart too" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.csv", "name,team,n\nx,A,1\ny,B,2\n")?
+        let id = { let d = Desk.new("/kept/etch"); name_in(drawn_by(mut d, "/a.csv", "bar x=n y=name")) }
+        let d = Desk.new("/kept/etch")
+        let same = sent(mut d, again(id, "", ""))
+        assert text_at(same, "/result/structuredContent/data") == "/a.csv" && text_at(same, "/result/structuredContent/spec") == "bar x=n y=name"
+        assert text_at(sent(mut d, again(id, "color=team", "")), "/result/structuredContent/spec") == "bar x=n y=name color=team"
+        assert text_at(sent(mut d, again(id, "", "team=B")), "/result/structuredContent/check").contains("drew 1 bar")
+    }
+}
+
 test "a picture is changed by its name and only what changes" {
     provide { std.sys.MemFs } {
         std.sys.write_text("/a.csv", "name,team,n\nx,A,1\ny,B,2\n")?

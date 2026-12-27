@@ -248,7 +248,8 @@ priv fn drop_unlinked(d: data.Data, layers: [Layer], played: bool, mut rs: Vec<R
     }
 }
 
-priv struct Drew { priv scene: str, priv said: Said, priv title: str }
+/// `plain` is the scene without what a step may say about it.
+priv struct Drew { priv scene: str, priv notes: str, priv sub: str, priv plain: str, priv said: Said, priv title: str }
 /// The layer a picture is named after: the first that shows data and not only circles made up for it.
 priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
     // Dust and tick marks made from nothing but a range of numbers aren't what the picture is about.
@@ -258,7 +259,7 @@ priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
 }
 
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
-priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [] }
+priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [], priv told: bool = false }
 
 /// Links often start or end at something the list of boxes leaves out, such as "Internet". A few such names get a box of their own.
 priv fn with_strays(d: data.Data, layers: [Layer]) -> Option<(data.Data, Vec<str>)> {
@@ -403,11 +404,33 @@ priv fn in_percent(mut rs: Vec<Ready>) {
         }
     }
 }
+priv fn as_words(d: data.Data, set: u64, e: Expr) -> Expr { if e is .Name(n) { if reach(d, set, n).is_none() { return .Quote(n.clone()) } }; e.clone() }
+/// Between names a section has to be one that stands there.
+priv fn on_axis(main: Ready, q: Ready) fails { Fault } {
+    for side in [true, false] {
+        let .Some(a) = main.on(side) else { continue }
+        if a.kind != .Text || main.n == 0 { continue }
+        let names: Vec<str> = []
+        for i in 0..main.n { let t = say_at(a, i); if !names.contains(t) { names.push(t) } }
+        for v in if side { [q.x.clone(), q.x2.clone()] } else { [q.y.clone(), q.y2.clone()] } { if v is .Some(k) { if q.n > 0 && !names.contains(say_at(k, 0)) {
+            fail .Say { text: "`${if side { "x" } else { "y" }}=` on this `note` goes by what stands on that axis, and `${say_at(k, 0)}` isn't there: ${std.text.join(names.slice(0, std.num.min(names.len(), 8)), ", ")}${if names.len() > 8 { ", …" } else { "" }}" }
+        } } }
+    }
+}
+/// The section a note marks, placed on the axes the way a `rule` is.
+priv fn section_of(d: data.Data, l: Layer, k: u64, set: u64, near: Option<u64>) -> Ready fails { Fault } {
+    let chans: Vec<Chan> = [Chan { key: c.key, vals: [as_words(d, set, v) for v in c.vals], to: if c.to is .Some(t) { .Some(as_words(d, set, t)) } else { .None }, down: false } for c in l.span]
+    let quiet = Said.new()
+    let r = ready(d, Layer { at: l.at, depth: 0, set: .Some(set), mark: .Rule, chans, kids: [] }, near, .None, mut quiet)?
+    r.about = .Some(k)
+    r
+}
 priv fn is_fraction(v: Vals) -> bool { v.kind == .Num && v.unit == .Plain && !v.counted && v.nums.all({ x => std.f64.is_nan(x) || std.f64.abs(x) <= 1.5 }) }
 priv fn times_100(v: Vals, title: str) -> Vals { Vals { nums: [x * 100.0 for x in v.nums], unit: .Percent, title: if v.title == "" { "" } else { title.clone() }, adds: false, ..v.clone() } }
 
 priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<str>) -> Drew {
     let s = Said.new()
+    s.keeps_rows = c.notes.len() > 0
     if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
     let o = Out.new(w)
     // How a column in this picture was read, when some of its cells didn't fit in.
@@ -425,6 +448,11 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
             if r.n == 0 { if within.is_none() { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } } else { if lone_points(r) { add(mut s.look, "line ${l.at}: each line has a single point, so there is nothing to see; add `label=` or drop the averages to get one point per row") }; rs.push(move r) }
         } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
     }
+    let main_n = rs.len()
+    if main_n > 0 { for k in 0..c.notes.len() {
+        if c.notes[k].span.len() == 0 { continue }
+        try { for h in c.notes[k].span { let side = h.key == .X; if !rs.slice(0, main_n).any({ r => r.on(side).is_some() }) { fail Fault.Say { text: "`${if side { "x" } else { "y" }}=` on a `note` marks a section along an axis, and this picture has none there; pick what it is about with `where …`" } } }; let q = section_of(d, c.notes[k], k, rs[0].set, near)?; on_axis(rs[0], q)?; rs.push(move q) } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${c.notes[k].at}: $why") } }
+    } }
     // One row per message, drawn as the participants, would stand once for every message.
     if rs.len() > 1 && rs[0].rail && rs[0].mark != .Arrow {
         for k in 1..rs.len() { if rs[k].mark == .Arrow && rs[k].set == rs[0].set && rs[k].from.is_some() && rs[k].to.is_some() && rs[0].n > 0 && !rs[0].rail_named() {
@@ -459,7 +487,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let shown: Vec<str> = []
     // Who writes `tip=` wants to know what came of it, and shouldn't have to draw again for that.
     let over = ""
-    for r in rs { shown.push(shows(d, r)); if over == "" && r.tips.len() > 0 && r.n > 0 { let (t, ps) = tell_in(d, r, 0, rs.any({ q => q.canvas })); over = "Hover shows, for example: ${std.text.join([if t == "" { "" } else { "$t; " }, std.text.join([if p.0 == "" { p.1.clone() } else { "${p.0} ${p.1}" } for p in ps], "; ")], "")}." } }
+    for r in rs { if r.about.is_some() { continue }; shown.push(shows(d, r)); if over == "" && r.tips.len() > 0 && r.n > 0 { let (t, ps) = tell_in(d, r, 0, rs.any({ q => q.canvas })); over = "Hover shows, for example: ${std.text.join([if t == "" { "" } else { "$t; " }, std.text.join([if p.0 == "" { p.1.clone() } else { "${p.0} ${p.1}" } for p in ps], "; ")], "")}." } }
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
     for r in rs { say_size(r, pal.hold.is_some(), mut o) }
     let first: Option<Teach> = .None
@@ -469,9 +497,10 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     o.lifting = up is .Some(_)
     o.moving = c.layers.any({ l => l.moving && l.mark == .Arrow && !l.has(.Lap) || l.kids.any({ k => k.moving && k.mark == .Arrow && !k.has(.Lap) }) })
     set_going(rs, mut o, mut s)
-    read_notes(d, c.notes, rs, mut o, mut s)
+    read_notes(d, c.notes, rs, c.rows.len() > 0, mut o, mut s)
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
     if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
+    for n in o.notes { if n.spans.len() == 0 && n.line < c.notes.len() && c.notes[n.line].span.len() > 0 && c.rows.len() == 0 && s.wrong.len() == 0 { add(mut s.wrong, "line ${c.notes[n.line].at}: `${if c.notes[n.line].span[0].key == .X { "x" } else { "y" }}=` on a `note` marks a section along an axis, and this picture has none there; pick what it is about with `where …`") } }
     let h = h + o.write_small(head + h)
     s.phone = o.numbered.clone()
     o.h = head + h + 4.0
@@ -500,11 +529,14 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
     if clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }
     s.facts.reverse()
-    Drew { scene: o.json(title, sub), said: s, title }
+    let scene = o.json(title, sub)
+    let notes = if o.notes.len() > 0 { o.notes_json() } else { "[]" }
+    o.notes = []
+    Drew { scene, notes, sub: sub.clone(), plain: if c.told { o.json(title, "") } else { "" }, said: s, title }
 }
 
 /// Everything one view shows, step by step, and what to tell the agent about it.
-priv struct Film { priv steps: Vec<Step>, priv check: str, priv title: str, priv wrong: Vec<str>, priv phone: str = "" }
+priv struct Film { priv steps: Vec<Step>, priv plain: Vec<str> = [], priv check: str, priv title: str, priv wrong: Vec<str>, priv phone: str = "" }
 
 priv fn tell_all(mut check: str, s: Said) {
     for f in s.notes { check.push("$f\n") }
@@ -531,17 +563,26 @@ priv fn said_so(facts: [str]) -> str {
 /// Draws one step; a layer with `play=` makes it run through every moment.
 priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film: Film) {
     let clock = try { moments(d, c.layers)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
-    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone() }
+    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone(), told: c.told }
     if clock.len() < 2 {
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
         if k == 0 { tell_all(mut film.check, r.said) } else {
-            film.check.push("> ${if c.sub != "" { c.sub.clone() } else { "step ${k + 1}" }}: ${if r.said.first != "" { r.said.first.clone() } else { said_so(r.said.facts) }}.\n")
-            if r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
+            // Of a picture that was told already only the notes are new.
+            let known = r.plain != "" && r.said.notes.len() > 0 && film.plain.contains(r.plain)
+            if known { film.check.push("> ${if c.sub != "" { c.sub.clone() } else { "step ${k + 1}" }}\n") } else { film.check.push("> ${if c.sub != "" { c.sub.clone() } else { "step ${k + 1}" }}: ${if r.said.first != "" { r.said.first.clone() } else { said_so(r.said.facts) }}.\n") }
+            for t in r.said.notes { film.check.push("$t\n") }
+            if !known && r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
         }
         for t in r.said.wrong { film.wrong.push(t.clone()) }
         if film.phone == "" { film.phone = r.said.phone.clone() }
-        film.steps.push(Step { say: if c.own_words { r.said.first.clone() } else { c.sub.clone() }, at: "", scene: r.scene.clone() })
+        // Steps that only say something else about the same picture don't send it again.
+        let like: Option<u64> = .None
+        while film.plain.len() < film.steps.len() { film.plain.push("") }
+        if r.plain != "" && r.notes != "[]" { for q in 0..film.plain.len() { if like.is_none() && film.plain[q] == r.plain { like = .Some(q) } } }
+        let scene = if like is .Some(q) { "{\"like\":$q,\"sub\":${quoted(r.sub)},\"notes\":${r.notes}}" } else { r.scene.clone() }
+        film.plain.push(r.plain.clone())
+        film.steps.push(Step { say: if c.own_words { r.said.first.clone() } else { c.sub.clone() }, at: "", scene })
         return
     }
     // Everything at once first, so names get their colours by the whole story and not by its first moment.
@@ -551,6 +592,7 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
     pal.hold = if own { .Some(Hold.new()) } else { held }
     base.own_words = false
     if own { look_over(d, c, clock, w, mut pal); settled(mut pal) }
+    let told: Vec<str> = []
     film.check.push("Plays ${clock.len()} moments, ${clock[0].at} to ${clock[clock.len() - 1].at}, on the same scales.\n")
     for i in 0..clock.len() {
         base.rows = clock[i].rows.clone()
@@ -561,9 +603,11 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
             if i > 0 && r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
         }
         if i == 0 { for t in r.said.wrong { film.wrong.push(t.clone()) } }
+        if r.said.notes.len() > 0 { told = r.said.notes.clone() }
         if film.phone == "" { film.phone = r.said.phone.clone() }
         film.steps.push(Step { say: if c.sub != "" || clock[i].say == "" { c.sub.clone() } else { opened(clock[i].say) }, at: clock[i].at.clone(), scene: r.scene.clone() })
     }
+    for t in told { film.check.push("$t\n") }
     if own { pal.hold = .None }
 }
 
@@ -624,6 +668,20 @@ priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
 }
 
 pub fn is_bare(spec: str) -> bool { spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") }) }
+/// A question that comes with the data, before anything was drawn from it: notes and nothing for them to stand on.
+pub fn only_asks(spec: str) -> bool {
+    let lines: Vec<str> = [lower(l.trim()).clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines() if l.trim() != ""]
+    lines.any({ l => l.starts_with("note ") }) && lines.all({ l => l.starts_with("note ") || l.starts_with("style ") })
+}
+/// The first picture with the notes on it.
+pub fn asked(d: data.Data, spec: str) -> str {
+    let lines: Vec<str> = [l.trim().clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines() if l.trim() != ""]
+    let ideas = first_specs(d)
+    if ideas.len() == 0 { return spec.clone() }
+    let notes: Vec<str> = [l.clone() for l in lines if lower(l).starts_with("note ")]
+    ideas[0] = "${ideas[0]}\n${std.text.join(notes, "\n")}"
+    "${std.text.join([l.clone() for l in lines if !lower(l).starts_with("note ")], "\n")}\n${std.text.join(ideas, "\n---\n")}".trim().clone()
+}
 /// What is drawn when nothing was asked for, in the look that was.
 pub fn opening(d: data.Data, look: str) -> str { "${look.trim()}\n${std.text.join(first_specs(d), "\n---\n")}".trim().clone() }
 
@@ -632,6 +690,7 @@ pub fn opening(d: data.Data, look: str) -> str { "${look.trim()}\n${std.text.joi
 pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
     // Only a look and nothing to draw: the first picture in that look.
     let bare = is_bare(spec)
+    if only_asks(spec) { return draw_spec(d, asked(d, spec), w, only) }
     // Tables and nothing drawn from them: a first picture of the last one.
     if !bare && spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") || lower(l.trim()).starts_with("def ") || is_set_line(l) }) {
         let lines: Vec<str> = [l.clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines()]
@@ -1085,8 +1144,8 @@ priv fn loosen(mut pal: Palette, free: [str]) { if pal.hold is .Some(h) { let q 
 priv fn shown_parts(sh: Sheet) -> Vec<Part> {
     let out: Vec<Part> = []
     let still = !sh.layers.any({ l => l.has(.Play) })
-    if sh.layers.len() > 0 && !(still && sh.sub == "" && sh.shots.len() > 0 && !sh.shots[0].fresh && sh.shots[0].caption != "" && sh.shots[0].change.is_none() && sh.shots[0].layers.len() == 0) {
-        out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [], notes: sh.notes.clone() }, fresh: true, free: [] })
+    if sh.layers.len() > 0 && !(still && sh.sub == "" && sh.shots.len() > 0 && !sh.shots[0].fresh && sh.shots[0].caption != "" && sh.shots[0].change.is_none() && sh.shots[0].layers.len() == 0 && sh.shots[0].notes.len() == 0 && sh.notes.len() == 0) {
+        out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [], notes: sh.notes.clone(), told: sh.shots.len() > 0 }, fresh: true, free: [] })
     }
     let scripts = steps_of(sh)
     let base = sh.layers.clone()
@@ -1102,7 +1161,7 @@ priv fn shown_parts(sh: Sheet) -> Vec<Part> {
         for l in base { if l.filter is .Some(f) { tested(f, mut had) } }
         free.retain({ c => !had.any({ q => lower(q) == lower(c) }) })
         let cap = shot.caption.clone()
-        out.push(Part { cast: Cast { title: sh.title.clone(), sub: cap.clone(), own_words: cap == "", layers: scripts[i].clone(), rows: [] }, fresh: fresh || out.len() == 0, free })
+        out.push(Part { cast: Cast { title: sh.title.clone(), sub: cap.clone(), own_words: cap == "", layers: scripts[i].clone(), rows: [], notes: shot.notes.clone(), told: true }, fresh: fresh || out.len() == 0, free })
     }
     out
 }
