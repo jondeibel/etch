@@ -78,6 +78,8 @@ bar polar=year x=date y=temp_min..temp_max color=temp_max each=year(date)
 
 ## How it compares
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="760" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="docs/pictures/compare-light.png"></picture>
+
 Against six chart tools and three diagram tools drawing the same pictures, Etch is the fastest and needs the fewest tokens for charts. Plotly and seaborn are still ahead on accuracy with a small model. [The numbers, and how they were measured](bench/README.md).
 
 ## Try it

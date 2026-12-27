@@ -1,4 +1,4 @@
-// Draws the pictures in the README again, light and dark: `bun docs/pictures/make.mjs`.
+// Draws the pictures in the README again, light and dark: `bun docs/pictures/make.mjs [name...]`.
 import { spawnSync } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -13,12 +13,14 @@ const PICTURES = {
   login: ['gallery/made/login.json', 'calls arrow rail label=what "What happens when you sign in"'],
   profile: ['gallery/made/stacks.txt', 'frames box tree size=total label=name "Where the time goes"\nnote "Waiting on the database" where name~wait'],
   weather: ['gallery/data/seattle-weather.csv', 'bar polar=year x=date y=temp_min..temp_max color=temp_max each=year(date) "Four years of Seattle weather"'],
+  compare: ['bench/results.csv', 'bar y=tool x=`Seconds per picture`,`Tokens per picture`,`Right out of 72` each=field free across focus=Etch "Fast and short, but not yet the most accurate"'],
+  times: ['bench/pictures.csv', 'def Seconds = ms/1000\ndot y=tool x=Seconds color=if(tool="Etch","Etch","Others") label=none tip=picture "Seconds for each picture, one dot each"'],
 }
 
 if (import.meta.main) {
   mkdirSync(at('out/pictures'), { recursive: true })
   const b = await browser()
-  await Promise.all(Object.entries(PICTURES).map(async ([name, [data, spec]]) => {
+  await Promise.all(Object.entries(PICTURES).filter(([name]) => process.argv.length < 3 || process.argv.includes(name)).map(async ([name, [data, spec]]) => {
     const page = at(`out/pictures/${name}.html`)
     const run = spawnSync(at('out/etch.exe'), [at(data), spec, '-o', page], { encoding: 'utf8' })
     console.log(`== ${name}\n${run.stdout}${run.stderr}`)

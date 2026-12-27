@@ -2,6 +2,8 @@
 
 Measured on 27 December 2026 on Windows 11 with a Ryzen 7 7800X3D. Three things count: how long a picture takes, how many tokens it takes to ask for it, and whether the numbers in it are right.
 
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/compare-dark.png"><img width="760" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="../docs/pictures/compare-light.png"></picture>
+
 | | Wall time | Tokens per picture | Right after one fix |
 |---|---:|---:|---:|
 | **Etch** | **0.08 s** | **23** | 70 of 72 |
@@ -14,6 +16,8 @@ Etch has to be explained first: its guide is 5,300 tokens, while models already 
 ## Wall time
 
 From starting the command to the finished file, with nothing kept running between pictures. Median of three runs, in milliseconds. The pictures were the same for every tool; a dash means the tool has no such picture built in, or wasn't tried.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/times-dark.png"><img width="760" alt="Seconds for each picture by tool: Etch stays under 0.1 except for one at 0.46, the others take 0.3 to 4.3" src="../docs/pictures/times-light.png"></picture>
 
 | | Etch | seaborn | Plotly | Altair | plotnine | Observable Plot | Vega-Lite | Mermaid | D2 | Graphviz |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -70,6 +74,8 @@ Two models (Claude Sonnet and Haiku) got twelve plain questions, such as "the me
 - Only the numbers were checked, not the names beside them or how the picture looks.
 
 ## Run it again
+
+Etch drew the charts on this page from `results.csv` and `pictures.csv`: `bun docs/pictures/make.mjs compare times`.
 
 Put these in one folder and name it in `TOOLS`: a Python environment `py` (altair, plotly, pandas, seaborn, plotnine, tiktoken), a folder `js` with @observablehq/plot, jsdom, d3, vega, vega-lite and @mermaid-js/mermaid-cli, and in `bin` the downloads of vl-convert 1.9.0 (`vl`), D2 0.12.1 and Graphviz 16.1.3 (`gv`). The paths in `run.mjs` are for Windows.
 
