@@ -10,6 +10,76 @@ A public package would be called `etch-viz`, because `etch` is taken on npm, PyP
 
 There are no chart types. Nine marks (`dot bar line area box cell arrow text rule`) combine with keys (`x= color= each= in= play=`) and places (`layers web tree pack map rail`), so charts, networks, treemaps, sequence diagrams, schemas, boards and maps are all written the same way.
 
+## What it draws
+
+Each picture is drawn by the lines under it. Most also got a title, and the first got names for its regions. On the page itself you can hover, zoom, filter and switch between views.
+
+<table>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/gapminder-dark.png"><img alt="Bubbles of 62 countries: the fewer children, the longer the life expectancy" src="docs/pictures/gapminder-light.png"></picture>
+
+```
+dot x=fertility y=life_expect size=pop color=cluster label=country where year=2005
+```
+
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/stocks-dark.png"><img alt="Five share prices from 2000 to 2010 with the 2008 crash marked" src="docs/pictures/stocks-light.png"></picture>
+
+```
+line x=date y=price color=symbol
+note "The crash" x=2008-09..2009-03
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/services-dark.png"><img alt="Thirteen services in layers, joined by arrows as thick as their traffic" src="docs/pictures/services-light.png"></picture>
+
+```
+services box layers color=team label=name
+calls arrow size=rps label=rps
+```
+
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/login-dark.png"><img alt="Sequence diagram of a sign-in between browser, API, database and session store" src="docs/pictures/login-light.png"></picture>
+
+```
+calls arrow rail label=what
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/profile-dark.png"><img alt="Flame graph with the wait for the database picked out" src="docs/pictures/profile-light.png"></picture>
+
+```
+frames box tree size=total label=name
+note "Waiting on the database" where name~wait
+```
+
+</td>
+<td width="50%" valign="top">
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/weather-dark.png"><img alt="Four rings, one for each year, with a bar for every day from its low to its high" src="docs/pictures/weather-light.png"></picture>
+
+```
+bar polar=year x=date y=temp_min..temp_max color=temp_max each=year(date)
+```
+
+</td>
+</tr>
+</table>
+
+`bun docs/pictures/make.mjs` draws them again.
+
+## How it compares
+
+Against six chart tools and three diagram tools drawing the same pictures, Etch is the fastest and needs the fewest tokens for charts. Plotly and seaborn are still ahead on accuracy with a small model. [The numbers, and how they were measured](bench/README.md).
+
 ## Try it
 
 From this folder, in Git Bash:
