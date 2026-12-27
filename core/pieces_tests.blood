@@ -95,3 +95,41 @@ test "a named value can be part of a sum in a label" {
     let b = answer_to(T4, "def twice(a) = a*2\nbar y=k x=v label=\"{twice(w)} and {round(twice(w)/3)}\"")
     assert b.ok && b.views[0].scene.contains("\"20 and 7\"")
 }
+
+test "a formula can be made of formulas, whichever is written first" {
+    let want = answer_to(T4, "bar y=k x=v*2+1")
+    for t in ["def a(q) = q*2\ndef b(q) = a(q)+1\nbar y=k x=b(v)", "def b(q) = a(q)+1\ndef a(q) = q*2\nbar y=k x=b(v)", "def a(q) = q*2\ndef b(q,more=a(.5)) = a(q)+more\nbar y=k x=b(v)", "def a(q) = q*2\ndef b(q,more) = a(q)+more\nbar y=k x=b(v,b(0,1))"] {
+        let a = answer_to(T4, t)
+        assert want.ok && a.ok && a.check == want.check
+    }
+    assert answer_to(T4, "def a(q) = q*2\ndef b(q) = a(a(q))\nbar y=k x=b(v)").check.contains("d is highest at 16")
+    assert answer_to(T4, "def a(q) = q*2\ndef yearly pay = a(v)*12\nbar y=k x=yearly pay").check.contains("Yearly pay: 240 in all")
+}
+
+test "formulas of formulas work in a filter, a colour, a table, a text and a shape" {
+    assert answer_to(T4, "def a(q) = q*2\ndef far(q) = a(q)>5\nbar y=k x=v where far(v)").check.contains("drew 2 bars")
+    let c = answer_to(T4, "def a(q) = q*2\ndef b(q) = if(a(q)>5,\"big\",\"small\")\nbar y=k x=v color=b(v)")
+    assert c.ok && c.views[0].scene.contains("\"big\"") && c.views[0].scene.contains("\"small\"")
+    assert answer_to(T4, "def a(q) = q*2\ndef c(q) = a(q)*10\nset u = given m=c(v) k=k\nu bar y=k x=m").check.contains("m 20..80")
+    assert answer_to(T4, "def a(q) = q*2\ndef b(q) = a(q)+1\nbar y=k x=v label=\"{b(v)}!\"").views[0].scene.contains("\"9!\"")
+    let s = answer_to(T4, "def a(x) = x*2\ndef b(x) = a(x)+x\npath canvas x=v+b(cos(t)) y=a(sin(t)) t=0..tau")
+    assert s.ok && s.views[0].scene == answer_to(T4, "path canvas x=v+cos(t)*3 y=sin(t)*2 t=0..tau").views[0].scene
+}
+
+test "a piece that draws can use formulas for its keys, and be given them" {
+    let want = answer_to(T4, "bar y=k x=v*2 label=w")
+    for t in ["def a(q) = q*2\ndef mine(s) = bar y=k x=a(s) label=w\nmine(v)", "def a(q) = q*2\ndef mine(s) = bar y=k x=s label=w\nmine s=a(v)", "def a(q) = q*2\ndef mine(s) = bar y=k x=s label=v\nmine(a(v)) label=w"] {
+        let a = answer_to(T4, t)
+        assert want.ok && a.ok && a.views[0].scene == want.views[0].scene
+    }
+    let both = answer_to(T4, "def a(q) = q*2\ndef mine(s) = { dot x=a(s) y=k ;; text x=a(s) y=k label=\"{a(s)} in all\" }\nmine(v)")
+    assert both.ok && both.views[0].scene.contains("\"8 in all\"")
+}
+
+test "a formula that goes round in circles or uses what isn't there is told by name" {
+    assert answer_to(T4, "def a(q) = b(q)+1\ndef b(q) = a(q)*2\nbar y=k x=a(v)").check.contains("line 3: `a` is made of itself")
+    assert answer_to(T4, "def f(n) = f(n)+1\nbar y=k x=f(v)").check.contains("line 2: `f` is made of itself")
+    assert answer_to(T4, "def a(q) = q*2\ndef b(q) = c(q)+a(q)\nbar y=k x=b(v)").check.contains("no function `c`")
+    // A column keeps its name inside a formula that is called the same.
+    assert answer_to(T4, "def v = v*3\nbar y=k x=v").check.contains("d is highest at 12")
+}

@@ -105,7 +105,7 @@ priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str],
     for r in raw { try { let p = read_piece(r.0, r.1, r.3, odd, values)?; out.push(move p) } catch { Fault.Say { text: why } => { wrong.push("line ${r.0}: $why") } } }
     // Whether a piece draws can hang on the pieces it's made of.
     for p in ready_shapes("${std.text.join(lines, "\n")}\n$kept", out) { out.push(p.clone()) }
-    for _ in 0u64..4 { for k in 0..out.len() { if !out[k].drawn && (out[k].lines[0].toks.any({ t => t.t == .Word && out.any({ q => q.drawn && q.name == lower(t.s) && q.name != out[k].name }) })) { let p = out[k].clone(); p.drawn = true; out[k] = move p } } }
+    for _ in 0u64..12 { for k in 0..out.len() { if !out[k].drawn && (out[k].lines[0].toks.any({ t => t.t == .Word && out.any({ q => q.drawn && q.name == lower(t.s) && q.name != out[k].name }) })) { let p = out[k].clone(); p.drawn = true; out[k] = move p } } }
     (out, kept)
 }
 
@@ -129,7 +129,7 @@ priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: 
         if f.toks[f.i].t != .Word { fail .Say { text: "the names in `def $name(…)` are words: `def $name(a,b=2) = …`" } }
         let p = Param { name: lower(f.toks[f.i].s), toks: [], optional: false }
         f.i += 1
-        if f.eat("=") { let from = f.i; let _ = plus(mut f)?; p.toks = toks[from..f.i].to_vec(); p.optional = true }
+        if f.eat("=") { let from = f.i; let g = Feed { toks: stand_ins(toks), i: from }; let _ = plus(mut g)?; f.i = g.i; p.toks = toks[from..f.i].to_vec(); p.optional = true }
         args.push(move p)
     }
     let lines: Vec<PieceLine> = []
@@ -170,11 +170,21 @@ priv fn ready_shapes(text: str, mine: [Piece]) -> Vec<Piece> {
     out
 }
 
+/// The same words with every function Splat doesn't have, such as a formula of the agent's own, under the name of one it has. Then what is around it can be read.
+priv fn stand_ins(toks: [Tok]) -> Vec<Tok> {
+    Vec.from_fn(toks.len(), { k =>
+        let t = toks[k]
+        let own = t.t == .Word && k + 1 < toks.len() && toks[k + 1].t == .Sym && toks[k + 1].s == "(" && wordy(t.s.byte(0)) && !call_names().contains(call_name(t.s)) && mark_of(lower(t.s)).is_none() && key_of(lower(t.s)).is_none() && !one_of(lower(t.s), ["where", "and", "or", "not", "by", "top"]) && !SHAPES.lines().any({ l => l.starts_with("${lower(t.s)}(") })
+        if own { Tok { s: "max", ..t.clone() } } else { if t.t == .Quote && t.s.contains("{") { Tok { s: "words", ..t.clone() } } else { t.clone() } }
+    })
+}
+
 /// Whether the words are one value, a list or a range and nothing more.
-priv fn all_value(toks: [Tok]) -> bool {
+priv fn all_value(given: [Tok]) -> bool {
+    let toks = stand_ins(given)
     if toks.len() == 1 && toks[0].t == .Word && mark_of(lower(toks[0].s)).is_some() { return false }
     for whole in [false, true] {
-        let f = Feed { toks: toks.to_vec(), i: 0 }
+        let f = Feed { toks: toks.clone(), i: 0 }
         let ok = try { if whole { let _ = any_of(mut f)? } else { let _ = chan(mut f, .X)? }; true } catch { Fault.Say { .. } => false }
         if ok && f.done() { return true }
     }
@@ -254,7 +264,7 @@ priv fn given(p: Piece, call: [Tok], mut rest: Vec<Tok>) -> Vec<Vec<Tok>> fails 
         if at_key(rest, i) {
             for j in 0..p.args.len() {
                 if p.args[j].name != lower(rest[i].s) { continue }
-                let f = Feed { toks: rest.clone(), i: i + 2 }
+                let f = Feed { toks: stand_ins(rest), i: i + 2 }
                 let _ = chan(mut f, .X)?
                 got[j] = .Some(rest[i + 2..f.i].to_vec())
                 let left = rest[0..i].to_vec()
@@ -358,7 +368,7 @@ priv fn without_keys(toks: Vec<Tok>, set: [Tok]) -> Vec<Tok> fails { Fault } {
     let i: u64 = 0
     while i < toks.len() {
         if at_key(toks, i) { if key_of(lower(toks[i].s)) is .Some(k) {
-            let f = Feed { toks: toks.clone(), i: i + 2 }
+            let f = Feed { toks: stand_ins(toks), i: i + 2 }
             let _ = chan(mut f, k)?
             if !mine.contains(k) { for t in toks[i..f.i] { out.push(t.clone()) } }
             i = f.i
@@ -447,6 +457,7 @@ priv fn with_values(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Tok>
         if t.t != .Word || at_key(toks, i - 1) { out.push(move t); continue }
         let hit: Option<Piece> = .None
         for p in pieces { if !p.drawn && p.name == lower(t.s) && !busy.contains(p.name) { hit = .Some(p.clone()) } }
+        if hit.is_none() && busy.any({ b => b == lower(t.s) }) && i < toks.len() && toks[i].t == .Sym && toks[i].s == "(" { fail .Say { text: "`${lower(t.s)}` is made of itself" } }
         let .Some(p) = hit else { out.push(move t); continue }
         let call: Vec<Tok> = []
         if i < toks.len() && toks[i].t == .Sym && toks[i].s == "(" && p.args.len() > 0 { let z = past_close(toks, i); call = toks[i + 1..std.num.max(z, i + 2) - 1].to_vec(); i = z }
