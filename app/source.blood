@@ -2,16 +2,24 @@
 namespace app
 
 /// Data that has been read, and what it was read from. `size` and `modified` are 0 for text passed in.
-pub struct Source { pub tag: str, pub size: u64, pub modified: i64, pub data: data.Data }
+/// Of several files `size` is the sum, `modified` a mix of all and `newest` the time of the last change.
+/// `open` says that the last line has no end yet, and `held` that it was left out for that.
+pub struct Source { pub tag: str, pub size: u64, pub modified: i64, pub data: data.Data, pub newest: i64 = 0, pub open: bool = false, pub held: bool = false }
+/// A name for the state its files were in.
+pub fn Source.since(s: Source) -> str { "${s.size}-${s.modified}${if s.held { "h" } else { "" }}" }
 /// Why there is nothing to draw, in words for whoever asked.
 @derive(Eq, Show) pub struct NoData { pub why: str }
 
 priv const KEEP: u64 = 3
+/// Files read together stay in memory up to this many bytes, so that a change in one doesn't mean reading all of them again.
+priv const KEEP_BYTES: u64 = 40_000_000
+/// A pattern stands for at most this many files, the newest ones.
+priv const MOST_FILES: u64 = 200
 /// Longer text is kept here and named by a tag instead of being sent to the page and back.
 pub const LONG_TEXT: u64 = 100_000
 
 /// `asked` holds pictures by their names, and `home` is the folder they are kept in, empty for none.
-pub struct Desk { pub sources: Vec<Source>, pub texts: Vec<(str, str)>, pub drawn: Vec<Drawn>, pub shown: str, pub asked: Vec<(str, Asked)>, pub home: str }
+pub struct Desk { pub sources: Vec<Source>, pub texts: Vec<(str, str)>, pub drawn: Vec<Drawn>, pub shown: str, pub asked: Vec<(str, Asked)>, pub home: str, pub live: bool = false }
 pub fn Desk.new(home: str = "") -> Desk { Desk { sources: [], texts: [], drawn: [], shown: "", asked: [], home: home.clone() } }
 
 /// Data is written out when it has lines or starts like JSON; anything else names a file.
@@ -43,7 +51,7 @@ pub fn Desk.name_for(mut d: Desk, arg: str) -> str {
 pub fn files_of(arg: str) -> Vec<str> {
     if arg.len() > 4000 { return [] }
     let out: Vec<str> = [p.trim().clone() for p in arg.replace("\n", ",").split(",") if p.trim() != ""]
-    if out.len() < 2 || !out.all({ p => is_absolute(p) }) { return [] }
+    if out.len() < (if arg.contains("*") { 1 } else { 2 }) || !out.all({ p => is_absolute(p) }) { return [] }
     out
 }
 
@@ -52,22 +60,107 @@ priv fn is_absolute(p: str) -> bool {
     b.len > 2 && (b[0] == '/' || (b[1] == ':' && (b[2] == '/' || b[2] == '\\') && std.text.is_ascii_alnum(b[0])) || (b[0] == '\\' && b[1] == '\\'))
 }
 
-/// Reads every file and joins them, unless none has changed since the last time.
-priv fn Desk.find_all(mut d: Desk, arg: str, files: [str]) -> u64 needs { std.sys.Fs } fails { NoData } {
-    let parts: Vec<data.Data> = []
-    let size: u64 = 0
-    let modified: i64 = 0
-    for f in files {
-        let i = d.find(f)?
-        size += d.sources[i].size
-        modified = modified ^ d.sources[i].modified
-        parts.push(d.sources[i].data.clone())
+/// The files that `C:/runs/*.jsonl` or `C:/runs/*/metrics.csv` stands for, by name. Of too many the newest are taken.
+priv fn matching(pattern: str) -> Vec<str> needs { std.sys.Fs } fails { NoData } {
+    let steps: Vec<str> = [s.clone() for s in pattern.replace("\\", "/").split("/")]
+    let found: Vec<str> = [steps[0].clone()]
+    for k in 1..steps.len() {
+        let last = k + 1 == steps.len()
+        if !steps[k].contains("*") { for i in 0..found.len() { found[i] = "${found[i]}/${steps[k]}" }; continue }
+        let next: Vec<str> = []
+        for f in found {
+            let list = std.sys.Fs.list(if f.ends_with(":") || f == "" { "$f/" } else { f }) catch { _ => continue }
+            for e in list { if (e.kind == .Dir) != last && fits(e.name, steps[k]) { next.push("$f/${e.name}") } }
+        }
+        found = next
     }
-    for i in 0..d.sources.len() { if d.sources[i].tag == arg && d.sources[i].size == size && d.sources[i].modified == modified { return i } }
-    d.sources.retain({ s => s.tag != arg })
-    if d.sources.len() >= KEEP { let _ = try d.sources.remove(0) }
-    d.sources.push(Source { tag: arg.clone(), size, modified, data: data.gathered(parts) })
+    let there: Vec<(i64, str)> = []
+    for f in found { let at = std.sys.Fs.stat(f) catch { _ => continue }; if at.kind != .Dir { there.push((at.modified.ns, f.clone())) } }
+    if there.len() == 0 { fail NoData { why: "No file fits $pattern." } }
+    there.sort_by({ a, b => b.0.cmp(a.0) })
+    there.truncate(MOST_FILES)
+    let out: Vec<str> = [t.1.clone() for t in there]
+    out.sort()
+    out
+}
+
+/// Whether `name` is what a pattern with `*` in it stands for. Capitals make no difference, as on Windows.
+pub fn fits(name: str, pattern: str) -> bool {
+    let n = name.lower()
+    let parts: Vec<str> = [p.clone() for p in pattern.lower().split("*")]
+    if parts.len() == 1 { return n == parts[0] }
+    let end = parts[parts.len() - 1]
+    if !n.starts_with(parts[0]) || !n.ends_with(end) || n.len() < parts[0].len() + end.len() { return false }
+    let from = parts[0].len()
+    let to = n.len() - end.len()
+    for k in 1..parts.len() - 1 {
+        let at = try { n[from..to].find(parts[k])? } catch { std.NotFound { .. } => return false }
+        from += at + parts[k].len()
+    }
+    true
+}
+
+/// What tells files apart: their names, or the folders they are in when all have the same name, as in `runs/a/log.csv` and `runs/b/log.csv`.
+pub fn told_by(files: [str]) -> Vec<str> {
+    let names: Vec<str> = [stem_of(leaf(f)) for f in files]
+    let twice = false
+    for i in 0..names.len() { for j in i + 1..names.len() { if names[i] == names[j] { twice = true } } }
+    if !twice { return names }
+    let ways: Vec<Vec<str>> = [[s.clone() for s in f.replace("\\", "/").split("/")] for f in files]
+    let least = ways[0].len()
+    for w in ways { least = std.num.min(least, w.len()) }
+    let from: u64 = 0
+    while from + 1 < least && ways.all({ w => w[from] == ways[0][from] }) { from += 1 }
+    let same_leaf = ways.all({ w => w[w.len() - 1] == ways[0][ways[0].len() - 1] })
+    [std.text.join(w.slice(from, w.len() - (if same_leaf && w.len() > from + 1 { 1 } else { 0 })), "/") for w in ways]
+}
+priv fn stem_of(name: str) -> str { let k = (try std.text.rfind(name, ".")) ; if k is .Ok(i) { if i > 0 { return name[0..i].clone() } }; name.clone() }
+
+/// The folder all of them are in, for a name.
+priv fn folder_of(files: [str]) -> str {
+    let homes: Vec<str> = [f[0..f.len() - leaf(f).len()].clone() for f in files]
+    if !homes.all({ h => h == homes[0] }) || homes[0].len() < 2 { return "" }
+    let bare = homes[0][0..homes[0].len() - 1].clone()
+    leaf(bare)
+}
+
+/// Reads every file and joins them, unless none has changed since the last time.
+priv fn Desk.find_all(mut d: Desk, arg: str, asked: [str]) -> u64 needs { std.sys.Fs } fails { NoData } {
+    let files: Vec<str> = []
+    for f in asked { if f.contains("*") { for q in matching(f)? { if !files.contains(q) { files.push(q.clone()) } } } else { files.push(f.clone()) } }
+    if files.len() == 1 && asked.len() == 1 { return d.find(files[0])? }
+    let names = told_by(files)
+    let parts: Vec<data.Data> = []
+    let empty: Vec<str> = []
+    let size: u64 = files.len()
+    // Never 0, which stands for text, not even for files saved at the same moment.
+    let modified: i64 = 1
+    let newest: i64 = 0
+    let held = false
+    for k in 0..files.len() {
+        // A run that has only just begun has nothing in its file yet, and among many files one may be no data at all.
+        let i = try { d.find(files[k])? } catch { NoData { why } => { if arg.contains("*") || d.live { empty.push(names[k].clone()); continue }; fail NoData { why } } }
+        let s = d.sources[i]
+        size += s.size
+        modified = modified % 4_000_000_007 * 1_000_003 + s.modified % 1_000_000_000_039 + 1
+        newest = std.num.max(newest, s.newest)
+        held = held || s.held
+        parts.push(data.Data { name: names[k].clone(), ..s.data.clone() })
+    }
+    if parts.len() == 0 { fail NoData { why: "There is nothing to read yet in ${std.text.join(empty, ", ")}." } }
+    for i in 0..d.sources.len() { let s = d.sources[i]; if s.tag == arg && s.size == size && s.modified == modified && s.held == held { return i } }
+    let all = data.stacked(parts, folder_of(files))
+    if empty.len() > 0 { all.notes.push("Nothing could be read from ${std.text.join(empty, ", ")}.") }
+    d.make_room(arg, size)
+    d.sources.push(Source { tag: arg.clone(), size, modified, data: move all, newest, held })
     d.sources.len() - 1
+}
+
+priv fn Desk.make_room(mut d: Desk, tag: str, size: u64) {
+    d.sources.retain({ s => s.tag != tag })
+    let sum = size
+    for s in d.sources { sum += s.size }
+    while d.sources.len() >= KEEP && (sum > KEEP_BYTES || d.sources.len() > MOST_FILES + 8) { sum -= d.sources[0].size; let _ = try d.sources.remove(0) }
 }
 
 /// The place in `sources` of the data `arg` names, reading it if it is new or has changed.
@@ -83,10 +176,10 @@ pub fn Desk.find(mut d: Desk, arg: str) -> u64 needs { std.sys.Fs } fails { NoDa
     }
     if is_text(arg) { return d.keep(arg, 0, 0, arg, "data")? }
     let at = std.sys.Fs.stat(arg) catch { std.sys.IoError { kind, .. } => fail NoData { why: no_file(arg, kind) } }
-    if at.kind == .Dir { fail NoData { why: "$arg is a folder. Pass one file." } }
+    if at.kind == .Dir { fail NoData { why: "$arg is a folder. Pass one file, or a pattern for several${kinds_in(arg)}." } }
     for i in 0..d.sources.len() {
         let s = d.sources[i]
-        if s.tag == arg && s.size == at.len && s.modified == at.modified.ns { return i }
+        if s.tag == arg && s.size == at.len && s.modified == at.modified.ns && (!s.open || s.held == d.live) { return i }
     }
     let bytes = std.sys.Fs.read(arg) catch { std.sys.IoError { kind, .. } => fail NoData { why: no_file(arg, kind) } }
     let name = leaf(arg)
@@ -97,17 +190,37 @@ pub fn Desk.find(mut d: Desk, arg: str) -> u64 needs { std.sys.Fs } fails { NoDa
     }
     let text = decoded(bytes)
     if with_names(arg, text) is .Some(t) { text = t }
-    d.keep(arg, at.len, at.modified.ns, text, name)?
+    // Whoever writes the file may be in the middle of a line. What is there of it could be read as another number, so it waits for its end.
+    let lines = !text.ends_with("\n") && text.contains("\n") && !text.trim_end().ends_with("]") && !text.trim_end().ends_with(">")
+    let kept = if lines && d.live { data.whole_lines(text) } else { "" }
+    let held = kept.trim() != ""
+    let k = d.keep(arg, at.len, at.modified.ns, if held { kept } else { text }, name)?
+    d.sources[k].open = lines
+    d.sources[k].held = held
+    d.sources[k].newest = at.modified.ns
+    k
 }
 
+/// What a folder holds most of, as patterns to pass.
+priv fn kinds_in(folder: str) -> str needs { std.sys.Fs } {
+    let list = std.sys.Fs.list(folder) catch { _ => return "" }
+    let counts: Map<str, u64> = Map.new()
+    for e in list { if e.kind != .Dir { let s = stem_of(e.name); if s.len() < e.name.len() { let end = e.name[s.len()..e.name.len()].lower(); if one_kind_of(end) { let had = counts.lookup(end) ?? 0; counts.insert(end.clone(), had + 1) } } } }
+    let best: Vec<(u64, str)> = [(counts.lookup(k) ?? 0, k.clone()) for k in counts.keys()]
+    if best.len() == 0 { return "" }
+    best.sort_by({ a, b => b.0.cmp(a.0) })
+    best.truncate(3)
+    ": ${std.text.join(["${folder.trim_end().replace("\\", "/")}/*${b.1} (${b.0})" for b in best], ", ")}"
+}
+priv fn one_kind_of(end: str) -> bool { for k in [".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".log", ".txt", ".out", ".yaml", ".yml", ".toml", ".xml", ".md"] { if k == end { return true } }; false }
+
 priv fn Desk.keep(mut d: Desk, tag: str, size: u64, modified: i64, text: str, name: str) -> u64 fails { NoData } {
-    for i in 0..d.sources.len() { if d.sources[i].tag == tag && d.sources[i].size == size && d.sources[i].modified == modified { return i } }
+    if modified == 0 { for i in 0..d.sources.len() { if d.sources[i].tag == tag && d.sources[i].size == size { return i } } }
     let got = try { data.read(text, name)? } catch {
         data.Bad.Empty => fail NoData { why: "$name is empty." }
         data.Bad.Unreadable { at, why } => fail NoData { why: "Couldn't read $name at character $at: $why" }
     }
-    d.sources.retain({ s => s.tag != tag })
-    if d.sources.len() >= KEEP { let _ = try d.sources.remove(0) }
+    d.make_room(tag, size)
     d.sources.push(Source { tag: tag.clone(), size, modified, data: move got })
     d.sources.len() - 1
 }

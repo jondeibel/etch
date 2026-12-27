@@ -1,7 +1,7 @@
 /// Text that is neither a table nor JSON but has a shape of its own: logs, YAML, TOML, XML, markdown tables, arrows between names, columns lined up with spaces. Each is told again as JSON for the usual reader.
 namespace data
 
-priv enum Form { Table, Marked, Arrows, Log, Access, Git, Mermaid, Yaml, Toml, Xml, Spaced, Words }
+priv enum Form { Table, Marked, Arrows, Log, Access, Git, Mermaid, Yaml, Toml, Xml, Spaced, Words, Reports }
 
 priv const LEVELS: [str; 14] = ["trace", "debug", "info", "notice", "warn", "warning", "error", "err", "fatal", "critical", "crit", "panic", "severe", "verbose"]
 priv const TIPS: [str; 12] = ["-->>", "->>", "-.->", "==>", "-->", "--x", "--)", "---", "->", "=>", "→", "--o"]
@@ -11,7 +11,11 @@ priv fn restated(text: str, mut notes: Vec<str>) -> Option<str> {
     if text.len() > 200_000_000 { return .None }
     let some = lines_of(text[0..text.floor_char_boundary(std.num.min(text.len(), 30000))])
     if text.len() > 30000 && some.len() > 1 { let _ = some.try_pop() }
-    let kind = kind_of(some)
+    // Most lines of a training run say how far it is; in other files a few of them may, and those count only when nothing else fits.
+    let (told, of) = reported(some)
+    let kind: Form = if told * 10 >= of * 3 && told > 0 { .Reports } else { kind_of(some) }
+    if (kind is .Table || kind is .Words || kind is .Yaml || kind is .Spaced) && told > 0 && (told >= 3 || of <= 40 && some.any({ l => l.contains(".") && reports(readings_in(l)) })) { kind = .Reports }
+    if kind is .Reports { return report_rows(text, mut notes) }
     if kind is .Table { return .None }
     if kind is .Xml { return xml(text) }
     let all = lines_of(text)

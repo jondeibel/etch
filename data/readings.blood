@@ -1,0 +1,124 @@
+/// Lines that report numbers by name as something goes on, as training runs print them:
+/// `step 500: loss 0.41 | acc 82%`, `Epoch 1/10 - loss: 0.69`, `{'loss': 2.31, 'epoch': 0.01}`. Each becomes a row.
+namespace data
+
+priv const COUNTERS: [str; 16] = ["step", "steps", "epoch", "epochs", "iter", "iters", "iteration", "batch", "global_step", "global step", "episode", "generation", "gen", "trial", "update", "round"]
+priv const AMOUNTS: [str; 12] = ["ms", "s", "sec", "secs", "min", "gb", "mb", "kb", "gib", "mib", "it/s", "h"]
+
+/// A name and what was written for it.
+priv struct Reading { priv name: str, priv said: str }
+
+priv fn letter(b: u8) -> bool { (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == '_' }
+
+/// Every number on the line that has a name before it. `r9c DONE dev last 0.46` names it by its last three words.
+priv fn readings_in(l: str) -> Vec<Reading> {
+    let b: [u8] = l
+    let out: Vec<Reading> = []
+    let words: Vec<str> = []
+    // The first name between two bars; `rounds 0.5 right 70%` and `last 0.6 right 62%` on one line are told apart by it.
+    let group = ""
+    let named = false
+    let spoken = false
+    let i: u64 = 0
+    while i < b.len {
+        let c = b[i]
+        if letter(c) {
+            let from = i
+            while i < b.len && (letter(b[i]) || digit(b[i]) || ((b[i] == '/' || b[i] == '.' || b[i] == '-' || b[i] == '@') && i + 1 < b.len && (letter(b[i + 1]) || digit(b[i + 1])))) { i += 1 }
+            let w = l[from..i].lower()
+            // Nothing was measured there.
+            if named && among(["nan", "inf", "none", "null", "true", "false", "-inf"], w) { words.clear(); named = false; continue }
+            if words.len() == 0 && from > 1 && (b[from - 1] == ' ' && digit(b[from - 2])) && among(AMOUNTS, w) { continue }
+            words.push(w)
+            spoken = true
+            continue
+        }
+        let sign = (c == '-' || c == '+' || c == '.') && i + 1 < b.len && (digit(b[i + 1]) || (b[i + 1] == '.' && i + 2 < b.len && digit(b[i + 2])))
+        if digit(c) || sign {
+            let from = i
+            i += 1
+            while i < b.len && (digit(b[i]) || b[i] == '.' || (b[i] == ',' && i + 3 < b.len && digit(b[i + 1]) && digit(b[i + 2]) && digit(b[i + 3]) && !(i + 4 < b.len && digit(b[i + 4])))) { i += 1 }
+            if i + 1 < b.len && (b[i] == 'e' || b[i] == 'E') {
+                let k = if b[i + 1] == '-' || b[i + 1] == '+' { i + 2 } else { i + 1 }
+                if k < b.len && digit(b[k]) { i = k; while i < b.len && digit(b[i]) { i += 1 } }
+            }
+            // A clock or a date is no reading.
+            if i + 1 < b.len && (b[i] == ':' || b[i] == '-') && digit(b[i + 1]) && digit(b[from]) {
+                while i < b.len && (digit(b[i]) || b[i] == ':' || b[i] == '-' || b[i] == '.' || b[i] == ',' && i + 1 < b.len && digit(b[i + 1]) || b[i] == 'T') { i += 1 }
+                words.clear()
+                named = false
+                continue
+            }
+            let figure = l[from..i].clone().replace(",", "")
+            if figure.ends_with(".") { figure = figure[0..figure.len() - 1].clone() }
+            let of = i + 1 < b.len && b[i] == '/' && digit(b[i + 1])
+            if of { i += 1; while i < b.len && (digit(b[i]) || b[i] == ',' && i + 1 < b.len && digit(b[i + 1])) { i += 1 } }
+            let unit_from = i
+            if i < b.len && b[i] == '%' { i += 1 } else { while i < b.len && (letter(b[i]) || (b[i] == '/' && i + 1 < b.len && letter(b[i + 1]))) { i += 1 } }
+            let unit = l[unit_from..i].clone()
+            let first = if words.len() > 3 { words.len() - 3 } else { 0 }
+            let name = std.text.join(words.slice(first, words.len()), " ")
+            words.clear()
+            named = false
+            if name == "" {
+                let counted = out.any({ r => among(COUNTERS, r.name) })
+                // `  500: loss 0.4` and `| 45/100 [` count without saying what.
+                let leads = !spoken && out.len() == 0 && i < b.len && b[i] == ':'
+                if unit == "" && !counted && (leads || of) && !figure.contains(".") { name = "step" } else {
+                    if among(["s", "ms", "sec", "secs"], unit.lower()) && !out.any({ r => r.name == "time" }) { name = "time" } else { continue }
+                }
+            }
+            if out.any({ r => r.name == name }) {
+                if group == "" || group == name { continue }
+                name = "$group $name"
+                if out.any({ r => r.name == name }) { continue }
+            } else { if group == "" && !among(COUNTERS, name) { group = name.clone() } }
+            out.push(Reading { name, said: "$figure$unit" })
+            continue
+        }
+        if c == '|' || c == ';' { group = "" }
+        if c == ':' || c == '=' { named = true } else {
+            let dash = c == '-' && (i == 0 || b[i - 1] == ' ')
+            let opens = (c == '[' || c == '(') && words.len() > 0 && i + 1 < b.len && digit(b[i + 1])
+            // Quotes, spaces and an opening `Epoch [` stand between a name and its number.
+            if dash || c >= 128 || !(c == ' ' || c == '\'' || c == '"' || opens || c == '-' || c == '#') { words.clear(); named = false }
+        }
+        i += 1
+    }
+    out
+}
+
+/// A count of how far things are, and something measured there.
+priv fn reports(rs: [Reading]) -> bool { rs.len >= 2 && rs.any({ r => among(COUNTERS, r.name) }) }
+
+/// Progress bars write over themselves, so what is on one line is what came last.
+priv fn report_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { for p in l.split("\r") { let t = p.trim_end(); if t != "" { out.push(t.clone()) } } }
+    out
+}
+
+/// How many of the lines report something, and how many there are.
+priv fn reported(ls: [str]) -> (u64, u64) {
+    let n: u64 = 0
+    for l in ls { if reports(readings_in(l)) { n += 1 } }
+    (n, ls.len)
+}
+
+priv fn report_rows(text: str, mut notes: Vec<str>) -> Option<str> {
+    let rows: Vec<str> = []
+    let left: u64 = 0
+    for l in report_lines(text) {
+        let k = stamp(l)
+        let rs = readings_in(l[k..l.len()])
+        if !reports(rs) { left += 1; continue }
+        let cells: Vec<str> = []
+        if k > 0 { cells.push("\"at\":${js(bare(l[0..k]))}") }
+        if rs.len() == 2 && l.contains("%|") { left += 1; continue }
+        for r in rs { cells.push("${js(r.name)}:${js(r.said)}") }
+        rows.push("{${std.text.join(cells, ",")}}")
+    }
+    if rows.len() == 0 { return .None }
+    if left > 0 { notes.push("$left ${if left == 1 { "line that reports" } else { "lines that report" }} no numbers by step ${if left == 1 { "is" } else { "are" }} left out.") }
+    .Some("[${std.text.join(rows, ",")}]")
+}

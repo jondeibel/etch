@@ -95,6 +95,14 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - **Ways:** `core/ways.blood` rewrites the spec into other honest pictures of the same rows (bars, share, line, table, blocks, map) and offers them beside the title. They are drawn up front, so switching never asks the server.
 - **Cuts:** dragging over a picture compares or filters. Filtering calls the page tool `redraw` with `only`, a condition that is added to every line.
 
+## Live pictures
+
+- **Who asks:** the page calls `redraw` with `since`, the state of the files it shows (their sizes and times of change). When nothing changed the server answers `{"same":true,"at":ms}` without reading or drawing anything. It asks a second after the last answer while data comes in, later when it doesn't, never more than a fifth of the time, and not at all while hidden, paused, dragged over, written in or played.
+- **How it moves:** the scene of a live picture carries `scales`, what each panel's axes stand for: `{"x":[from px, to px, from value, to value, 1 when log],"y":[...],"box":[x0,y0,x1,y1]}`. The page puts everything new where the old scales would have had it and moves it to where the new ones do, so the past only slides and what grows is the tip. A move ends on exactly what a new picture would show; `page/check/live.mjs` compares the two.
+- **What holds still:** colours go by name, so overtaking doesn't repaint. Rows of several files are named by file and place in it (`row_name`), so they stay themselves while other files grow. Points on lines aren't drawn, or they would vanish line by line.
+- **Files:** a last line without an end waits for it. An empty file among several is left out until it has something. A pattern is looked up again every time.
+- **Training logs:** `data/readings.blood` reads any line with a counter (step, epoch, iter) and other named numbers as a row.
+
 ## What Etch decides by itself
 
 - **Log scale** for at least 12 plain dots that are all above zero, span 1,000 times or more and mostly sit in the lowest 3% of the range. `x=0+v` keeps it even.

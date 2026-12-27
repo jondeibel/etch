@@ -24,7 +24,8 @@ priv struct Test { priv text: str, priv cols: Vec<str>, priv either: bool }
 priv fn spec_lines(text: str) -> Vec<str> { [l.trim_end().clone() for l in text.replace(";; ", "\n").replace(";;", "\n").lines()] }
 
 /// The spec `base` with `by` laid over it.
-pub fn changed_spec(given: data.Data, base: str, by: str) -> Change {
+pub fn changed_spec(given: data.Data, base_: str, by_: str) -> Change {
+    let (base, by) = (live_apart(given, base_), live_apart(given, by_))
     let own: Vec<str> = [s.name.clone() for s in given.sets]
     let was = spec_lines(own_named(given, base, own))
     let more = spec_lines(own_named(given, by, own))
@@ -41,7 +42,8 @@ pub fn changed_spec(given: data.Data, base: str, by: str) -> Change {
 
 /// The spec that a change to `was` is laid over. A picture that opened without a spec is changed as it was shown;
 /// it is empty, for a whole new one, when `by` draws something itself.
-pub fn changed_from(given: data.Data, was: str, by: str) -> str {
+pub fn changed_from(given: data.Data, was_: str, by: str) -> str {
+    let was = live_apart(given, was_)
     if only_asks(was) { return asked(given, was) }
     if !is_bare(was) { return was.clone() }
     let own: Vec<str> = [s.name.clone() for s in given.sets]
@@ -506,6 +508,7 @@ priv fn put_table(mut k: Sheaf, body: str, mut now: Spot) {
 /// A ready look takes the place of the one before it; anything else comes on top. It stands last, so that no other line gets a new number.
 priv fn put_look(mut k: Sheaf, body: str, mut now: Spot) {
     let v = now.view ?? 0
+    if lower(body.trim()) == "live" && k.lines.any({ l => !l.gone && l.kind == .Look && lower(l.text.trim()) == "live" }) { return }
     let second = std.text.split_whitespace(body)
     let ready = second.len() > 1 && preset(lower(second[1])) != ""
     let at = views_of(k)
@@ -918,6 +921,18 @@ priv fn drop_it(mut k: Sheaf, v: u64, views: [u64], name: str, mut now: Spot) fa
         let had = title_slots(k, v)
         if had.len() == 0 || name == "subtitle" && had.len() < 2 { fail .Say { text: "there is no $name to take away" } }
         for j in 0..had.len() { let s = had[had.len() - 1 - j]; if name == "title" || j + 1 < had.len() { cut_line(mut k, s.0, [(s.1, s.2, "")]) } }
+        return
+    }
+    if name == "live" && !one_name(name, k.names) {
+        let any = false
+        for i in 0..k.lines.len() { if k.lines[i].kind == .Look && !k.lines[i].gone {
+            let words: Vec<str> = [w.clone() for w in std.text.split_whitespace(k.lines[i].text)]
+            let rest: Vec<str> = [w.clone() for w in words if lower(w) != "live"]
+            if rest.len() == words.len() { continue }
+            any = true
+            if rest.len() < 2 { k.lines[i].gone = true } else { k.lines[i].text = std.text.join(rest, " "); k.lines[i].touched = true }
+        } }
+        if !any { fail .Say { text: "the picture isn't `live`" } }
         return
     }
     if name == "style" {

@@ -255,3 +255,27 @@ test "the folder is the first one there is" {
     assert home_of("", "", "") == ""
     assert picture_named("#123-456").is_none() && picture_named("a,b").is_none() && picture_named("#K3f9") == .Some("k3f9")
 }
+
+test "a live picture is only sent again when its files have changed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/runs")?
+        std.sys.write_text("/runs/a.jsonl", "{\"step\":1,\"loss\":3}\n{\"step\":2,\"loss\":2}\n")?
+        std.sys.write_text("/runs/b.jsonl", "{\"step\":1,\"loss\":4}\n{\"step\":2,\"loss\":3}\n")?
+        let d = Desk.new()
+        let ask: fn(str) -> str = { since => "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"redraw\",\"arguments\":{\"data\":\"/runs/*.jsonl\",\"spec\":\"line x=step y=loss color=file live\",\"since\":\"$since\"}}}" }
+        let one = sent(mut d, ask(""))
+        let since = text_at(one, "/result/structuredContent/live/since")
+        assert since != "" && text_at(one, "/result/structuredContent/check").contains("no need to draw it again")
+        let two = sent(mut d, ask(since))
+        assert (value_at(two, "/result/structuredContent/same").as_bool() ?? false) && text_at(two, "/result/structuredContent/check") == ""
+        std.sys.write_text("/runs/a.jsonl", "{\"step\":1,\"loss\":3}\n{\"step\":2,\"loss\":2}\n{\"step\":3,\"loss\":1.5}\n{\"step\":4,\"lo")?
+        let three = sent(mut d, ask(since))
+        assert text_at(three, "/result/structuredContent/live/since") != since
+        // The line without an end isn't read yet.
+        assert text_at(three, "/result/structuredContent/check").contains("5 rows")
+    }
+}
+test "what a pattern stands for" {
+    assert fits("r1.jsonl", "*.jsonl") && fits("R1.JSONL", "r*.jsonl") && fits("a-b-c.log", "a*c.log") && !fits("r1.json", "*.jsonl") && !fits("abc", "ab*bc")
+    assert fits("x", "*") && !fits("xa", "a*")
+}

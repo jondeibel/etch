@@ -107,8 +107,8 @@ priv fn handle(mut desk: Desk, method: str, params: std.json.DocNode) -> str nee
 }
 
 priv fn tools() -> str {
-    let input = r#"{"type":"object","properties":{"data":{"type":"string","description":"Absolute path to a file (CSV, JSON, YAML, TOML, XML, log, Markdown table, Mermaid, DOT), several with commas between, or the data itself as text. Or the name of a picture you drew, such as #k3f9, to change it"},"spec":{"type":"string","description":"The picture, one layer per line; empty describes the data. For a picture you drew: only what changes"}},"required":["data"]}"#
-    let more = input.replace("},\"required\"", ",\"only\":{\"type\":\"string\",\"description\":\"A filter over the whole drawing\"}},\"required\"")
+    let input = r#"{"type":"object","properties":{"data":{"type":"string","description":"Absolute path to a file (CSV, JSON, YAML, TOML, XML, log, Markdown table, Mermaid, DOT), several with commas between or as C:/runs/*.jsonl, or the data itself as text. Or the name of a picture you drew, such as #k3f9, to change it"},"spec":{"type":"string","description":"The picture, one layer per line; empty describes the data. For a picture you drew: only what changes"}},"required":["data"]}"#
+    let more = input.replace("},\"required\"", ",\"only\":{\"type\":\"string\",\"description\":\"A filter over the whole drawing\"},\"since\":{\"type\":\"string\",\"description\":\"The state of the data the picture shows\"}},\"required\"")
     let safe = r#""annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
     let out = "{\"tools\":[{\"name\":\"draw\",\"title\":\"Draw\",\"description\":${quoted(GUIDE)},\"inputSchema\":$input,$safe,\"_meta\":{\"ui\":{\"resourceUri\":\"$VIEW\"}}},"
     out.push("{\"name\":\"redraw\",\"title\":\"Redraw\",\"description\":\"Used by the picture itself when the person edits it.\",\"inputSchema\":$more,$safe,\"_meta\":{\"ui\":{\"visibility\":[\"app\"]}}}]}")
@@ -127,6 +127,12 @@ priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs
         return told(a.text, false)
     }
     // The page asks in the words of the call it belongs to, which may name a picture and only say what changes.
+    // A live picture asks every few seconds and says what it has, so that nothing is drawn or sent while nothing changes.
+    let since = word(args, "since") ?? ""
+    if since != "" {
+        let (state, newest) = try { desk.state(data, spec)? } catch { NoData { why } => return told(why, true) }
+        if state == since { return "{\"content\":[],\"structuredContent\":{\"same\":true,\"at\":${newest / 1_000_000}}}" }
+    }
     let at = try { let (now, _) = desk.meant(data, spec)?; desk.draw(now.data, now.spec, word(args, "only") ?? "")? } catch { NoData { why } => return told(why, true) }
     let d = desk.drawn[at]
     let p: view str = d.payload[0..d.payload.len() - 1]

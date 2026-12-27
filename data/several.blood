@@ -27,3 +27,98 @@ pub fn gathered(parts: [Data]) -> Data {
     for i in 0..sets.len() { if sets[i].link is .None { link_pair(mut sets, i, mut notes) } }
     Data { sets: move sets, notes: move notes, brief }
 }
+
+/// Several files of the same shape, such as the logs of two training runs, as one set whose column `file` says which one a row is from.
+/// Anything else is put side by side.
+pub fn stacked(parts: [Data], home: str) -> Data {
+    let taken: Vec<bool> = Vec.filled(parts.len, false)
+    let out: Vec<Data> = []
+    let some = false
+    for i in 0..parts.len {
+        if taken[i] { continue }
+        let like: Vec<u64> = [i]
+        for j in i + 1..parts.len { if !taken[j] && same_shape(parts[i], parts[j]) { like.push(j); taken[j] = true } }
+        if like.len() == 1 { out.push(parts[i].clone()); continue }
+        some = true
+        out.push(one_of_many([parts[k].clone() for k in like], if like.len() == parts.len && home != "" { home } else { "files" }))
+    }
+    if some && out.len() == 1 { return out[0].clone() }
+    gathered(out)
+}
+
+/// Both hold one plain table, and most of what the smaller one calls its columns the other does too.
+priv fn same_shape(a: Data, b: Data) -> bool {
+    if a.sets.len() != 1 || b.sets.len() != 1 || a.sets[0].link.is_some() || b.sets[0].link.is_some() || a.brief != "" || b.brief != "" { return false }
+    let same: u64 = 0
+    for c in a.sets[0].cols { if b.sets[0].cols.any({ k => k.name == c.name }) { same += 1 } }
+    same > 0 && same * 10 >= std.num.min(a.sets[0].cols.len(), b.sets[0].cols.len()) * 6
+}
+
+priv fn one_of_many(parts: Vec<Data>, name: str) -> Data {
+    let names: std.Set<str> = std.Set.new()
+    let order: Vec<str> = []
+    let rows: u64 = 0
+    let heads: Vec<u64> = [0]
+    for p in parts { rows += p.sets[0].rows; heads.push(rows); for c in p.sets[0].cols { if !names.contains(c.name) { names.insert(c.name.clone()); order.push(c.name.clone()) } } }
+    let file = Col { name: if names.contains("file") { unique("file", names) } else { "file" }, kind: .Text, nums: [], texts: [] }
+    for p in parts { for _r in 0..p.sets[0].rows { file.texts.push(p.name.clone()) } }
+    let cols: Vec<Col> = [move file]
+    let notes: Vec<str> = []
+    for n in order {
+        let kinds: Vec<Kind> = []
+        let first: Option<Col> = .None
+        for p in parts { for c in p.sets[0].cols { if c.name == n && !hollow(c) { if first.is_none() { first = .Some(c.clone()) }; if !kinds.any({ k => k == c.kind }) { kinds.push(c.kind) } } } }
+        if first.is_none() { for c in parts[0].sets[0].cols { if c.name == n { first = .Some(c.clone()) } } }
+        let .Some(like) = first else { continue }
+        let kind = if kinds.len() > 1 { Kind.Text } else { like.kind }
+        let own = Col { kind, nums: [], texts: [], ..like.clone() }
+        for p in parts {
+            let at: Option<u64> = .None
+            for k in 0..p.sets[0].cols.len() { if p.sets[0].cols[k].name == n { at = .Some(k) } }
+            for r in 0..p.sets[0].rows {
+                let (x, t) = if at is .Some(k) { cell_in(p.sets[0].cols[k], r, kind) } else { (nan(), "") }
+                if kind != .Text { own.nums.push(x) }
+                if kind == .Text || kind == .Time { own.texts.push(t) }
+            }
+        }
+        cols.push(move own)
+    }
+    // What holds for all of them is said once.
+    for p in parts { for t in p.notes {
+        if t.starts_with("Missing values") || notes.contains(t) { continue }
+        if parts.all({ q => q.notes.contains(t) }) { notes.push(t.clone()) } else { if parts.len() <= 3 { notes.push("${p.name}: $t") } }
+    } }
+    Data { sets: [data.Set { name: name.clone(), rows, cols: move cols, up: .None, link: .None, heads: move heads }], notes: move notes, name: name.clone(), brief: "" }
+}
+
+/// Nothing in it, so its kind says nothing either.
+priv fn hollow(c: Col) -> bool { if c.kind == .Text { c.texts.all({ t => t == "" }) } else { c.nums.all({ x => std.f64.is_nan(x) }) } }
+
+priv fn cell_in(c: Col, r: u64, kind: Kind) -> (f64, str) {
+    let x = if r < c.nums.len() { c.nums[r] } else { nan() }
+    let t = if r < c.texts.len() { c.texts[r].clone() } else { "" }
+    if kind == .Text && c.kind != .Text && t == "" && !std.f64.is_nan(x) { t = if c.kind == .Flag { if x == 1.0 { "true" } else { "false" } } else { "$x" } }
+    (x, t)
+}
+
+/// A run often writes what it was started with on its first line and measures from then on. Those values hold for every row.
+priv fn spread_settings(mut s: Set, mut notes: Vec<str>) {
+    if s.rows < 2 || s.up.is_some() { return }
+    let own: Vec<u64> = []
+    for k in 0..s.cols.len() {
+        let c = s.cols[k]
+        let there = [r for r in 0..s.rows if filled(c, r)]
+        if there.len() == 0 { continue }
+        if there[0] == 0 { if there.len() > 1 { return }; own.push(k) }
+    }
+    if own.len() == 0 || own.len() == s.cols.len() { return }
+    for k in 0..s.cols.len() {
+        let held = own.contains(k)
+        if s.cols[k].nums.len() > 0 { let x = s.cols[k].nums[0]; if held { s.cols[k].nums = Vec.filled(s.rows, x) }; s.cols[k].nums = s.cols[k].nums.slice(1, s.rows) }
+        if s.cols[k].texts.len() > 0 { let t = s.cols[k].texts[0].clone(); if held { s.cols[k].texts = Vec.filled(s.rows, t) }; s.cols[k].texts = s.cols[k].texts.slice(1, s.rows) }
+        if held { s.cols[k].flat = true }
+    }
+    s.rows -= 1
+    notes.push("The first line holds settings (${std.text.join([s.cols[k].name.clone() for k in own], ", ")}); they stand on every row.")
+}
+priv fn filled(c: Col, r: u64) -> bool { if c.kind == .Text { r < c.texts.len() && c.texts[r] != "" } else { r < c.nums.len() && !std.f64.is_nan(c.nums[r]) } }

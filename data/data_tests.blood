@@ -498,3 +498,32 @@ test "samply's bare addresses get the names beside them, and waiting is no work"
     assert cells_of(d, 0, "name") == "all|main|work" && cells_of(d, 0, "total") == "30|30|20"
     assert d.notes.any({ n => n.starts_with("500 ms of doing nothing is left out") })
 }
+
+test "training logs of every make become rows" {
+    let hf = read("{'loss': 2.31, 'learning_rate': 5e-05, 'epoch': 0.1}\n{'loss': 1.9, 'learning_rate': 4e-05, 'epoch': 0.2}\n{'eval_loss': 1.7, 'epoch': 0.2}\n", "hf")?
+    assert hf.sets[0].rows == 3 && cells_of(hf, 0, "epoch") == "0.1|0.2|0.2" && cells_of(hf, 0, "loss").starts_with("2.31|1.9")
+    let nano = read("number of parameters: 10.65M\nstep 0: train loss 4.2874, val loss 4.2823\niter 0: loss 4.2654, time 28.80ms\niter 10: loss 3.2438, time 21.60ms\nstep 250: train loss 1.9655, val loss 2.0659\n", "nano")?
+    assert cells_of(nano, 0, "train loss").contains("4.2874") && cells_of(nano, 0, "val loss").contains("2.0659")
+    let own = read("start of r1, 869,469 numbers\n  500: dev last 0.6461 right 62.4%  (10s)\n  1000: dev last 0.6012 right 65.1%  (20s)\n  1500: dev last 0.58 right 66%  (30s)\n", "own")?
+    assert own.sets[0].rows == 3 && cells_of(own, 0, "step") == "500|1000|1500" && cells_of(own, 0, "right") == "62.4|65.1|66"
+}
+
+test "the logs of several runs are one table that says which run a row is from" {
+    let a = read("{\"name\":\"big\",\"lr\":0.1}\n{\"step\":1,\"loss\":3}\n{\"step\":2,\"loss\":2}\n", "a")?
+    let b = read("{\"name\":\"small\",\"lr\":0.2}\n{\"step\":1,\"loss\":4}\n", "b")?
+    let d = stacked([a.clone(), b.clone()], "runs")
+    assert d.sets.len() == 1 && d.sets[0].name == "runs" && d.sets[0].rows == 3
+    assert cells_of(d, 0, "file") == "a|a|b" && cells_of(d, 0, "name") == "big|big|small" && cells_of(d, 0, "lr") == "0.1|0.1|0.2"
+    // The last row keeps its name when the first file grows.
+    assert row_name(d.sets[0], 2) == "runs:b:0"
+    let more = read("{\"name\":\"big\",\"lr\":0.1}\n{\"step\":1,\"loss\":3}\n{\"step\":2,\"loss\":2}\n{\"step\":3,\"loss\":1}\n", "a")?
+    assert row_name(stacked([more, b.clone()], "runs").sets[0], 3) == "runs:b:0"
+    // Tables that have nothing in common stay apart.
+    assert stacked([a, read("city,people\nOslo,7\nRome,28\n", "c")?], "").sets.len() == 2
+}
+
+test "a line that is still being written is left for later" {
+    let d = read("{\"step\":1,\"loss\":3}\n{\"step\":2,\"loss\":2}\n{\"step\":3,\"lo", "a")?
+    assert d.sets[0].rows == 2 && d.notes.any({ n => n.contains("last line") })
+    assert whole_lines("a\nb\nc") == "a\nb\n" && whole_lines("a\n") == ""
+}

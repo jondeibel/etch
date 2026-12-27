@@ -433,6 +433,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     s.keeps_rows = c.notes.len() > 0
     if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
     let o = Out.new(w)
+    o.live = pal.style.live
     // How a column in this picture was read, when some of its cells didn't fit in.
     let used: Vec<str> = []
     for l in c.layers { for k in l.chans { for v in k.vals { names_in(v, mut used) }; if k.to is .Some(t) { names_in(t, mut used) } }; if l.filter is .Some(f) { names_in(f, mut used) } }
@@ -667,11 +668,40 @@ priv fn narrowed(d: data.Data, layers: [Layer], f: Expr) -> Vec<Layer> {
     out
 }
 
-pub fn is_bare(spec: str) -> bool { spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") }) }
+pub fn is_bare(spec: str) -> bool { spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || is_look(l) }) }
+priv fn is_look(line: str) -> bool { let t = lower(line.trim()); t == "live" || t.starts_with("style ") }
+
+/// Whether the picture is to follow its data. Where `live` could mean something else only `live_apart` knows.
+pub fn asks_live(spec: str) -> bool {
+    spec.replace(";; ", "\n").replace(";;", "\n").lines().any({ l => let t = lower(l.trim()); t == "live" || t.starts_with("live ") || at_end(t) || t.starts_with("style ") && " $t ".contains(" live ") })
+}
+/// `… color=file live`, and not `top 5 name by live`.
+priv fn at_end(t: str) -> bool {
+    if !t.ends_with(" live") { return false }
+    let rest = t[0..t.len() - 5].trim_end().clone()
+    if rest == "" || rest.split("\"").len() % 2 == 0 || rest.split("`").len() % 2 == 0 { return false }
+    let last = rest.split(" ")
+    !["=", ",", "~", "<", ">", "+", "-", "*", "/", "("].any({ e => rest.ends_with(e) }) && !one_of(last[last.len() - 1], ["by", "and", "or", "not", "where", "top", "style"])
+}
+/// `live` written in front of a line or behind it gets a line of its own, unless a set of the data is called that.
+pub fn live_apart(d: data.Data, spec: str) -> str {
+    if !asks_live(spec) || is_bare(spec) { return spec.clone() }
+    let named = d.sets.any({ s => lower(s.name) == "live" })
+    let out: Vec<str> = []
+    let asked = false
+    for line in spec.replace(";; ", "\n").replace(";;", "\n").lines() {
+        let t = lower(line.trim())
+        if t == "live" { asked = true; continue }
+        if t.starts_with("live ") && !named { asked = true; out.push(line.trim()[5..line.trim().len()].clone()); continue }
+        if at_end(t) { asked = true; let e = line.trim_end().len(); out.push(line[0..e - 5].clone()); continue }
+        out.push(line.clone())
+    }
+    if asked { "live\n${std.text.join(out, "\n")}" } else { spec.clone() }
+}
 /// A question that comes with the data, before anything was drawn from it: notes and nothing for them to stand on.
 pub fn only_asks(spec: str) -> bool {
     let lines: Vec<str> = [lower(l.trim()).clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines() if l.trim() != ""]
-    lines.any({ l => l.starts_with("note ") }) && lines.all({ l => l.starts_with("note ") || l.starts_with("style ") })
+    lines.any({ l => l.starts_with("note ") }) && lines.all({ l => l.starts_with("note ") || is_look(l) })
 }
 /// The first picture with the notes on it.
 pub fn asked(d: data.Data, spec: str) -> str {
@@ -687,12 +717,13 @@ pub fn opening(d: data.Data, look: str) -> str { "${look.trim()}\n${std.text.joi
 
 /// Draws every view in `spec` for a page `w` pixels wide. An empty spec describes the data and draws a first picture.
 /// `only` is a filter over the whole drawing, for a person who is looking at one part.
-pub fn draw(d: data.Data, spec: str, w: f64, only: str = "") -> Answer {
+pub fn draw(d: data.Data, given: str, w: f64, only: str = "") -> Answer {
+    let spec = live_apart(d, given)
     // Only a look and nothing to draw: the first picture in that look.
     let bare = is_bare(spec)
     if only_asks(spec) { return draw_spec(d, asked(d, spec), w, only) }
     // Tables and nothing drawn from them: a first picture of the last one.
-    if !bare && spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || lower(l.trim()).starts_with("style ") || lower(l.trim()).starts_with("def ") || is_set_line(l) }) {
+    if !bare && spec.replace(";; ", "\n").replace(";;", "\n").lines().all({ l => l.trim() == "" || is_look(l) || lower(l.trim()).starts_with("def ") || is_set_line(l) }) {
         let lines: Vec<str> = [l.clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines()]
         let (wrong, told): (Vec<str>, Vec<str>) = ([], [])
         let (more, _) = with_sets(d, mut lines, mut wrong, mut told)

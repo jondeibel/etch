@@ -31,6 +31,7 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     let .Some(k) = at else { return out }
     let s = d.sets[k]
     if busy_log(s, if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }) is .Some(list) { for q in list { out.push(q.clone()) }; return out }
+    if progress(s, if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }) is .Some(list) { for q in list { out.push(q.clone()) }; return out }
     let nest = ""
     for i in 0..s.cols.len() { if lower(s.cols[i].name) == "parent" { nest = s.cols[i].name.clone() } }
     let nums: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Num && measures(s.cols[i], s.rows)]
@@ -98,6 +99,55 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     }
     while out.len() > 4 { let _ = out.try_pop() }
     out
+}
+
+/// The measures of a training, step by step, with a line for each run.
+priv fn progress(s: data.Set, own: str) -> Option<Vec<str>> {
+    let group: Option<u64> = if s.heads.len() > 2 && s.heads[s.heads.len() - 1] == s.rows { .Some(0) } else { few_groups(s, 2, 12, 9999) }
+    let along: Option<u64> = .None
+    let most: u64 = 1
+    for i in 0..s.cols.len() {
+        if s.cols[i].kind != .Num || s.cols[i].flat || !tells_steps(s.cols[i].name) { continue }
+        let n = kinds_in(s.cols[i], s.rows + 1)
+        if n > most && ever_on(s, i, group) { most = n; along = .Some(i) }
+    }
+    let .Some(x) = along else { return .None }
+    let ys: Vec<u64> = []
+    let sure = s.heads.len() > 2 || most >= 8
+    for i in 0..s.cols.len() {
+        let c = s.cols[i]
+        let n = lower(c.name)
+        if c.kind != .Num || c.flat || i == x || tells_steps(n) || !measures(c, s.rows) && s.rows > 8 { continue }
+        let words = [t.clone() for t in std.text.split(std.text.replace(std.text.replace(std.text.replace(n, "_", " "), "/", " "), ".", " "), " ")]
+        if words.any({ t => one_of(t, ["time", "secs", "sec", "seconds", "ms", "runtime", "samples", "elapsed", "eta", "lr", "rate", "speed", "duration", "wall", "tok", "tokens", "mem", "memory", "date", "at", "seed"]) }) { continue }
+        if ["loss", "acc", "reward", "perplexity", "error", "err", "auc", "f1", "bleu", "return", "accuracy", "val", "train", "eval", "ppl", "score"].any({ t => words.any({ q => q == t }) }) || n.contains("loss") { sure = true }
+        ys.push(i)
+    }
+    if !sure || ys.len() == 0 { return .None }
+    // Losses first, then the rest as they come.
+    let shown: Vec<u64> = [i for i in ys if lower(s.cols[i].name).contains("loss")]
+    for i in ys { if !shown.contains(i) { shown.push(i) } }
+    let by = if group is .Some(g) { " color=${tick(s.cols[g].name)}" } else { "" }
+    let first = [tick(s.cols[shown[k]].name) for k in 0..std.num.min(shown.len(), 4)]
+    let out: Vec<str> = ["${own}line x=${tick(s.cols[x].name)} y=${std.text.join(first, ",")}$by"]
+    if shown.len() > 1 { out.push("${own}line x=${tick(s.cols[x].name)} y=${first[0]}$by") }
+    .Some(out)
+}
+priv fn tells_steps(name: str) -> bool {
+    let n = lower(name)
+    ["step", "steps", "iter", "iters", "iteration", "iterations", "epoch", "epochs", "batch", "episode", "update", "updates"].any({ t => n == t || n.ends_with("_$t") || n.ends_with(" $t") || n.ends_with("/$t") })
+}
+/// Never goes back within a run.
+priv fn ever_on(s: data.Set, i: u64, group: Option<u64>) -> bool {
+    let last: Map<str, f64> = Map.new()
+    for r in 0..s.rows {
+        let v = s.cols[i].nums[r]
+        if std.f64.is_nan(v) { continue }
+        let k = if group is .Some(g) { s.cols[g].texts[r].clone() } else { "" }
+        if last.lookup(k) is .Some(was) { if v < was { return false } }
+        last.insert(k, v)
+    }
+    true
 }
 
 /// A name as it has to be written in a spec: in backticks unless it is one plain word.

@@ -15,10 +15,20 @@ pub fn read(text: str, name: str) -> Data fails { Bad } {
     let body: view str = text[bom..text.len()]
     let title = stem(name)
     let notes: Vec<str> = []
-    if b[i] == '{' || b[i] == '[' {
+    // `{'loss': 2.31, 'epoch': 0.01}` is how Python prints what JSON writes with other quotes.
+    let python = b[i] == '{' && i + 1 < b.len && b[i + 1] == '\'' && reported(report_lines(body[0..body.floor_char_boundary(std.num.min(body.len(), 30000))])).0 > 0
+    if !python && (b[i] == '{' || b[i] == '[') {
         if maybe_profile(text[i..std.num.min(text.floor_char_boundary(std.num.min(i + 60000, text.len())), text.len())]) { if (try std.json.Doc.parse_with(body, std.json.ParseOptions { max_depth: MAX_NESTING })) is .Ok(doc) { if profile_in(doc) is .Some(p) { return Data { name: title, ..p } } } }
-        let sets = try { load(body, title, mut notes)? } catch { Broken { at, why } => fail .Unreadable { at: chars_before(text, bom + at), why } }
+        let sets = try { load(body, title, mut notes)? } catch { Broken { at, why } => {
+            // The last line of a file that is still being written may be only half there.
+            let kept = whole_lines(body)
+            let some: Vec<Set> = if b[i] == '{' && !text.ends_with("\n") && kept.trim() != "" { try { load(kept, title, mut notes)? } catch { Broken { .. } => [] } } else { [] }
+            if some.is_empty() { fail .Unreadable { at: chars_before(text, bom + at), why } }
+            notes.push("The last line breaks off and is left out.")
+            some
+        } }
         if sets.is_empty() { fail .Empty }
+        if b[i] == '{' && sets.len() == 1 && body.trim_end().contains("\n") { spread_settings(mut sets[0], mut notes) }
         return Data { name: title, ..finish_data(move sets, move notes) }
     }
     // A lone JSON value: 42, "hello", true, null.
@@ -40,6 +50,13 @@ pub fn read(text: str, name: str) -> Data fails { Bad } {
     let sets: Vec<Set> = []
     sets.push(move set)
     Data { name: title, ..finish_data(move sets, move notes) }
+}
+
+/// The text without its last line, if there is more than one.
+pub fn whole_lines(t: str) -> str {
+    let end = t.trim_end().len()
+    while end > 0 && t.byte(end - 1) != 10 { end -= 1 }
+    t[0..end].clone()
 }
 
 /// Broken JSON, with the byte it breaks at.

@@ -22,6 +22,21 @@ out/etch.exe guide                                        # the whole language o
 
 Data can be CSV, JSON, YAML, TOML, XML, a log, a Markdown table, Mermaid, DOT, `a -> b: label` lines, or a performance profile. Give several files with commas between them.
 
+## Live data
+
+The word `live` makes a picture follow its files: it looks for new rows by itself, the scales move on, the lines grow at their tips and the latest values stand beside them.
+
+```
+data: C:/runs/*.jsonl
+spec: live line x=step y=loss color=file
+```
+
+`live` alone starts with a picture that suits the data; for training logs that is every measure step by step, with a line for each run. A run that starts later joins in when its file fits the pattern. It reads JSON lines, CSV and the logs that Hugging Face, Keras, Lightning, nanoGPT and most hand-written loops print. Anything else can be followed by having a command append to a file.
+
+The picture asks for news through the agent's session, about once a second while something changes and less often when nothing does, and only while it is on screen. If that session has ended it says so, and goes on after the next message in the thread. A click on the line under the title holds it still.
+
+## Stories
+
 Lines that start with `>` are steps of a story, played one after the other:
 
 ```
@@ -77,7 +92,8 @@ bun page/build.mjs                          # only after changing page/
 blood build app.main -o out/etch_new.exe    # then replace out/etch.exe with it
 blood test core                             # also data, app, place, geo
 bun page/check/check.mjs                    # the page in a real browser
-node page/check/host.mjs                    # the page inside a host like T3 Code
+bun page/check/host.mjs                     # the page inside a host like T3 Code
+bun page/check/live.mjs                     # live pictures, with files that grow meanwhile
 ```
 
 `DESIGN.md` has the rules each part follows.

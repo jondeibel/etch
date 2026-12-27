@@ -346,3 +346,28 @@ test "a label with nothing to say writes nothing" {
     }
     assert answer_to(NESTED, "bar y=item x=v label=n").views[0].scene.contains("\"one\"")
 }
+
+priv const RUNS: str = "file,step,loss,val_loss,lr\na,1,3,3.2,0.1\na,2,2,2.4,0.1\na,3,1.5,2.1,0.1\nb,1,4,4.1,0.1\nb,2,3,3.3,0.1\nb,3,2.25,2.8,0.1\n"
+
+test "`live` alone follows a training, and stands anywhere on a line" {
+    let a = reply(RUNS, "live")
+    assert a.ok && a.views[0].scene.contains("\"scales\":[{\"x\":[") && a.views[0].name.contains("Loss")
+    for spec in ["line x=step y=loss color=file live", "live line x=step y=loss color=file", "live\nline x=step y=loss color=file"] {
+        let q = reply(RUNS, spec)
+        // The names carry what each line has come to, with as many decimals each.
+        assert q.ok && q.views[0].scene.contains("a  1.50") && q.views[0].scene.contains("b  2.25")
+        assert asks_live(spec)
+    }
+    let still = reply(RUNS, "line x=step y=loss color=file")
+    assert !still.views[0].scene.contains("\"scales\"") && !still.views[0].scene.contains("a  1.5") && !asks_live("line x=step y=loss color=file")
+}
+
+test "every panel of a live picture shows its own latest values" {
+    let s = reply(RUNS, "line x=step y=loss,val_loss each=field free color=file live").views[0].scene.clone()
+    for t in ["\"1.50\"", "\"2.25\"", "\"2.1\"", "\"2.8\""] { assert s.contains(t) }
+}
+
+test "the first picture of a training is its measures step by step" {
+    let first = first_specs(data.read(RUNS, "runs")?)
+    assert first[0] == "line x=step y=loss,val_loss color=file"
+}

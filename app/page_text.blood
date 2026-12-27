@@ -63,6 +63,20 @@ button.note:hover, button.note.on { background: var(--wash); }
 .callout { pointer-events: auto; cursor: default; }
 @keyframes drawn { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .markup.later > g { animation: none; } }
+/* What a live picture says about its source. The dot beats while new data comes in. */
+.live { display: inline-flex; align-items: center; gap: 7px; margin: 5px 0 0 -6px; padding: 2px 6px; border-radius: 6px; font-size: 12px; color: var(--soft); font-variant-numeric: lining-nums tabular-nums; transition: background-color .12s; }
+.live:not(:disabled):hover { background: var(--wash); }
+.live:disabled { cursor: default; }
+.live i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--soft); opacity: .55; }
+.live[data-state=on] i { background: #12a150; opacity: 1; animation: glow 2s ease-out infinite; }
+.live[data-state=lost] i { background: #d97706; opacity: 1; }
+.live[data-state=paused] i { width: auto; height: auto; background: none; opacity: 1; }
+.live svg { display: block; width: 11px; height: 11px; fill: currentColor; }
+.heads circle { fill: currentColor; stroke-width: 1.5; }
+.heads .beat { stroke: none; transform-box: fill-box; transform-origin: center; animation: beat 2s ease-out infinite; }
+@keyframes beat { from { transform: scale(1); opacity: .45; } 70%, to { transform: scale(3.4); opacity: 0; } }
+@keyframes glow { from { box-shadow: 0 0 0 0 rgb(18 161 80 / .45); } 70%, to { box-shadow: 0 0 0 6px rgb(18 161 80 / 0); } }
+@media (prefers-reduced-motion: reduce) { .heads .beat, .live i { animation: none !important; } .heads .beat { opacity: 0; } }
 .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; margin: 8px 0 0 -4px; font-size: 12px; }
 .legend button { display: flex; align-items: center; gap: 6px; padding: 4px; border-radius: 4px; transition: opacity .15s; }
 .legend.some button:not(.on) { opacity: .45; }
@@ -818,7 +832,7 @@ const haloOf = p => (p.bare ? surface : p.it.s === 'inside' ? null : p.on ? tone
 // ---- What is on the screen
 
 const top = {
-  tabs: el('div', 'tabs'), title: el('h1'), ways: el('div', 'ways'), sub: el('p', 'sub'), legend: el('div', 'legend'), only: el('div', 'cuts'), notes: el('div', 'notes'), ramp: el('div', 'ramp'),
+  tabs: el('div', 'tabs'), title: el('h1'), ways: el('div', 'ways'), sub: el('p', 'sub'), live: el('button', 'live'), legend: el('div', 'legend'), only: el('div', 'cuts'), notes: el('div', 'notes'), ramp: el('div', 'ramp'),
   stage: el('div', 'stage'), pane: el('div', 'pane'), player: el('div', 'player'), more: el('div', 'more'), lost: el('p', 'lost'), said: el('div', 'unseen'), tip: el('div', 'tip'),
 }
 top.pane.append(top.stage)
@@ -832,8 +846,8 @@ for (const name of ['back', 'main', 'over', 'front']) {
   layers[name].setAttribute('aria-hidden', 'true')
   top.stage.append(layers[name])
 }
-const ghosts = svg('g'), crossline = svg('g'), hatches = svg('defs'), store = svg('svg', 'store')
-store.append(hatches)
+const ghosts = svg('g'), crossline = svg('g'), hatches = svg('defs'), heads = svg('g', 'heads'), masks = svg('defs'), store = svg('svg', 'store')
+store.append(hatches, masks)
 top.stage.append(store)
 const crowd = el('canvas')
 crowd.setAttribute('aria-hidden', 'true')
@@ -954,8 +968,12 @@ const TIME = 360
 const ease = k => (k < 0.5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2)
 const easeOut = k => 1 - (1 - k) ** 3
 let motion = null
+/** What a live picture knows about its source, and when each of its lines last got longer, by its id. */
+let feed = null, masked = 0, onScreen = true
+const grew = new Map()
 
 function show(scene, how, { time = TIME, flat: steady = false } = {}) {
+  if (how === 'flow') { move_on(scene, time, steady); return }
   const s = prepare(scene), first = !now
   drop()
   const old = [...nodes, ...leaving]
@@ -1007,7 +1025,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   for (const m of old) if (moving && !used.has(m) && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
   layers.main.append(ghosts)
   for (const [name, list] of Object.entries(group)) layers[name].append(...list)
-  layers.front.append(drawnOn, band, crossline); layers.back.append(underlay)
+  layers.front.append(heads, drawnOn, band, crossline); layers.back.append(underlay)
   const tall = Math.max(floor, moving && motion ? Math.max(motion.h, s.h) : moving ? Math.max(shownHeight, s.h) : s.h)
   fit(tall)
   if (!moving) { motion = null; crowd.hidden = true; settled(); return }
@@ -1043,7 +1061,7 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
         if (n.head) full[n.p.layer].push(n.head)
       }
       for (const [name, list] of Object.entries(full)) layers[name].replaceChildren(...list)
-      layers.front.append(drawnOn, band, crossline); layers.back.append(underlay)
+      layers.front.append(heads, drawnOn, band, crossline); layers.back.append(underlay)
       crowd.hidden = true
     }
     fit(Math.max(s.h, floor))
@@ -1198,6 +1216,7 @@ function settled() {
   }
   if (pinned && !(pinned.tone ? now.parts.some(p => p.it.c === pinned.tone) : now.byId.has(pinned.id))) pinned = null
   drawMarkup()
+  drawHeads()
   light()
   if (pointer) point(pointer)
 }
@@ -2703,6 +2722,7 @@ function load(p, how) {
   at = same >= 0 ? same : Math.max(0, views().findIndex(v => v.name === name))
   beat = opening(views()[at]); played = false
   draw(how)
+  followed()
 }
 
 let settling = 0, room0 = 0
@@ -2720,6 +2740,278 @@ function rethemed() {
   if (motion) { cancelAnimationFrame(motion.frame); motion = null }
   drawLegend(now.scene)
   show(now.scene, 'cut')
+}
+
+// ---- Following data that is still being written
+
+/** Where a number lies on a scale of the picture before, given where it lies now, and back. A scale is [a, b, lo, hi]: places, then numbers. */
+const carried = (p, to, from) => (to && from ? (from[2] + (from[3] - from[2]) * (p - from[0]) / (from[1] - from[0]) - to[2]) / (to[3] - to[2]) * (to[1] - to[0]) + to[0] : null)
+const FIGURE = /-?\d[\d,]*(?:\.\d+)?/g
+/** A number on its way to the next one, written the same way. */
+function rolled(a, b, k) {
+  const p = a.match(FIGURE), q = b.match(FIGURE)
+  if (k >= 1 || a === b || !p || !q || p.length !== q.length || a.replace(FIGURE, '#') !== b.replace(FIGURE, '#')) return b
+  let i = 0
+  return b.replace(FIGURE, t => {
+    const v = mix(+p[i++].replace(/,/g, ''), +t.replace(/,/g, ''), k), digits = (t.split('.')[1] || '').length
+    return t.includes(',') ? v.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits }) : v.toFixed(digits)
+  })
+}
+/** How high a line is at `x`. */
+function heightAt(f, x) {
+  for (const l of f) for (let i = l.length - 4; i >= 0; i -= 2) if (l[i] <= x && x <= l[i + 2]) return mix(l[i + 1], l[i + 3], l[i + 2] - l[i] ? (x - l[i]) / (l[i + 2] - l[i]) : 1)
+  return null
+}
+const seriesOf = s => s.parts.filter(p => p.g === 'path' && p.who !== undefined && !plain.has(p.it.c) && p.it.c !== 'axis' && !p.it.ends)
+/** A dot that beats at the tip of every line that is still growing. */
+function drawHeads() {
+  const list = feed && now && !stepsOf(views()[at]) ? seriesOf(now).filter(p => grew.get(p.who) > Date.now() - feed.quiet()) : []
+  if (list.length > 12) list.length = 0
+  const had = new Map([...heads.children].map(g => [g.dataset.who, g]))
+  for (const p of list) {
+    const l = p.f[p.f.length - 1], key = String(p.who)
+    let g = had.get(key)
+    if (!g) {
+      g = svg('g'); g.dataset.who = key
+      const ring = svg('circle', 'beat'), dot = svg('circle')
+      ring.setAttribute('r', 4); dot.setAttribute('r', 3.5)
+      g.append(ring, dot); heads.append(g)
+    }
+    had.delete(key)
+    g.style.color = css(tone(p.it.c))
+    g.lastChild.setAttribute('stroke', css(surface))
+    g.setAttribute('transform', `translate(${n2(l[l.length - 2])} ${n2(l[l.length - 1])})`)
+  }
+  for (const g of had.values()) g.remove()
+}
+/** To the same picture with newer data: the scales move on, everything keeps its place among the numbers, and lines grow at their tips. */
+function move_on(scene, time, steady) {
+  const was = now && now.scene.scales, next = scene.scales
+  if (motion) { cancelAnimationFrame(motion.frame); if (motion.land) motion.land(); else { motion = null; show(scene, 'cut'); return } }
+  const paired_up = was && next && was.length === next.length && next.every((s, i) => !s.x === !was[i].x && !s.y === !was[i].y)
+  if (!paired_up || calm.matches || document.visibilityState === 'hidden') { show(scene, paired_up || calm.matches || !now ? 'cut' : 'move'); return }
+  const old = nodes, tall = shownHeight
+  show(scene, 'cut')
+  if (nodes.length + old.length > 4000) return
+  drawnOn.replaceChildren(); underlay.replaceChildren(); layers.over.replaceChildren()
+  const away = (x, y, b) => Math.hypot(Math.max(b[0] - x, x - b[2], 0), Math.max(b[1] - y, y - b[3], 0))
+  const panel = (x, y, list) => list.reduce((best, s, i) => (away(x, y, s.box) < away(x, y, list[best].box) ? i : best), 0)
+  const boxed = (v, a, b, i) => (v - a[i]) / (a[i + 2] - a[i] || 1) * (b[i + 2] - b[i]) + b[i]
+  /** From places in one picture to places in the other. */
+  const between = (k, from, to) => [x => carried(x, to[k].x, from[k].x) ?? boxed(x, from[k].box, to[k].box, 0), y => carried(y, to[k].y, from[k].y) ?? boxed(y, from[k].box, to[k].box, 1)]
+  const back = next.map((s, k) => between(k, next, was)), on = next.map((s, k) => between(k, was, next))
+  const middle = p => [(p.b[0] + p.b[2]) / 2, (p.b[1] + p.b[3]) / 2]
+  const sideOf = (p, s) => { const [x, y] = middle(p); return y > s.box[3] ? 'x' : x < s.box[0] ? 'y' : '' }
+  const key = (p, list) => {
+    const k = panel(...middle(p), list)
+    if (p.g === 'text') return p.who !== undefined ? `t ${p.who} ${p.it.s}` : `t ${p.it.s} ${sideOf(p, list[k])} ${k} ${p.it.t}`
+    return p.who !== undefined ? `${p.g} ${p.who} ${p.it.part ?? ''}` : ''
+  }
+  const from = new Map(), moves = []
+  for (const n of old) { const k = key(n.p, was); if (k && n.geo) from.has(k) ? from.get(k).push(n) : from.set(k, [n]) }
+  const used = new Set(), growing = []
+  const within = (v, lo, hi) => 1 - clamp(Math.max(lo - v, v - hi, 0) / 14, 0, 1)
+  /** Lines of the scale: level ones move up and down, upright ones sideways, and each reaches as far as the panel does. */
+  const ruled = (p, bx, by) => { const f = p.n.slice(); for (let i = 0; i + 3 < f.length; i += 4) { const level = Math.abs(f[i + 1] - f[i + 3]) < 0.01; for (const j of [i, i + 2]) { f[j] = level ? f[j] : bx(f[j]); f[j + 1] = level ? by(f[j + 1]) : f[j + 1] } } return f }
+  const lines = p => p.c.length % 2 === 0 && p.c.every((c, i) => c === (i % 2 ? 'L' : 'M'))
+  for (const n of nodes) {
+    const p = n.p, o = n.o, k = panel(...middle(p), next), [bx, by] = back[k], id = key(p, next), m = id && (from.get(id) || []).find(q => !used.has(q))
+    if (m) used.add(m)
+    if (p.g === 'text') {
+      const side = p.who === undefined ? sideOf(p, next[k]) : ''
+      let a = [p.it.x, p.it.y], o0 = 0
+      if (m) { a = [m.p.it.x, m.p.it.y]; o0 = m.o }
+      else if (side === 'x') a = [bx(p.it.x), p.it.y]
+      else if (side === 'y') a = [p.it.x, by(p.it.y - 4) + 4]
+      const to = [p.it.x, p.it.y], b0 = next[k].box
+      const seen = m ? () => 1 : side === 'x' ? x => within(x, b0[0] - 4, b0[2] + 4) : side === 'y' ? (x, y) => within(y - 4, b0[1] - 4, b0[3] + 4) : () => 1
+      if (m && m.p.it.t === p.it.t && Math.abs(a[0] - to[0]) + Math.abs(a[1] - to[1]) < 0.05) continue
+      moves.push(q => {
+        const x = mix(a[0], to[0], q), y = mix(a[1], to[1], q)
+        n.geo = [x + p.dx, y]
+        n.e.setAttribute('x', n2(x)); n.e.setAttribute('y', n2(y))
+        if (m) n.e.textContent = rolled(m.p.it.t, p.it.t, q)
+        paint(n, n.rgb, mix(o0, o, q) * (q < 1 ? seen(x, y) : 1))
+      })
+    } else if (p.g === 'shape') {
+      const b = p.v, dot = p.it.k === 'dot', side = m ? m.geo : dot ? [bx(b[0] + b[2] / 2) - b[2] / 2, by(b[1] + b[3] / 2) - b[3] / 2, ...b.slice(2)] : (() => { const x = [bx(b[0]), bx(b[0] + b[2])], y = [by(b[1]), by(b[1] + b[3])]; return [Math.min(...x), Math.min(...y), Math.abs(x[1] - x[0]), Math.abs(y[1] - y[0]), ...b.slice(4)] })()
+      if (m && side.every((v, i) => Math.abs(v - b[i]) < 0.05) && m.o === o && m.rgb.every((v, i) => v === n.rgb[i])) continue
+      const rgb = n.rgb
+      moves.push(q => {
+        const g = n.geo = b.map((v, i) => mix(side[i], v, q))
+        n.e.setAttribute('d', outlineOf(p, g))
+        paint(n, m && q < 1 ? blend(m.rgb, rgb, q) : rgb, mix(m ? m.o : 0, o, m ? q : clamp(q * 1.6 - 0.6, 0, 1)))
+      })
+    } else if (p.who === undefined || p.it.c === 'axis' || !next[k].x) {
+      const a = lines(p.p) && p.it.c === 'grid' ? ruled(p.p, bx, by) : null
+      // The same lines, only moved, needn't fade.
+      const twin = a && old.find(q => !used.has(q) && q.p.g === 'path' && q.p.it.c === 'grid' && q.p.p.n.length === a.length && q.p.p.n.every((v, i) => Math.abs(v - a[i]) < 1.5))
+      if (twin) used.add(twin)
+      const same = !a && old.find(q => !used.has(q) && q.p.g === p.g && q.p.it.d === p.it.d && q.p.it.c === p.it.c)
+      if (same) { used.add(same); continue }
+      moves.push(q => {
+        if (a) { n.geo = { c: p.p.c, n: p.p.n.map((v, i) => mix(a[i], v, q)) }; n.e.setAttribute('d', strokeOf(p, q === 1 ? p.it.d : n.geo)) }
+        paint(n, n.rgb, o * (twin ? 1 : a ? q : clamp(q * 2.5 - 1.5, 0, 1)))
+      })
+    } else {
+      // The part that was there starts out exactly as it was, and whatever is new lies where the old scale would have put it.
+      const b = p.p.n, a = b.map((v, i) => (i % 2 ? by(v) : bx(v))), rgb = n.rgb
+      if (p.p.c.some(c => c === 'A')) { continue }
+      let end = null, tip = p.b[2]
+      if (m) {
+        const g = m.p.p, count = p.g === 'path' && g.c.length <= p.p.c.length && g.c.every((c, i) => c === p.p.c[i]) ? g.n.length : 0
+        let shifted = 0
+        for (let i = 0; i < count; i += 2) shifted = Math.max(shifted, Math.abs(g.n[i] - a[i]))
+        if (count && shifted < 1.5) for (let i = 0; i < count; i++) a[i] = g.n[i]
+        const last = on[k][0](m.p.b[2])
+        if (tip > last + 0.3) end = last
+      } else end = p.b[0]
+      const still = m && end === null && a.every((v, i) => Math.abs(v - b[i]) < 0.05)
+      if (still) continue
+      let edge = null
+      if (end !== null) {
+        const mask = svg('clipPath'), room = svg('rect'), id = 'grow' + masked++
+        mask.id = id; room.setAttribute('x', -50); room.setAttribute('y', -2000); room.setAttribute('height', 9000)
+        mask.append(room); masks.append(mask)
+        n.e.setAttribute('clip-path', `url(#${id})`)
+        edge = room
+        if (p.g === 'path') { grew.set(p.who, Date.now()); growing.push({ p, k, end, tip }) }
+      }
+      moves.push(q => {
+        const g = n.geo = { c: p.p.c, n: b.map((v, i) => mix(a[i], v, q)) }
+        n.e.setAttribute('d', strokeOf(p, q === 1 ? p.it.d : g))
+        if (edge) { const h = mix(end, tip, q); edge.setAttribute('width', Math.max(0, n2(mix(bx(h), h, q) + 50 + (q === 1 ? 9 : 0)))) }
+        paint(n, m && q < 1 ? blend(m.rgb, rgb, q) : rgb, m ? mix(m.o, o, q) : o)
+      })
+    }
+  }
+  // What the new scale has no place for goes along with it, and out.
+  for (const n of old) {
+    if (used.has(n) || !n.e || !(n.o > 0.02)) continue
+    const p = n.p, k = panel(...middle(p), was), [fx, fy] = on[k], side = p.g === 'text' && p.who === undefined ? sideOf(p, was[k]) : ''
+    n.e.removeAttribute('clip-path')
+    ghosts.append(n.e)
+    const o = n.o, grid = p.g === 'path' && p.it.c === 'grid' && lines(p.p) ? ruled(p.p, fx, fy) : null, b0 = next[k].box
+    const tx = side === 'x' ? fx(p.it.x) : 0, ty = side === 'y' ? fy(p.it.y - 4) + 4 : 0
+    moves.push(q => {
+      let seen = 1
+      if (side === 'x') { const x = mix(p.it.x, tx, q); n.e.setAttribute('x', n2(x)); seen = within(x, b0[0] - 4, b0[2] + 4) }
+      if (side === 'y') { const y = mix(p.it.y, ty, q); n.e.setAttribute('y', n2(y)); seen = within(y - 4, b0[1] - 4, b0[3] + 4) }
+      if (grid) n.e.setAttribute('d', strokeOf(p, { c: p.p.c, n: p.p.n.map((v, i) => mix(v, grid[i], q)) }))
+      paint(n, n.rgb, o * (side || grid ? 1 - q : clamp(1 - q * 3, 0, 1)) * seen)
+    })
+  }
+  layers.back.prepend(ghosts)
+  drawHeads()
+  const tips = growing.map(g => ({ ...g, e: [...heads.children].find(e => e.dataset.who === String(g.p.who)) })).filter(g => g.e)
+  const run = motion = { gone: 1, h: Math.max(scene.h, tall), frame: 0, start: performance.now() }
+  fit(run.h)
+  top.stage.setAttribute('aria-busy', 'true')
+  const place = q => {
+    for (const m of moves) m(q)
+    for (const g of tips) { const x = mix(g.end, g.tip, q), y = heightAt(g.p.f, x); if (y !== null) g.e.setAttribute('transform', `translate(${n2(mix(back[g.k][0](x), x, q))} ${n2(mix(back[g.k][1](y), y, q))})`) }
+  }
+  run.land = () => {
+    place(1)
+    for (const n of nodes) if (n.p.g !== 'shape') n.e.removeAttribute('clip-path')
+    ghosts.replaceChildren(); masks.replaceChildren(); leaving = []
+    motion = null
+    fit(Math.max(now.h, floor))
+    settled()
+  }
+  const step_on = t => {
+    const k = clamp((t - run.start) / time, 0, 1)
+    if (k === 1) { run.land(); return }
+    place(steady ? k : ease(k))
+    run.frame = requestAnimationFrame(step_on)
+  }
+  place(0)
+  run.frame = requestAnimationFrame(step_on)
+}
+
+/** What a live picture knows about its source: when that last changed, how often it does, and whether it can still be reached. */
+function followed() {
+  clearTimeout(feed && feed.next)
+  clearInterval(feed && feed.clock)
+  const live = picture.live
+  if (!live) { feed = null; top.live.hidden = true; grew.clear(); drawHeads(); return }
+  feed = { gap: 0, paused: false, lost: '', last: 0, next: 0, asking: false, ...(feed && { gap: feed.gap, paused: feed.paused, last: feed.last }) }
+  // A run that hasn't written for a good while longer than it usually takes is quiet.
+  feed.quiet = () => Math.max(60000, feed.gap * 4)
+  feed.clock = setInterval(() => { sayLive(); drawHeads() }, 1000)
+  sayLive()
+  await_next(200)
+}
+const ago = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 172800 ? `${Math.round(s / 3600)} h` : `${Math.round(s / 86400)} days` }
+function sayLive() {
+  const f = feed, age = Date.now() - picture.live.at, fresh = age < f.quiet()
+  top.live.hidden = false
+  const state = f.lost ? 'lost' : f.paused ? 'paused' : !canCall ? 'off' : fresh ? 'on' : 'quiet'
+  if (top.live.dataset.state !== state) {
+    top.live.dataset.state = state
+    top.live.firstChild.replaceChildren(...(state === 'paused' ? [icon(PLAY)] : []))
+  }
+  const say = f.lost || (f.paused ? 'Paused. Go on' : state === 'on' ? `Live, updated ${ago(age)} ago` : state === 'off' ? `As of ${ago(age)} ago` : `Live, nothing new for ${ago(age)}`)
+  if (top.live.lastChild.textContent !== say) top.live.lastChild.textContent = say
+  top.live.title = f.paused ? 'Follow the data again' : canCall ? 'Hold the picture still' : ''
+  top.live.disabled = !canCall
+}
+top.live.append(el('i'), el('span'))
+top.live.hidden = !picture.live
+top.live.addEventListener('click', () => { if (!feed) return; feed.paused = !feed.paused; feed.lost = ''; sayLive(); if (!feed.paused) await_next(0) })
+new IntersectionObserver(list => { const was = onScreen; onScreen = list[list.length - 1].isIntersecting; if (onScreen && !was && feed) await_next(0) }).observe(document.body)
+document.addEventListener('visibilitychange', () => { if (feed && document.visibilityState !== 'hidden') await_next(0) })
+function await_next(ms) {
+  clearTimeout(feed.next)
+  feed.next = setTimeout(look_again, ms)
+}
+const typing = () => { const a = document.activeElement; return !!a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT') && draft !== null }
+async function look_again() {
+  const f = feed
+  if (!f || f.paused || f.asking || !canCall) return
+  // Nothing changes under someone who is dragging, writing or watching it play, or where nobody sees it.
+  if (document.visibilityState === 'hidden' || !onScreen) return
+  if (working || held || playing || motion || typing()) { await_next(300); return }
+  const shown = picture, begun = performance.now()
+  f.asking = true
+  let p = null
+  try {
+    const r = await Promise.race([
+      ask('tools/call', { name: 'redraw', arguments: { data: shown.data, spec: shown.spec, only: only.map(o => o.text).join(' and '), since: shown.live.since } }),
+      new Promise((_, fail) => setTimeout(() => fail(new Error('')), 30000)),
+    ])
+    if (r.isError || !r.structuredContent) throw new Error('data')
+    p = r.structuredContent
+    f.lost = ''
+  } catch (e) { f.lost = /not running/.test(e.message) ? 'Stopped. Write a message in this thread to go on' : e.message === 'data' ? 'The data can’t be read right now' : 'Not connected right now' }
+  f.asking = false
+  if (feed !== f || picture !== shown) return
+  if (p && p.same) shown.live.at = p.at
+  if (p && p.wide && p.wide.length && !f.paused) {
+    if (working || held || playing || motion || typing()) { await_next(300); return }
+    if (p.live) { const gap = p.live.at - shown.live.at; if (gap > 0 && shown.live.at) f.gap = f.gap ? f.gap * 0.6 + gap * 0.4 : gap }
+    carry_on(p)
+  }
+  sayLive()
+  const took = performance.now() - begun, age = Date.now() - picture.live.at
+  await_next(Math.max(f.lost ? 8000 : age < 120000 ? 1000 : age < 1800000 ? 3000 : 10000, Math.min(took * 4, 10000)))
+}
+/** The same view, pin and place in it, with what is new. */
+function carry_on(p) {
+  const view = views()[at] || {}, step = beat, last = view.steps && step === view.steps.length - 1, since = performance.now() - (feed.last || -1e9)
+  feed.last = performance.now()
+  picture = whole(p)
+  if (!picture.live) { followed(); return }
+  const list = views(), same = list.findIndex(v => v.name === view.name && v.way === view.way)
+  at = same >= 0 ? same : Math.min(at, list.length - 1)
+  const steps = stepsOf(list[at])
+  if (steps) beat = last ? steps.length - 1 : Math.min(step, steps.length - 1)
+  shownBeat = beat
+  // Data that keeps coming moves without a stop; someone reading a value under the pointer isn't kept waiting for it.
+  const reading = pointer || keyed_at !== null || hovered
+  draw(reading || steps ? 'cut' : 'flow', { time: clamp(since * 0.95, 450, 1500), flat: since < 2500 })
+  drawTabs()
+  drawMore()
 }
 
 // ---- The host: JSON-RPC over postMessage (MCP Apps)
@@ -2799,13 +3091,14 @@ const headline = el('div', 'headline')
 headline.append(top.title, top.ways)
 const keys = el('div', 'keys')
 keys.append(top.ramp, top.legend)
-for (const e of [top.tabs, headline, top.sub, top.notes, keys, top.only, top.pane, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
+for (const e of [top.tabs, headline, top.sub, top.live, top.notes, keys, top.only, top.pane, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
 narrow = page.clientWidth > 0 && page.clientWidth < 520
 try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = whole(p) } catch { /* No picture yet: the host's tool-input brings one. */ }
 room0 = roomOf()
 beat = opening(views()[at])
 draw('cut')
+if (picture.live) followed()
 new ResizeObserver(resized).observe(page)
 new ResizeObserver(report).observe(document.body)
 darkPage.addEventListener('change', rethemed)
@@ -2818,6 +3111,7 @@ if (framed) {
     report()
     if (open || canCall) drawMore()
     drawOnly()
+    if (picture.live) followed()
   }, () => {})
   // A plain HTML frame never answers, but may still listen for the height.
   setTimeout(() => { greeted = true; report() }, 300)
