@@ -8,7 +8,8 @@ pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool, 
 /// `say` is the caption. `at` is what the clock shows when the step is one moment of many.
 pub struct Step { pub say: str, pub at: str, pub scene: str }
 /// `check` is the text the agent reads. `ok` is false when the picture would mislead or a line couldn't be used; `views` still holds what could be drawn.
-pub struct Answer { pub ok: bool, pub check: str, pub views: Vec<View> }
+/// `phone` says what a narrow page shows in another way than a wide one.
+pub struct Answer { pub ok: bool, pub check: str, pub views: Vec<View>, pub phone: str = "" }
 
 /// Draws ready layers together: placed ones first with their arrows, then everything on shared axes.
 pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
@@ -470,6 +471,8 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     set_going(rs, mut o, mut s)
     let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
     if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
+    let h = h + o.write_small(head + h)
+    s.phone = o.numbered.clone()
     o.h = head + h + 4.0
     o.style = pal.style.json()
     alike_tints(pal.style, o.legend, mut s)
@@ -500,7 +503,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
 }
 
 /// Everything one view shows, step by step, and what to tell the agent about it.
-priv struct Film { priv steps: Vec<Step>, priv check: str, priv title: str, priv wrong: Vec<str> }
+priv struct Film { priv steps: Vec<Step>, priv check: str, priv title: str, priv wrong: Vec<str>, priv phone: str = "" }
 
 priv fn tell_all(mut check: str, s: Said) {
     for f in s.facts { check.push("$f\n") }
@@ -535,6 +538,7 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
             if r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
         }
         for t in r.said.wrong { film.wrong.push(t.clone()) }
+        if film.phone == "" { film.phone = r.said.phone.clone() }
         film.steps.push(Step { say: if c.own_words { r.said.first.clone() } else { c.sub.clone() }, at: "", scene: r.scene.clone() })
         return
     }
@@ -555,6 +559,7 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
             if i > 0 && r.said.look.len() > 0 { film.check.push("Look: ${std.text.join(r.said.look, "; ")}.\n") }
         }
         if i == 0 { for t in r.said.wrong { film.wrong.push(t.clone()) } }
+        if film.phone == "" { film.phone = r.said.phone.clone() }
         film.steps.push(Step { say: if c.sub != "" || clock[i].say == "" { c.sub.clone() } else { opened(clock[i].say) }, at: clock[i].at.clone(), scene: r.scene.clone() })
     }
     if own { pal.hold = .None }
@@ -988,6 +993,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
     let pal = Palette { known: Map.new() }
     let views: Vec<View> = []
     let check = if made.len() > 0 { "Made ${std.text.join(made, ". Made ")}.\n" } else { "" }
+    let phone = ""
     let k: u64 = 0
     for sh in sheets {
         k += 1
@@ -1015,6 +1021,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         let name = if sh.name != "" { sh.name.clone() } else { if film.title != "" { film.title.clone() } else { "View $k" } }
         if sheets.len() > 1 { check.push("[$name]\n") }
         check.push(film.check)
+        if phone == "" { phone = film.phone.clone() }
         let first = film.steps[0].scene.clone()
         let calm = film.steps.len() == 1 && film.wrong.len() == 0 && first.len() < (if sh.layers.any({ l => l.has(.Z) }) { MOST_SCENE / 3 } else { MOST_SCENE })
         let others = if calm { ways(d, sh.layers) } else { [] }
@@ -1030,7 +1037,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
     }
     let ok = wrong.len() == 0
     let head = if ok { "OK\n" } else { "WRONG\n${std.text.join(wrong, "\n")}\n" }
-    Answer { ok, check: "$head$check", views }
+    Answer { ok, check: "$head$check", views, phone }
 }
 
 /// One part of a view: a picture with its caption. A fresh one doesn't share scales with the one before it.

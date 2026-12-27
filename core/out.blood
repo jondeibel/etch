@@ -67,6 +67,12 @@ pub struct Out {
     pub bits: Vec<Bit> = []
     /// While this is set everything is drawn on a strip that is wound round a circle or a spiral.
     pub bend: Option<Bend> = .None
+    /// How large a free drawing on a narrow page is against a wide one. Below 1 its words wait in `words` until all of them are known.
+    pub small: f64 = 1.0
+    pub words: Vec<Word> = []
+    pub plates: Vec<Plate> = []
+    /// The words that only a number stands for on a narrow page.
+    pub numbered: str = ""
 }
 
 pub fn Out.new(w: f64) -> Out {
@@ -110,13 +116,16 @@ priv fn Out.open(mut o: Out, kind: str) {
 
 /// From here on shapes wear this look, until the next call.
 pub fn Out.put_on(mut o: Out, w: Wear) {
-    let t = w.json()
+    let t = if o.small < 1.0 && w.thick > 0.0 { Wear { thick: thinner(o, w.thick), ..w.clone() }.json() } else { w.json() }
     o.worn = 0
     if t == "" { return }
     for i in 0..o.wears.len() { if o.wears[i] == t { o.worn = i + 1; return } }
     o.wears.push(t)
     o.worn = o.wears.len()
 }
+
+/// Lines get thinner with the drawing, though never so thin that they are lost.
+priv fn thinner(o: Out, sw: f64) -> f64 { if o.small < 1.0 { std.f64.max(sw * std.f64.sqrt(o.small), std.f64.min(sw, 0.7)) } else { sw } }
 
 priv fn Out.look(mut o: Out, l: Look) {
     o.items.push(",\"c\":\"${l.c}\"")
@@ -126,7 +135,7 @@ priv fn Out.look(mut o: Out, l: Look) {
     if l.sh > 0 { o.items.push(",\"sh\":${l.sh}") }
     if l.o < 1.0 { o.items.push(",\"o\":${fixed(l.o, 2)}") }
     if l.round != "" { o.items.push(",\"round\":\"${l.round}\"") }
-    if l.sw > 0.0 { o.items.push(",\"sw\":${px(l.sw)}") }
+    if l.sw > 0.0 { o.items.push(",\"sw\":${px(thinner(o, l.sw))}") }
     if l.dash { o.items.push(",\"dash\":1") }
     if l.arrow { o.items.push(",\"arrow\":1") }
     if l.ends != "" { o.items.push(",\"ends\":${l.ends}${if o.moving { ",\"mv\":1" } else { "" }}") }
@@ -250,8 +259,9 @@ pub fn Out.tip(mut o: Out, title: str, pairs: [(str, str)]) -> u64 {
 }
 
 /// Offers a label at the given sides of a box or dot, best side first.
-pub fn Out.offer(mut o: Out, flat: place.Rect, sides_: str, text: str, style: str, id: str, rank: f64) {
+pub fn Out.offer(mut o: Out, flat: place.Rect, sides_: str, text: str, style_: str, id: str, rank: f64) {
     if text == "" { return }
+    let style = if o.small < 1.0 { lettered(lettering(size_of(style_), o.small), bold_of(style_)) } else { style_.clone() }
     let at = flat.clone()
     let sides = sides_.clone()
     if o.bend is .Some(b) {

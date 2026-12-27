@@ -1,0 +1,109 @@
+/// Free drawings on a narrow page: the lettering shrinks with them, and nothing that was written gets lost.
+namespace core
+
+priv const SPOTS: str = "name,x,y\nAnn,0,0\nBob,100,60\n"
+
+priv fn on_phone(t: str, spec: str, wide: f64 = 360.0) -> Answer {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(t, "given")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    draw(d, spec, wide)
+}
+/// Every piece of text: its words, where it stands and its style.
+priv fn letters(a: Answer) -> Vec<(str, f64, f64, str)> {
+    let out: Vec<(str, f64, f64, str)> = []
+    if a.views.len() == 0 { return out }
+    for p in a.views[0].scene.split("\"k\":\"text\"").slice(1, a.views[0].scene.split("\"k\":\"text\"").len()) {
+        let t = p.split("\"t\":\"")
+        let s = p.split("\"s\":\"")
+        out.push((if t.len() > 1 { t[1].split("\"")[0].clone() } else { "" }, number_after(p, "\"x\":"), number_after(p, "\"y\":"), if s.len() > 1 { s[1].split("\"")[0].clone() } else { "" }))
+    }
+    out
+}
+priv fn letter(a: Answer, t: str) -> (f64, f64, str) { for p in letters(a) { if p.0 == t { return (p.1, p.2, p.3) } }; (std.f64.NAN, std.f64.NAN, "") }
+priv fn letter_size(s: str) -> f64 { if s.len() < 2 { 0.0 } else { std.num.parse_f64(s[1..s.len()]) ?? 0.0 } }
+
+test "lettering shrinks with the drawing, down to what can be read" {
+    let spec = "circle(9) canvas x=x y=y label=none\ntext canvas x=50 y=30 \"Halfway\" size=20\ntext canvas x=50 y=10 \"Tiny\" size=10"
+    assert letter(on_phone(SPOTS, spec, 720.0), "Halfway").2 == "f20"
+    let a = on_phone(SPOTS, spec)
+    assert letter_size(letter(a, "Halfway").2) < 14.0 && letter_size(letter(a, "Halfway").2) >= 9.0
+    assert letter_size(letter(a, "Tiny").2) >= 9.0
+    assert lettering(8.0, 0.5) == 8.0 && lettering(13.0, 1.0) == 13.0
+    assert a.phone == ""
+}
+
+test "a wide page is drawn as it always was" {
+    let a = on_phone(SPOTS, "circle(9) canvas x=x y=y label=none\ntext canvas x=50 y=30 \"A note that is far too long for the place it has got here, and goes on\" size=20", 720.0)
+    assert a.phone == "" && letters(a).len() > 0 && !a.views[0].scene.contains("\"t\":\"1\"")
+}
+
+test "the lines of a note stay together under their heading" {
+    let a = on_phone(SPOTS, "circle(9) canvas x=x y=y label=none\ntext canvas x=20 y=50 \"Heading\" bold align=left size=13\ntext canvas x=20 y=47.6 \"the note begins here\" align=left size=13\ntext canvas x=20 y=45.2 \"and ends here.\" align=left size=13")
+    let (h, one, two) = (letter(a, "Heading"), letter(a, "the note begins here"), letter(a, "and ends here."))
+    assert h.2.starts_with("F") && one.2.starts_with("f") && near(h.0, one.0) && near(one.0, two.0)
+    assert h.1 < one.1 && one.1 < two.1 && near(one.1 - h.1, two.1 - one.1) && one.1 - h.1 < 16.0
+}
+
+test "what finds no room becomes a number whose words stand under the picture" {
+    let t = "name,x\n"
+    for i in 0u64..14 { t.push("Department$i,${i * 10}\n") }
+    let a = on_phone(t, "circle(2) canvas x=x y=-9 label=none\ntext canvas x=x y=0 label=name size=12")
+    assert a.phone.contains("no room and stand numbered under the picture") && a.phone.contains("Department")
+    // Every name is there, either in its place or in the list.
+    let all = letters(a)
+    for i in 0u64..14 { assert all.any({ p => p.0 == "Department$i" }) }
+    let low: f64 = 0.0
+    for p in all { if p.0 == "1" { low = std.f64.max(low, p.2) } }
+    assert low > 0.0 && all.any({ p => p.0.starts_with("Department") && std.f64.abs(p.2 - low) < 2.0 })
+}
+
+test "a pill grows with its words" {
+    let spec = "circle(1) canvas x=x y=y label=none color=gray\npath canvas x=50+8*cos(t) y=30+3*sin(t) t=0..tau color=#223355 label=none\ntext canvas x=50 y=30 \"Neptunes\" size=12"
+    let (wide, small) = (on_phone(SPOTS, spec, 720.0), on_phone(SPOTS, spec))
+    let (a, b) = (shape_box(wide.views[0].scene, "area", 2), shape_box(small.views[0].scene, "area", 2))
+    let t = letter(small, "Neptunes")
+    let half = place.text_w("Neptunes", letter_size(t.2), false) / 2.0
+    assert small.phone == "" && b.0 <= t.0 - half && b.2 >= t.0 + half
+    // It is smaller than on a wide page, but not by as much as everything around it.
+    assert b.2 - b.0 < a.2 - a.0 && b.2 - b.0 > (a.2 - a.0) * 0.55
+}
+
+test "a number too large for its shape stands beside it" {
+    let small = on_phone("k,x,v\na,0,82.5\nb,100,61.1\n", "circle(30) canvas x=x y=0 label=none\ncircle(1.6) canvas x=50 y=0 color=#223355 label=none\ntext canvas x=50 y=0 \"82.5\" size=12")
+    let (dot, t) = (shape_box(small.views[0].scene, "area", 2), letter(small, "82.5"))
+    assert small.phone == "" && (t.1 < dot.1 || t.1 > dot.3)
+}
+
+test "names in a column keep their order and don't touch" {
+    let names: Vec<str> = ["Gandalf", "Sam", "Aragorn", "Frodo", "Gimli", "Pippin", "Merry"]
+    let t = "name,y\n"
+    for i in 0..names.len() { t.push("${names[i]},${100 - i * 3}\n") }
+    let a = on_phone(t, "circle(1) canvas x=-100,100 y=0,140 color=gray label=none\ntext canvas x=0 y=y label=name size=12")
+    let ys = [letter(a, n).1 for n in names]
+    for i in 1..ys.len() { assert ys[i] - ys[i - 1] >= 9.0 }
+    assert a.phone == ""
+}
+
+test "years along an edge thin out instead of turning into numbers" {
+    let t = "yr\n"
+    for i in 0u64..20 { t.push("${2000 + i}\n") }
+    let a = on_phone(t, "text canvas x=(yr-2000)*5 y=0 label=yr size=12\nbox canvas x=0..100 y=2..30 color=#88aacc label=none")
+    let shown = [p.0.clone() for p in letters(a) if p.0.starts_with("20")]
+    assert shown.len() >= 5 && shown.len() < 20 && shown.contains("2000") && a.phone == ""
+}
+
+test "a word is never cut in two" {
+    let b = Block { lines: [("Search index", false)], tall: 12.0, x: 0.0, top: 0.0, low: 12.0, side: "", id: "", was: place.Rect { x: 0.0, y: 0.0, w: 70.0, h: 12.0 } }
+    for way in ways_to_break(b, 9.0) { for l in way { assert ["Search index", "Search", "index"].any({ q => q == l.0 }) } }
+    b.lines = [("Extraordinarily", false)]
+    assert ways_to_break(b, 9.0).len() == 1
+}
+
+test "a path of many steps is the same drawn in one go, and its dice are thrown once" {
+    let s = drawn_by(SPOTS, "path canvas x=x+10*cos(t) y=y+10*sin(t) t=0..tau by=name label=none")
+    let (one, two) = (shape_box(s, "area", 0), shape_box(s, "area", 1))
+    assert near(one.2 - one.0, two.2 - two.0) && near(one.3 - one.1, two.3 - two.1) && near(one.2 - one.0, one.3 - one.1)
+    let r = drawn_by(SPOTS, "path canvas x=t*50 y=y+rand()*20 t=0..1 by=name label=none")
+    let line = shape_box(r, "path", 0)
+    assert line.2 - line.0 > 50.0 && line.3 - line.1 < 0.5
+}

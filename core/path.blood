@@ -290,6 +290,19 @@ priv fn counted_off(d: data.Data, sc: Scope, l: Layer, g: Option<view Groups>, n
     [("i", nth), ("n", many)]
 }
 
+priv fn over_and_over(xs: [u32], times: u64) -> Vec<u32> { let n = xs.len(); Vec.from_fn(n * times, { i => xs[i % n] }) }
+priv fn numbers_over(xs: [f64], times: u64) -> Vec<f64> { let n = xs.len(); Vec.from_fn(n * times, { i => xs[i % n] }) }
+/// Whether a formula needs more than the row it stands on.
+priv fn looks_around(e: Expr) -> bool {
+    if has_agg(e) || has_window(e) { return true }
+    match e {
+        .Call { f, args } => one_of(f, ["rand", "dice", "bin", "with", "norm", "share", "rank"]) || args.any({ a => looks_around(a) })
+        .Two { a, b, .. } => looks_around(a.view()) || looks_around(b.view())
+        .Not(a) => looks_around(a.view())
+        _ => false
+    }
+}
+
 /// Follows every outline: works its formulas out again for each step of `t`.
 priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view Groups>, mut r: Ready) fails { Fault } {
     let n = r.n
@@ -332,16 +345,26 @@ priv fn trace(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<view
     if per * n > 2000000 { fail .Say { text: "that is ${commas("${per * n}")} points; draw fewer shapes with `where` or `top`" } }
     let sides: Vec<Vec<f64>> = [[], [], [], []]
     let like: Vec<Option<Vals>> = [.None, .None]
-    for k in 0..per {
-        if ts.len() > 0 { here.vars = base.clone(); here.vars.push(("t", ts[k].clone())) }
+    // Formulas that look at nothing but their own row are worked out for all steps in one go.
+    let at_once = ts.len() > 1 && g.is_none() && sc.items.mate.len() == 0 && !outline.any({ c => c.key != .T && (c.vals.any({ v => looks_around(v) }) || (if c.to is .Some(q) { looks_around(q) } else { false })) })
+    if at_once {
+        here.items = Items { row: over_and_over(sc.items.row, per), fld: over_and_over(sc.items.fld, per), shared: sc.items.shared.clone() }
+        here.vars = [(v.0.clone(), if v.1.len() == n { numbers_over(v.1, per) } else { v.1.clone() }) for v in base]
+        let all_t: Vec<f64> = Vec.with_capacity(per * n)
+        for q in ts { for x in q { all_t.push(x) } }
+        here.vars.push(("t", move all_t))
+    }
+    let go = if at_once { Run { part: over_and_over(run.part, per), ord: [] } } else { run.clone() }
+    for k in 0..if at_once { 1 } else { per } {
+        if ts.len() > 0 && !at_once { here.vars = base.clone(); here.vars.push(("t", ts[k].clone())) }
         for c in outline {
             if c.key == .T { continue }
             let at: u64 = if c.key == .X || c.key == .Dx { 0 } else { 1 }
-            let v = eval(d, here, c.vals[if c.vals.len() > k && ts.len() == 0 { k } else { 0 }], g, run)?
+            let v = eval(d, here, c.vals[if c.vals.len() > k && ts.len() == 0 { k } else { 0 }], g, go)?
             if v.kind == .Text { v = part_number(c.vals[if c.vals.len() > k && ts.len() == 0 { k } else { 0 }], v) }
             if v.kind == .Text { fail .Say { text: "a `path` goes from number to number, and ${v.title} is text; put it at a name with `${if at == 0 { "x" } else { "y" }}=${lower(v.title)}` and draw around that with `dx=` and `dy=`" } }
             for x in v.nums { sides[at].push(x) }
-            if c.to is .Some(t) { let w = eval(d, here, t, g, run)?; for x in w.nums { sides[at + 2].push(x) } } else { if outline.any({ q => q.to.is_some() && q.key != .T }) { for x in v.nums { sides[at + 2].push(x) } } }
+            if c.to is .Some(t) { let w = eval(d, here, t, g, go)?; for x in w.nums { sides[at + 2].push(x) } } else { if outline.any({ q => q.to.is_some() && q.key != .T }) { for x in v.nums { sides[at + 2].push(x) } } }
             if like[at] is .Some(p) { if p.title == "" && v.title != "" || p.kind != .Time && v.kind == .Time { like[at] = .Some(v) } } else { like[at] = .Some(v) }
         }
     }
@@ -611,7 +634,7 @@ priv fn name_room(pts: [(f64, f64)], hold: place.Rect) -> f64 {
 priv fn draw_shapes(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
     let .Some(s) = w.r.shape else { return }
     let per = s.per
-    let scale = if s.spot { figure_scale(ws, p.x, p.y, p.box.w, p.box.h) } else { 1.0 }
+    let scale = if s.spot { if p.scale > 0.0 { p.scale } else { figure_scale(ws, p.x, p.y, p.box.w, p.box.h) } } else { 1.0 }
     // Among shapes of one size the names all go inside, or else all go under.
     if w.r.label is .Some(l) { if !s.spot && idx.len() > 1 {
         let least = std.f64.INFINITY
@@ -677,7 +700,7 @@ priv fn draw_together(d: data.Data, parts: [Drawn], p: Panel, ws: [Drawn], mut o
         if k == items.len() { items.push([]) }
         items[k].push((q, i))
     } }
-    let scale = figure_scale(ws, p.x, p.y, p.box.w, p.box.h)
+    let scale = if p.scale > 0.0 { p.scale } else { figure_scale(ws, p.x, p.y, p.box.w, p.box.h) }
     o.limit = .Some(place.Rect { x: p.box.x - 16.0, y: p.box.y - 16.0, w: p.box.w + 32.0, h: p.box.h + 32.0 })
     for l in items { for z in l { one_part(d, parts[z.0], z.1, scale, p, mut o) } }
     o.limit = .None
@@ -745,6 +768,7 @@ priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, 
         let tip = o.tell(d, w.r, i)
         if !shape_on(w.r, i, pts, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip }, many, mut o) { return }
         let hold = place.Rect { x: x0, y: y0, w: std.f64.max(x1 - x0, 1.0), h: std.f64.max(y1 - y0, 1.0) }
+        if o.small < 1.0 && (filled || meets) && hold.h > 7.0 && o.plates.len() < 400 { o.plates.push(Plate { at: hold.clone(), text: path_text(if filled { there } else { pts.to_vec() }, true), pts: there.clone() }) }
         o.middles.push((hold.x + hold.w / 2.0, hold.y + hold.h / 2.0))
         o.spots.insert(w.r.ids[i].clone(), hold.clone())
         // Links find a shape by the name of its row, whether that is written beside it or not.

@@ -4,7 +4,7 @@ namespace core
 priv const HEAD: f64 = 22.0
 priv const THICK: f64 = 24.0
 
-priv struct Panel { priv bare: bool = false, priv sink: f64 = 0.0, priv box: place.Rect, priv x: Axis, priv y: Axis, priv level: f64, priv flags: Vec<Flag> = [], priv quiet: bool = false, priv half_x: f64 = 0.0, priv half_y: f64 = 0.0 }
+priv struct Panel { priv bare: bool = false, priv sink: f64 = 0.0, priv box: place.Rect, priv x: Axis, priv y: Axis, priv level: f64, priv flags: Vec<Flag> = [], priv quiet: bool = false, priv half_x: f64 = 0.0, priv half_y: f64 = 0.0, priv scale: f64 = 0.0 }
 
 /// A name above the plot and the line it belongs to.
 priv struct Flag { priv name: str, priv pole: f64, priv at: place.Rect }
@@ -223,13 +223,15 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
     foot += sink
     let two_lines = if names_x.len() > 0 { names_x.any({ a => folds(a, pw / std.num.max(a.levels.len(), 1).to_f64()) }) } else { folds(frame.x, pw / std.num.max(frame.x.levels.len(), 1).to_f64()) }
     if foot > 0.0 && two_lines { foot += 12.0 }
-    if canvas && !mini { room_for_words(ws, mut frame.x, pw - pads.0 - pads.1) }
+    let most = if ws.any({ w => if w.r.shape is .Some(q) { q.cells.len() > 0 } else { false } }) { 2400.0 } else { if count > 1 { 420.0 } else { 620.0 } }
+    // On a phone the words of a drawing shrink with it.
+    if canvas && !mini && count == 1 && at.h <= 0.0 && at.w < 600.0 && !o.lifting && o.bend.is_none() { o.small = shrunk(ws, frame.x, frame.y, pw, most) }
+    if canvas && !mini { room_for_words(ws, mut frame.x, pw - pads.0 - pads.1, o.small) }
     let ph = if at.h > 0.0 { at.h - head - foot } else {
         if named { std.f64.max(row_height(ws, frame, pw) * frame.y.levels.len().to_f64(), if o.lifting && ws.any({ w => w.r.mark == .Line }) { pw * 0.5 } else { 0.0 }) } else {
             if frame.y.kind == .Nothing { if frame.x.kind == .Nothing { 60.0 } else { if ws.any({ w => w.r.place == .Swarm }) { 150.0 } else { 60.0 } } } else {
                 if canvas {
                     let (across, up) = (std.f64.max(frame.x.hi - frame.x.lo, 1e-12), std.f64.max(frame.y.hi - frame.y.lo, 1e-12))
-                    let most = if ws.any({ w => if w.r.shape is .Some(q) { q.cells.len() > 0 } else { false } }) { 2400.0 } else { if count > 1 { 420.0 } else { 620.0 } }
                     std.f64.clamp((pw - 20.0) * up / across + 20.0, 60.0, most)
                 } else { if map {
                     let mid = (frame.y.lo + frame.y.hi) / 2.0 * std.f64.PI / 180.0
@@ -269,6 +271,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if names_y.len() > 0 { pan.y = names_y[p].clone() }
         pan.x.set(x0 + pads.0, x0 + pw - pads.1)
         if falls { pan.y.set(y0 + pads.3, y0 + ph - pads.2) } else if frame.y.kind == .Band || calendar { pan.y.set(y0, y0 + ph) } else { pan.y.set(y0 + ph - pads.2, y0 + pads.3) }
+        if ws.any({ w => round_spots(w) }) { pan.scale = figure_scale(ws, pan.x, pan.y, pw, ph) }
         pan.half_x = half_step(ws, pan.x, true)
         pan.half_y = half_step(ws, pan.y, false)
         if count > 1 { o.text(x0, y0 - 12.0, cut(if panels[p] == "" { "Not given" } else { panels[p].clone() }, pw, "strong"), "start", "strong", "", "") }
@@ -1492,7 +1495,7 @@ priv fn free_boxes(ws: [Drawn], p: Panel) -> Vec<place.Rect> {
 }
 
 /// Widens a free drawing so that words at its edges stand where they are asked to, rather than being pushed over what they stand next to.
-priv fn room_for_words(ws: [Drawn], mut x: Axis, wide: f64) {
+priv fn room_for_words(ws: [Drawn], mut x: Axis, wide: f64, small: f64) {
     let (lo, hi) = (x.lo, x.hi)
     if !(hi > lo) || wide <= 0.0 { return }
     // Halving the drawing is as far as this goes.
@@ -1507,7 +1510,7 @@ priv fn room_for_words(ws: [Drawn], mut x: Axis, wide: f64) {
                 if t == "" || !std.f64.is_finite(w.x[i]) { continue }
                 let tall = type_size(w.r, i)
                 let b = if w.r.bold { "F" } else { "f" }
-                let part = width_of(t, if tall > 0.0 { "$b${fixed(tall, 0)}" } else { if w.r.n <= 24 { "${b}14" } else { "label" } }) / k
+                let part = width_of(t, if tall > 0.0 { "$b${fixed(lettering(tall, small), 0)}" } else { if small < 1.0 { "${b}9" } else { if w.r.n <= 24 { "${b}14" } else { "label" } } }) / k
                 from = std.f64.min(from, w.x[i] - (match w.r.lean { "start" => 0.0, "end" => part, _ => part / 2.0 }))
                 to = std.f64.max(to, w.x[i] + (match w.r.lean { "start" => part, "end" => 0.0, _ => part / 2.0 }))
             }
@@ -1567,7 +1570,7 @@ priv fn free_type(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], o: Out) -> f64 {
 }
 
 priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
-    let free = if w.r.size.is_none() { free_type(w, p, idx, ws, o) } else { 0.0 }
+    let free = if w.r.size.is_none() && o.small >= 1.0 { free_type(w, p, idx, ws, o) } else { 0.0 }
     let plain = if w.r.quote != "" { "note" } else { if free > 0.0 { "${if w.r.bold { "F" } else { "f" }}${fixed(free, 0)}" } else { if w.r.bold { "strong" } else { "label" } } }
     let split = if w.r.quote == "" && w.r.lean == "" && w.r.size.is_none() { broken_words(w, p, idx, plain) } else { Map.new<u64, Vec<str>>() }
     let seen: Set<str> = Set.new()
@@ -1579,7 +1582,12 @@ priv fn draw_words(w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mut o: Out) {
         if !seen.insert("$t ${px(x)} ${px(y)}") { continue }
         if t == "" || t == "missing" { continue }
         let tall = type_size(w.r, i)
-        let look = if tall > 0.0 { "${if w.r.bold { "F" } else { "f" }}${fixed(tall, 0)}" } else { plain.clone() }
+        if o.small < 1.0 && !w.onto && on_point(w, i, ws).is_none() {
+            let set_ = if tall > 0.0 { tall } else { 12.0 }
+            let beside = if w.r.lean == "" { if figure_at(w, i, ws, o) is .Some(b) { place.text_w(t, set_ * o.small, w.r.bold) > b.w || set_ * o.small > b.h } else { false } } else { false }
+            if !beside { o.words.push(Word { x, y, text: t, tall: set_, bold: w.r.bold, side: if w.r.lean == "" { "middle" } else { w.r.lean.clone() }, id: if w.r.quote != "" { "" } else { w.r.ids[i].clone() } }); continue }
+        }
+        let look = if tall > 0.0 { "${if w.r.bold { "F" } else { "f" }}${fixed(lettering(tall, o.small), 0)}" } else { plain.clone() }
         if w.r.lean != "" || split.lookup(i).is_some() {
             let id = if w.r.quote != "" { "" } else { w.r.ids[i].clone() }
             let lines: Vec<str> = split.lookup(i) ?? [t.clone()]
