@@ -124,6 +124,8 @@ priv fn shelve(r: Ready, idx: [u64], depth: u64, x: f64, y: f64, most: f64, mut 
 /// Whether links with amounts read best as bands: nothing drawn inside or on the ends, all amounts above zero, and nothing that runs in a circle.
 priv fn flows_on(w: Drawn, kids: [Layer], arrows: [Ready], joins: [Join]) -> bool {
     if arrows.len() != 1 || joins.len() < 2 || w.r.at != 0 || kids.len() > 0 || w.r.ins.len() > 0 || w.r.mark != .Box || w.r.down == .Some(true) { return false }
+    // Boxes with a colour of their own keep it, and their links are drawn as bands between them.
+    if w.r.color.is_some() { return false }
     let .Some(z) = arrows[0].size else { return false }
     if z.kind != .Num || arrows[0].label.is_some() { return false }
     for j in joins { if j.a == j.b || !(z.nums[j.item] > 0.0) { return false } }
@@ -225,7 +227,10 @@ priv fn sankey(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place
         let m = (p + q) / 2.0
         let c = if a.color is .Some(v) { paint.of(v, j.item) } else { if own[j.b] != "other" { own[j.b].clone() } else { own[j.a].clone() } }
         let tip = o.link_tip(d, a, j, w.r)
-        o.path("M${px(p)} ${px(y1[k])}C${px(m)} ${px(y1[k])} ${px(m)} ${px(y2[k])} ${px(q)} ${px(y2[k])}", Look { c, sw: std.f64.max(much[k] * unit, 1.0), o: 0.38, id: a.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
+        // Both edges are drawn, so a band keeps its width however steep it runs.
+        let h = std.f64.max(much[k] * unit, 1.0) / 2.0
+        let (a0, a1, b0, b1) = (px(y1[k] - h), px(y1[k] + h), px(y2[k] - h), px(y2[k] + h))
+        o.area("M${px(p)} ${a0}C${px(m)} $a0 ${px(m)} $b0 ${px(q)} ${b0}L${px(q)} ${b1}C${px(m)} $b1 ${px(m)} $a1 ${px(p)} ${a1}Z", Look { c, o: 0.38, id: a.ids[j.item].clone(), tip, ends: "[${quoted(w.r.ids[j.a])},${quoted(w.r.ids[j.b])}]" })
     }
     for i in 0..n {
         let b = place.Rect { x: xs[i], y: top + mid[i] - high[i] / 2.0, w: bar, h: high[i] }

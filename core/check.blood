@@ -866,9 +866,41 @@ priv fn some_names(q: Vec<str>) -> str {
     "${std.text.join(q.slice(0, q.len() - 1), ", ")} and ${q[q.len() - 1]}"
 }
 
+/// Where most of an amount goes: the thing that shares out the most, and the link that takes the largest part of it.
+priv fn busiest_out(d: data.Data, r: Ready, mut s: Said) {
+    let .Some(z) = r.size else { return }
+    // In a web a link only joins; it has no way it goes.
+    if r.place == .Web || z.kind != .Num || !z.adds || z.unit == .Percent || z.nums.len() != r.n || z.nums.any({ x => !(x >= 0.0) }) { return }
+    let .Some(k) = d.sets[r.set].link else { return }
+    let .Some(of) = k.of else { return }
+    let .Some(e) = ends_of(d, r.set) else { return }
+    let far = d.sets[of]
+    let (sum, many): (Vec<f64>, Vec<u64>) = (Vec.filled(far.rows, 0.0), Vec.filled(far.rows, 0u64))
+    for i in 0..r.n { let j = r.row[i].to_u64(); if e.0[j] != NONE && e.1[j] != NONE && e.0[j] != e.1[j] { sum[e.0[j].to_u64()] += z.nums[i]; many[e.0[j].to_u64()] += 1 } }
+    for i in 0..sum.len() { if many[i] < 3 { sum[i] = 0.0 } }
+    let best: u64 = 0
+    for i in 1..sum.len() { if sum[i] > sum[best] { best = i } }
+    if sum.len() == 0 || !(sum[best] > 0.0) { return }
+    let top: Option<u64> = .None
+    let same = false
+    for i in 0..r.n {
+        let j = r.row[i].to_u64()
+        if e.0[j] == NONE || e.1[j] == NONE || e.0[j].to_u64() != best || e.0[j] == e.1[j] { continue }
+        if top is .Some(q) { same = z.nums[i] == z.nums[q] || same && z.nums[i] < z.nums[q]; if z.nums[i] > z.nums[q] { top = .Some(i) } } else { top = .Some(i) }
+    }
+    let .Some(t) = top else { return }
+    let part = z.nums[t] / sum[best]
+    if same || part < 0.25 { return }
+    let names = far.cols[name_col(far)]
+    let said = "${cell(names, e.1[r.row[t].to_u64()].to_u64())} gets ${number(std.f64.round(part * 100.0))}% of the ${soft(z.title)} from ${cell(names, best)}"
+    add(mut s.facts, "$said.")
+    s.lead(said)
+}
+
 /// Who the links gather around.
 priv fn hub(d: data.Data, r: Ready, mut s: Said) {
     if r.n < 6 { return }
+    busiest_out(d, r, mut s)
     let .Some(k) = d.sets[r.set].link else { return }
     let .Some(of) = k.of else { return }
     let .Some(e) = ends_of(d, r.set) else { return }

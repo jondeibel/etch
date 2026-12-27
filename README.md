@@ -42,7 +42,7 @@ services box layers color=team label=name
 calls arrow size=rps label=rps
 ```
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/services-dark.png"><img width="100%" alt="Thirteen services in layers, joined by arrows as thick as their traffic" src="docs/pictures/services-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/services-dark.png"><img width="100%" alt="Thirteen services in layers, joined by bands as wide as their traffic" src="docs/pictures/services-light.png"></picture>
 
 Sequence diagrams come from a list of calls, like the one in [login.json](gallery/made/login.json).
 

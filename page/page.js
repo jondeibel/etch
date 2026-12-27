@@ -535,7 +535,8 @@ function prepare(scene) {
   const holds = (f, x, y) => { let on = false; for (const l of f.f) for (let k = 0, j = l.length - 2; k < l.length; j = k, k += 2) if (l[k + 1] > y !== l[j + 1] > y && x < (l[j] - l[k]) * (y - l[k + 1]) / (l[j + 1] - l[k + 1]) + l[k]) on = !on; return on }
   for (const p of s.parts) {
     if (p.g !== 'text') continue
-    if (p.it.on) { p.on = p.it.on; const own = p.who !== undefined && s.byId.get(p.who).find(q => q.g !== 'text'); if (own ? own.open : p.on !== 'card' && fills.some(f => f.open && f.it.c === p.on)) p.bare = true; continue }
+    if (p.it.on === 'band') { p.bare = p.calm = true; continue }
+    if (p.it.on) { p.on = p.it.on; const own = p.who !== undefined && s.byId.get(p.who).find(q => q.g !== 'text'); p.calm = !!(own && own.wr && own.wr.soft); if (own ? own.open : p.on !== 'card' && fills.some(f => f.open && f.it.c === p.on)) p.bare = true; continue }
     const x = (p.b[0] + p.b[2]) / 2, y = p.it.y - 4
     for (let k = fills.length - 1; k >= 0; k--) {
       const f = fills[k]
@@ -604,7 +605,7 @@ function colourOf(p) {
   if (it.c && it.c !== 'ink') return tone(it.c)
   return it.s === 'tick' || it.s === 'axis' || it.s === 'quiet' ? soft : ink
 }
-const haloOf = p => (p.bare ? surface : p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
+const haloOf = p => (p.calm ? null : p.bare ? surface : p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
 
 // ---- What is on the screen
 

@@ -1,0 +1,35 @@
+/// Links as wide as what they carry, and when a plain arrow is drawn instead.
+namespace core
+
+priv const SHOP: str = "{\"parts\":[{\"name\":\"Web\",\"team\":\"x\"},{\"name\":\"Gate\",\"team\":\"y\"},{\"name\":\"Auth\",\"team\":\"y\"},{\"name\":\"Cart\",\"team\":\"z\"},{\"name\":\"Find\",\"team\":\"z\"},{\"name\":\"Store\",\"team\":\"z\"}],\"calls\":[{\"from\":\"Web\",\"to\":\"Gate\",\"rps\":1000},{\"from\":\"Gate\",\"to\":\"Auth\",\"rps\":600},{\"from\":\"Gate\",\"to\":\"Cart\",\"rps\":100},{\"from\":\"Gate\",\"to\":\"Find\",\"rps\":300},{\"from\":\"Cart\",\"to\":\"Store\",\"rps\":90},{\"from\":\"Find\",\"to\":\"Store\",\"rps\":200}]}"
+priv const RING: str = "{\"parts\":[{\"name\":\"Web\",\"team\":\"x\"},{\"name\":\"Gate\",\"team\":\"y\"},{\"name\":\"Auth\",\"team\":\"y\"}],\"calls\":[{\"from\":\"Web\",\"to\":\"Gate\",\"rps\":10},{\"from\":\"Gate\",\"to\":\"Auth\",\"rps\":60},{\"from\":\"Auth\",\"to\":\"Web\",\"rps\":30}]}"
+
+// The key of a drawing whose links are bands names the amount and gives no numbers; they stand on the bands.
+priv const KEY: str = "{\"k\":\"line\",\"t\":\"RPS\"}"
+
+priv fn drawn_of(data_text: str, spec: str) -> str { let a = answer_to(data_text, spec); assert a.ok; a.views[0].scene.clone() }
+
+test "amounts that pass from box to box are bands, with every amount written" {
+    let s = drawn_of(SHOP, "parts box layers color=team label=name ;; calls arrow size=rps label=rps")
+    assert s.contains(KEY)
+    for t in ["\"1,000\"", "\"600\"", "\"100\"", "\"300\"", "\"90\"", "\"200\""] { assert s.contains(t) }
+    // Without a label the amounts are still said.
+    assert drawn_of(SHOP, "parts box layers label=name ;; calls arrow size=rps").contains("\"600\"")
+}
+
+test "a loop, dots that move and links without an amount keep their arrows" {
+    assert !drawn_of(RING, "parts box layers label=name ;; calls arrow size=rps label=rps").contains(KEY)
+    assert !drawn_of(SHOP, "parts box layers label=name ;; calls arrow size=rps moving").contains(KEY)
+    assert !drawn_of(SHOP, "parts box layers label=name ;; calls arrow").contains(KEY)
+}
+
+test "coloured boxes are calm unless a look is asked for" {
+    assert drawn_of(SHOP, "parts box layers color=team label=name ;; calls arrow").contains("soft")
+    assert !drawn_of(SHOP, "parts box layers label=name ;; calls arrow").contains("soft")
+    assert !drawn_of(SHOP, "style sketch\nparts box layers color=team label=name ;; calls arrow").contains("soft")
+}
+
+test "the headline says where most of an amount goes" {
+    assert answer_to(SHOP, "parts box layers label=name ;; calls arrow size=rps").check.contains("Auth gets 60% of the RPS from Gate")
+    assert !answer_to(SHOP, "parts dot web label=name ;; calls line size=rps").check.contains("Auth gets")
+}

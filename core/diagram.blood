@@ -480,6 +480,23 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     let weigh = if w.r.size is .Some(z) { if z.kind == .Num && kids.len() == 0 && !dots { z.nums.clone() } else { [] } } else { [] }
     let most_of = std.f64.max(range_of(weigh).1, 1e-9)
     let grown: Vec<str> = Vec.from_fn(n, { i => if weigh.len() > i && w.r.label is .Some(l) { if w.r.size is .Some(z) { if l.title != z.title && !names[i].contains("\n") && !std.f64.is_nan(weigh[i]) { "${names[i]}\n${brief(z, weigh[i])}" } else { names[i].clone() } } else { names[i].clone() } } else { names[i].clone() } })
+    // Amounts that pass from box to box are drawn as bands as wide as they are, unless too many of them cross.
+    let bands = if !mini && !dots && kids.len() == 0 && lists.len() == 0 && weigh.len() == 0 && w.r.ins.len() == 0 { bands_for(n, arrows, joins, fit_w) } else { [] }
+    let through: Vec<f64> = Vec.filled(n, 0.0)
+    if bands.len() > 0 {
+        let gone: Vec<f64> = Vec.filled(n, 0.0)
+        for k in 0..joins.len() { through[joins[k].b] += bands[k]; gone[joins[k].a] += bands[k] }
+        for i in 0..n { through[i] = std.f64.max(through[i], gone[i]) }
+    }
+    let banded = false
+    let across = false
+    let even = !dots && kids.len() == 0 && lists.len() == 0 && weigh.len() == 0
+    for bold in [true, false] {
+    if bold && bands.len() == 0 { continue }
+    // Bands that fit are kept.
+    if !bold && banded && score_best < 3.0 { break }
+    score_best = std.f64.INFINITY
+    let fat: Vec<f64> = if bold { bands.clone() } else { [] }
     for most in [150.0f64, 104.0, 78.0] {
         let cards: Vec<Card> = [card(t, most) for t in grown]
         let sizes: Vec<place.Pt> = Vec.from_fn(n, { i =>
@@ -492,20 +509,25 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
         })
         for down in [true, false] {
             if w.r.down is .Some(want) { if want != down { continue } }
+            // A box is at least as wide as everything that passes through it.
+            let sizes: Vec<place.Pt> = if bold { Vec.from_fn(n, { i => if down { place.Pt { x: std.f64.max(sizes[i].x, through[i]), y: sizes[i].y } } else { place.Pt { x: sizes[i].x, y: std.f64.max(sizes[i].y, through[i]) } } }) } else { sizes.clone() }
             let gap_a: f64 = if most < 90.0 { 12.0 } else { 20.0 }
             let label_room = widest_label(arrows)
-            let along: f64 = if down { if label_room > 0.0 { 46.0 } else { 38.0 } } else { std.f64.clamp(label_room + 18.0, 40.0, 110.0) }
+            let along: f64 = if down { if label_room > 0.0 { 46.0 } else { 38.0 } } else { std.f64.clamp(label_room + 12.0, 40.0, 110.0) }
+            if bold { along = std.f64.max(along, 46.0) }
             for way in 0u64..(if w.r.ins.len() > 0 { 2u64 } else { 1u64 }) {
-                let (laid, frames, clash): (place.Laid, Vec<Frame2>, u64) = if w.r.ins.len() == 0 { (place.layers(sizes, edges, [], down, gap_a, along), [], 0) } else {
+                let (laid, frames, clash): (place.Laid, Vec<Frame2>, u64) = if w.r.ins.len() == 0 { (fill_width(sizes, edges, down, gap_a, along, fat, even, fit_w), [], 0) } else {
                     if way == 0 { woven(w.r.ins[0], sizes, edges, down, gap_a, along) } else { let (l, f) = clusters(w.r.ins[0], sizes, edges, down, gap_a, along); (move l, move f, 0) }
                 }
                 let over = std.f64.max(laid.w / fit_w, 1.0)
-                let score = (if over > 1.25 { over * 10.0 } else { (over - 1.0) * 10.0 }) + laid.h / 520.0 + (if down { 0.0 } else { 0.15 }) + (150.0 - most) / 200.0 + laid.crossings.to_f64() * 0.02 + clash.to_f64() * 3.0 + way.to_f64() * 0.9
-                if score < score_best { score_best = score; apart_won = way == 1; best = .Some((move laid, cards.clone(), move frames)) }
+                let score = (if over > 1.25 { over * 10.0 } else { (over - 1.0) * 10.0 }) + laid.h / 520.0 + (if down { if bold { 0.3 } else { 0.0 } } else { 0.15 }) + (150.0 - most) / 200.0 + laid.crossings.to_f64() * 0.02 + clash.to_f64() * 3.0 + way.to_f64() * 0.9
+                if bold && laid.crossings * 4 > joins.len() { continue }
+                if score < score_best { score_best = score; apart_won = way == 1; banded = bold; across = !down; best = .Some((move laid, cards.clone(), move frames)) }
             }
         }
         // Groups laid out one by one always fit, but their links run round the outside; narrower boxes may let everything flow together.
-        if score_best < 9.0 && (!apart_won || n > 60) { break }
+        if score_best < (if bold { 3.0 } else { 9.0 }) && (!apart_won || n > 60) { break }
+    }
     }
     let .Some((laid, cards, frames)) = move best else { return 0.0 }
     if laid.w > at.w + 1.0 { o.w = std.f64.max(o.w, at.x + laid.w); if laid.w > at.w * 1.35 { add(mut s.look, "the flow is ${fixed(laid.w / at.w, 1)} times wider than the page, so its text is small; filter it, group it with `in=`, or try `web`") } }
@@ -520,7 +542,12 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     }
     let boxes: Vec<place.Rect> = [moved(b, dx, dy) for b in laid.boxes]
     for b in boxes { o.solid.push(b) }
-    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal, "link", [moved(f.at, dx, dy) for f in frames])
+    let calm_look = soft_boxes(w, pal)
+    let from: Vec<str> = if (calm_look || banded) && w.paint.job == .Which && w.r.focus.len() == 0 && joins.len() <= 80 { Vec.from_fn(n, { i => hue(w, i) }) } else { [] }
+    let lay = Lay { across, bands: [shift_path(p, dx, dy) for p in laid.bands], wide: if banded { bands.clone() } else { [] }, from }
+    draw_links(d, arrows, joins, [shift_path(p, dx, dy) for p in laid.paths], boxes, w.r, mut o, mut s, mut pal, "link", [moved(f.at, dx, dy) for f in frames], .Some(lay))
+    if banded { if arrows[0].size is .Some(z) { if z.title != "" { let own = "{\"k\":\"line\",\"t\":${quoted(z.title)}"; o.sizes.retain({ q => !q.starts_with(own) }); o.sizes.push(band_key(z)) } } }
+    if calm_look { o.put_on(Wear { words: ["soft"], round: w.r.wear.round, thick: w.r.wear.thick, fade: w.r.wear.fade }) }
     // After the links, so a name stays readable where a link passes.
     for f in frames { let b = moved(f.at, dx, dy); o.text(b.x + 10.0, b.y + 13.0, cut(f.name, b.w - 16.0, "strong"), "start", "strong", "", "") }
     let inner: Vec<place.Rect> = []
@@ -550,8 +577,52 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
         }
         keep_spot(mut o, w.r, i, b)
     }
+    if calm_look { o.put_on(w.r.wear) }
     if lists.len() == 0 { fill_boxes(d, w.r, kids, inner, mut o, mut s, mut pal) }
     laid.h + 4.0
+}
+
+/// Boxes whose colour only says which kind they are get a pale fill, so that what runs between them is seen as well.
+/// Shades that stand for amounts stay full, and so does a look that was asked for.
+priv fn soft_boxes(w: Drawn, pal: Palette) -> bool {
+    w.r.mark == .Box && w.r.color.is_some() && (w.paint.job == .Which || w.paint.job == .Step) && w.r.wear.words.len() == 0 && w.r.wear.to == "" && pal.style.wear.words.len() == 0
+}
+
+priv fn band_key(z: Vals) -> str { "{\"k\":\"line\",\"t\":${quoted(z.title)}}" }
+
+/// How the links of a flow lie: whether it runs to the right, their outlines and widths when they are as wide as their amounts, and the colour of the box each leaves.
+priv struct Lay { priv across: bool, priv bands: Vec<str>, priv wide: Vec<f64>, priv from: Vec<str> }
+
+/// How wide each link is when all amounts are drawn to one scale. Empty when they are no such amounts, or when links run in a circle, where a band could not say which way it goes.
+priv fn bands_for(n: u64, arrows: [Ready], joins: [Join], room: f64) -> Vec<f64> {
+    if arrows.len() != 1 || joins.len() < 2 || joins.len() > 60 || arrows[0].moving { return [] }
+    let .Some(z) = arrows[0].size else { return [] }
+    if z.kind != .Num { return [] }
+    let (gone, come): (Vec<f64>, Vec<f64>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+    let (most, top): (f64, f64) = (0.0, 0.0)
+    for j in joins {
+        let x = z.nums[j.item]
+        if j.a == j.b || !(x > 0.0) { return [] }
+        gone[j.a] += x
+        come[j.b] += x
+        most = std.f64.max(most, x)
+    }
+    if depths(n, joins).is_none() { return [] }
+    for i in 0..n { top = std.f64.max(top, std.f64.max(gone[i], come[i])) }
+    let unit = (if room < 500.0 { 0.55 } else { 1.0 }) * std.f64.min(130.0 / top, 64.0 / most)
+    [std.f64.max(z.nums[j.item] * unit, 1.5) for j in joins]
+}
+
+/// A flow to the right uses the width there is.
+priv fn fill_width(sizes: [place.Pt], edges: [place.Edge], down: bool, gap_a: f64, along: f64, fat: Vec<f64>, even: bool, room: f64) -> place.Laid {
+    let laid = place.layers(sizes, edges, [], down, gap_a, along, fat.clone(), even)
+    if down || !even || laid.w >= room - 4.0 { return laid }
+    let seen: Set<i64> = Set.new()
+    for b in laid.boxes { seen.insert(std.f64.round(b.x + b.w / 2.0).to_i64()) }
+    if seen.len() < 2 { return laid }
+    let gap = std.f64.min(along + (room - laid.w) / (seen.len() - 1).to_f64(), if fat.len() > 0 { 130.0 } else { 90.0 })
+    let more = place.layers(sizes, edges, [], down, gap_a, gap, fat.clone(), even)
+    if more.w <= room + 0.5 { more } else { laid }
 }
 
 priv fn widest_label(arrows: [Ready]) -> f64 {
@@ -803,7 +874,7 @@ priv fn lit(nodes: Ready, j: Join, inks: Option<Paint>) -> Option<str> {
 }
 
 /// Draws arrows along ready paths, each with its label near the middle.
-priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "link", zones: Vec<place.Rect> = []) {
+priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], boxes: [place.Rect], nodes: Ready, mut o: Out, mut s: Said, mut pal: Palette, plain: str = "link", zones: Vec<place.Rect> = [], lay: Option<Lay> = .None) {
     let paints: Vec<Paint> = []
     let most: Vec<f64> = []
     let hush = Said.new()
@@ -821,20 +892,29 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
     let ins: Vec<u64> = Vec.filled(nodes.n, 0)
     for j in joins { outs[j.a] += 1; ins[j.b] += 1 }
     // Points along every link, to see which ones a label would cover.
-    let runs: Vec<Vec<place.Pt>> = if joins.len() <= 60 && arrows.any({ a => a.label.is_some() }) { [Vec.from_fn(25, { i => part_way(p, i.to_f64() / 24.0) }) for p in paths] } else { [] }
+    let runs: Vec<Vec<place.Pt>> = if joins.len() <= 60 && (arrows.any({ a => a.label.is_some() }) || (if lay is .Some(q) { q.bands.len() > 0 } else { false })) { [Vec.from_fn(25, { i => part_way(p, i.to_f64() / 24.0) }) for p in paths] } else { [] }
     for k in 0..joins.len() {
         let j = joins[k]
         let a = arrows[j.from]
         let c = if a.color is .Some(v) { paints[j.from].of(v, j.item) } else { if a.wear.tint != "" { a.wear.tint.clone() } else { plain.clone() } }
         let sw = if a.size is .Some(z) { std.f64.clamp(z.nums[j.item] / most[j.from] * 5.5, 0.8, 5.5) } else { 1.4 }
         let faint = false
+        let band = if lay is .Some(q) { if k < q.bands.len() && k < q.wide.len() { q.wide[k] } else { 0.0 } } else { 0.0 }
+        let toned = false
+        if a.color.is_none() && a.wear.tint == "" { if lay is .Some(q) { if q.from.len() > j.a { c = q.from[j.a].clone(); toned = true } } }
+        if band > 0.0 { sw = band }
         if lit(nodes, j, inks) is .Some(t) { if t == "" { faint = true } else { if a.color.is_none() { c = t } } }
         let tip = o.link_tip(d, a, j, nodes)
         let id = a.ids[j.item].clone()
         o.put_on(a.wear)
-        o.path(paths[k], Look { c, sw, arrow: true, id: id.clone(), tip, ends: "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]", o: if faint { 0.45 } else { if busy { 0.6 } else { 1.0 } } })
+        let ends = "[${quoted(nodes.ids[j.a])},${quoted(nodes.ids[j.b])}]"
+        // A thin band needs more of its colour to be seen, and so does a grey one.
+        let full = if band < 5.0 { 0.75 } else { if c == plain { 0.55 } else { 0.4 } }
+        if band > 0.0 { if lay is .Some(q) { o.area(q.bands[k], Look { c, id: id.clone(), tip, ends, o: (if faint { 0.5 } else { 1.0 }) * full }) } } else {
+            o.path(paths[k], Look { c, sw, arrow: true, id: id.clone(), tip, ends, o: if faint { 0.45 } else { if busy { 0.6 } else { if toned { 0.75 } else { 1.0 } } } })
+        }
         o.put_on(nodes.wear)
-        if a.label is .Some(l) {
+        if if band > 0.0 && a.label.is_none() { a.size.clone() } else { a.label.clone() } is .Some(l) {
             let t = label_at(l, j.item).replace("\n", ", ")
             if t == "" { continue }
             // Links that fan out are furthest apart near where they end, and the other way round.
@@ -844,6 +924,14 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
             let tw = width_of(tag.text, "note")
             let tries: Vec<f64> = if zones.len() > 0 { [first, 0.5, 0.4, 0.32, 0.6, 0.7, 0.2, 0.8] } else { [first, 0.5, first * 0.5 + 0.35, 1.0 - first, 0.8, 0.2] }
             let found: Vec<(f64, place.Rect)> = []
+            if lay is .Some(q) { if q.across || band > 0.0 || sw > 2.5 { if beside(paths[k], q.across, sw, if band > 0.0 { 4.0 } else { 7.0 + sw * 1.5 }, ins[j.b] > outs[j.a], tw) is .Some(z) {
+                if band >= (if q.across { 15.0 } else { tw + 6.0 }) {
+                    o.text(z.1.x, z.1.y, tag.text, "middle", "note", id, "band")
+                    o.solid.push(place.Rect { x: z.1.x - tw / 2.0, y: z.1.y - 7.5, w: tw, h: 15.0 })
+                    continue
+                }
+                found.push((touched(z.0, runs, k, if q.wide.len() > 0 { q.wide.clone() } else { [] }) * 12.0 - 1.0, z.0))
+            } } }
             for f in tries {
                 let q = part_way(paths[k], f)
                 if !std.f64.is_finite(q.x + q.y) { continue }
@@ -860,6 +948,36 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
             if tag.spots.len() > 0 { o.tags.push(move tag) }
         }
     }
+}
+
+/// Where the words of a link go: beside its free end, on the side it doesn't come from. Links that fan out are furthest apart where they end, and those that meet are where they start.
+/// Also the middle of the words when they lie on the link itself.
+priv fn beside(path: str, across: bool, sw: f64, head: f64, meet: bool, tw: f64) -> Option<(place.Rect, place.Pt)> {
+    let ps = points(path)
+    if ps.len() < 2 { return .None }
+    let (a, z) = (ps[0], ps[ps.len() - 1])
+    let (p, half) = (if meet { a } else { z }, sw / 2.0)
+    if across {
+        let off = z.y - a.y
+        let below = std.f64.abs(off) >= 3.0 && (off > 0.0) != meet
+        let x = if (z.x > a.x) == meet { p.x + (if meet { 5.0 } else { head }) } else { p.x - (if meet { 5.0 } else { head }) - tw }
+        return .Some((place.Rect { x, y: p.y + (if below { half + 2.0 } else { -half - 17.0 }), w: tw, h: 15.0 }, place.Pt { x: x + tw / 2.0, y: p.y }))
+    }
+    let off = z.x - a.x
+    let right = std.f64.abs(off) < 3.0 || (off > 0.0) != meet
+    let y = if (z.y > a.y) == meet { p.y + (if meet { 4.0 } else { head }) } else { p.y - (if meet { 4.0 } else { head }) - 15.0 }
+    .Some((place.Rect { x: if right { p.x + half + 5.0 } else { p.x - half - 5.0 - tw }, y, w: tw, h: 15.0 }, place.Pt { x: p.x, y: y + 7.5 }))
+}
+
+/// How many other links run through a place.
+priv fn touched(r: place.Rect, runs: [Vec<place.Pt>], own: u64, wide: Vec<f64>) -> f64 {
+    let n: f64 = 0.0
+    for m in 0..runs.len() {
+        if m == own { continue }
+        let half = if m < wide.len() { wide[m] / 2.0 } else { 0.0 }
+        if runs[m].any({ z => z.x > r.x - 3.0 && z.x < r.x + r.w + 3.0 && z.y > r.y - half && z.y < r.y + r.h + half }) { n += 1.0 }
+    }
+    n
 }
 
 /// Links that can't be drawn are counted, never dropped in silence.
