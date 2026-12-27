@@ -545,7 +545,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if l.chans[i].vals[0] is .Name(n) { for c in l.chans { if (c.key == .X || c.key == .Y || c.key == .Size) && c.vals.len() == 1 { if c.vals[0] is .Call { args, .. } { if agg_chan(c) && args.len() == 1 { if args[0] is .Name(m) { if m == n { own = .Some(c.vals[0].clone()) } } } } } } }
         if own is .Some(e) { l.chans[i].vals = [e] }
     }
-    lone_totals(d, sc, mut l, mut outline)?
+    // Rows that share a spot are averaged once their totals are known.
+    if lone_totals(d, mut sc, mut l, mut outline, mut say_to)? && !(plain_order && l.mark == .Line) { pre_agg(d, sc, mut l, mut say_to)? }
     let grouped = l.chans.any({ c => c.key != .Sort && c.key != .Tip && agg_chan(c) }) || outline.any({ c => agg_chan(c) })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let by_name = false
@@ -799,9 +800,10 @@ priv fn winds_back(d: data.Data, sc: Scope, l: Layer) -> bool fails { Fault } {
     false
 }
 
-/// A total next to the row's own value, as in `pop/max(pop)`, is a total of everything drawn when each mark is a single row.
-priv fn lone_totals(d: data.Data, sc: Scope, mut l: Layer, mut outline: Vec<Chan>) fails { Fault } {
-    if !l.chans.any({ c => c.vals.any({ e => beside_totals(d, sc.set, e) }) || (if c.to is .Some(t) { beside_totals(d, sc.set, t) } else { false }) }) && !outline.any({ c => c.vals.any({ e => beside_totals(d, sc.set, e) }) || (if c.to is .Some(t) { beside_totals(d, sc.set, t) } else { false }) }) { return }
+/// A total next to the row's own value, as in `price/first(price)`, is a total of its line, or of what `by=` or `each=` sets apart,
+/// and as in `pop/max(pop)` one of everything drawn where nothing does. True when a formula was changed.
+priv fn lone_totals(d: data.Data, mut sc: Scope, mut l: Layer, mut outline: Vec<Chan>, mut say_to: Said) -> bool fails { Fault } {
+    if !l.chans.any({ c => c.vals.any({ e => beside_totals(d, sc.set, e) }) || (if c.to is .Some(t) { beside_totals(d, sc.set, t) } else { false }) }) && !outline.any({ c => c.vals.any({ e => beside_totals(d, sc.set, e) }) || (if c.to is .Some(t) { beside_totals(d, sc.set, t) } else { false }) }) { return false }
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let none = Run { part: [], ord: [] }
     for c in l.chans {
@@ -813,27 +815,88 @@ priv fn lone_totals(d: data.Data, sc: Scope, mut l: Layer, mut outline: Vec<Chan
     for c in l.chans { let bare: Vec<str> = []; for e in c.vals { if has_agg(e) { bare_but(e, same, mut bare) } }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
     for c in outline { let bare: Vec<str> = []; for e in c.vals { bare_but(e, same, mut bare) }; for s in bare { if reach(d, sc.set, s).is_some() { split(mut of, eval(d, sc, .Name(s.clone()), .None, none)?) } } }
     let seen: Set<u32> = Set.new()
-    if of.len() < 2 || !of.all({ k => seen.insert(k) }) { return }
-    for i in 0..l.chans.len() { let c = l.chans[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_all(d, sc, c.vals[k])? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_all(d, sc, t)?) } }; l.chans[i] = move c }
-    for i in 0..outline.len() { let c = outline[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_all(d, sc, c.vals[k])? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_all(d, sc, t)?) } }; outline[i] = move c }
+    if of.len() < 2 { return false }
+    let joined = l.mark == .Line || l.mark == .Area
+    // A row that stands twice in the file is no reason to take `price/first(price)` of each spot, which is 1 everywhere.
+    if !of.all({ k => seen.insert(k) }) && !(joined && l.chans.all({ c => c.key == .Sort || !agg_chan(c) || c.to.is_none() && c.vals.all({ e => own_total(e) }) })) { return false }
+    let part: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    let (inside, beside): (Vec<str>, Vec<str>) = ([], [])
+    for c in l.chans {
+        if !(c.key == .Color || c.key == .By || c.key == .Each) || agg_chan(c) || window_chan(c) { continue }
+        for e in c.vals {
+            let v = eval(d, sc, e, .None, none)?
+            if c.key == .Color && !(v.kind == .Text || v.kind == .Flag || l.mark == .Line && distinct(v) <= 40) { continue }
+            let name = soft(if v.title == "" { expr_name(e) } else { v.title })
+            if c.key == .Color && !joined { if distinct(v) > 1 && distinct(v) < v.nums.len() && !beside.contains(name) { beside.push(name) }; continue }
+            split(mut part, v)
+            if distinct(v) > 1 && !inside.contains(name) { inside.push(name) }
+        }
+    }
+    if sc.fields.len() > 1 && joined { split(mut part, numbers([f.to_f64() for f in sc.items.fld], "")) }
+    let along: Option<Vals> = .None
+    if joined { if l.chan(.X) is .Some(c) { if c.vals.len() == 1 && !agg_chan(c.to_owned()) && !window_chan(c.to_owned()) { let v = eval(d, sc, c.vals[0], .None, none)?; if v.kind == .Num || v.kind == .Time { along = .Some(v) } } } }
+    let told: Vec<(str, bool)> = []
+    for i in 0..l.chans.len() { let c = l.chans[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_part(d, mut sc, c.vals[k], part, joined, along, mut told)? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_part(d, mut sc, t, part, joined, along, mut told)?) } }; l.chans[i] = move c }
+    for i in 0..outline.len() { let c = outline[i].clone(); for k in 0..c.vals.len() { if beside_totals(d, sc.set, c.vals[k]) { c.vals[k] = of_part(d, mut sc, c.vals[k], part, joined, along, mut told)? } }; if c.to.clone() is .Some(t) { if beside_totals(d, sc.set, t) { c.to = .Some(of_part(d, mut sc, t, part, joined, along, mut told)?) } }; outline[i] = move c }
+    // It could be read both ways, so the answer says which one was drawn.
+    let near = [soft(t.0) for t in told if t.1]
+    let far = [soft(t.0) for t in told if !t.1]
+    if near.len() > 0 && inside.len() > 0 { add(mut say_to.guess, "${std.text.join(near, " and ")} is that of each ${std.text.join(inside, " and ")}, not of everything (a column made with `set` is)") }
+    if far.len() > 0 && beside.len() > 0 { add(mut say_to.guess, "${std.text.join(far, " and ")} is that of everything drawn, not of each ${std.text.join(beside, " and ")} (`by=` would make it that)") }
+    true
 }
 
-/// A formula with its totals worked out over every row.
-priv fn of_all(d: data.Data, sc: Scope, e: Expr) -> Expr fails { Fault } {
+/// Whether `e` sets a column against a total of that same column.
+priv fn own_total(e: Expr) -> bool {
+    let (bare, all): (Vec<str>, Vec<str>) = ([], [])
+    bare_names(e, mut bare)
+    names_totalled(e, mut all)
+    bare.any({ s => all.any({ t => lower(t) == lower(s) }) })
+}
+priv fn names_totalled(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Call { f, args } => { if is_agg(f) && !is_maths(f, args.len()) { for a in args { names_in(a, mut out) } } else { for a in args { names_totalled(a, mut out) } } }
+        .Two { op: _, a, b } => { names_totalled(a.view(), mut out); names_totalled(b.view(), mut out) }
+        .Not(a) => { names_totalled(a.view(), mut out) }
+        _ => {}
+    }
+}
+
+/// A formula with its totals worked out for the part each row belongs to. `told` takes their names, and whether each is one of a part.
+/// The first of a line is where it starts, whichever way round the file goes.
+priv fn of_part(d: data.Data, mut sc: Scope, e: Expr, part: [u32], joined: bool, along: Option<Vals>, mut told: Vec<(str, bool)>) -> Expr fails { Fault } {
     match e {
         .Call { f, args } => {
             if is_agg(f) && !is_maths(f, args.len()) {
-                let gs = Groups { of: Vec.filled(sc.items.row.len(), 0), first: [0] }
-                let v = eval(d, sc, e, .Some(gs), Run { part: [], ord: [] })?
-                let x = v.nums[0]
-                return .Call { f: "named", args: [.Quote(v.title.clone()), if v.kind == .Time { Expr.When(x, x) } else { Expr.Num(x) }] }
+                let none = Run { part: [], ord: [] }
+                let gs = groups_of(part.to_vec())
+                let whole = gs.first.len() < 2
+                // One row to each part leaves nothing to compare it with, so `by=name` only says what a shape is called.
+                if !whole && !joined && args.len() > 0 { whole = all_same(d, sc, gs, args[0]) }
+                if whole { gs = Groups { of: Vec.filled(sc.items.row.len(), 0), first: [0] } }
+                let v = eval(d, sc, e, .Some(gs), none)?
+                if along is .Some(x) { if args.len() == 1 && (f == "first" || f == "last") {
+                    let from = eval(d, sc, args[0], .None, none)?
+                    let at: Vec<Option<u64>> = Vec.filled(gs.first.len(), Option.None)
+                    for i in 0..from.nums.len() {
+                        if std.f64.is_nan(from.nums[i]) || std.f64.is_nan(x.nums[i]) { continue }
+                        let k = gs.of[i].to_u64()
+                        if at[k] is .Some(j) { if if f == "first" { x.nums[i] < x.nums[j] } else { x.nums[i] >= x.nums[j] } { at[k] = .Some(i) } } else { at[k] = .Some(i) }
+                    }
+                    for k in 0..at.len() { if at[k] is .Some(j) { v.nums[k] = from.nums[j] } }
+                } }
+                if !told.any({ t => t.0 == v.title }) { told.push((v.title.clone(), !whole)) }
+                if whole { let x = v.nums[0]; return .Call { f: "named", args: [.Quote(v.title.clone()), if v.kind == .Time { Expr.When(x, x) } else { Expr.Num(x) }] } }
+                v.nums = [v.nums[k.to_u64()] for k in gs.of]
+                sc.held.push(move v)
+                return .Call { f: "held", args: [Expr.Num((sc.held.len() - 1).to_f64())] }
             }
             let out: Vec<Expr> = []
-            for a in args { out.push(of_all(d, sc, a)?) }
+            for a in args { out.push(of_part(d, mut sc, a, part, joined, along, mut told)?) }
             .Call { f: f.clone(), args: out }
         }
-        .Two { op, a, b } => .Two { op, a: Box.new(of_all(d, sc, a.view())?), b: Box.new(of_all(d, sc, b.view())?) }
-        .Not(a) => .Not(Box.new(of_all(d, sc, a.view())?))
+        .Two { op, a, b } => .Two { op, a: Box.new(of_part(d, mut sc, a.view(), part, joined, along, mut told)?), b: Box.new(of_part(d, mut sc, b.view(), part, joined, along, mut told)?) }
+        .Not(a) => .Not(Box.new(of_part(d, mut sc, a.view(), part, joined, along, mut told)?))
         _ => e.clone()
     }
 }

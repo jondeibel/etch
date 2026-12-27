@@ -67,7 +67,7 @@ priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
     for w in ws {
         if w.r.mark == .Bar && w.apart { h = std.f64.max(h, w.runs.to_f64() * (if few_apart(w, f) { 18.0 } else { 13.0 }) + 10.0) }
         if w.r.mark == .Bar && !w.apart { h = std.f64.max(h, if w.lanes > 1 { w.lanes.to_f64() * 13.0 + 10.0 } else { 28.0 }) }
-        if swarms(w, f) { h = std.f64.max(h, 52.0) }
+        if swarms(w, f) { h = std.f64.max(h, std.f64.clamp(most_abreast(w, f, plot_w) * 10.5 + 8.0, 52.0, std.f64.max(52.0, std.f64.min(110.0, 640.0 / f.y.levels.len().to_f64())))) }
         if w.r.mark == .Cell && f.x.kind == .Band { h = std.f64.clamp(plot_w / std.f64.max(f.x.levels.len().to_f64(), 1.0), if f.x.same { 8.0 } else { 16.0 }, 32.0); if f.x.same { return h } }
         if w.r.mark == .Cell && f.x.kind == .Time { h = std.f64.clamp(plot_w * step_of(w.r.x, w.x) / (f.x.hi - f.x.lo), 13.0, 26.0) }
         if w.r.mark == .Area { h = std.f64.max(h, 40.0) }
@@ -79,6 +79,24 @@ priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
     let n = f.y.levels.len().to_f64()
     if n * h > 1500.0 { h = std.f64.max(1500.0 / n, 13.0) }
     h
+}
+
+/// The most dots of one row that would lie within a dot's width of each other.
+priv fn most_abreast(w: Drawn, f: Frame, plot_w: f64) -> f64 {
+    let rows: Map<str, Vec<f64>> = Map.new()
+    for i in 0..std.num.min(w.x.len(), w.y.len()) {
+        let q = if f.x.log { std.f64.log10(w.x[i]) } else { w.x[i] }
+        if std.f64.is_finite(q) && !std.f64.is_nan(w.y[i]) { rows.push_entry("${w.y[i]}/${if w.r.each is .Some(e) { if i < e.nums.len() { e.nums[i] } else { 0.0 } } else { 0.0 }}", q) }
+    }
+    let wide = if f.x.log { std.f64.log10(f.x.hi) - std.f64.log10(f.x.lo) } else { f.x.hi - f.x.lo } * 10.0 / std.f64.max(plot_w, 1.0)
+    let most: u64 = 0
+    for l in rows.values_view() {
+        let s = l.clone()
+        s.sort_by({ p, q => order(p, q) })
+        let from: u64 = 0
+        for i in 0..s.len() { while s[i] - s[from] >= wide && from < i { from += 1 }; most = std.num.max(most, i - from + 1) }
+    }
+    most.to_f64()
 }
 
 /// Many dots on one name spread out so each stays visible.
@@ -574,7 +592,7 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
                 if two.len() == 2 { o.text(b.x - 10.0, y - 6.5, two[0], "end", "label", "", ""); o.text(b.x - 10.0, y + 6.5, two[1], "end", "label", "", "") } else { o.text(b.x - 10.0, y, cut(names[i].text, room + 2.0, "label"), "end", "label", "", "") }
             }
             let dots = ws.any({ w => w.r.mark == .Dot || w.r.mark == .Rule })
-            if dots && slot < 60.0 && p.x.kind != .Nothing { grid.push("M${px(b.x)} ${px(p.y.pos(names[i].at))}H${px(b.x + b.w)}") }
+            if dots && (slot < 60.0 || slot <= 111.0 && ws.any({ w => w.r.mark == .Dot && w.r.single && w.r.n > names.len() * 5 })) && p.x.kind != .Nothing { grid.push("M${px(b.x)} ${px(p.y.pos(names[i].at))}H${px(b.x + b.w)}") }
         }
     }
     if (p.y.kind == .Amount || p.y.kind == .Time) && !no_y {
@@ -915,15 +933,26 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         let lanes: Map<u64, Vec<u64>> = Map.new()
         for i in idx { let key = if on_x { if w.x.len() > i { w.x[i].to_bits() } else { 0 } } else { if p.y.kind == .Band && w.y.len() > i { w.y[i].to_bits() } else { 0 } }; lanes.push_entry(key, i) }
         let half = if on_x { if p.x.kind == .Band { p.x.slot() / 2.0 } else { b.w / 2.0 } } else { if p.y.kind == .Band { p.y.slot() / 2.0 } else { b.h / 2.0 } } - 3.0
-        for l in lanes.values_view() {
-            let r = std.f64.min(base, 4.5)
-            let off: Vec<f64> = []
-            for _ in 0u64..4 {
-                off = place.swarm([if on_x { ys[i] } else { xs[i] } for i in l], r, 1.0)
-                let (lo, hi) = range_of(off)
-                if std.f64.max(-lo, hi) + r <= half { break }
-                r = std.f64.max(r * 0.75, 1.6)
+        // One size for all, or it would look as if size meant something: the size at which the most crowded lane fits, also those of the other panels.
+        let r = std.f64.min(base, 4.5)
+        let every: Map<str, Vec<u64>> = Map.new()
+        let panels = w.r.each is .Some(_) && w.r.n <= 5000
+        let all: Vec<u64> = if panels { [i for i in 0..w.r.n] } else { idx.to_vec() }
+        for i in all {
+            if !std.f64.is_finite(xs[i]) || !std.f64.is_finite(ys[i]) { continue }
+            let lane = if on_x { if w.x.len() > i { w.x[i].to_bits() } else { 0 } } else { if p.y.kind == .Band && w.y.len() > i { w.y[i].to_bits() } else { 0 } }
+            let part = if panels { if w.r.each is .Some(e) { e.nums[i].to_bits() } else { 0 } } else { 0 }
+            every.push_entry("$part/$lane", i)
+        }
+        for l in every.values_view() {
+            for _ in 0u64..7 {
+                let (lo, hi) = range_of(place.swarm([if on_x { ys[i] } else { xs[i] } for i in l], r, 1.0))
+                if std.f64.max(-lo, hi) + r <= half || r <= 1.6 { break }
+                r = std.f64.max(r * 0.85, 1.6)
             }
+        }
+        for l in lanes.values_view() {
+            let off = place.swarm([if on_x { ys[i] } else { xs[i] } for i in l], r, 1.0)
             let (lo, hi) = range_of(off)
             let k = std.f64.min(1.0, (half - r) / std.f64.max(std.f64.max(-lo, hi), 0.001))
             for j in 0..l.len() { if on_x { xs[l[j]] += off[j] * k } else { ys[l[j]] += off[j] * k }; rs[l[j]] = r }

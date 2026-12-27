@@ -68,7 +68,7 @@ Claude Sonnet and Haiku each answered 12 questions three times per tool, like "t
 | seaborn | 36 of 36 | 36 of 36 |
 | Vega-Lite | 29 of 36 | 26 of 36 |
 
-- Both Etch misses are the same bug. `y=price/first(price)*100 color=symbol` divides every line by the first price in the file instead of its own first price, and Etch still says `OK`.
+- Both Etch misses are the same bug. `y=price/first(price)*100 color=symbol` divided every line by the first price in the file instead of its own first price, and Etch still said `OK`. That's fixed now, and the scores above are from before the fix.
 - Ten of Vega-Lite's 17 misses are time zones. It reads `2012-01-01` as UTC, which is still 2011 in New York. With the computer set to UTC it gets 65.
 - 12 questions isn't enough to tell 70 from 72.
 - The script only checks numbers. It doesn't look at labels or whether the chart is any good to read.

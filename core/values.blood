@@ -65,7 +65,7 @@ pub struct Groups { pub of: Vec<u32>, pub first: Vec<u32> }
 /// `vars` are the numbers that come with the drawing and not from the data: `i`, `n` and `t`, one for each thing drawn.
 /// `shown` is what a picture shows of each group under `x`, `y` and so on.
 /// `of` is the group each row is in, so that totals can use them too: `sum(exp(-(price-t)^2))`.
-pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [], pub vars: Vec<(str, Vec<f64>)> = [], pub of: Vec<u32> = [], pub shown: Vec<(str, Vals)> = [] }
+pub struct Scope { pub set: u64, pub items: Items, pub fields: Vec<str>, pub pool: Vec<u32> = [], pub vars: Vec<(str, Vec<f64>)> = [], pub of: Vec<u32> = [], pub shown: Vec<(str, Vals)> = [], pub held: Vec<Vals> = [] }
 
 pub const NONE: u32 = 4294967295
 
@@ -1316,6 +1316,8 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         if args[0] is .Quote(t) { v.title = pretty(t); v.base = ""; v.col = "" }
         return v
     }
+    // A total worked out before, one value per row.
+    if f == "held" { if args[0] is .Num(k) { if k.to_u64() < sc.held.len() { let v = sc.held[k.to_u64()].clone(); if v.nums.len() == sc.items.row.len() { return pick(move v, g) } } } }
     if is_maths(f, args.len()) {
         let parts: Vec<Vals> = []
         for a in args { parts.push(eval(d, sc, a, g, run)?) }
@@ -1509,6 +1511,13 @@ priv fn changed_by(title: str, op: Op, k: f64, first: bool, pct: bool) -> str {
         _ => {}
     }
     if first { return "$n ÷ ${soft(title)}" }
+    // A column called nothing but `ms` is in seconds then.
+    if (try std.text.rfind(title, " ")) is .Err(_) {
+        let whole: Vec<(str, f64, str)> = [("ms", 1000.0, "Seconds"), ("ms", 60000.0, "Minutes"), ("sec", 60.0, "Minutes"), ("seconds", 60.0, "Minutes"), ("seconds", 3600.0, "Hours"), ("minutes", 60.0, "Hours"), ("hours", 24.0, "Days"), ("kg", 1000.0, "Tonnes"), ("bytes", 1000.0, "KB"), ("bytes", 1024.0, "KB"), ("bytes", 1000000.0, "MB"), ("bytes", 1048576.0, "MB"), ("bytes", 1000000000.0, "GB"), ("bytes", 1073741824.0, "GB"), ("kb", 1000.0, "MB"), ("kb", 1024.0, "MB"), ("mb", 1000.0, "GB"), ("mb", 1024.0, "GB")]
+        for (small, by, large) in whole {
+            if lower(title) == small && k == by { return large.clone() }
+        }
+    }
     if (try std.text.rfind(title, " ")) is .Ok(j) {
         let last = title[j + 1..title.len()].clone()
         let bare = lower(last).replace("(", "").replace(")", "")

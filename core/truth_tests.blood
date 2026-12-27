@@ -48,3 +48,39 @@ test "a swarm of numbers keeps every dot at its number" {
     let s = answer_to("k,v\na,3\nb,1\nc,2\nd,0\n", "dot y=v label=k swarm").views[0].scene
     assert s.contains("\"y\":26,") && s.contains("\"y\":380,") && s.contains("\"y\":262,")
 }
+
+test "each line is set against its own first value" {
+    let t = "symbol,date,price\nMSFT,2000-01-01,39.81\nMSFT,2005-01-01,24.11\nAAPL,2000-01-01,25.94\nAAPL,2005-01-01,38.45\nGOOG,2004-08-01,102.37\nGOOG,2005-01-01,195.62\n"
+    for how in ["line x=date y=price/first(price)*100 color=symbol", "line x=date y=price/first(price)*100 by=symbol", "line x=date y=price/first(price)*100 each=symbol"] {
+        let c = answer_to(t, how).check
+        assert c.contains("GOOG: 100% in Aug 2004 to 191.1%") && c.contains("AAPL: 100% in Jan 2000 to 148.2%") && c.contains("MSFT: 100% in Jan 2000 to 60.6%")
+        assert c.contains("first price is that of each symbol, not of everything")
+    }
+    assert answer_to(t, "line x=date y=price/avg(price) color=symbol").check.contains("GOOG: 0.687 in Aug 2004 to 1.31")
+}
+
+test "a row that stands twice and a file that runs backwards leave each line its own first value" {
+    let c = answer_to("day,who,v\n3,a,30\n3,a,30\n2,a,20\n1,a,10\n1,b,5\n2,b,10\n2,b,20\n", "line x=day y=v/first(v) color=who").check
+    assert c.contains("a: 1 at 1 to 3 at 3") && c.contains("b: 1 at 1 to 3 at 2")
+}
+
+test "shapes are set against everything drawn, and the answer says so when colour splits them" {
+    let t = "name,region,pop\na,N,10\nb,N,20\nc,S,40\n"
+    let c = answer_to(t, "dot y=name x=pop/max(pop) color=region").check
+    assert c.contains("a is lowest at 0.25") && c.contains("highest pop is that of everything drawn, not of each region")
+    assert answer_to(t, "dot y=name x=pop/max(pop)").check.contains("a is lowest at 0.25") && !answer_to(t, "dot y=name x=pop/max(pop)").check.contains("everything drawn")
+}
+
+test "a column named after its unit alone changes unit too" {
+    let t = "tool,ms\na,1500\nb,900\n"
+    assert answer_to(t, "dot y=tool x=ms/1000").check.contains("Seconds: ")
+    assert answer_to(t, "dot y=tool x=ms/60000").check.contains("Minutes: ")
+}
+
+test "dots in one picture share a size" {
+    let t = "tool,ms\na,80\na,81\na,82\na,83\na,84\na,85\na,86\na,87\na,88\nb,2000\nb,3000\n"
+    let sizes: Set<str> = Set.new()
+    let s = answer_to(t, "dot y=tool x=ms").views[0].scene
+    for part in std.text.split(s, "\"k\":\"dot\"") { if (try std.text.find(part, "\"r\":")) is .Ok(j) { let rest = part[j + 4..part.len()]; if (try std.text.find(rest, ",")) is .Ok(q) { sizes.insert(rest[0..q].clone()) } } }
+    assert sizes.len() == 1 && s.contains("\"r\":4.5,")
+}
