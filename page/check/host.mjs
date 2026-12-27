@@ -13,7 +13,7 @@ writeFileSync(at('out/host/b.csv'), 'name,n\nz,3\n')
 const ok = (v, what) => { if (!v) throw new Error(what) }
 const POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'"
 
-const run = spawn(exe, ['mcp'], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+const run = spawn(exe, ['mcp'], { env: { ...process.env, LOCALAPPDATA: at('out/host') }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
 const waiting = new Map()
 let held = '', id = 0
 run.stdout.setEncoding('utf8')
