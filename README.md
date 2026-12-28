@@ -122,7 +122,6 @@ bar polar=year x=date y=temp_min..temp_max color=temp_max where date=2015
 
 `npx etch-viz` puts the program in `~/.etch`, or you can take it from the [latest release](https://github.com/jondeibel/etch/releases/latest). Clone this repo for the sample data and try it on that.
 
-
 ```
 etch gallery/data/gapminder.json
 etch gallery/data/miserables.json "box web color=group" -o out/page.html
@@ -184,7 +183,6 @@ You'll need [Blood](https://github.com/anomalyco/blood) 0.0.23 and clang 16 or n
 . ./env.sh
 blood build app.main -o out/etch.exe
 ```
-
 
 ```
 blood test core                # also data, app, place, geo
