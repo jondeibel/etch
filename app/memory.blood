@@ -110,18 +110,32 @@ pub struct Answered { pub at: u64, pub text: str }
 
 /// Draws `spec`, or changes the picture that `arg` names. The answer ends with the picture's name.
 pub fn Desk.ask(mut d: Desk, arg: str, spec: str) -> Answered needs { std.sys.Fs } fails { NoData } {
-    let (now, said) = d.meant(arg, spec)?
-    let at = d.draw(now.data, now.spec)?
+    let (data, found) = d.placed(arg)?
+    let (now, said) = d.meant(data, spec)?
+    let fresh = picture_named(arg).is_none()
+    let at = d.draw(now.data, now.spec, "", fresh)?
     now.data = d.drawn[at].data.clone()
+    now.spec = d.drawn[at].spec.clone()
     let text = d.drawn[at].check.trim_end().clone()
+    if fresh { text.push(d.small_file(now.data)?) }
+    if found.len() > 0 { text.push("\nFile: ${std.text.join(found, ", ")}") }
     if said != "" { text.push("\nChanged:\n${said.trim_end()}") }
     text.push("\nPicture #${d.remember(now)}")
     Answered { at, text }
 }
 
+/// A small file goes along whole, so nobody has to open it for what the picture leaves out.
+priv const SMALL: u64 = 1_200
+priv fn Desk.small_file(mut d: Desk, arg: str) -> str needs { std.sys.Fs } fails { NoData } {
+    let k = d.find(arg)?
+    if d.sources[k].tag.starts_with("#") || is_text(d.sources[k].tag) { return "" }
+    let rows = data.every_row(d.sources[k].data, SMALL)
+    if rows == "" { "" } else { "\n${rows.trim_end()}" }
+}
+
 /// What state the data behind a picture is in, and when it last changed.
 pub fn Desk.state(mut d: Desk, arg: str, spec: str) -> (str, i64) needs { std.sys.Fs } fails { NoData } {
-    let now = Asked { data: arg.clone(), spec: spec.clone() }
+    let now = Asked { data: d.placed(arg)?.0.clone(), spec: spec.clone() }
     if picture_named(arg) is .Some(id) { if d.recall(id) is .Some(was) { now = Asked { data: was.data.clone(), spec: "${was.spec}\n$spec" } } }
     d.live = core.asks_live(now.spec)
     let at = d.find(now.data)?

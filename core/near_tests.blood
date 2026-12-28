@@ -1,0 +1,62 @@
+namespace core
+
+priv const HITS: str = "Flight Date,Wildlife Size,cost_usd,cost_eur,end date\n2024-01-02,Large,1,2,5\n2024-02-03,Small,3,4,6\n"
+priv fn put_right(spec: str) -> str {
+    let d = data.read(HITS, "hits.csv") ?? data.Data { sets: [], notes: [] }
+    let now = spec.clone()
+    for _ in 0u64..4 { let a = draw(d, now, 720.0); if a.ok { break }; if renamed(d, now, a.check) is .Some(q) { now = q.0.clone() } else { break } }
+    now
+}
+
+test "a name with all the words asked for is the column, unless two have them" {
+    let names: Vec<str> = ["queue_nm", "Flight Date", "openedAt", "cost_usd", "cost_eur", "ticket_count", "status"]
+    for (asked, want) in [("queue", "queue_nm"), ("flight", "Flight Date"), ("opened", "openedAt"), ("tickets", "ticket_count"), ("nm queue", "queue_nm")] { assert (near_col(names, asked) ?? "") == want }
+    for asked in ["cost", "count", "start", "stat", "at", "queue name", "", "é"] { assert near_col(names, asked).is_none() }
+}
+
+test "only what stands for a column is put right" {
+    let d = data.read("Flight Date,n\n2024-01-02,1\n2024-02-03,2\n", "hits.csv") ?? data.Data { sets: [], notes: [] }
+    let said = "line 1: `hits` has no `date`. It has: Flight Date, n"
+    for (spec, want) in [
+        ("bar x=month(date) y=sum(n)", "bar x=month(`Flight Date`) y=sum(n)")
+        ("bar x=date y=n \"By date\" label=\"date\"", "bar x=`Flight Date` y=n \"By date\" label=\"date\"")
+        ("bar x=date(date) y=n", "bar x=date(`Flight Date`) y=n")
+        ("dot x=n y=n where date>2024 and n=date", "dot x=n y=n where `Flight Date`>2024 and n=date")
+        ("bar y=date x=n top 5 date by sum(n)", "bar y=`Flight Date` x=n top 5 Flight Date by sum(n)")
+        ("dot x=n y=n where n>1 color=date", "dot x=n y=n where n>1 color=`Flight Date`")
+    ] { assert (renamed(d, spec, said) ?? ("", "")).0 == want }
+    assert renamed(d, "dot x=n y=n \"date\"", said).is_none() && renamed(d, "dot x=date y=n", "line 7: `hits` has no `date`. It").is_none()
+}
+
+test "lines are put right one after another, also where a table is made" {
+    assert put_right("dot x=flight y=cost_usd ;; rule x=flight") == "dot x=`Flight Date` y=cost_usd\nrule x=`Flight Date`"
+    assert put_right("set m = hits month=month(flight) n=count()\nbar y=month x=n").contains("month=month(`Flight Date`)")
+    assert put_right("dot x=date y=cost_usd") == "dot x=date y=cost_usd"
+}
+
+test "a colour or label by a column that isn't there is left out, but only where the picture stands without it" {
+    let d = data.read(HITS, "hits.csv") ?? data.Data { sets: [], notes: [] }
+    for (spec, want) in [
+        ("bar x=cost_usd y=`Wildlife Size` color=status", "bar x=cost_usd y=`Wildlife Size`")
+        ("bar x=cost_usd y=`Wildlife Size` color=status sort=-x \"Cost\"", "bar x=cost_usd y=`Wildlife Size` sort=-x \"Cost\"")
+        ("dot x=cost_usd y=cost_eur size=weight", "dot x=cost_usd y=cost_eur")
+        ("dot x=cost_usd y=cost_eur label=label", "dot x=cost_usd y=cost_eur")
+        ("bar x=weight y=`Wildlife Size`", "")
+        ("cell x=cost_usd y=cost_eur color=status", "")
+        ("text x=cost_usd y=cost_eur label=status", "")
+        ("bar x=cost_usd y=`Wildlife Size` color=if(status=1,\"a\",\"b\")", "")
+        ("bar x=cost_usd y=`Wildlife Size` where status=1", "")
+    ] { assert (without(d, spec, draw(d, spec, 720.0).check) ?? ("", "")).0 == want }
+}
+
+test "nodes and edges are the boxes and links of a diagram written as arrows" {
+    let sets: Vec<str> = ["boxes", "links"]
+    assert set_of("nodes", sets) == .Some(0) && set_of("edges", sets) == .Some(1) && set_of("steps", sets).is_none()
+    assert set_of("nodes", ["boxes", "nodes"]) == .Some(1) && set_of("nodes", ["sales"]).is_none()
+}
+
+test "a heatmap too large to list is told with the highest of each row" {
+    let rows: Vec<str> = Vec.from_fn(100, { i => "$i,A,${if i == 40 { "9" } else { "1" }}\n$i,B,${if i == 70 { "12" } else { "2" }}" })
+    let d = data.read("t,k,v\n${std.text.join(rows, "\n")}\n", "hits.csv") ?? data.Data { sets: [], notes: [] }
+    assert draw(d, "cell x=t y=k color=v", 720.0).check.contains("Highest of each: B 12 (70), A 9 (40).")
+}

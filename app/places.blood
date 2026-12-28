@@ -1,0 +1,64 @@
+/// Finds a file in the project that was named without its whole path.
+namespace app
+
+/// Looking stops after this many folders, so a name is told as missing within a second even from a folder with everything in it.
+priv const MOST_FOLDERS: u64 = 1500
+priv const MOST_NAMED: u64 = 8
+
+/// `arg` with whole paths in it, and the files that had to be looked for. Text, pictures and whole paths stay as they are.
+pub fn Desk.placed(d: Desk, arg: str) -> (str, Vec<str>) needs { std.sys.Fs } fails { NoData } {
+    let found: Vec<str> = []
+    let t = arg.trim()
+    if d.root == "" || t == "" || t.starts_with("#") || t.contains("\n") || is_text(arg) { return (arg.clone(), found) }
+    let parts: Vec<str> = [p.trim().clone() for p in t.split(",") if p.trim() != ""]
+    if !parts.all({ p => is_absolute(p) || p.contains("*") || is_file_name(p) }) { parts = [t.clone()] }
+    if parts.all({ p => is_absolute(p) }) { return (arg.clone(), found) }
+    let root = d.root.replace("\\", "/")
+    while root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    for i in 0..parts.len() {
+        if is_absolute(parts[i]) { continue }
+        let want = parts[i].replace("\\", "/")
+        while want.starts_with("./") { want = want[2..want.len()].clone() }
+        let here = "$root/$want"
+        if want.contains("*") || (std.sys.Fs.exists(here) catch { _ => false }) || !is_file_name(want) { parts[i] = here; continue }
+        let there = ending_in(root, want)
+        if there.len() == 0 { fail NoData { why: "No file called $want in $root. Pass its whole path, or the data itself as text." } }
+        if there.len() > 1 { fail NoData { why: "Several files are called $want: ${std.text.join(there, ", ")}. Pass the path of the one you mean." } }
+        parts[i] = there[0].clone()
+        found.push(there[0].clone())
+    }
+    (std.text.join(parts, ", "), found)
+}
+
+/// Where a file of that name does lie, for a path that leads nowhere.
+pub fn Desk.elsewhere(d: Desk, path: str) -> str needs { std.sys.Fs } {
+    if d.root == "" || !is_file_name(path) { return "" }
+    let there = ending_in(d.root.replace("\\", "/"), leaf(path))
+    if there.len() == 0 { "" } else { " There is ${std.text.join(there, ", ")}." }
+}
+
+/// `data.csv`, but not `a, b` or a sentence.
+priv fn is_file_name(p: str) -> bool {
+    let name = leaf(p)
+    let end = name.len() - stem_of(name).len()
+    end > 1 && end < 10 && p.len() < 300 && !name.ends_with(" ")
+}
+
+/// The files under `root` whose path ends in `want`, those nearest to it first. What tools fetch or make is passed by.
+priv fn ending_in(root: str, want: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let low = "/${want.lower()}"
+    let name = leaf(want).lower()
+    let folders: Vec<str> = [root.clone()]
+    let k: u64 = 0
+    while k < folders.len() && k < MOST_FOLDERS && out.len() < MOST_NAMED {
+        let at = folders[k].clone()
+        k += 1
+        let list = std.sys.Fs.list(at) catch { _ => continue }
+        for e in list {
+            if e.kind == .Dir { if !e.hidden && !e.name.starts_with(".") && !(e.name == "node_modules" || e.name == "__pycache__" || e.name == "venv") { folders.push("$at/${e.name}") }; continue }
+            if e.name.lower() == name && "$at/${e.name}".lower().ends_with(low) { out.push("$at/${e.name}") }
+        }
+    }
+    out
+}

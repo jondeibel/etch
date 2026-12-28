@@ -2,15 +2,19 @@
 namespace app
 
 /// One finished drawing. `payload` is the JSON the page reads.
+/// `less` says that a colour or label was left out of what was asked.
 /// `since` names the state of the data it shows, and `newest` is when that last changed.
-pub struct Drawn { pub since: str = "", pub newest: i64 = 0, pub data: str, pub spec: str, pub only: str, pub size: u64, pub modified: i64, pub check: str, pub payload: str }
+pub struct Drawn { pub asked: str = "", pub less: bool = false, pub since: str = "", pub newest: i64 = 0, pub data: str, pub spec: str, pub only: str, pub size: u64, pub modified: i64, pub check: str, pub payload: str }
 
 /// T3 Code refuses a page over 5,242,880 bytes. The rest is for the page itself.
 pub const ROOM: u64 = 5_100_000
 priv const KEEP_DRAWN: u64 = 8
 
 /// Draws `spec` for a wide and a narrow page, or gives back the same drawing from before if the data hasn't changed.
-pub fn Desk.draw(mut d: Desk, arg: str, spec: str, only: str = "") -> u64 needs { std.sys.Fs } fails { NoData } {
+/// A column asked for by half its name is found, and the spec that is kept has its whole name.
+/// In a `fresh` picture a colour or label that goes by no column is left out, so there is still something to see.
+pub fn Desk.draw(mut d: Desk, arg: str, asked: str, only: str = "", fresh: bool = false) -> u64 needs { std.sys.Fs } fails { NoData } {
+    let spec = asked.clone()
     d.live = core.asks_live(spec)
     let at = d.find(arg)?
     let size = d.sources[at].size
@@ -18,11 +22,34 @@ pub fn Desk.draw(mut d: Desk, arg: str, spec: str, only: str = "") -> u64 needs 
     let name = d.name_for(arg)
     for i in 0..d.drawn.len() {
         let k = d.drawn[i]
-        if k.data == name && k.spec == spec && k.only == only && k.size == size && k.modified == modified && k.since == d.sources[at].since() { return i }
+        if k.data == name && (k.spec == spec || k.asked == spec && (fresh || !k.less)) && k.only == only && k.size == size && k.modified == modified && k.since == d.sources[at].since() { return i }
     }
     let wide = core.draw(d.sources[at].data, spec, 720.0, only)
+    let took: Vec<str> = []
+    while !wide.ok && took.len() < 8 {
+        let .Some(q) = core.renamed(d.sources[at].data, spec, wide.check) else { break }
+        spec = q.0.clone()
+        took.push(q.1.clone())
+        wide = core.draw(d.sources[at].data, spec, 720.0, only)
+    }
+    let left: Vec<str> = []
+    if fresh && !wide.ok {
+        let less = spec.clone()
+        let check = wide.check.clone()
+        while left.len() < 4 {
+            let .Some(q) = core.without(d.sources[at].data, less, check) else { break }
+            less = q.0.clone()
+            left.push(q.1.clone())
+            let again = core.draw(d.sources[at].data, less, 720.0, only)
+            check = again.check.clone()
+            if again.ok { wide = again; spec = less.clone(); break }
+        }
+        if !wide.ok { left = [] }
+    }
     let narrow = core.draw(d.sources[at].data, spec, 360.0, only)
     let check = wide.check.clone()
+    if took.len() > 0 { check.push("Guessed: ${std.text.join(took, ", ")}.\n") }
+    for l in left { check.push("Look: $l\n") }
     if narrow.phone != "" { check.push("Look: on a phone ${narrow.phone}.\n") }
     let live = d.live && modified != 0
     if d.live { check.push(if modified == 0 { "Look: `live` needs a file to follow, and this data came as text.\n" } else { "Live: the picture follows ${if d.sources[at].tag.contains("*") || files_of(arg).len() > 0 { "the files" } else { "the file" }} by itself, so there is no need to draw it again.${if d.sources[at].held { " The last line has no end yet and waits for it." } else { "" }}\n" }) }
@@ -33,7 +60,7 @@ pub fn Desk.draw(mut d: Desk, arg: str, spec: str, only: str = "") -> u64 needs 
     let (payload, fits) = pack(if blank { none } else { wide.views }, if blank { none } else { narrow.views }, name, spec, ROOM, if live { ",\"live\":{\"since\":\"$since\",\"at\":${d.sources[at].newest / 1_000_000}}" } else { "" })
     if !fits { check.push("\nLook: the picture is too large to show. Draw fewer marks: filter, take the top ones, or group them.") }
     if d.drawn.len() >= KEEP_DRAWN { let _ = try d.drawn.remove(0) }
-    d.drawn.push(Drawn { since, newest: d.sources[at].newest, data: name, spec: spec.clone(), only: only.clone(), size, modified, check, payload })
+    d.drawn.push(Drawn { since, newest: d.sources[at].newest, data: name, spec: spec.clone(), asked: asked.clone(), less: left.len() > 0, only: only.clone(), size, modified, check, payload })
     d.drawn.len() - 1
 }
 

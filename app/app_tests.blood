@@ -216,7 +216,7 @@ test "a picture is changed by its name and only what changes" {
         assert second.contains("\nChanged:\n1: bar x=n y=name color=team where n>1\nPicture #")
         assert d.drawn[d.drawn.len() - 1].data == "/a.csv" && d.drawn[d.drawn.len() - 1].spec == "bar x=n y=name color=team where n>1"
         // The first one is still there, and drawing it again gives it the same name.
-        assert drawn_by(mut d, id, "") == first
+        assert first.contains("Every row of a:") && name_in(drawn_by(mut d, id, "")) == id
         let bad = drawn_by(mut d, id, "9: color=team")
         assert bad == "WRONG\nthere is no line 9; the picture has lines 1 to 1\nNothing was changed: $id is as it was."
         assert drawn_by(mut d, id, "new\ndot x=n y=name").contains("drew 2 dots")
@@ -289,4 +289,53 @@ test "a live picture is only sent again when its files have changed" {
 test "what a pattern stands for" {
     assert fits("r1.jsonl", "*.jsonl") && fits("R1.JSONL", "r*.jsonl") && fits("a-b-c.log", "a*c.log") && !fits("r1.json", "*.jsonl") && !fits("abc", "ab*bc")
     assert fits("x", "*") && !fits("xa", "a*")
+}
+
+test "a file is found by its name, and the picture keeps its whole path" {
+    provide { std.sys.MemFs } {
+        for at in ["/p/data", "/p/a", "/p/b", "/p/node_modules/z"] { std.sys.Fs.make_dir_all(at)? }
+        std.sys.write_text("/p/data/sales.csv", "name,n\nx,1\ny,2\n")?
+        std.sys.write_text("/p/a/log.csv", "n\n1\n")?
+        std.sys.write_text("/p/b/log.csv", "n\n2\n")?
+        std.sys.write_text("/p/node_modules/z/lib.csv", "n\n2\n")?
+        let d = Desk.new("", "/p")
+        let a = d.ask("sales.csv", "bar x=n y=name")?
+        assert a.text.contains("File: /p/data/sales.csv") && d.drawn[a.at].data == "/p/data/sales.csv"
+        assert !d.ask("data/sales.csv", "bar x=n y=name")?.text.contains("File:")
+        assert d.placed("b/log.csv")?.0 == "/p/b/log.csv"
+        assert d.placed("a/log.csv, sales.csv")?.0 == "/p/a/log.csv, /p/data/sales.csv"
+        assert d.placed("a/*.csv")?.0 == "/p/a/*.csv"
+        for same in ["/p/a/log.csv", "#k3f9", "a,b\n1,2", "{\"a.b\": 1}"] { assert d.placed(same)?.0 == same }
+        for (name, why) in [("log.csv", "Several files are called log.csv: /p/a/log.csv, /p/b/log.csv."), ("lib.csv", "No file called lib.csv in /p."), ("c/log.csv", "No file called c/log.csv"), ("/q/sales.csv", "There is /p/data/sales.csv.")] {
+            let said = try { d.ask(name, "")?.text.clone() } catch { NoData { why: w } => w }
+            assert said.contains(why)
+        }
+    }
+}
+
+test "a column asked for by half its name is found, and the picture keeps the whole one" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        let a = d.ask("queue_nm,n\nx,1\ny,2", "bar x=n y=queue")?
+        assert a.text.starts_with("OK") && a.text.contains("Guessed: `queue` is `queue_nm`.")
+        assert d.drawn[a.at].spec == "bar x=n y=queue_nm"
+        assert d.draw("queue_nm,n\nx,1\ny,2", "bar x=n y=queue")? == a.at
+    }
+}
+
+test "a small file goes along whole, and a colour that isn't there doesn't stop the picture" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/plan.csv", "task,days,done\nDesign,3,100%\nBuild,8,40%\n")?
+        let d = Desk.new("", "/p")
+        let a = d.ask("plan.csv", "bar y=task x=days color=status")?
+        assert a.text.starts_with("OK") && a.text.contains("Look: left out `color=status`: `plan` has no `status`.")
+        assert a.text.contains("Every row of plan:\ntask,days,done\nDesign,3,100") && d.drawn[a.at].spec == "bar y=task x=days"
+        let id = a.text[a.text.len() - 5..a.text.len()].clone()
+        // A change that only asks for that colour changes nothing, so it is still refused, and the rows aren't told twice.
+        let b = d.ask(id, "color=status")?
+        assert b.text.starts_with("WRONG") && !b.text.contains("Every row")
+        assert d.ask("/p/plan.csv", "bar y=job x=days")?.text.contains("Every row of plan:")
+        assert !d.ask("task,days\na,1\nb,2", "bar y=task x=days")?.text.contains("Every row")
+    }
 }

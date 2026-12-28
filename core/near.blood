@@ -1,0 +1,143 @@
+/// A column asked for by half its name: `date` where the data has only `Flight Date`.
+namespace core
+
+/// The spec with one such name put right, and what to say about it. Nothing when no name is, or when two columns could be meant.
+pub fn renamed(d: data.Data, spec: str, check: str) -> Option<(str, str)> {
+    for t in check.lines() {
+        if t == "The data:" { return .None }
+        if near_in(d, spec, t) is .Some(q) { return .Some(q) }
+    }
+    .None
+}
+
+/// The spec without a colour, label, size or order that goes by a column the data doesn't have, and what to say about it.
+/// Only where the picture stands without it: a heatmap is nothing without its colour.
+pub fn without(d: data.Data, spec: str, check: str) -> Option<(str, str)> {
+    for t in check.lines() {
+        if t == "The data:" { return .None }
+        let .Some(m) = missing_in(t) else { continue }
+        let (no, asked) = (m.0, m.2.clone())
+        let lines: Vec<str> = [l.trim_end().clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines()]
+        if no == 0 || no > lines.len() || is_set_line(lines[no - 1]) { continue }
+        let line = lines[no - 1].clone()
+        let toks = try { lex(line, odd_names([s.name.clone() for s in d.sets], all_names(d)), odd_values(d, line))? } catch { _ => return .None }
+        let marks: Vec<str> = [lower(q.s) for q in toks if q.t == .Word]
+        for i in 2..toks.len() {
+            if toks[i].t == .Sym || lower(toks[i].s) != lower(asked) || toks[i - 1].t != .Sym || toks[i - 1].s != "=" || toks[i - 2].t != .Word { continue }
+            // `color=team,kind` and `color=team/2` are more than a name.
+            if i + 1 < toks.len() && toks[i + 1].t == .Sym || !is_key_before(toks, i) { continue }
+            let key = lower(toks[i - 2].s)
+            let spare = match key {
+                "color" => !marks.any({ w => one_of(w, ["cell", "map", "path"]) })
+                "label" => !marks.any({ w => one_of(w, ["text", "note"]) })
+                "size" => marks.contains("dot")
+                "tip" | "sort" => true
+                _ => false
+            }
+            if !spare { continue }
+            lines[no - 1] = "${line[0..toks[i - 2].at].trim_end()}${line[end_of(line, toks[i])..line.len()]}"
+            let e = try { std.text.find(t, ": `")? } catch { _ => return .None }
+            return .Some((std.text.join(lines, "\n"), "left out `$key=$asked`${if m.1 == "" { ", since there is no such column" } else { ": ${t[e + 2..t.len()]}" }}"))
+        }
+    }
+    .None
+}
+
+/// `label=label` is refused in words of its own: "line 1: `label` is what the picture shows there and not a column; ...".
+priv fn own_word(said: str) -> Option<(u64, str, str)> {
+    if !said.starts_with("line ") || !said.contains("` is what the picture shows there and not a column") { return .None }
+    let e = try { std.text.find(said, ": `")? } catch { _ => return .None }
+    let rest = said[e + 3..said.len()].clone()
+    let k = try { std.text.find(rest, "`")? } catch { _ => return .None }
+    .Some((std.num.parse_u64(said[5..e]) ?? 0, "", rest[0..k].clone()))
+}
+
+/// Reads `missing` back: "line 2: `flights` has no `date`. ..." is line 2, flights and date.
+priv fn missing_in(said: str) -> Option<(u64, str, str)> {
+    if own_word(said) is .Some(q) { return .Some(q) }
+    if !said.starts_with("line ") { return .None }
+    let e = try { std.text.find(said, ": `")? } catch { _ => return .None }
+    let no: u64 = std.num.parse_u64(said[5..e]) ?? 0
+    let rest = said[e + 2..said.len()].clone()
+    let parts: Vec<str> = [p.clone() for p in rest.split("`")]
+    if no == 0 || parts.len() < 5 || parts[2] != " has no " || !parts[4].starts_with(".") { return .None }
+    .Some((no, parts[1].clone(), parts[3].clone()))
+}
+
+priv fn near_in(d: data.Data, spec: str, said: str) -> Option<(str, str)> {
+    let (no, table, asked) = missing_in(said)?
+    let lines: Vec<str> = [l.trim_end().clone() for l in spec.replace(";; ", "\n").replace(";;", "\n").lines()]
+    if no > lines.len() { return .None }
+    let sets: Vec<str> = [s.name.clone() for s in d.sets]
+    // A table that is being made is told by its own name, and has the columns of the one it is made from.
+    let from = if is_set_line(lines[no - 1]) { let l = lines[no - 1].trim().clone(); lower(first_word(l[std.num.min(outside(l, 61) + 1, l.len())..l.len()].trim())) } else { table }
+    let set = set_of(from, sets) ?? (if is_set_line(lines[no - 1]) && d.sets.count({ s => s.up.is_none() }) == 1 { 0 } else { return .None })
+    let name = near_col(reachable(d, set), asked)?
+    let line = with_name(d, lines[no - 1], asked, name)?
+    lines[no - 1] = line
+    .Some((std.text.join(lines, "\n"), "`$asked` is `$name`"))
+}
+
+/// The one column whose name has every word of `asked` in it. Names of totals mean the total.
+pub fn near_col(names: [str], asked: str) -> Option<str> {
+    if asked.len() < 3 || one_of(lower(asked), ["count", "sum", "avg", "average", "mean", "median", "min", "max", "first", "last", "total", "share"]) { return .None }
+    let want = name_words(asked)
+    if want.len() == 0 { return .None }
+    let one: Option<str> = .None
+    for n in names {
+        let has = name_words(n)
+        if n.contains("`") || !want.all({ w => has.contains(w) }) { continue }
+        if one.is_some() { return .None }
+        one = .Some(n.clone())
+    }
+    one
+}
+
+/// `ticketCount`, `ticket_counts` and `Ticket count` are all ticket, count.
+priv fn name_words(name: str) -> Vec<str> {
+    let spaced: Vec<u8> = []
+    let small = false
+    for b in std.bytes.of_str(name) {
+        if b >= 65 && b <= 90 && small { spaced.push(32) }
+        small = b >= 97 && b <= 122
+        spaced.push(if wordy(b) && b != 95 && b != 36 || digit(b) { b } else { 32 })
+    }
+    [if w.len() > 3 && w.ends_with("s") && !w.ends_with("ss") { w[0..w.len() - 1].clone() } else { w.clone() } for w in lower(std.text.from_utf8_lossy(spaced)).split(" ") if w != ""]
+}
+
+/// `line` with `name` in the places where `asked` stands for a column. Keys, functions, marks and values to look for keep their words.
+priv fn with_name(d: data.Data, line: str, asked: str, name: str) -> Option<str> {
+    let toks = try { lex(line, odd_names([s.name.clone() for s in d.sets], all_names(d)), odd_values(d, line))? } catch { _ => return .None }
+    let want = lower(asked)
+    let out = ""
+    let from: u64 = 0
+    let depth: u64 = 0
+    let tests = false
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if t.t == .Sym {
+            if t.s == "(" { depth += 1 }
+            if t.s == ")" && depth > 0 { depth -= 1 }
+            continue
+        }
+        if t.t != .Word { continue }
+        if lower(t.s) == "where" { tests = true; continue }
+        if lower(t.s) != want { continue }
+        let next = if i + 1 < toks.len() && toks[i + 1].t == .Sym { toks[i + 1].s.clone() } else { "" }
+        if next == "(" || next == "=" && depth == 0 && !tests { continue }
+        let after_top = i > 1 && toks[i - 1].t == .Num && lower(toks[i - 2].s) == "top"
+        let after = i > 0 && (toks[i - 1].t == .Sym && toks[i - 1].s != ")" || toks[i - 1].t == .Word && one_of(lower(toks[i - 1].s), ["where", "and", "or", "not", "by"]))
+        if !after && !after_top { continue }
+        if tests && depth == 0 && wants_value(toks[0..i]) && !is_key_before(toks, i) { continue }
+        let end = end_of(line, t)
+        out.push(line[from..t.at])
+        out.push(if plain_word(name) || after_top { name } else { "`$name`" })
+        from = end
+    }
+    if from == 0 { return .None }
+    out.push(line[from..line.len()])
+    .Some(out)
+}
+
+/// `where year=2005 color=date`: past the tests come keys again.
+priv fn is_key_before(toks: [Tok], i: u64) -> bool { i > 1 && toks[i - 1].t == .Sym && toks[i - 1].s == "=" && key_of(lower(toks[i - 2].s)).is_some() && !(i > 2 && toks[i - 3].t == .Word && one_of(lower(toks[i - 3].s), ["where", "and", "or", "not"])) }
