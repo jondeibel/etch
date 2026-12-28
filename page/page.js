@@ -2264,7 +2264,7 @@ function drawMore() {
 function fillMore() {
   const view = views()[at], s = now
   const has = s && (s.tips.length || s.cross.length), spec = picture.spec || (view && view.spec) || ''
-  top.more.hidden = !has && !spec
+  top.more.hidden = !view || !has && !spec
   if (top.more.hidden) return
   const b = el('button', '', open ? 'Hide data' : 'Show data')
   b.setAttribute('aria-expanded', String(open))
@@ -2802,7 +2802,7 @@ const ask = (method, params) => new Promise((done, fail) => { const id = ++calls
 let sent = ''
 function report() {
   if (!framed || !greeted) return
-  const width = Math.ceil(root.clientWidth), height = Math.ceil(document.body.getBoundingClientRect().height), k = width + ' ' + height
+  const width = Math.ceil(root.clientWidth), height = Math.ceil(document.body.getBoundingClientRect().height) || (width && !views().length ? 1 : 0), k = width + ' ' + height
   if (!height || k === sent) return
   sent = k
   post({ method: 'ui/notifications/size-changed', params: { width, height } })
@@ -2836,6 +2836,8 @@ async function redraw(data, spec, swap) {
   if (p && p.check && !/^OK\b/.test(p.check)) reply = p.check
   if (trouble) reply = trouble
   if (p && p.wide && p.wide.length) { draft = reply ? spec : null; load(p, swap ? 'cut' : 'move') }
+  // A guess that drew nothing was for the agent, whose next call has the picture.
+  else if (swap && p && !trouble) { load(p, 'cut'); report() }
   else if (swap) { draw('cut'); for (const k of ['tabs', 'title', 'ways', 'sub', 'notes', 'legend', 'only', 'ramp', 'stage', 'player', 'more']) top[k].hidden = true; setText(top.lost, 'This picture couldn’t be loaded. Ask for it again.') }
   else { draft = spec; drawMore() }
   return !!(p && p.wide && p.wide.length)

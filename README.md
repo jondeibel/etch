@@ -24,7 +24,7 @@ Drawing the picture is a small part of that time. It takes Etch about 0.05 secon
 
 This one is only the code for the chart, for 13 pictures against nine other tools. Each orange bar runs from the shortest tool to the longest. The harder the chart, the more Etch saves. Diagrams you type out yourself are the exception, and there it's about the same as Mermaid and D2.
 
-In a separate accuracy test, Etch got 70 of 72 charts right, and both misses came from one bug that's now fixed. Plotly and seaborn got all 72, and Vega-Lite got 55. [How I tested](bench/README.md)
+In a separate accuracy test, Etch, Plotly and seaborn got all 72 charts right, and Vega-Lite got 55. Etch got 70 the first time, and I fixed what the test turned up before running it again. [How I tested](bench/README.md)
 
 ## Examples
 
@@ -163,3 +163,7 @@ bun docs/pictures/make.mjs     # redraw the pictures above
 ```
 
 [DESIGN.md](DESIGN.md) explains how the pieces fit together.
+
+## License
+
+[MIT](LICENSE). The sample data in `gallery/data` comes from other people, so check where it's from before you reuse it.

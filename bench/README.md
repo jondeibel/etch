@@ -1,6 +1,6 @@
 # Benchmark
 
-Etch was the fastest and wrote the fewest tokens for charts, and it used about half as many in all, counting everything Claude reads too. Plotly and seaborn were slightly more accurate. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
+Etch was the fastest and wrote the fewest tokens for charts, and it used about half as many in all, counting everything Claude reads too. Etch, Plotly and seaborn all drew every chart right in the accuracy test, though Etch needed some fixes to get there. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
 
 ## From question to chart
 
@@ -29,12 +29,12 @@ These numbers leave the rest of the session out.
 
 | | Wall time | Tokens per picture | Correct charts |
 |---|---:|---:|---:|
-| **Etch** | **0.05 s** | **23** | 70 of 72 |
+| **Etch** | **0.05 s** | **20** | **72 of 72** |
 | Plotly Express | 0.91 s | 86 | **72 of 72** |
 | seaborn | 1.9 s | 87 | **72 of 72** |
 | Vega-Lite | 0.91 s | 105 | 55 of 72 |
 
-Models already know the other three, but they have to read Etch's 5,300-token guide first, which these numbers leave out.
+Models already know the other three. For Etch they first read its description, about 900 tokens, and these numbers leave that out.
 
 ## Wall time
 
@@ -94,12 +94,13 @@ Claude Sonnet and Haiku each answered 12 questions three times per tool, like "t
 
 | | Sonnet | Haiku |
 |---|---:|---:|
-| Etch | 36 of 36 (35 first time) | 34 of 36 |
+| Etch | 36 of 36 | 36 of 36 |
 | Plotly Express | 36 of 36 | 36 of 36 |
 | seaborn | 36 of 36 | 36 of 36 |
 | Vega-Lite | 29 of 36 | 26 of 36 |
 
-- Both Etch misses are the same bug. `y=price/first(price)*100 color=symbol` divided every line by the first price in the file instead of its own first price, and Etch still said `OK`. That's fixed now, and the same line draws the right percentages. I haven't rerun the whole test since, so the scores above are from before the fix.
+- Etch had more than one go at this. It got 70 the first time, then 68 and 71 while I was changing it, and 72 on the version that's here now. The other three only ran once, and since I fixed Etch using these same questions, new ones would be a harder test.
+- Most of Etch's misses came from `price/first(price)*100`, which divided every line by the first price in the file instead of its own. A line now uses its own first price. A column made with `set` still goes by the whole file unless you add `by=symbol`, and Etch's reply now says so.
 - Ten of Vega-Lite's 17 misses are time zones. It reads `2012-01-01` as UTC, which is still 2011 in New York. With the computer set to UTC it gets 65.
 - 12 questions isn't enough to tell 70 from 72.
 - The script only checks numbers. It doesn't look at labels or whether the chart is any good to read.

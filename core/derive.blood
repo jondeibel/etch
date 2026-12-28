@@ -454,6 +454,19 @@ priv fn looks_back(e: Expr, late: [str]) -> bool {
 }
 
 /// Makes the table and gives back what it holds, in words.
+/// What to say of a column such as `price/first(price)` that goes by everything when the rows are of several things: the line it is drawn as may want each its own.
+priv fn of_all(s: data.Set, m: Making) -> str {
+    if m.by.len() > 0 { return "" }
+    let .Some(f) = m.fields.find({ f => f.to.is_none() && f.vals.len() == 1 && own_total(f.vals[0]) }) else { return "" }
+    for c in s.cols {
+        if c.kind != .Text || c.texts.len() != s.rows { continue }
+        let many: Set<str> = Set.new()
+        for t in c.texts { many.insert(t.clone()) }
+        if many.len() > 1 && many.len() <= 40 && many.len() * 2 <= s.rows { return ". Its ${f.name} is set against all ${commas("${s.rows}")} rows; `by=${c.name}` on that line sets it against each ${soft(c.name)}'s own" }
+    }
+    ""
+}
+
 priv fn make_table(mut d: data.Data, given: Making) -> str fails { Fault } {
     let m = given.clone()
     // Where the rows come from: a set that is named, the one that has the columns, or nowhere, when all of them are made up.
@@ -488,7 +501,7 @@ priv fn make_table(mut d: data.Data, given: Making) -> str fails { Fault } {
     let s = d.sets[home]
     let said: Vec<str> = []
     for f in m.fields { if said.len() < 6 { if find_col(s, f.name) is .Some(k) { let c = s.cols[k]; if column(d, scope_all(d, home), c.name) is .Some(v) { if v.kind == .Text { said.push("${c.name} ${if v.levels.len() <= 4 { std.text.join(v.levels, "/") } else { "${v.levels.len()} names" }}") } else { let (lo, hi) = range_of(v.nums); said.push("${c.name} ${say(v, lo)}..${say(v, hi)}") } } } } }
-    "${m.name}: ${commas("${s.rows}")} rows${if said.len() > 0 { "; ${std.text.join(said, ", ")}" } else { "" }}"
+    "${m.name}: ${commas("${s.rows}")} rows${if said.len() > 0 { "; ${std.text.join(said, ", ")}" } else { "" }}${of_all(s, m)}"
 }
 
 priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {

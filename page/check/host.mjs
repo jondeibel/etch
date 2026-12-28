@@ -120,6 +120,20 @@ await check('an edited spec is redrawn by the server, a failure is said', async 
   ok(await t.inside(`document.querySelectorAll('.main .shape').length`) >= 1, 'keeps the picture')
   t.clean()
 })
+await check('a wrong guess leaves nothing behind, also when the next picture came first', async () => {
+  const wrong = { data: A, spec: 'bar x=nope y=name' }
+  await draw(wrong.data, wrong.spec)
+  const own = await open('wrong', await read(), wrong)
+  await own.wait(200)
+  await draw(A, 'bar x=n y=name')
+  const late = await open('wrong-late', await read(), wrong)
+  await late.serve()
+  for (const t of [own, late]) {
+    ok((await t.inside('document.body.innerText')).trim() === '', 'says: ' + await t.inside('document.body.innerText'))
+    ok(await t.eval('f.clientHeight') <= 2, 'height ' + await t.eval('f.clientHeight'))
+    t.clean()
+  }
+})
 await check('two calls at once: the page that got the other picture fetches its own', async () => {
   const [ra, rb] = await Promise.all([draw(A, 'bar x=n y=name'), draw(B, 'dot x=n y=name')])
   ok(ra.result && rb.result, 'both drawn')
@@ -140,12 +154,12 @@ await check('two calls at once: the page that got the other picture fetches its 
 })
 await check('long inline data is asked for by its tag', async () => {
   const long = 'n\n' + '12345\n'.repeat(60000)
-  await draw(long, 's')
-  const html = await read(), t = await open('long', html, { data: long, spec: 's' })
+  await draw(long, 'bar x=n y=count()')
+  const html = await read(), t = await open('long', html, { data: long, spec: 'bar x=n y=count()' })
   await t.wait(100)
   ok(await t.eval('queue.length') === 0, 'knows its own')
   await t.inside(`document.querySelector('.more button').click()`)
-  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='t';a.dispatchEvent(new Event('input'));document.querySelector('.go').click()})()`)
+  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=count()';a.dispatchEvent(new Event('input'));document.querySelector('.go').click()})()`)
   await t.serve()
   ok(t.calls[0].arguments.data.startsWith('#') && !/^No /.test(await t.inside(`document.querySelector('.said').textContent`)), 'redrawn from the tag')
   t.clean()

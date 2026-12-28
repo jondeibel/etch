@@ -1,5 +1,5 @@
 """Asks a fresh model each question in bench/questions.py for each tool, runs what it writes and checks the numbers drawn.
-  TOOLS=folder python bench/agent.py [ROUNDS] [MODEL]     needs the `claude` command; uses about 5 calls per round
+  TOOLS=folder python bench/agent.py [ROUNDS] [MODEL] [TOOL,TOOL]     needs the `claude` command; uses about 5 calls per round
   TOOLS=folder python bench/agent.py grade [MODEL]     grades the saved answers again
 What fails to run (or that Etch calls WRONG) goes back once with the error, as an agent would do."""
 import json, os, re, shutil, subprocess, sys, tiktoken
@@ -9,7 +9,7 @@ sys.path.insert(0, "bench")
 from questions import ASK, truth
 ROOT, T = Path.cwd().as_posix(), os.environ["TOOLS"].replace("\\", "/")
 MODEL = sys.argv[2] if len(sys.argv) > 2 else "sonnet"
-OUT = f"{ROOT}/out/agent-{MODEL}"; GRADE = sys.argv[1:2] == ["grade"]
+OUT = os.environ.get("AGENT_OUT", f"{ROOT}/out/agent") + f"-{MODEL}"; GRADE = sys.argv[1:2] == ["grade"]
 if not GRADE: shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
 ROUNDS, PY = int(sys.argv[1]) if len(sys.argv) > 1 and not GRADE else 3, T + "/py/Scripts/python.exe"
 FILES = sorted({f for f, _ in ASK})
@@ -17,7 +17,9 @@ for f in FILES: shutil.copy(f"{ROOT}/gallery/data/{f}", OUT)
 ENV = {**os.environ, "LOCALAPPDATA": OUT + "/local", "PYTHONWARNINGS": "ignore", "MPLBACKEND": "agg", "PYTHONIOENCODING": "utf-8"}
 enc = tiktoken.get_encoding("o200k_base"); count = lambda s: len(enc.encode(s))
 sh = lambda *a, **k: subprocess.run(a, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=OUT, env=ENV, timeout=240, **k)
-GUIDE = sh(ROOT + "/out/etch.exe", "guide").stdout
+# What an agent sees of Etch is the description of its tool.
+LIST = sh(ROOT + "/out/etch.exe", "mcp", input='{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n').stdout
+GUIDE = next(t["description"] for t in json.loads(LIST.splitlines()[0])["result"]["tools"] if t["name"] == "draw")
 def sample(f):
     s = open(f"{OUT}/{f}", encoding="utf-8").read()
     return f"{f}:\n" + ("\n".join(s.splitlines()[:4]) if f.endswith("csv") else json.dumps(json.loads(s)[:3]))
@@ -27,6 +29,7 @@ HOW = {
     "plotly": "Write complete Python programs with Plotly Express (pandas is installed). Leave the figure in a variable called chart; don't show or save it.",
     "seaborn": "Write complete Python programs with seaborn (pandas and matplotlib are installed). Draw on the current figure; don't show or save it.",
 }
+if len(sys.argv) > 3: HOW = {t: h for t, h in HOW.items() if t in sys.argv[3].split(",")}
 def ask(tool, prompt):
     system = HOW[tool] + "\n\nAnswer with nothing but one block per question: a line `### NUMBER`, then the code as it is, without fences or remarks. Keep it as short as you can while right."
     p = f"{OUT}/{tool}.system.txt"; open(p, "w", encoding="utf-8").write(system)
