@@ -8,6 +8,7 @@ import { browser } from './chrome.mjs'
 const at = p => fileURLToPath(new URL('../../' + p, import.meta.url)).replace(/\\/g, '/')
 const exe = process.argv[2] || at('out/etch.exe')
 mkdirSync(at('out/host'), { recursive: true })
+mkdirSync(at('out/shots'), { recursive: true })
 writeFileSync(at('out/host/a.csv'), 'name,n\nx,1\ny,2\n')
 writeFileSync(at('out/host/b.csv'), 'name,n\nz,3\n')
 const ok = (v, what) => { if (!v) throw new Error(what) }
