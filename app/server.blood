@@ -14,8 +14,10 @@ priv const PARAMS: i64 = -32602
 priv const NO_RESOURCE: i64 = -32002
 
 /// Serves until stdin ends or stdout closes.
-pub fn serve(home: str = "", root: str = "") needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+/// `shows` when something else already tells that pictures are shown.
+pub fn serve(home: str = "", root: str = "", shows: bool = false) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let desk = Desk.new(home, root)
+    desk.shows = shows
     let buf = std.bytes.Bytes.new()
     let seen: u64 = 0
     let skipping = false
@@ -88,9 +90,10 @@ priv fn word(params: std.json.DocNode, key: str) -> Option<str> {
 priv fn handle(mut desk: Desk, method: str, params: std.json.DocNode) -> str needs { std.sys.Fs } fails { Refused } {
     match method {
         "initialize" => {
+            desk.linked = !desk.shows && !shows_pictures(params)
             let asked = word(params, "protocolVersion") ?? NEWEST
             let version = match asked { "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => asked, _ => NEWEST }
-            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"etch\",\"version\":\"0.1.0\"},\"instructions\":\"${HELLO}\"}"
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"etch\",\"version\":\"$VERSION\"},\"instructions\":\"${HELLO}\"}"
         }
         "ping" => "{}"
         "tools/list" => tools()
@@ -100,10 +103,21 @@ priv fn handle(mut desk: Desk, method: str, params: std.json.DocNode) -> str nee
         "resources/read" => {
             let uri = word(params, "uri") ?? ""
             if uri != VIEW { fail Refused { code: NO_RESOURCE, why: "There is no resource $uri." } }
+            // Only an app that shows pictures asks for the page.
+            desk.shows = true
+            desk.linked = false
             "{\"contents\":[{\"uri\":\"$VIEW\",\"mimeType\":\"$PAGE_TYPE\",\"text\":${quoted(page_of(desk.shown))},\"_meta\":{\"ui\":{\"prefersBorder\":false}}}]}"
         }
         _ => fail Refused { code: METHOD, why: "There is no method $method." }
     }
+}
+
+/// Whether the app says it can show pages, or is one that is known to.
+priv fn shows_pictures(params: std.json.DocNode) -> bool {
+    if params.get("clientInfo") is .Some(c) { if (word(c, "name") ?? "").lower().starts_with("t3") { return true } }
+    let .Some(can) = params.get("capabilities") else { return false }
+    let .Some(more) = can.get("extensions") else { return false }
+    more.get("io.modelcontextprotocol/ui").is_some()
 }
 
 priv fn tools() -> str {

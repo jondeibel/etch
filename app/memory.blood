@@ -118,11 +118,23 @@ pub fn Desk.ask(mut d: Desk, arg: str, spec: str) -> Answered needs { std.sys.Fs
     now.spec = d.drawn[at].spec.clone()
     let text = d.drawn[at].check.trim_end().clone()
     if fresh { text.push(d.small_file(now.data)?) }
-    if text.starts_with("OK") { text.push("\nThe person sees these numbers in the picture. Say what they mean in a sentence or two, with no table or list of them.") }
+    if text.starts_with("OK") && !d.linked { text.push("\nThe person sees these numbers in the picture. Say what they mean in a sentence or two, with no table or list of them.") }
     if found.len() > 0 { text.push("\nFile: ${std.text.join(found, ", ")}") }
     if said != "" { text.push("\nChanged:\n${said.trim_end()}") }
-    text.push("\nPicture #${d.remember(now)}")
+    let id = d.remember(now)
+    if d.linked && text.starts_with("OK") { text.push(d.link_to(id, d.drawn[at].payload)) }
+    text.push("\nPicture #$id")
     Answered { at, text }
+}
+
+/// The picture as a page of its own, for an app that shows only text.
+priv const MOST_PAGES: u64 = 100
+priv fn Desk.link_to(d: Desk, id: str, payload: str) -> str needs { std.sys.Fs } {
+    let there = if d.home == "" { false } else { try { d.save("$id.html", page_of(payload))?; true } catch { _ => false } }
+    if !there { return "\nThis app can't show the picture, and it couldn't be saved either, so tell the person what it says." }
+    let _ = try d.tidy(".html", MOST_PAGES)
+    let path = "${d.home}/$id.html".replace("%", "%25").replace(" ", "%20")
+    "\nThis app can't show pictures, so the person hasn't seen it yet. Give them this link to open it, and say in a sentence or two what it shows: file://${if path.starts_with("/") { "" } else { "/" }}$path"
 }
 
 /// A small file goes along whole, so nobody has to open it for what the picture leaves out.

@@ -1,0 +1,112 @@
+/// Etch keeps itself up to date: once a day a copy that setup installed fetches the newest release and puts it in place for the next start.
+namespace app
+
+pub const VERSION: str = "0.1.0"
+priv const RELEASES: str = "https://github.com/jondeibel/etch/releases/latest/download"
+/// How long to wait before looking again.
+priv const WAIT_NS: i64 = 72_000_000_000_000
+
+/// The folder setup made, the program in it, and which file of a release that is.
+/// A copy that was built or put somewhere by hand has no `build.txt` beside it and is never touched.
+priv struct Installed { folder: str, exe: str, file: str }
+
+priv fn installed() -> Option<Installed> needs { std.sys.Process, std.sys.Fs } {
+    let exe = (std.sys.Process.self_path() catch { _ => return .None }).replace("\\", "/")
+    let folder = exe[0..exe.len() - leaf(exe).len()].clone()
+    let file = std.sys.Fs.read_text("${folder}build.txt") catch { _ => return .None }
+    if !file.trim().starts_with("etch-") { return .None }
+    .Some(Installed { folder, exe, file: file.trim().clone() })
+}
+
+/// Looks for a newer release in a process of its own, so nobody waits for it. Whatever goes wrong, Etch goes on as it is.
+pub fn update_soon() needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if (std.sys.Env.var("ETCH_NO_UPDATE") ?? "") != "" { return }
+    let .Some(me) = installed() else { return }
+    let mark = "${me.folder}checked.txt"
+    let last = try { std.sys.Fs.stat(mark)?.modified.ns } catch { _ => 0 }
+    if std.sys.Clock.wall().ns - last < WAIT_NS { return }
+    std.sys.write_text(mark, "When Etch last looked for a new version.\n") catch { _ => return }
+    let ask = std.sys.command(me.exe)
+    ask.args = ["update"]
+    let child = std.sys.spawn_io(ask, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch { _ => return }
+    // Left to run on its own; it ends by itself once it has looked.
+    let gone = child.detach()
+    match gone { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child: left, error: _ } = e; let _ = left.abort() } }
+}
+
+/// What `etch update` says, and whether it went well.
+pub fn update() -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(me) = installed() else { return (false, "This copy of Etch wasn't installed by its setup, so it doesn't update itself.") }
+    let from = std.sys.Env.var("ETCH_RELEASES") ?? RELEASES
+    let windows = me.file.ends_with(".exe")
+    // The system's own curl by its whole path: a file of that name in the project must never run.
+    let curl = if windows { "${(std.sys.Env.var("SystemRoot") ?? "C:\\Windows").replace("\\", "/")}/System32/curl.exe" } else { "/usr/bin/curl" }
+    let lost = "Couldn't reach GitHub, so Etch $VERSION stays."
+    let .Some(told) = fetched(curl, "$from/version.txt") else { return (false, lost) }
+    let latest = told.trim().clone()
+    if !is_newer(latest, VERSION) { return (true, "Etch $VERSION is the newest version.") }
+    let .Some(sums) = fetched(curl, "$from/SHA256SUMS.txt") else { return (false, lost) }
+    let want = sum_for(sums, me.file)
+    let fresh = "${me.folder}new-${std.sys.Process.pid()}${if windows { ".exe" } else { "" }}"
+    if !ran(curl, ["-fsSL", "--max-time", "300", "-o", fresh.clone(), "$from/${me.file}"]) { clear(fresh); return (false, lost) }
+    let got = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(fresh) catch { _ => return (false, lost) }))
+    if want == "" || got != want { clear(fresh); return (false, "The download of Etch $latest was damaged, so Etch $VERSION stays.") }
+    if !windows && !ran("/bin/chmod", ["755", fresh.clone()]) { clear(fresh); return (false, "Etch $latest couldn't be made to run, so Etch $VERSION stays.") }
+    if !ran(fresh, ["--version"]) { clear(fresh); return (false, "Etch $latest doesn't run here, so Etch $VERSION stays.") }
+    // A program that runs can't be overwritten on Windows, but it can be moved out of the way.
+    let old = "${me.folder}old-$VERSION${if windows { ".exe" } else { "" }}"
+    clear(old)
+    let done = try { if windows { std.sys.Fs.rename(me.exe, old)? }; std.sys.Fs.rename(fresh, me.exe)?; true } catch { _ => false }
+    if !done {
+        if windows && !(std.sys.Fs.exists(me.exe) catch { _ => false }) { let _ = try std.sys.Fs.rename(old, me.exe) }
+        clear(fresh)
+        return (false, "Etch $latest couldn't be put in place, so Etch $VERSION stays.")
+    }
+    (true, "Etch $latest is installed. It starts with the next session.")
+}
+
+priv fn clear(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
+
+priv fn ran(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.timeout_ns = 330_000_000_000
+    let _ = std.sys.Process.run(c) catch { _ => return false }
+    true
+}
+
+priv fn fetched(curl: str, url: str) -> Option<str> needs { std.sys.Process } {
+    let c = std.sys.command(curl)
+    c.args = ["-fsSL", "--max-time", "30", url.clone()]
+    c.timeout_ns = 40_000_000_000
+    let out = std.sys.Process.run(c) catch { _ => return .None }
+    .Some(out.stdout.clone())
+}
+
+/// Of `1a2b…  etch-linux-x64`, one per line, the part in front of `file`.
+pub fn sum_for(sums: str, file: str) -> str {
+    for l in sums.split("\n") {
+        let words: Vec<str> = [w.clone() for w in l.trim().split(" ") if w != ""]
+        if words.len() == 2 && (words[1] == file || words[1] == "*$file") { return words[0].lower() }
+    }
+    ""
+}
+
+/// 0.10.0 comes after 0.9.2. What isn't three numbers is never newer.
+pub fn is_newer(a: str, b: str) -> bool {
+    let (x, y) = (numbers_of(a), numbers_of(b))
+    if x.len() != 3 || y.len() != 3 { return false }
+    for i in 0u64..3 { if x[i] != y[i] { return x[i] > y[i] } }
+    false
+}
+priv fn numbers_of(v: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in v.split(".") {
+        let b: [u8] = p
+        if b.len == 0 || b.len > 6 { return [] }
+        let n: u64 = 0
+        for i in 0..b.len { if b[i] < 48 || b[i] > 57 { return [] }; n = n * 10 + (b[i] - 48).to_u64() }
+        out.push(n)
+    }
+    out
+}

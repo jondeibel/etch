@@ -218,3 +218,11 @@ Look: 61 names hidden because they don't fit.
 ## Name
 
 `etch` is taken on npm, PyPI and crates, so a public package would be `etch-viz`.
+
+## Installing and staying up to date
+
+- **One command:** `setup/setup.mjs` fetches the program from the newest GitHub release, checks it against `SHA256SUMS.txt`, and puts it in `~/.etch`. It connects agents with `add-mcp` and adds the skill with `skills`, so their config files are other people's to keep up with.
+- **The program itself, not `npx`:** agents start `~/.etch/etch mcp` directly. `npx etch-viz@latest` added about a second to every start, and without a network it hung for over a minute.
+- **Updates:** `app/update.blood`. `etch mcp` looks for a newer release every 20 hours at most, in a process of its own, and swaps the program for the next start. It goes by `build.txt` beside the program, so a copy that was built or placed by hand is never touched.
+- **Apps without pictures:** an app that doesn't declare `io.modelcontextprotocol/ui` gets a link to each picture as a page. T3 Code is known by its name and its environment, and asking for the page itself counts too.
+- **Old systems:** the Linux files are built where glibc is 2.28, and for any x86-64 processor, not only those with AVX2.

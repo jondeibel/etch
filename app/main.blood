@@ -5,6 +5,8 @@ priv const USAGE: str = r#"etch DATA "SPEC" -o page.html   draw it, print the ch
 etch DATA                       say what the data holds
 etch guide                      the whole language, with examples
 etch mcp                        serve agents over stdin and stdout
+etch update                     get the newest version
+etch --version                  say which version this is
 
 DATA is a file (CSV, JSON, YAML, TOML, XML, a log, a Markdown table, Mermaid, DOT), or - for stdin.
 "#
@@ -12,7 +14,15 @@ DATA is a file (CSV, JSON, YAML, TOML, XML, a log, a Markdown table, Mermaid, DO
 pub fn main() -> u8 needs { std.sys.FsSys } fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let named: Vec<str> = [std.sys.Env.var(n) ?? "" for n in ["LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"]]
-        run(std.os.args(), home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }))?
+        let words = std.os.args()
+        if words.len() == 1 && words[0] == "update" { let (well, said) = update(); std.sys.Stdio.write_out("$said\n")?; return if well { 0 } else { 1 } }
+        if words.len() == 1 && words[0] == "mcp" {
+            update_soon()
+            let inside = ["T3CODE_CLI_PATH", "T3CODE_DESKTOP_HOST_SCOPE", "T3CODE_THREAD_ID"].any({ n => (std.sys.Env.var(n) ?? "") != "" })
+            serve(home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }), inside)?
+            return 0
+        }
+        run(words, home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }))?
     }
 }
 
@@ -25,6 +35,7 @@ pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys
         let a = args[i].clone()
         i += 1
         if a == "-h" || a == "--help" || (a == "help" && args.len() == 1) { std.sys.Stdio.write_out(USAGE)?; return 0 }
+        if a == "--version" && args.len() == 1 { std.sys.Stdio.write_out("etch $VERSION\n")?; return 0 }
         if a == "-o" {
             if i == args.len() { std.sys.Stdio.eprintln("-o needs a file name."); return 2 }
             page = args[i].clone()

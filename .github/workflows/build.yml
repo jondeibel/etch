@@ -1,0 +1,151 @@
+# Builds and checks Etch for every system. A tag such as v0.1.0 also makes a release of it.
+name: build
+
+on:
+  push:
+    branches: [master, 'release/**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  BLOOD_VERSION: 0.0.23
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The images with an old glibc make a program that runs on Linux from 2018 on.
+          - { file: etch-linux-x64, on: ubuntu-24.04, image: 'quay.io/pypa/manylinux_2_28_x86_64', cpu: x86-64 }
+          - { file: etch-linux-arm64, on: ubuntu-24.04-arm, image: 'quay.io/pypa/manylinux_2_28_aarch64', cpu: generic }
+          - { file: etch-macos-arm64, on: macos-15 }
+          - { file: etch-windows-x64.exe, on: windows-2022, cpu: x86-64 }
+    name: ${{ matrix.file }}
+    runs-on: ${{ matrix.on }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BLOOD_CPU: ${{ matrix.cpu }}
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Clang
+        if: runner.os == 'Linux'
+        run: dnf install -y -q clang lld
+      - name: Install Blood
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSLO "https://github.com/anomalyco/blood/raw/v$BLOOD_VERSION/tools/install/install.sh"
+          sh install.sh --version "$BLOOD_VERSION" --root "$HOME/.blood"
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install Blood
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $from = "https://github.com/anomalyco/blood"
+          $zip = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          New-Item -ItemType Directory "$env:RUNNER_TEMP/blood" | Out-Null
+          Set-Location "$env:RUNNER_TEMP/blood"
+          curl.exe -fsSLO "$from/releases/download/v$env:BLOOD_VERSION/$zip" -O "$from/releases/download/v$env:BLOOD_VERSION/SHA256SUMS.txt" -O "$from/raw/v$env:BLOOD_VERSION/tools/install/install.ps1"
+          ./install.ps1 -ArchivePath $zip -ChecksumsPath SHA256SUMS.txt -InstallRoot "$env:RUNNER_TEMP/blood/root" -NoPathUpdate
+          "$env:RUNNER_TEMP/blood/root/bin" >> $env:GITHUB_PATH
+      - name: Build
+        run: |
+          mkdir -p out
+          blood build app.main -o "out/${{ matrix.file }}"
+          "out/${{ matrix.file }}" --version
+      - name: Test
+        run: |
+          for t in core data place geo; do (blood test $t > out/$t.txt 2>&1; echo $? > out/$t.code) & done; wait
+          for t in core data place geo; do tail -n 1 out/$t.txt; done
+          for t in core data place geo; do if [ "$(cat out/$t.code)" != 0 ]; then cat out/$t.txt; exit 1; fi; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+          path: out/${{ matrix.file }}
+          if-no-files-found: error
+
+  # The finished file, on a plain machine, installed the way a person does it.
+  check:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { file: etch-linux-x64, on: ubuntu-22.04 }
+          - { file: etch-linux-arm64, on: ubuntu-22.04-arm }
+          - { file: etch-macos-arm64, on: macos-14 }
+          - { file: etch-windows-x64.exe, on: windows-2025 }
+    name: install ${{ matrix.file }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v8
+        with: { name: '${{ matrix.file }}', path: out }
+      - run: chmod +x "out/${{ matrix.file }}"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install, update and remove
+        run: node setup/check.mjs "out/${{ matrix.file }}" "${{ matrix.file }}"
+      # Chrome is on all of these machines but the arm64 Linux one.
+      - name: Pictures in a browser
+        if: matrix.file != 'etch-linux-arm64'
+        run: |
+          bun page/check/check.mjs
+          bun page/check/host.mjs "out/${{ matrix.file }}"
+          bun page/check/live.mjs "out/${{ matrix.file }}"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: files, merge-multiple: true }
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "VERSION: str = \"$v\"" app/update.blood || { echo "app/update.blood has another version than $v"; exit 1; }
+          [ "$(node -p 'require("./package.json").version')" = "$v" ] || { echo "package.json has another version than $v"; exit 1; }
+          cd files
+          sha256sum etch-* > SHA256SUMS.txt
+          echo "$v" > version.txt
+          gh release create "$GITHUB_REF_NAME" --title "Etch $v" --generate-notes etch-* SHA256SUMS.txt version.txt
+
+  # npm lets this workflow publish once it is named as the package's trusted publisher; until then the variable stays unset.
+  npm:
+    if: startsWith(github.ref, 'refs/tags/v') && vars.NPM_PUBLISH == 'true'
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, registry-url: 'https://registry.npmjs.org' }
+      - run: npm publish --access public

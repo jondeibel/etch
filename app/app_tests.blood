@@ -341,3 +341,18 @@ test "a small file goes along whole, and a colour that isn't there doesn't stop 
         assert !d.ask("task,days\na,1\nb,2", "bar y=task x=days")?.text.contains("Every row")
     }
 }
+
+test "an app that can't show pictures gets a link to each, and one that can doesn't" {
+    provide { std.sys.MemFs } {
+        let ask = r#"{"id":2,"method":"tools/call","params":{"name":"draw","arguments":{"data":"n,v\na,1\nb,2\n","spec":"bar x=n y=v"}}}"#
+        let d = Desk.new("/my home/etch")
+        let _ = sent(mut d, r#"{"id":1,"method":"initialize","params":{"capabilities":{"roots":{}},"clientInfo":{"name":"claude-code"}}}"#)
+        let said = text_at(sent(mut d, ask), "/result/content/0/text")
+        let at = said.split("file://")[1].split("\n")[0].clone()
+        assert at.starts_with("/my%20home/etch/") && at.ends_with(".html") && !said.contains("The person sees")
+        assert std.sys.Fs.read_text(at.replace("%20", " "))?.contains("</html>")
+        let e = Desk.new("/home/etch")
+        let _ = sent(mut e, r#"{"id":1,"method":"initialize","params":{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{}}},"clientInfo":{"name":"x"}}}"#)
+        assert !text_at(sent(mut e, ask), "/result/content/0/text").contains("file://")
+    }
+}
