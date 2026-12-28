@@ -1,6 +1,6 @@
 # Benchmark
 
-Etch was the fastest and wrote the fewest tokens for charts, but counting everything Claude reads too, the total came out about even. Plotly and seaborn were slightly more accurate. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
+Etch was the fastest and wrote the fewest tokens for charts, and it used about half as many in all, counting everything Claude reads too. Plotly and seaborn were slightly more accurate. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
 
 ## From question to chart
 
