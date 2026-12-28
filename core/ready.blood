@@ -136,6 +136,21 @@ pub fn set_for(d: data.Data, l: Layer, near: Option<u64>) -> u64 {
 @derive(Copy, Eq, std.Hash) priv struct Pair { priv a: u64, priv b: u64 }
 
 /// Splits `of` further by `v`.
+/// Which name each row belongs to, when just one of the two axes holds names.
+priv fn rows_by_name(d: data.Data, sc: Scope, l: Layer) -> Vec<u32> fails { Fault } {
+    let of: Vec<u32> = []
+    for key in [Key.X, Key.Y] {
+        let .Some(c) = l.chan(key) else { continue }
+        if c.vals.len() != 1 || c.to.is_some() || agg_chan(c) || window_chan(c) { continue }
+        let v = eval(d, sc, c.vals[0], .None, Run { part: [], ord: [] })?
+        if v.kind != .Text { continue }
+        if of.len() > 0 { return [] }
+        of = Vec.filled(sc.items.row.len(), 0)
+        split(mut of, v)
+    }
+    of
+}
+
 priv fn split(mut of: Vec<u32>, v: Vals) {
     let at: Map<Pair, u64> = Map.new()
     for i in 0..of.len() { of[i] = at.ensure(Pair { a: of[i].to_u64(), b: v.nums[i].to_bits() }, 0).to_u32() }
@@ -594,7 +609,10 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         for c in l.chans {
             if window_chan(c) != (pass == 1) { continue }
             if c.key == .Tip { for e in c.vals { let v = eval(d, sc, e, g, run)?; if v.kind == .Text && e is .Two { .. } { v.title = "" } else if v.title == "" { v.title = pretty(expr_name(e)) }; r.tips.push(move v) }; continue }
-            let v = eval_chan(d, sc, c, g, run)?
+            // `sort=-max(rate)` where every row is drawn: the highest of each name on the axis puts the names in order.
+            let names = if c.key == .Sort && !grouped && agg_chan(c) { rows_by_name(d, sc, l)? } else { [] }
+            let v = eval_chan(d, sc, c, g, if names.len() > 0 { Run { part: names.clone(), ord: [], wide: true } } else { run.clone() })?
+            if names.len() > 0 { v.adds = false }
             if (c.key == .X || c.key == .Y) && c.vals.all({ e => if e is .Call { f, args } { f == "log" && args.len() > 0 } else { false } }) {
                 // The axis takes care of the logarithm, so ticks and facts keep the real numbers.
                 let inner: Vec<Expr> = [if e is .Call { args, .. } { args[0].clone() } else { e.clone() } for e in c.vals]
