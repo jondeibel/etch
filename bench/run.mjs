@@ -10,8 +10,8 @@ import { join } from 'node:path'
 const root = fileURLToPath(new URL('..', import.meta.url)).replace(/\\/g, '/'), T = process.env.TOOLS.replace(/\\/g, '/')
 const work = root + 'out/bench/', python = T + '/py/Scripts/python.exe'
 mkdirSync(work, { recursive: true })
-const DATA = { bars: 'movies.json', lines: 'stocks.csv', bubbles: 'gapminder.json', heat: 'seattle-weather.csv', hists: 'penguins.json', treemap: 'flare.json', network: 'miserables.json', large: 'large.csv' }
-for (const f of Object.values(DATA)) if (f !== 'large.csv') copyFileSync(root + 'gallery/data/' + f, work + f)
+const DATA = { bars: 'movies.json', lines: 'stocks.csv', bubbles: 'gapminder.json', heat: 'seattle-weather.csv', hists: 'penguins.json', treemap: 'flare.json', network: 'miserables.json', large: 'large.csv', crash: 'stocks.csv', ring: 'seattle-weather.csv', flame: 'stacks.txt' }
+for (const f of Object.values(DATA)) if (f !== 'large.csv') copyFileSync(root + (existsSync(root + 'gallery/data/' + f) ? 'gallery/data/' : 'gallery/made/') + f, work + f)
 if (!existsSync(work + 'large.csv')) {
   const cities = ['Lima', 'Oslo', 'Cairo', 'Perth', 'Quito']
   let s = 'date,city,temp\n', r = 1

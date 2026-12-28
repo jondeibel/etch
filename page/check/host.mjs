@@ -76,7 +76,7 @@ await check('the server says hello, lists and ignores notifications', async () =
   run.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
   run.stdin.write('garbage\n\n')
   const { tools } = (await ask('tools/list', {})).result
-  ok(tools.map(t => t.name).join() === 'draw,redraw', 'tools')
+  ok(tools.map(t => t.name).join() === 'draw,guide,redraw', 'tools')
   ok((await ask('ping')).result, 'ping after garbage')
 })
 const first = await draw(A, 'bar x=n y=name')

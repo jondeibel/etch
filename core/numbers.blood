@@ -1,0 +1,78 @@
+/// Every number a picture shows, for the agent, so that it needn't work them out again. Reading them costs it far less time than writing a script.
+namespace core
+
+/// More than this many are summed up instead.
+priv const MOST_TOLD: u64 = 80
+priv const STRETCHES: u64 = 10
+/// More lines than this would say little, even summed up.
+priv const MOST_NAMES: u64 = 16
+
+/// The names, amounts and places of one layer: whose value, how much, and where along the other axis.
+priv struct Grid { priv v: Vals, priv along: Vals, priv who: Option<Vals> }
+
+priv fn grid_of(r: Ready) -> Option<Grid> {
+    if r.n < 2 || r.smooth || r.rail || r.canvas || (r.sorted && r.mark == .Line) || r.x2.is_some() || r.y2.is_some() || r.z.is_some() || r.lap.is_some() || r.about.is_some() { return .None }
+    let (Option.Some(x), Option.Some(y)) = (r.on(true), r.on(false)) else { return .None }
+    if r.mark == .Cell {
+        let .Some(c) = r.color else { return .None }
+        return if c.kind == .Num { .Some(Grid { v: c.clone(), along: x.to_owned(), who: .Some(y.to_owned()) }) } else { .None }
+    }
+    if r.mark != .Bar && r.mark != .Line && r.mark != .Area && r.mark != .Dot { return .None }
+    let side = r.mark == .Bar && !grows_up(r) || y.kind == .Text && x.kind == .Num
+    let (v, along) = if side { (x, y) } else { (y, x) }
+    // Two amounts against each other are a cloud, which its own words sum up better.
+    if v.kind != .Num || (r.mark == .Dot && along.kind == .Num) { return .None }
+    let own: Vec<Vals> = []
+    for q in [r.by.clone(), r.color.clone(), r.each.clone()] { if q is .Some(k) { if (k.title == "" || k.title != along.title && k.title != v.title) && !own.any({ o => o.title == k.title }) { if k.kind != .Text && r.mark != .Line { continue }; own.push(k.clone()) } } }
+    if own.len() > 1 { return .None }
+    .Some(Grid { v: v.to_owned(), along: along.to_owned(), who: if own.len() == 1 { .Some(own[0].clone()) } else { .None } })
+}
+
+pub fn all_numbers(r: Ready, mut s: Said) {
+    let .Some(g) = grid_of(r) else { return }
+    let at: Map<str, u64> = Map.new()
+    let rows: Vec<(str, Vec<u64>)> = []
+    let count: u64 = 0
+    for i in 0..r.n {
+        if !std.f64.is_finite(g.v.nums[i]) || std.f64.is_nan(g.along.nums[i]) { continue }
+        let name = if g.who is .Some(w) { say_at(w, i) } else { "" }
+        let k = at.ensure(name.clone(), 0)
+        if k == rows.len() { rows.push((name, [])) }
+        rows[k].1.push(i)
+        count += 1
+    }
+    if count < 3 || rows.len() > MOST_NAMES && count > MOST_TOLD { return }
+    let title = if g.v.title == "" { "Value" } else { g.v.title.clone() }
+    if g.along.kind != .Text { for q in mut rows { q.1.sort_by({ a, b => order(g.along.nums[a], g.along.nums[b]) }) } }
+    if count <= MOST_TOLD {
+        // How many rows an average stands for says how far to trust it.
+        let of = count <= 24 && !g.v.adds && !g.v.counted && r.count.len() == r.n && r.count.any({ c => c > 1 })
+        let lines: Vec<str> = ["${if q.0 == "" { "" } else { "${q.0}: " }}${std.text.join(["${say_at(g.along, i)} ${say_at(g.v, i)}${if of { " (${r.count[i]} ${if r.count[i] == 1 { "row" } else { "rows" }})" } else { "" }}" for i in q.1], ", ")}" for q in rows]
+        add(mut s.facts, "Every value ($title): ${std.text.join(lines, "; ")}.")
+    } else {
+        if g.along.kind == .Text { return }
+        let (low, high) = range_of(g.along.nums)
+        if !(high > low) { return }
+        let step = (high - low) / STRETCHES.to_f64()
+        let lines: Vec<str> = []
+        for q in rows {
+            let sum: Vec<f64> = Vec.filled(STRETCHES, 0.0)
+            let n: Vec<f64> = Vec.filled(STRETCHES, 0.0)
+            for i in q.1 { let k = std.num.min(((g.along.nums[i] - low) / step).to_u64(), STRETCHES - 1); sum[k] += g.v.nums[i]; n[k] += 1.0 }
+            lines.push("${if q.0 == "" { "" } else { "${q.0}: " }}${std.text.join([if n[k] > 0.0 { say(g.v, sum[k] / n[k]) } else { "none" } for k in 0..STRETCHES], ", ")}")
+        }
+        add(mut s.facts, "$title on average over $STRETCHES equal stretches from ${say(g.along, low)} to ${say(g.along, high)}: ${std.text.join(lines, "; ")}.")
+    }
+    // Readings such as a response time could be added up too, but the sum would mean nothing.
+    let sums_up = g.v.counted && !g.v.title.starts_with("Different ") || g.v.adds && (r.mark == .Bar || r.mark == .Area || g.v.title.starts_with("Total "))
+    if !sums_up || rows.len() < 2 || r.fields > 1 { return }
+    let whole: Vec<str> = []
+    for q in rows { let t: f64 = 0.0; for i in q.1 { t += g.v.nums[i] }; whole.push("${q.0} ${say(g.v, t)}") }
+    add(mut s.facts, "In all: ${std.text.join(whole, ", ")}.")
+    if count > MOST_TOLD { return }
+    let spot: Map<str, u64> = Map.new()
+    let sums: Vec<(f64, str, f64)> = []
+    for q in rows { for i in q.1 { let name = say_at(g.along, i); let k = spot.ensure(name.clone(), 0); if k == sums.len() { sums.push((g.along.nums[i], name, 0.0)) }; sums[k].2 += g.v.nums[i] } }
+    if g.along.kind != .Text { sums.sort_by({ a, b => order(a.0, b.0) }) }
+    add(mut s.facts, "Together: ${std.text.join(["${q.1} ${say(g.v, q.2)}" for q in sums], ", ")}.")
+}

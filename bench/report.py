@@ -1,7 +1,7 @@
 """Prints the tables in bench/README.md from out/bench: `python bench/report.py`."""
 import json, statistics as st
 d = "out/bench/"; tok = json.load(open(d + "tokens.json")); tim = json.load(open(d + "times.json"))
-tasks = ["bars", "lines", "bubbles", "heat", "hists", "treemap", "network", "sequence", "services"]
+tasks = ["bars", "lines", "bubbles", "heat", "hists", "treemap", "network", "sequence", "services", "crash", "ring", "flame"]
 tools = ["etch", "seaborn", "plotly", "altair", "plotnine", "plot", "vegalite", "mermaid", "d2", "graphviz"]
 by = {(t["tool"], t["task"]): t for t in tok}
 med = {k: st.median(v["times"]) for k, v in tim.items() if v["times"]}

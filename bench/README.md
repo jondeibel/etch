@@ -1,59 +1,90 @@
 # Benchmark
 
-Etch is fast and short to write, but Plotly and seaborn were more accurate. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
+Etch was the fastest and wrote the fewest tokens for charts, but counting everything Claude reads too, the total came out about even. Plotly and seaborn were slightly more accurate. I ran this on 27 December 2026, on Windows 11 with a Ryzen 7 7800X3D.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/compare-dark.png"><img width="100%" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="../docs/pictures/compare-light.png"></picture>
+## From question to chart
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/compare-dark.png"><img width="100%" alt="From a question to a finished chart, Etch takes 5 seconds, writes 439 tokens and uses 23,572 in all; seaborn 19, 1,875 and 46,383; Vega-Lite 22, 2,417 and 48,790; Plotly 24, 2,378 and 48,549" src="../docs/pictures/compare-light.png"></picture>
+
+Each session started fresh in Claude Code with Opus 5.6, a data file and a question like "show me a line chart of the price over time for each symbol". The only difference was which tool it was told to use. These are medians of nine sessions per tool, over three simple charts.
+
+| | Seconds | Tokens written | Tokens in and out | List price |
+|---|---:|---:|---:|---:|
+| **Etch** | **5** | **439** | **23,572** | **$0.047** |
+| seaborn | 19 | 1,875 | 46,383 | $0.108 |
+| Vega-Lite | 22 | 2,417 | 48,790 | $0.125 |
+| Plotly Express | 24 | 2,378 | 48,549 | $0.113 |
+
+- Tokens in and out adds up every request in the session, so anything Claude has already read counts again each time. About 9,000 tokens of every request are Claude Code itself.
+- Claude's writing is nearly all of the wait. With Etch it's about 3 seconds plus 7 for every 1,000 tokens written, so Etch is built to need fewer words and fewer steps.
+- Etch's description is about 3,000 characters, and the whole language is in a separate `guide` tool that Claude didn't open in any of these sessions. The description also tells Claude to draw first and look later. If it guesses a column wrong, the reply says what the file holds and the second try works.
+- The picture is on screen after about 2.4 seconds, and the rest is Claude writing its answer.
+- With the other tools, Claude opened the finished picture to check it, and often fixed something. Etch's reply has the numbers in it, so Claude never needed to look.
+- Every chart showed the right data. I haven't done this with complex charts yet.
+- These are well-known data files, and Claude knows some of their columns by heart. So I made up six more in [unseen](unseen), like a gym log and a list of support tickets, and asked a plain question about each, twice. Etch took a median of 9.5 seconds there, with the picture up after about 4. I haven't run the other tools on them.
+
+## Writing and drawing the chart
+
+These numbers leave the rest of the session out.
 
 | | Wall time | Tokens per picture | Correct charts |
 |---|---:|---:|---:|
-| **Etch** | **0.08 s** | **23** | 70 of 72 |
-| Plotly Express | 1.5 s | 86 | **72 of 72** |
-| seaborn | 3.3 s | 87 | **72 of 72** |
-| Vega-Lite | 1.5 s | 105 | 55 of 72 |
+| **Etch** | **0.05 s** | **23** | 70 of 72 |
+| Plotly Express | 0.91 s | 86 | **72 of 72** |
+| seaborn | 1.9 s | 87 | **72 of 72** |
+| Vega-Lite | 0.91 s | 105 | 55 of 72 |
 
-Models already know the other three, but they have to read Etch's 5,300-token guide first. It takes about 85 charts in one conversation to make that back, if you count input and output tokens the same.
+Models already know the other three, but they have to read Etch's 5,300-token guide first, which these numbers leave out.
 
 ## Wall time
 
-Milliseconds from starting the command to having the file, median of three runs. A dash means the tool doesn't have that chart built in, or I didn't try it.
+Milliseconds from starting the command to having the file, median of three runs. The table above has each tool's median over the pictures it can draw. A dash means the tool doesn't have that chart built in, or I didn't try it.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/times-dark.png"><img width="100%" alt="Seconds for each picture by tool: Etch stays under 0.1 except for one at 0.46, the others take 0.3 to 4.3" src="../docs/pictures/times-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/times-dark.png"><img width="100%" alt="Seconds for each picture by tool: Etch stays under 0.06 except for one at 0.29, the others take 0.2 to 2.1" src="../docs/pictures/times-light.png"></picture>
 
 | | Etch | seaborn | Plotly | Altair | plotnine | Observable Plot | Vega-Lite | Mermaid | D2 | Graphviz |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Sorted bars | 89 | 2783 | 1539 | 1334 | 2428 | 1347 | 1262 | – | – | – |
-| Lines | 84 | 3176 | 1440 | 1391 | 2912 | 1425 | 1385 | – | – | – |
-| Labelled bubbles | 83 | 3313 | 1522 | 1491 | 2598 | 1491 | 1728 | – | – | – |
-| Heatmap | 71 | 3910 | 1823 | 1497 | 3006 | 1549 | 1457 | – | – | – |
-| Histograms | 70 | 3768 | 1808 | 1858 | 4291 | 1520 | 1487 | – | – | – |
-| Treemap | 82 | – | 1529 | – | – | – | – | – | – | – |
-| Network | 71 | – | – | – | – | – | – | – | – | 830 |
-| Sequence diagram | 64 | – | – | – | – | – | – | 2742 | 356 | – |
-| Service diagram | 73 | – | – | – | – | – | – | 2753 | 337 | 888 |
-| Averages of 200,000 rows | 457 | 3630 | 1637 | 1451 | 2366 | 1966 | 1754 | – | – | – |
+| Lines | 52 | 1847 | 860 | 821 | 1326 | 869 | 806 | – | – | – |
+| Histograms | 42 | 1898 | 885 | 870 | 2149 | 935 | 964 | – | – | – |
+| Averages of 200k rows | 289 | 1861 | 957 | 928 | 1562 | 1104 | 1321 | – | – | – |
+| Sorted bars | 54 | 1877 | 899 | 855 | 1549 | 878 | 888 | – | – | – |
+| Sequence diagram | 41 | – | – | – | – | – | – | 1559 | 209 | – |
+| Flame graph | 44 | – | 985 | – | – | – | – | – | – | – |
+| Treemap | 52 | – | 942 | – | – | – | – | – | – | – |
+| Labelled bubbles | 54 | 2036 | 880 | 938 | 1556 | 934 | 1081 | – | – | – |
+| Heatmap | 50 | 1861 | 932 | 847 | 1697 | 1003 | 922 | – | – | – |
+| Network | 47 | – | – | – | – | – | – | – | – | 437 |
+| Annotated lines | 51 | 1825 | 925 | 889 | 1362 | 895 | 809 | – | – | – |
+| Service diagram | 45 | – | – | – | – | – | – | 1733 | 229 | 384 |
+| Weather ring | 57 | – | 897 | 838 | – | – | 769 | – | – | – |
 
 - Most of the time for the other tools is Python, Node or a browser starting up. They'd be a lot closer in a notebook that's already running, and I didn't measure that.
 - Etch, Plotly and Altair write a page your browser still has to load. That isn't counted for any of them.
-- Other programs were running at the time, and a few single runs took several times longer than the rest. That's why these are medians.
+- Other programs were running at the time, which is why these are medians.
 
 ## Tokens
 
-Tokens to write each chart, leaving out imports and saving, counted with `o200k_base`.
+Tokens to write each chart, leaving out imports and saving, counted with `o200k_base`. The simplest pictures come first, going by how many tokens the other tools need.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="../docs/pictures/tokens-dark.png"><img width="100%" alt="Tokens for each picture, Etch against the range of the other tools" src="../docs/pictures/tokens-light.png"></picture>
 
 | | Etch | seaborn | Plotly | Altair | plotnine | Observable Plot | Vega-Lite | Mermaid | D2 | Graphviz |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Sorted bars | 35 | 44 | 48 | 56 | 67 | 74 | 111 | – | – | – |
 | Lines | 12 | 27 | 28 | 33 | 31 | 42 | 46 | – | – | – |
+| Histograms | 18 | 22 | 25 | 36 | 31 | 38 | 45 | – | – | – |
+| Averages of 200k rows | 17 | 55 | 56 | 60 | 59 | 52 | 48 | – | – | – |
+| Sorted bars | 35 | 44 | 48 | 56 | 67 | 74 | 111 | – | – | – |
+| Sequence diagram | 62 | – | – | – | – | – | – | 66 | 62 | – |
+| Flame graph | 18 | – | 67 | – | – | – | – | – | – | – |
+| Treemap | 12 | – | 70 | – | – | – | – | – | – | – |
 | Labelled bubbles | 28 | 78 | 53 | 70 | 54 | 105 | 112 | – | – | – |
 | Heatmap | 22 | 49 | 47 | 67 | 86 | 123 | 99 | – | – | – |
-| Histograms | 18 | 22 | 25 | 36 | 31 | 38 | 45 | – | – | – |
-| Treemap | 12 | – | 70 | – | – | – | – | – | – | – |
 | Network | 13 | – | – | – | – | – | – | – | – | 92 |
-| Sequence diagram | 62 | – | – | – | – | – | – | 66 | 62 | – |
+| Annotated lines | 38 | 93 | 74 | 123 | 110 | 138 | 146 | – | – | – |
 | Service diagram | 116 | – | – | – | – | – | – | 119 | 106 | 143 |
-| Averages of 200,000 rows | 17 | 55 | 56 | 60 | 59 | 52 | 48 | – | – | – |
+| Weather ring | 31 | – | 99 | 122 | – | – | 141 | – | – | – |
 
-Etch doesn't save anything on diagrams you type out yourself, where D2 is as short or shorter.
+Etch doesn't save anything on diagrams you type out yourself, where D2 is as short or shorter. Putting the same calls in a JSON file makes it worse, since the sign-in example takes 159 tokens that way.
 
 Claude wrote these while working on Etch, so they may lean its way. The token counts in the first table come from the accuracy test instead, and include imports.
 
@@ -68,7 +99,7 @@ Claude Sonnet and Haiku each answered 12 questions three times per tool, like "t
 | seaborn | 36 of 36 | 36 of 36 |
 | Vega-Lite | 29 of 36 | 26 of 36 |
 
-- Both Etch misses are the same bug. `y=price/first(price)*100 color=symbol` divided every line by the first price in the file instead of its own first price, and Etch still said `OK`. That's fixed now, and the scores above are from before the fix.
+- Both Etch misses are the same bug. `y=price/first(price)*100 color=symbol` divided every line by the first price in the file instead of its own first price, and Etch still said `OK`. That's fixed now, and the same line draws the right percentages. I haven't rerun the whole test since, so the scores above are from before the fix.
 - Ten of Vega-Lite's 17 misses are time zones. It reads `2012-01-01` as UTC, which is still 2011 in New York. With the computer set to UTC it gets 65.
 - 12 questions isn't enough to tell 70 from 72.
 - The script only checks numbers. It doesn't look at labels or whether the chart is any good to read.
@@ -86,6 +117,7 @@ export TOOLS=C:/path/to/tools
 node bench/run.mjs draw && node bench/run.mjs time     # about 6 minutes, pictures go to out/bench
 python bench/report.py
 python bench/agent.py 3 sonnet                         # uses your Claude plan
+python bench/e2e.py run 3 opus                         # 36 whole sessions, about $5 at list prices on your Claude plan
 ```
 
-The charts on this page are drawn by Etch from `results.csv` and `pictures.csv`. Update those and run `bun docs/pictures/make.mjs compare times`.
+The charts on this page are drawn by Etch from `results.csv` and `pictures.csv`. `results.csv` comes from `e2e.py`, and `pictures.csv` from `run.mjs`. Update those and run `bun docs/pictures/make.mjs compare tokens times`.

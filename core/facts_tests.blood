@@ -164,3 +164,29 @@ test "what the person points at is the data's own figure, and an average keeps i
     assert answer_to(t, "bar y=co x=max(price)").views[0].scene.contains("$$1,560.19\"")
     assert answer_to("k,v\na,1\na,1\na,2\n", "bar y=k x=avg(v)").views[0].scene.contains("\"1.33\"")
 }
+
+test "the reply holds every number that is drawn, and sums only what adds up" {
+    let sales = "month,region,sales\n2026-01-01,North,10\n2026-02-01,North,30\n2026-01-01,South,20\n2026-02-01,South,5\n2026-02-01,South,2\n"
+    let a = reply(sales, "line x=month y=sum(sales) color=region")
+    assert a.check.contains("North: Jan 2026 10, Feb 2026 30; South: Jan 2026 20, Feb 2026 7.")
+    assert a.check.contains("In all: North 40, South 27.") && a.check.contains("Together: Jan 2026 30, Feb 2026 37.")
+    let b = reply("${sales}2026-02-01,West,4\n", "bar y=region x=mean(sales)")
+    assert b.check.contains("North 20 (2 rows), South 9 (3 rows), West 4 (1 row)") && !b.check.contains("In all:")
+    assert reply(sales, "bar y=month x=sum(sales) color=region sort=-x").check.contains("In all: North 40, South 27.")
+}
+
+test "a line too long to list is told in ten stretches" {
+    let rows: Vec<str> = Vec.from_fn(100, { i => if i < 50 { "$i,1" } else { "$i,3" } })
+    let a = reply("t,v\n${std.text.join(rows, "\n")}\n", "line x=t y=v")
+    assert a.check.contains("on average over 10 equal stretches from 0 to 99: 1, 1, 1, 1, 1, 3, 3, 3, 3, 3.")
+}
+
+test "a wrong name is answered with what the data holds" {
+    let a = reply(PLAN, "bar y=job x=done")
+    assert !a.ok && a.check.contains("has no `job`") && a.check.contains("The data:") && a.check.contains("task Text 4")
+}
+
+test "bars don't count the rows that have no place on the axis" {
+    let a = reply("kg\n1\n2\n2\n\n3\n", "bar x=bin(kg) y=count()")
+    assert a.check.contains("4 in all") && !a.check.contains("5 in all")
+}

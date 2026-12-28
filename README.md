@@ -12,6 +12,20 @@ GOOG: $102.37 in Aug 2004 to $560.19 in Mar 2010, up 447%; peak $707 in Oct 2007
 ...
 ```
 
+## Speed and tokens
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="100%" alt="From a question to a finished chart, Etch takes 5 seconds, writes 439 tokens and uses 23,572 in all; seaborn 19, 1,875 and 46,383; Vega-Lite 22, 2,417 and 48,790; Plotly 24, 2,378 and 48,549" src="docs/pictures/compare-light.png"></picture>
+
+I gave Claude Opus the same plain questions with four different tools and counted everything up to the finished chart. With Etch it took about 5 seconds instead of 19 to 24, wrote about a quarter of the tokens and used half as many in all. That's three simple charts, each done three times per tool, on well-known data files. On six files Claude had never seen, Etch took about 9.5 seconds, and I haven't timed the other tools on those yet.
+
+Drawing the picture is a small part of that time. It takes Etch about 0.05 seconds, seaborn 1.9, and Plotly and Vega-Lite 0.9.
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/tokens-dark.png"><img width="100%" alt="Tokens for 13 pictures from a plain line chart to a year of weather in a ring: Etch needs 12 to 38 for every chart, and the other tools 22 to 146" src="docs/pictures/tokens-light.png"></picture>
+
+This one is only the code for the chart, for 13 pictures against nine other tools. Each orange bar runs from the shortest tool to the longest. The harder the chart, the more Etch saves. Diagrams you type out yourself are the exception, and there it's about the same as Mermaid and D2.
+
+In a separate accuracy test, Etch got 70 of 72 charts right, and both misses came from one bug that's now fixed. Plotly and seaborn got all 72, and Vega-Lite got 55. [How I tested](bench/README.md)
+
 ## Examples
 
 The code above each picture is all it took to draw it.
@@ -44,11 +58,20 @@ calls arrow size=rps label=rps
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/services-dark.png"><img width="100%" alt="Thirteen services in layers, joined by bands as wide as their traffic" src="docs/pictures/services-light.png"></picture>
 
-Sequence diagrams come from a list of calls, like the one in [login.json](gallery/made/login.json).
+Sequence diagrams don't need a file. You type out the calls, then say how to draw them, and it comes to about as many tokens as Mermaid.
 
 ```
+Browser -> API: POST /login
+API -> Database: find user by email
+Database -> API: user row
+API -> API: check password hash
+API -> Session store: create session
+Session store -> API: session id
+API -> Browser: 200 + cookie
+```
+```
 "What happens when you sign in"
-calls arrow rail label=what
+arrow rail label=label
 ```
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/login-dark.png"><img width="100%" alt="Sequence diagram of a sign-in between browser, API, database and session store" src="docs/pictures/login-light.png"></picture>
@@ -129,12 +152,6 @@ note "Strong and thirsty" box where power>190
 ```
 
 **Profiles.** Profiles from Node, Bun, Chrome, Firefox, samply and speedscope open as flame graphs. Record samply with `--unstable-presymbolicate`, otherwise function names are missing.
-
-## Speed, tokens and accuracy
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="100%" alt="Etch takes 0.08 seconds and 23 tokens per picture and gets 70 of 72 right; Plotly 1.5, 86 and 72; seaborn 3.3, 87 and 72; Vega-Lite 1.5, 105 and 55" src="docs/pictures/compare-light.png"></picture>
-
-I timed Etch against nine other tools, and had two Claude models answer the same 12 questions with four of them. Etch was the fastest and took the fewest tokens to write, but Plotly and seaborn got every chart right and Etch missed two. An agent also has to read Etch's 5,300-token guide first. [Details and caveats](bench/README.md)
 
 ## Working on it
 
