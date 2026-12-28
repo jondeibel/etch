@@ -105,6 +105,14 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 
 ## What Etch decides by itself
 
+- **The finding as title** over bars, lines, areas, dots and cells, with what is drawn under it. A title in quotes wins, and tabs keep the plain name.
+- **A trend in front:** a line of 100 readings or more that jumps up and down is drawn faint, behind its own smoothed line. A note over such a line gives averages, inside its stretch and outside it. `thick=2` keeps it plain.
+- **One line in colour** among more than eight, the one the finding is about, with the names of the others in grey where they fit. `focus=` picks others.
+- **What is done:** bars with a start and an end over data with a column such as `done` or `progress` are pale with a solid part. `opacity=1` keeps them plain.
+- **Who is ahead:** two lines or bars side by side get a title that says which one leads and where that turns, and a "Gap" button. `vs=` starts with the gap and keeps the amounts one click away. One thing measured from another is drawn as bars, up to 40 of them.
+- **What doesn't add up isn't stacked:** a colour such as "All players", "Average" or "Target" next to the others puts bars side by side, and no total is claimed for them.
+- **Names that count** (Stage 2, Week 10, 4-2, v1.10) keep their order and run along an axis like dates do. "Product 12" stays a name. Months that cross New Year start with the first of them.
+- **Stray dates:** when at most 1 in 100 rows take up the last 15% or more of a line's time, they are left out and told. A `where` on the date keeps them.
 - **Log scale** for at least 12 plain dots that are all above zero, span 1,000 times or more and mostly sit in the lowest 3% of the range. `x=0+v` keeps it even.
 - **Yes and no** columns: yes has the first colour, no is grey, and the legend says "Critical / Not critical".
 - **Lists in boxes:** a lone nested `text` or `cell` line with `y=` or `label=` becomes rows with the name left and the value right, and the box is sized to fit.
@@ -127,6 +135,24 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - **Lost messages** in a sequence stop short at a cross.
 - **Narrow pages:** a tree that would shrink below reading size turns into a list with branches.
 - **Times inside times:** where parents hold their children's numbers, as in a profile, nothing is added up. `box tree size=` draws those as a flame graph.
+
+## What to draw when the ask is loose
+
+"Viz the latest" names no chart, so the tool's text tells the agent how to choose, and the full list is in `guide` (`app/guide.blood`). Where the rules come from:
+
+| Rule | Source | Where it lives |
+|---|---|---|
+| Work out the question from the conversation. The right numbers in a plain picture beat the wrong ones in a clever one. | Tory and Setlur 2019, a study of how people talk to a chart tool | text |
+| Show a thing among the others and not alone. | Tory and Setlur ("show data in context"); Tufte | text, `focus=` |
+| Ahead or behind: draw the distance, never without the amounts. | Srinivasan et al. 2018: 63 of 74 people liked both together most, and the distance alone was liked least | `vs=`, "Gap" and "Values" buttons |
+| Things to compare share one picture. | L'Yi, Jo and Seo 2020, a review of 127 papers | text |
+| Point at one comparison and say it in the title. | Franconeri et al. 2021; Borkin et al. 2015 on what people remember | titles, one line in colour |
+| Pick by the question: change, ranking, parts, spread, relation, distance from something. | Financial Times Visual Vocabulary; Few's graph selection matrix | text |
+| Areas and stacks only when the total matters. | Datawrapper | text, side by side by default |
+| Familiar pictures first, no motion without a reason, no 3D for flat data. | Franconeri et al. 2021; Munzner's rules of thumb | defaults |
+| Grey first, colour for the point. | Schwabish's five guidelines | one line in colour |
+| The latest again: same picture, new numbers. A new question may change it. | Tory and Setlur | text |
+| The finest steps there are. | our own, from watching a real thread | text |
 
 ## Maps
 

@@ -610,7 +610,10 @@ priv fn fit_axis(mut ax: Axis, ws: [Drawn], side_x: bool, fill: bool) {
         let a = if side_x { w.x.view_of() } else { w.y.view_of() }
         let b = if side_x { w.x2.view_of() } else { w.y2.view_of() }
         // Contours fill the frame; a stray row far off is told and not shown.
-        if w.relief.is_none() { for v in a { all.push(v) } }
+        // A point without its other half is drawn nowhere, so it makes no room for itself either.
+        let other = if side_x { w.y.view_of() } else { w.x.view_of() }
+        let half = (w.r.mark == .Line || w.r.mark == .Area || w.r.mark == .Dot) && other.len() == a.len()
+        if w.relief.is_none() { for i in 0..a.len() { if !(half && std.f64.is_nan(other[i])) { all.push(a[i]) } } }
         for v in b { all.push(v) }
         relief_ends(w, side_x, mut all)
         let along = (w.r.mark == .Bar || w.r.mark == .Area) && w.up != side_x
@@ -667,6 +670,7 @@ pub struct Palette { pub known: Map<str, Paint>, pub hold: Option<Hold> = .None,
 
 pub fn Palette.paint(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut s: Said) -> Paint {
     let made = p.usual(d, r, weight, mut s)
+    lit_up(mut made, r)
     p.style.tinted(mut made)
     made
 }
@@ -696,7 +700,7 @@ priv fn Palette.usual(mut p: Palette, d: data.Data, r: Ready, weight: [f64], mut
     let made = paint_of(v, weight, every, r.fields > 1 && c.title == "" && r.mark != .Bar && r.mark != .Cell && !v.levels.all({ l => natural_rank(l).is_some() }), p.style.colors.len())
     let worn = made.clone()
     p.style.tinted(mut worn)
-    if worn.folded > 0 { add(mut s.guess, "colours for the ${made.names.len() - worn.folded} largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
+    if worn.folded > 0 && r.focus.len() == 0 { add(mut s.guess, "colours for the ${made.names.len() - worn.folded} largest of ${made.names.len()} ${soft(made.title)} values, the rest grey") }
     if p.hold is .Some(h) {
         if made.job == .Amount || made.job == .Side {
             if h.looking { let was = h.tints.lookup(key) ?? Span { lo: made.lo, hi: made.hi }; let now = was.wider(made.lo, made.hi); let q = h.clone(); q.tints.insert(key.clone(), now); p.hold = .Some(move q) } else {

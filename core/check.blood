@@ -5,6 +5,10 @@ namespace core
 /// The first thing worth saying about the whole picture also becomes its line under the title.
 pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.n == 0 || r.mark == .Rule { return }
+    if r.found.len() > 0 {
+        add(mut s.facts, "${std.text.join(r.found, ". ")}.")
+        if r.gap { s.lead(r.top); return }
+    }
     if is_log(r) { if r.y is .Some(y) { events(d, r, y, mut s) }; return }
     if r.mark == .Text { return }
     troubled(d, r, mut s)
@@ -57,6 +61,7 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if x.kind == .Time && y.kind == .Num && sweeps { if r.mark == .Line { gaps(r, x, mut s) }; trend(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && r.mark == .Dot { together(d, r, x, y, mut s); return }
     if x.kind == .Num && y.kind == .Num && sweeps { trend(d, r, x, y, mut s); return }
+    if x.kind == .Text && x.ordered && y.kind == .Num && sweeps && r.each.is_none() && r.fields == 1 { trend(d, r, x, y, mut s); return }
     let sideways = r.mark == .Bar && !grows_up(r)
     if r.pile == .Auto || r.pile == .Group { if funnel(r) is .Some(list) { drop_fact(list, r, mut s); return } }
     if (r.mark == .Bar || r.mark == .Area) && r.color.is_some() && r.pile != .Group && r.pile != .Mirror && r.each.is_none() { let v = if sideways { x } else { y }; if v.kind == .Num && (v.adds || v.counted) && r.pile != .Fill { whole_bars(r, v, if sideways { y } else { x }, mut s) } }
@@ -507,6 +512,12 @@ priv fn parts_of_whole(v: Vals, along: Vals) -> Vals {
     Vals { nums: Vec.from_fn(v.nums.len(), { i => let all = sums.lookup(along.nums[i].to_bits()) ?? 0.0; if all > 0.0 { v.nums[i] / all * 100.0 } else { std.f64.NAN } }), unit: .Percent, adds: false, counted: false, units: [], title: "Share of ${soft(v.title)}", ..v.clone() }
 }
 
+/// Bars side by side over steps in order, such as a win rate by stage: unless the amounts were summed or counted, a sum over all of them is made up.
+priv fn stands_apart(r: Ready, v: Vals) -> bool {
+    if v.counted || v.unit == .Dollar || v.title.starts_with("Total ") || r.color.is_none() || !(r.pile == .Group || r.mark == .Line || r.mark == .Dot) { return false }
+    [r.x.clone(), r.y.clone()].any({ q => if q is .Some(k) { k.kind == .Text && k.ordered } else { false } })
+}
+
 priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     if v.made { return }
     let idx: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(v.nums[i])]
@@ -535,7 +546,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
     if v.title == "" && idx.len() > 1 && v.nums[top] == v.nums[low] { return }
     // The same people can be in several columns, so only columns stacked on purpose are added up.
     // Different things counted in each group can be the same ones, so they don't add up.
-    let adds = (v.adds || (v.counted && !v.title.starts_with("Different "))) && !v.pairs && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v)
+    let adds = (v.adds || (v.counted && !v.title.starts_with("Different "))) && !v.pairs && (r.fields == 1 || r.pile == .Stack || r.pile == .Fill || r.pile == .Center) && v.nums[low] >= 0.0 && sum > 0.0 && v.unit != .Percent && !holds_children(d, r, v) && !stands_apart(r, v)
     let name = if v.title == "" { "Value" } else { v.title.clone() }
     // Under `top` a share is of everything, not of the few that are shown.
     let all = if adds { std.f64.max(r.whole ?? sum, sum) } else { sum }
@@ -580,6 +591,8 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
         let usual = quantile(many, 0.5)
         for i in [top, low] { if r.count[i].to_f64() * 4.0 <= usual && r.count[i] < 10 { add(mut s.look, "${who(d, r, i, v.title)} rests on only ${r.count[i]} ${if r.count[i] == 1 { "row" } else { "rows" }} (the middle group has ${number(usual)})") } }
     }
+    // "Feb 2010, Construction is highest" puts the date before what it is about.
+    if r.mark == .Cell && !tied && v.nums[top] > 0.0 { for (when, what) in [(r.x.clone(), r.y.clone()), (r.y.clone(), r.x.clone())] { if when is .Some(w) { if what is .Some(q) { if w.kind == .Time && q.kind == .Text { s.head = "${say_at(q, top)} is $most at ${say_at(v, top)} ${when_word(w, true)} ${say_at(w, top)}" } } } } }
     if v.nums[top] == v.nums[low] { s.lead("All ${idx.len()} are equal at ${say_at(v, top)}"); return }
     let binned = if r.on(true) is .Some(x) { x.step > 0.0 } else { false }
     if binned && v.counted && !tied { s.lead("$first is the most common, with ${say_at(v, top)} of ${say(v, all)}"); return }
@@ -658,6 +671,7 @@ priv fn stretch(d: data.Data, r: Ready, x: Vals, mut s: Said) {
     let t = "${say_at(x, a)} to ${say_at(far, z)}"
     let most = if r.n > 1 && days >= 1.0 { "; ${who(d, r, long, x.title)} takes longest, ${number(days)} days" } else { "" }
     add(mut s.facts, "Runs $t$most.")
+    if most != "" { s.head = most[2..most.len()].clone() }
     s.lead("$t$most")
 }
 
@@ -684,7 +698,7 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let list: Vec<(u64, u64, u64)> = [e for e in ends if e.0 < r.n]
     if list.len() == 0 { return }
     list.sort_by({ a, b => order(y.nums[b.1], y.nums[a.1]) })
-    let dated = x.kind == .Time || lower(x.title).ends_with("year")
+    let dated = x.kind == .Time || x.ordered || lower(x.title).ends_with("year")
     let at = when_word(x, dated)
     let named: Vec<str> = [if m > 1 { run_name(d, r, e.0, x.title) } else { if y.title == "" { "Value" } else { y.title.clone() } } for e in list]
     let told: u64 = if list.len() <= 7 { list.len() } else { 4 }
@@ -719,6 +733,7 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
             let q = list[hot[0]]
             let c = grew(y, y.nums[q.0], y.nums[q.1])
             let t = "${named[hot[0]]} went from ${say_at(y, q.0)} $at ${say_at(x, q.0)} to ${say_at(y, q.1)} $at ${say_at(x, q.1)}${if c == "" { "" } else { ", $c" }}, with a peak of ${say_at(y, q.2)} $at ${say_at(x, q.2)}"
+            if c != "" { s.head = "${named[hot[0]]} is $c since ${say_at(x, q.0)}" }
             if hot[0] >= told { add(mut s.facts, "$t.") }
             s.lead(t)
             return
@@ -733,19 +748,35 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     for k in 0..list.len() { let q = list[k]; if y.nums[q.2] > y.nums[high.2] { high = q; tall = k }; floor = std.f64.max(floor, std.f64.max(y.nums[q.0], y.nums[q.1])) }
     // One line that shoots up and comes back is news even when others stand higher throughout.
     if !(y.nums[high.2] > floor * 2.5) {
-        let best: f64 = 2.5
+        // Out of two that do, the taller one, unless the other goes up far more steeply.
+        let best: f64 = 0.0
         let most = y.nums[high.2]
-        for k in 0..list.len() { let q = list[k]; let own = std.f64.max(y.nums[q.0], y.nums[q.1]); if own > 0.0 && y.nums[q.2] / own > best && y.nums[q.2] > most * 0.05 { best = y.nums[q.2] / own; high = q; tall = k; floor = own } }
+        for k in 0..list.len() { let q = list[k]; let own = std.f64.max(y.nums[q.0], y.nums[q.1]); if own <= 0.0 || y.nums[q.2] / own <= 2.5 || y.nums[q.2] <= most * 0.05 { continue }; let news = y.nums[q.2] / own * std.f64.sqrt(y.nums[q.2] / most); if news > best { best = news; high = q; tall = k; floor = own } }
     }
-    if floor >= 0.0 && y.nums[high.2] > floor * 2.5 { s.lead("${if m > 1 { "${named[tall]} ${if named[tall].ends_with("s") { "peak" } else { "peaks" }}" } else { "Peaks" }} at ${say_at(y, high.2)} $at ${say_at(x, high.2)}"); return }
+    let one = if y.title == "" { "Value" } else { y.title.clone() }
+    if floor >= 0.0 && y.nums[high.2] > floor * 2.5 { if m > 1 { s.star = .Some((r.at, high.2)) } else { s.head = "$one peaks at ${say_at(y, high.2)} $at ${say_at(x, high.2)}" }; s.lead("${if m > 1 { "${named[tall]} ${if is_many(named[tall]) { "peak" } else { "peaks" }}" } else { "Peaks" }} at ${say_at(y, high.2)} $at ${say_at(x, high.2)}"); return }
     if list.len() == 1 {
+        // Where a line that goes up and down happens to begin and end says nothing; how far it goes does.
+        let low = lows.lookup(runs[e.0].to_u64()) ?? e.0
+        if restless(x, y, runs, runs[e.0]) && y.nums[low] < y.nums[e.2] {
+            s.head = "$one ranges from ${say_at(y, low)} to ${say_at(y, e.2)}"
+            s.lead("Lowest ${say_at(y, low)} $at ${say_at(x, low)}, highest ${say_at(y, e.2)} $at ${say_at(x, e.2)}")
+            return
+        }
         let c = grew(y, y.nums[e.0], y.nums[e.1])
+        if c != "" && c != "unchanged" { s.head = "$one is $c since ${say_at(x, e.0)}" }
         s.lead("${say_at(y, e.0)} $at ${say_at(x, e.0)} to ${say_at(y, e.1)} $at ${say_at(x, e.1)}${if c == "" { "" } else { ", $c" }}")
         return
     }
     if list.len() > 12 {
         let up: u64 = 0
         for q in list { if y.nums[q.1] > y.nums[q.0] { up += 1 } }
+        // One that ends well above the next is what the eye goes to.
+        if y.nums[e.1] > 0.0 && y.nums[e.1] >= y.nums[list[1].1] * 1.2 {
+            s.star = .Some((r.at, e.1))
+            s.lead("${named[0]} ${if is_many(named[0]) { "end" } else { "ends" }} highest at ${say_at(y, e.1)}; ${if up == list.len() { "all $up" } else { "$up of ${list.len()}" }} rise between ${say_at(x, e.0)} and ${say_at(x, e.1)}")
+            return
+        }
         s.lead("${if up == list.len() { "All $up" } else { "$up of ${list.len()}" }} rise between ${say_at(x, e.0)} and ${say_at(x, e.1)}")
         return
     }
@@ -753,7 +784,22 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     let top: f64 = 0.0
     for k in 0..list.len() { let q = list[k]; let a = y.nums[q.0]; let z = y.nums[q.1]; if a > 0.0 && z / a > top && !restless(x, y, runs, runs[q.0]) { top = z / a; best = k } }
     let c = if top > 1.0 { grew(y, y.nums[list[best].0], y.nums[list[best].1]) } else { "" }
-    let end = "${named[0]} ${if named[0].ends_with("s") { "end" } else { "ends" }} highest at ${say_at(y, e.1)}"
+    // A line that falls further than any other rises is the news.
+    let worst: u64 = 0
+    let drop: f64 = 1.0
+    for k in 0..list.len() { let q = list[k]; let a = y.nums[q.0]; let z = y.nums[q.1]; if a > 0.0 && z > 0.0 && z / a < drop && !restless(x, y, runs, runs[q.0]) { drop = z / a; worst = k } }
+    if drop < 0.8 && 1.0 / drop > top {
+        let q = list[worst]
+        let fell = grew(y, y.nums[q.0], y.nums[q.1])
+        if fell != "" {
+            s.star = .Some((r.at, q.1))
+            s.head = "${named[worst]} ${if is_many(named[worst]) { "are" } else { "is" }} $fell since ${say_at(x, q.0)}"
+            s.lead("${named[worst]} fell most, $fell since ${say_at(x, q.0)}; ${named[0]} ${if is_many(named[0]) { "end" } else { "ends" }} highest at ${say_at(y, e.1)}")
+            return
+        }
+    }
+    let end = "${named[0]} ${if is_many(named[0]) { "end" } else { "ends" }} highest at ${say_at(y, e.1)}"
+    s.star = .Some((r.at, e.1))
     s.lead(if c == "" { end } else { if best == 0 { "$end, $c since ${say_at(x, e.0)}" } else { "$end; ${named[best]} grew most, $c since ${say_at(x, list[best].0)}" } })
 }
 
@@ -1094,7 +1140,7 @@ priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str
     let by: Vec<str> = []
     for v in along { let t = soft(v.title); by.push(if one_of(t, ["key", "name", "id", "ID"]) { one_of_many(d.sets[r.set].name) } else { t }) }
     for v in r.ins { by.push(soft(v.title)) }
-    if r.color is .Some(c) { if c.kind != .Num && c.title != of && !(along.len() > 0 && c.title == along[0].title) { by.push(soft(c.title)) } }
+    if r.color is .Some(c) { if c.kind != .Num && !(r.gap && c.title == "Side") && c.title != of && !(along.len() > 0 && c.title == along[0].title) { by.push(soft(c.title)) } }
     if r.each is .Some(e) { by.push(soft(e.title)) }
     let clean: Vec<str> = []
     for b in by { if b != "" && !lower(what).contains(" each ${lower(b)}") && b != "field" && b != "value" && "${b}s" != lower(what) && !clean.contains(b) { clean.push(b.clone()) } }

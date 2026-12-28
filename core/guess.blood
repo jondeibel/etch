@@ -35,7 +35,9 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     let nest = ""
     for i in 0..s.cols.len() { if lower(s.cols[i].name) == "parent" { nest = s.cols[i].name.clone() } }
     let nums: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Num && measures(s.cols[i], s.rows)]
-    nums.sort_by({ a, b => order(worth(s.cols[a].name), worth(s.cols[b].name)) })
+    // A column that most rows leave empty says little about them.
+    let gaps: Vec<f64> = [if [1u64 for x in c.nums if std.f64.is_nan(x)].len() * 2 > s.rows { 3.0 } else { 0.0 } for c in s.cols]
+    nums.sort_by({ a, b => order(worth(s.cols[a].name) + gaps[a], worth(s.cols[b].name) + gaps[b]) })
     if nums.len() > 1 && lower(s.cols[nums[0]].name) == "x" { nums.swap(0, 1) }
     let named: Option<u64> = .None
     // A title says more than an id, and a name no other row has says more than one that several share.
@@ -44,7 +46,11 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     let time: Option<u64> = .None
     for i in 0..s.cols.len() { if time.is_none() && s.cols[i].kind == .Time { time = .Some(i) } }
     for i in 0..s.cols.len() { if time.is_none() && (s.cols[i].kind == .Time || (s.cols[i].kind == .Num && lower(s.cols[i].name) == "year" && kinds_in(s.cols[i], 4) > 3)) { time = .Some(i) } }
-    let group = few_groups(s, 2, 12, 9999)
+    // Weeks, stages or months written out run along like dates, once something splits them into lines.
+    let steps: Option<u64> = .None
+    if time.is_none() && named.is_none() && nest == "" { for i in 0..s.cols.len() { if steps.is_none() && follows_on(s.cols[i]) { if few_groups(s, 2, 8, i) is .Some(g) { if kinds_in(s.cols[i], 60) * kinds_in(s.cols[g], 9) <= s.rows * 2 { steps = .Some(i) } } } } }
+    if steps.is_some() { time = steps }
+    let group = few_groups(s, 2, 12, steps ?? 9999)
     if named.is_none() && time.is_none() && nest == "" { time = counter(s, group, nums) }
     if time is .Some(t) { nums.retain({ i => i != t }) }
     let own = if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }
@@ -451,3 +457,10 @@ priv fn jumpy(t: data.Col, y: data.Col) -> bool {
     gap > off * 0.6
 }
 priv fn holds(s: data.Set, name: str) -> bool { s.cols.any({ c => c.name == name }) }
+
+/// Names that come one after another, such as "Week 3", "Stage 2" or "Mar", three of them at least.
+priv fn follows_on(c: data.Col) -> bool {
+    if c.kind != .Text || kinds_in(c, 61) < 3 || kinds_in(c, 61) > 60 { return false }
+    let v = from_texts(c.texts, c.name)
+    v.ordered && (counted_names(v.levels).is_some() || v.levels.all({ l => if natural_rank(l) is .Some(k) { k < 31.0 } else { l == "" } }))
+}

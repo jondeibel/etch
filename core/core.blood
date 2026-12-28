@@ -259,7 +259,7 @@ priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
 }
 
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
-priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [], priv told: bool = false }
+priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [], priv told: bool = false, priv hints: Vec<str> = [] }
 
 /// Links often start or end at something the list of boxes leaves out, such as "Internet". A few such names get a box of their own.
 priv fn with_strays(d: data.Data, layers: [Layer]) -> Option<(data.Data, Vec<str>)> {
@@ -481,15 +481,22 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     // What contours say comes before what the dots under them say.
     let risen = rs.any({ r => r.mark == .Level })
     let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
-    for r in rs { if !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if is_profile(d, r) { profile_facts(d, r, mut s) } else { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } }; if risen { s.first = was } } }
-    if c.rows.len() == 0 && !rs.any({ r => is_profile(d, r) }) { for r in rs { all_numbers(r, mut s) } }
+    for r in rs { if !r.echo && !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if is_profile(d, r) { profile_facts(d, r, mut s) } else { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } }; if risen { s.first = was } } }
+    // Who is ahead of whom says more than which single value is highest.
+    for r in rs { if r.found.len() > 0 && !r.echo { s.head = r.top.clone(); s.first = r.found[0].clone() } }
+    if c.rows.len() == 0 && !rs.any({ r => is_profile(d, r) }) { for r in rs { if !r.echo { all_numbers(r, mut s) } } }
+    // Without a title of the agent's own, the finding is the title and what is drawn stands under it.
+    let bold = c.own_words && c.title == "" && !c.told && c.rows.len() == 0 && rs.len() > 0
+    if bold { starred(mut rs, mut s) }
+    let top = if bold { headline(s, rs, lead_of(d, rs)) } else { "" }
+    for t in c.hints { add(mut s.guess, t.clone()) }
     apart_by_unit(mut rs, mut s)
     let title = if c.title != "" { c.title.clone() } else { if rs.len() > 0 { plain_title(d, rs[lead_of(d, rs)]) } else { "" } }
     if c.title == "" && rs.len() > 0 { if rs[0].z is .Some(z) { if z.title != "" && (if rs[0].color is .Some(k) { k.title != z.title } else { true }) && !lower(title).contains(lower(z.title)) { title = "$title, ${soft(z.title)} as height" } } }
     let shown: Vec<str> = []
     // Who writes `tip=` wants to know what came of it, and shouldn't have to draw again for that.
     let over = ""
-    for r in rs { if r.about.is_some() { continue }; shown.push(shows(d, r)); if over == "" && r.tips.len() > 0 && r.n > 0 { let (t, ps) = tell_in(d, r, 0, rs.any({ q => q.canvas })); over = "Hover shows, for example: ${std.text.join([if t == "" { "" } else { "$t; " }, std.text.join([if p.0 == "" { p.1.clone() } else { "${p.0} ${p.1}" } for p in ps], "; ")], "")}." } }
+    for r in rs { if r.about.is_some() || r.echo { continue }; shown.push(shows(d, r)); if over == "" && r.tips.len() > 0 && r.n > 0 { let (t, ps) = tell_in(d, r, 0, rs.any({ q => q.canvas })); over = "Hover shows, for example: ${std.text.join([if t == "" { "" } else { "$t; " }, std.text.join([if p.0 == "" { p.1.clone() } else { "${p.0} ${p.1}" } for p in ps], "; ")], "")}." } }
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
     for r in rs { say_size(r, pal.hold.is_some(), mut o) }
     let first: Option<Teach> = .None
@@ -531,7 +538,8 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
     if clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }
     s.facts.reverse()
-    let scene = o.json(title, sub)
+    if top != "" { sub = title.clone() }
+    let scene = o.json(if top != "" { top.clone() } else { title.clone() }, sub)
     let notes = if o.notes.len() > 0 { o.notes_json() } else { "[]" }
     o.notes = []
     Drew { scene, notes, sub: sub.clone(), plain: if c.told { o.json(title, "") } else { "" }, said: s, title }
@@ -565,7 +573,7 @@ priv fn said_so(facts: [str]) -> str {
 /// Draws one step; a layer with `play=` makes it run through every moment.
 priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film: Film) {
     let clock = try { moments(d, c.layers)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
-    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone(), told: c.told }
+    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone(), told: c.told, hints: c.hints.clone() }
     if clock.len() < 2 {
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
@@ -1093,6 +1101,15 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
             for k in 0..sheets[i].shots.len() { if sheets[i].shots[k].fresh { sheets[i].shots[k].layers = narrowed(d, sheets[i].shots[k].layers, f) } }
         }
     }
+    // What is measured from something else is worked out once the picture is settled.
+    let turned: Vec<Vec<Way>> = []
+    for i in 0..sheets.len() {
+        turned.push(if sheets[i].shots.len() == 0 { gap_ways(mut d, sheets[i].layers, mut wrong) } else { [] })
+        sheets[i].layers = if turned[i].len() > 0 && turned[i][0].name == "Gap" { turned[i][0].layers.clone() } else { all_against(mut d, sheets[i].layers, mut wrong) }
+        // Of two, who is ahead and where that turns is the story, unless they keep changing places.
+        if turned[i].len() > 0 && turned[i][0].name == "" { let told = turned[i][0].layers[0].found.clone(); if told.len() > 0 && !told[0].contains(", most of all ") { sheets[i].layers[0].found = told; sheets[i].layers[0].top = turned[i][0].layers[0].top.clone() } }
+        for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = all_against(mut d, sheets[i].shots[k].layers, mut wrong) }
+    }
     let pal = Palette { known: Map.new() }
     let views: Vec<View> = []
     let check = if made.len() > 0 { "Made ${std.text.join(made, ". Made ")}.\n" } else { "" }
@@ -1101,7 +1118,12 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
     for sh in sheets {
         k += 1
         let film = Film { steps: [], check: "", title: "", wrong: [] }
-        let parts = same_bins(d, shown_parts(sh))
+        let seen = sh.clone()
+        let told: Vec<str> = []
+        if sh.shots.len() == 0 { let e = edited(d, sh.layers); seen.layers = e.layers.clone(); told = e.told.clone() }
+        if turned[k - 1].len() == 2 && turned[k - 1][0].layers[0].mark == .Bar && turned[k - 1][1].layers[0].mark != .Bar { told.push("the distances are bars, so it shows where they cross over; `thick=2` draws a line") }
+        let parts = same_bins(d, shown_parts(seen))
+        if parts.len() == 1 { parts[0].cast.hints = move told }
         pal.story = parts.len() > 1
         pal.style = sh.style.clone()
         let i: u64 = 0
@@ -1127,7 +1149,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         if phone == "" { phone = film.phone.clone() }
         let first = film.steps[0].scene.clone()
         let calm = film.steps.len() == 1 && film.wrong.len() == 0 && first.len() < (if sh.layers.any({ l => l.has(.Z) }) { MOST_SCENE / 3 } else { MOST_SCENE })
-        let others = if calm { ways(d, sh.layers) } else { [] }
+        let others = if calm { with_gap(ways(d, sh.layers), turned[k - 1], sh.layers) } else { [] }
         let more: Vec<View> = []
         for i in 1..others.len() {
             let alt = Film { steps: [], check: "", title: "", wrong: [] }

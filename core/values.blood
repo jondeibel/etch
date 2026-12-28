@@ -38,6 +38,8 @@ pub struct Vals {
     pub as_is: bool = false
     /// The axis runs from large to small; the numbers are held negated.
     pub flip: bool = false
+    /// A distance from something, written `+4` when above it.
+    pub signed: bool = false
     /// When several columns are shown as one and are measured differently, what each value is measured in.
     pub units: Vec<Unit> = []
     /// Only counts off, as in `k=1..12`, so its highest and lowest say nothing.
@@ -423,9 +425,51 @@ priv fn is_bearing(v: Vals) -> bool {
     lo >= 0.0 && hi <= 360.0 && hi > 180.0
 }
 
+/// Words that count off as they go. "Product 12" is only a name, so not every word with a number has an order.
+priv const COUNTING: [str; 44] = ["stage", "week", "wk", "day", "phase", "step", "round", "level", "lvl", "year", "yr", "grade", "sprint", "month", "quarter", "wave", "season", "episode", "ep", "lap", "gen", "generation", "epoch", "version", "ver", "v", "tier", "chapter", "period", "cycle", "iteration", "iter", "attempt", "act", "turn", "inning", "game", "match", "decile", "quartile", "quintile", "milestone", "release", "hour"]
+
+/// Where "Stage 4" or "4-2" comes among its kind, or nothing when the names aren't numbered that way.
+priv fn counted_names(levels: [str]) -> Option<Vec<f64>> {
+    let out: Vec<f64> = []
+    let word: Option<str> = .None
+    for l in levels {
+        if l == "" { out.push(1e12); continue }
+        let b = std.bytes.of_str(l)
+        let at: u64 = 0
+        while at < b.len() && !(b[at] >= 48 && b[at] <= 57) { at += 1 }
+        let name = std.text.replace(std.text.replace(lower(l[0..at]), "_", " "), "-", " ").trim().clone()
+        if word is .Some(w) { if w != name { return .None } } else { word = .Some(name.clone()) }
+        // Up to three numbers, such as those of version 1.10.2, the first weighing most.
+        let parts: Vec<f64> = []
+        let now: f64 = -1.0
+        for k in at..b.len() {
+            if b[k] >= 48 && b[k] <= 57 { now = (if now < 0.0 { 0.0 } else { now * 10.0 }) + (b[k] - 48).to_f64(); continue }
+            if now < 0.0 || !(b[k] == 45 || b[k] == 46) { return .None }
+            parts.push(now)
+            now = -1.0
+        }
+        if now < 0.0 { return .None }
+        parts.push(now)
+        if parts.len() > 3 || parts.any({ p => p >= 10000.0 }) { return .None }
+        if name == "" && parts.len() != 2 { return .None }
+        while parts.len() < 3 { parts.push(0.0) }
+        out.push(parts[0] * 1e6 + parts[1] * 1e2 + parts[2] * 0.001)
+    }
+    let .Some(w) = word else { return .None }
+    if w != "" { let last = w.split(" "); if !one_of(last[last.len() - 1], COUNTING) { return .None } }
+    .Some(out)
+}
+
 /// Puts levels in their well-known order when all of them have a place in it.
 pub fn settle_levels(mut v: Vals) {
     if v.levels.len() < 2 || v.levels.len() > 400 { return }
+    if counted_names(v.levels) is .Some(at) {
+        let idx: Vec<u64> = Vec.from_fn(at.len(), { i => i })
+        idx.sort_by({ a, b => order(at[a], at[b]) })
+        reorder(mut v, idx)
+        v.ordered = true
+        return
+    }
     let round = is_compass(v.levels)
     let ranks: Vec<f64> = []
     for l in v.levels {
@@ -437,6 +481,14 @@ pub fn settle_levels(mut v: Vals) {
     let hi: f64 = 0.0
     for r in ranks { if r < 1e11 { lo = std.f64.min(lo, r); hi = std.f64.max(hi, r) } }
     if !round && ((lo < 1000.0) != (hi < 1000.0) || (lo < 1000.0 && hi - lo > 12.0)) { return }
+    // Nov, Dec, Jan is a run of its own that crosses New Year, and so is a week from Sunday on.
+    if !round && ranks.len() > 2 && hi < 31.0 && (lo > 12.0 || hi < 13.0) {
+        let first: f64 = if lo > 12.0 { 21.0 } else { 1.0 }
+        let last: f64 = if lo > 12.0 { 27.0 } else { 12.0 }
+        let runs_over = true
+        for i in 1..ranks.len() { if !(ranks[i] == ranks[i - 1] + 1.0 || ranks[i - 1] == last && ranks[i] == first) { runs_over = false } }
+        if runs_over { v.ordered = true; return }
+    }
     let idx: Vec<u64> = Vec.from_fn(ranks.len(), { i => i })
     idx.sort_by({ a, b => order(ranks[a], ranks[b]) })
     reorder(mut v, idx)
@@ -1622,7 +1674,7 @@ priv fn picks_out(e: Expr) -> bool { if e is .Call { f, args } { f == "if" && ar
 /// Whether the total of a column with this name (in lower case) means anything: people add up, prices don't.
 pub fn additive(w: str) -> bool {
     let no: Vec<str> = ["rate", "ratio", "score", "temp", "avg", "average", "mean", "median", "price", "percent", "pct", "speed", "expect", "index", "density", "latency", "year", "latitude", "longitude", "retention", "churn", "margin", "fertility", "per capita", "per_capita"]
-    !no.any({ t => w.contains(t) }) && !w.replace("_", " ").replace("-", " ").split(" ").any({ t => one_of(t, ["per", "age", "rank", "id", "share", "grade", "position", "level", "week", "month", "day", "version"]) })
+    !no.any({ t => w.contains(t) }) && !w.replace("_", " ").replace("-", " ").split(" ").any({ t => one_of(t, ["per", "rating", "ratings", "age", "rank", "id", "share", "grade", "position", "level", "week", "month", "day", "version"]) })
 }
 
 /// 1, 2, 3 and so on: the numbers of the rows, which add up to nothing.

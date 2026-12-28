@@ -1,0 +1,209 @@
+/// What someone who edits charts for a living would change about a plain request before it is drawn.
+/// A line that says how it wants to look is left alone, and every change is told, with the words that undo it.
+namespace core
+
+/// From this many readings on a line that shakes is a hedge of spikes.
+priv const MANY: u64 = 100
+/// How far a line has to hop from one reading to the next, as a part of its whole height, to count as shaking.
+priv const SHAKY: f64 = 0.03
+/// Rows that are at most this part of all, alone on at least `LONELY` of the time shown, are strays.
+priv const FEW: f64 = 0.01
+priv const LONELY: f64 = 0.15
+
+/// The layers as they are drawn, and what to tell the agent.
+pub struct Edited { pub layers: Vec<Layer>, pub told: Vec<str> = [] }
+
+pub fn edited(d: data.Data, layers: [Layer]) -> Edited {
+    let as_is = Edited { layers: layers.to_vec() }
+    let marks = [1u64 for l in layers if l.mark != .Rule && l.mark != .Text].len()
+    if marks != 1 || layers.any({ l => l.kids.len() > 0 || l.bare || l.drew || l.live || l.has(.Play) || l.has(.Z) || l.runs.len() > 0 }) { return as_is }
+    let out: Vec<Layer> = []
+    let told: Vec<str> = []
+    for l in layers {
+        if l.mark != .Line && l.mark != .Bar { out.push(l.clone()); continue }
+        let q = without_strays(d, l, mut told)
+        let two = if q.mark == .Line { calmed(d, q, mut told) } else { part_done(d, q, mut told) }
+        for t in two { out.push(t.clone()) }
+    }
+    Edited { layers: move out, told: move told }
+}
+
+priv fn untouched(l: Layer) -> bool { let w = l.wear; w.words.len() == 0 && w.round < 0.0 && w.thick == 0.0 && w.fade == 0.0 && w.tint == "" && w.to == "" }
+
+/// The column a key goes by when it is a date as it stands, or dates gathered into weeks, months or years.
+priv fn dated_col(d: data.Data, l: Layer, k: Key) -> Option<(u64, u64, str)> {
+    let .Some(c) = l.chan(k) else { return .None }
+    if c.vals.len() != 1 || c.to.is_some() { return .None }
+    let used: Vec<str> = []
+    names_in(c.vals[0], mut used)
+    if used.len() != 1 { return .None }
+    let set = l.set ?? (if d.sets.len() == 1 { 0 } else { return .None })
+    let .Some(col) = find_col(d.sets[set], used[0]) else { return .None }
+    if d.sets[set].cols[col].kind != .Time { return .None }
+    .Some((set, col, used[0].clone()))
+}
+
+/// A few rows dated far from all the others, such as films from 2046, would squeeze everything else into a corner.
+priv fn without_strays(d: data.Data, l: Layer, mut told: Vec<str>) -> Layer {
+    if l.mark != .Line { return l.clone() }
+    let .Some((set, col, name)) = dated_col(d, l, .X) else { return l.clone() }
+    if l.filter is .Some(f) { let used: Vec<str> = []; names_in(f, mut used); if used.any({ u => lower(u) == lower(name) }) { return l.clone() } }
+    let c = d.sets[set].cols[col]
+    let at: Vec<f64> = [x for x in c.nums if std.f64.is_finite(x)]
+    if at.len() < 200 { return l.clone() }
+    at.sort_by({ a, b => order(a, b) })
+    let n = at.len()
+    let few = std.f64.floor(n.to_f64() * FEW).to_u64()
+    let whole = at[n - 1] - at[0]
+    if whole <= 0.0 { return l.clone() }
+    let q = l.clone()
+    // The date that leaves the longest empty stretch behind for the rows it drops.
+    // Only late ones: early rows are few in most data, and real.
+    let cut = n - 1 - few
+    for k in n - 1 - few..n - 1 { if at[k + 1] - at[k] > at[cut + 1] - at[cut] { cut = k } }
+    let late = at[cut]
+    if (at[n - 1] - late) / whole >= LONELY {
+        let k = [1u64 for x in at if x > late].len()
+        q.filter = .Some(both_tests(q.filter, .Two { op: .Le, a: Box.new(Expr.Name(name.clone())), b: Box.new(Expr.When(late, late)) }))
+        told.push("left out $k of $n rows, dated after ${day_text(late)} and as late as ${day_text(at[n - 1])}, which would squeeze the rest; a `where` on ${tick(name)} keeps them")
+    }
+    q
+}
+priv fn both_tests(old: Option<Expr>, move now: Expr) -> Expr { if old is .Some(f) { .Two { op: .And, a: Box.new(f.clone()), b: Box.new(now) } } else { now } }
+
+/// One line that shakes from reading to reading steps back behind its own trend.
+priv fn calmed(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
+    let plain: Vec<Layer> = [l.clone()]
+    if !untouched(l) || l.has(.Color) || l.has(.By) || l.has(.Each) || l.has(.Size) || l.has(.Sort) || l.has(.Focus) || l.has(.Label) || l.polar || l.wind.is_some() || l.moving { return plain }
+    let .Some(y) = l.chan(.Y) else { return plain }
+    if y.vals.len() != 1 || y.to.is_some() || has_window(y.vals[0]) || !l.has(.X) { return plain }
+    let s = Said.new()
+    let r = try { ready(d, l, .None, .None, mut s)? } catch { Fault.Say { .. } => return plain }
+    let (Option.Some(rx), Option.Some(ry)) = (r.x.clone(), r.y.clone()) else { return plain }
+    if ry.kind != .Num || rx.kind == .Text || rx.kind == .Flag || r.x2.is_some() || r.y2.is_some() || distinct(series(r)) > 1 { return plain }
+    let ids: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(rx.nums[i]) && std.f64.is_finite(ry.nums[i])]
+    if ids.len() < MANY { return plain }
+    ids.sort_by({ a, b => order(rx.nums[a], rx.nums[b]) })
+    let hops: Vec<f64> = [std.f64.abs(ry.nums[ids[i]] - ry.nums[ids[i - 1]]) for i in 1..ids.len()]
+    hops.sort_by({ a, b => order(a, b) })
+    let tall: Vec<f64> = [ry.nums[i] for i in ids]
+    tall.sort_by({ a, b => order(a, b) })
+    let reach = quantile(tall, 0.95) - quantile(tall, 0.05)
+    if reach <= 0.0 || quantile(hops, 0.5) < reach * SHAKY { return plain }
+    let faint = l.clone()
+    faint.wear.fade = 0.35
+    faint.wear.thick = 1.0
+    faint.behind = true
+    let trend = l.clone()
+    for c in mut trend.chans { if c.key == .Y { c.vals = [Expr.Call { f: "smooth", args: [y.vals[0].clone()] }] } }
+    trend.wear.thick = 3.0
+    trend.wear.tint = "s1"
+    trend.quote = ""
+    trend.echo = true
+    told.push("the readings are faint behind their trend, because they jump up and down; `thick=2` draws them as a plain line")
+    [move faint, move trend]
+}
+priv fn series(r: Ready) -> Vals { numbers([k.to_f64() for k in series_of(r, true)], "") }
+
+/// How far each task is, when the data has a column for it: the bar is pale, and the part that is done is solid.
+priv fn part_done(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
+    let plain: Vec<Layer> = [l.clone()]
+    if !untouched(l) || l.polar || l.has(.Each) || l.has(.By) || l.has(.Focus) || l.has(.Size) { return plain }
+    let set = l.set ?? (if d.sets.len() == 1 { 0 } else { return plain })
+    let along: Option<Key> = .None
+    for k in [Key.X, Key.Y] { if l.chan(k) is .Some(c) { if c.vals.len() == 1 && c.to.is_some() { along = .Some(k) } } }
+    let .Some(key) = along else { return plain }
+    let .Some(c) = l.chan(key) else { return plain }
+    let .Some(far) = c.to else { return plain }
+    let (a, b) = (c.vals[0].clone(), far.clone())
+    if !is_date(d, set, a) || !is_date(d, set, b) { return plain }
+    let t = d.sets[set]
+    let done = t.cols.len()
+    for i in 0..t.cols.len() { if done == t.cols.len() && t.cols[i].kind == .Num && one_of(lower(t.cols[i].name).replace("_", " ").replace("%", "").trim(), ["done", "progress", "complete", "completed", "completion", "percent done", "percent complete", "pct complete", "pct done"]) { done = i } }
+    if done == t.cols.len() { return plain }
+    // Done as a share of 1 or of 100; anything else is something else.
+    let most: f64 = 0.0
+    for x in t.cols[done].nums { if std.f64.is_nan(x) { continue }; if x < 0.0 || x > 100.0 { return plain }; most = std.f64.max(most, x) }
+    if most <= 0.0 { return plain }
+    let part: Expr = if most <= 1.0 { .Name(t.cols[done].name.clone()) } else { .Two { op: .Div, a: Box.new(Expr.Name(t.cols[done].name.clone())), b: Box.new(Expr.Num(100.0)) } }
+    let base = l.clone()
+    base.wear.fade = 0.3
+    let solid = l.clone()
+    solid.quote = ""
+    solid.echo = true
+    solid.chans.retain({ q => q.key != .Label && q.key != .Tip })
+    for q in mut solid.chans { if q.key == key { q.to = .Some(.Two { op: .Add, a: Box.new(a.clone()), b: Box.new(Expr.Two { op: .Mul, a: Box.new(Expr.Two { op: .Sub, a: Box.new(b.clone()), b: Box.new(a.clone()) }), b: Box.new(part.clone()) }) }) } }
+    told.push("the solid part of each bar is how much is done, from ${tick(t.cols[done].name)}; `opacity=1` draws plain bars")
+    [move base, move solid]
+}
+priv fn is_date(d: data.Data, set: u64, e: Expr) -> bool { if e is .Name(n) { if find_col(d.sets[set], n) is .Some(k) { return d.sets[set].cols[k].kind == .Time } }; false }
+priv fn day_text(t: f64) -> str { say_time(t, .Day) }
+
+/// Among more lines than there are colours, the one the finding is about is the only one in colour.
+priv fn starred(mut rs: Vec<Ready>, mut s: Said) {
+    let .Some((at, i)) = s.star else { return }
+    if rs.count({ r => r.mark == .Line }) != 1 || rs.any({ r => r.focus.len() > 0 }) { return }
+    for r in mut rs {
+        if r.at != at || r.mark != .Line || i >= r.n || r.each.is_some() { continue }
+        let .Some(c) = r.color.clone() else { return }
+        if c.kind != .Text || distinct(c) <= 8 { return }
+        let runs = series_of(r, true)
+        r.focus = [if k == runs[i] { 1.0 } else { 0.0 } for k in runs]
+        add(mut s.guess, "only ${say_at(c, i)} is in colour, as the finding is about it; `focus=` picks out others")
+    }
+}
+
+/// Names in focus have a colour even when they are too small to get one of the few there are.
+priv fn lit_up(mut p: Paint, r: Ready) {
+    let .Some(c) = r.color else { return }
+    if p.job != .Which || r.focus.len() != c.nums.len() { return }
+    let hot: Set<str> = Set.new()
+    for i in 0..c.nums.len() { if r.focus[i] == 1.0 && !std.f64.is_nan(c.nums[i]) { hot.insert(say(c, c.nums[i])) } }
+    for i in 0..p.names.len() {
+        if p.tokens[i] != "other" || !hot.contains(p.names[i]) { continue }
+        for j in 0..p.names.len() { if p.tokens[j] != "other" && !hot.contains(p.names[j]) { p.tokens.swap(i, j); break } }
+    }
+}
+
+/// The longest finding that still reads as a title.
+priv const TITLE_MOST: u64 = 64
+
+/// The finding as a title, or nothing when it doesn't make a good one.
+priv fn headline(s: Said, rs: [Ready], lead: u64) -> str {
+    let r = rs[lead]
+    if !one_of_five(r.mark) || r.canvas || r.rail || r.polar || r.z.is_some() || r.place == .Map || (r.on(true).is_none() && r.on(false).is_none()) || is_log(r) { return "" }
+    let t = if s.head != "" { s.head.clone() } else { s.first.clone() }
+    let parts = t.split("; ")
+    t = parts[0].clone()
+    t = t.split(", then ")[0].clone()
+    // What stands in brackets is for who wants to check.
+    if t.ends_with(")") { t = t.split(" (")[0].clone() }
+    if t.len() == 0 || t.len() > TITLE_MOST { return "" }
+    let b = std.bytes.of_str(t)
+    if !(b[0] >= 65 && b[0] <= 90 || b[0] >= 97 && b[0] <= 122 || b[0] >= 128) || t.starts_with("Peaks ") { return "" }
+    "${upper(t[0..1])}${t[1..t.len()]}"
+}
+priv fn one_of_five(m: Mark) -> bool { m == .Line || m == .Bar || m == .Area || m == .Dot || m == .Cell }
+
+/// Whether readings jump up and down so much that two of them say little about the others.
+priv fn shaky(run: [f64]) -> bool {
+    if run.len() < 12 { return false }
+    let hops: Vec<f64> = [std.f64.abs(run[i] - run[i - 1]) for i in 1..run.len()]
+    hops.sort_by({ a, b => order(a, b) })
+    let turns: u64 = 0
+    for i in 2..run.len() { if (run[i] - run[i - 1]) * (run[i - 1] - run[i - 2]) < 0.0 { turns += 1 } }
+    let (lo, hi) = range_of(run)
+    hi > lo && quantile(hops, 0.5) > (hi - lo) * 0.1 && turns * 3 > run.len()
+}
+
+/// The average, with three figures: more would claim more than an average of a few readings knows.
+priv fn plain_mean(xs: [f64]) -> f64 {
+    let sum: f64 = 0.0
+    for x in xs { sum += x }
+    let mean = sum / xs.len().to_f64()
+    if mean == 0.0 { return 0.0 }
+    let step = std.f64.pow(10.0, std.f64.floor(std.f64.log10(std.f64.abs(mean))) - 2.0)
+    if step >= 1.0 { return std.f64.round(mean) }
+    let k = std.f64.round(1.0 / step)
+    std.f64.round(mean * k) / k
+}

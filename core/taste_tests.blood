@@ -1,0 +1,77 @@
+/// What a plain request gets that nobody asked for: a trend, a solid part, one line in colour, a finding as title.
+namespace core
+
+priv fn taste(text: str, spec: str) -> Answer {
+    let none: Vec<data.Set> = []
+    let d = try { data.read(text, "things")? } catch { _ => data.Data { sets: move none, notes: [] } }
+    draw(d, spec, 720.0, "")
+}
+
+priv const WORK: str = "task,start,end,done\nDesign,2026-01-05,2026-01-20,100\nBuild,2026-01-21,2026-03-01,60\nTest,2026-03-02,2026-03-20,0\n"
+
+/// A reading a day from the first of 2020; every other one is `jump` higher.
+priv fn daily(n: u64, jump: f64) -> str {
+    let t = "date,level\n"
+    for i in 0..n { let day = say_time(1577836800000.0 + i.to_f64() * 86400000.0, .Day); t.push("\"$day\",${i.to_f64() / 10.0 + (if i % 2 == 0 { jump } else { 0.0 })}\n") }
+    t
+}
+/// Twelve places, of which the last ends far above the rest.
+priv fn places() -> str {
+    let t = "year,place,sold\n"
+    for p in 0u64..12 { for y in 0u64..5 { t.push("${2015 + y},P${p + 10},${10 + p + (if p == 11 { y * 20 } else { y })}\n") } }
+    t
+}
+
+test "a line that jumps up and down is faint behind its trend, unless it says how it looks" {
+    let a = taste(daily(300, 8.0), "line x=date y=level")
+    assert a.ok
+    assert a.check.contains("faint behind their trend")
+    // The trend repeats the readings, so it isn't told as a second line.
+    assert a.check.contains("drew 1 line from")
+    assert !taste(daily(300, 8.0), "line x=date y=level thick=2").check.contains("faint")
+    assert !taste(daily(300, 0.0), "line x=date y=level").check.contains("faint")
+    assert !taste(daily(60, 8.0), "line x=date y=level").check.contains("faint")
+}
+
+test "tasks with a column for how much is done get a solid part, and plain bars on request" {
+    let a = taste(WORK, "bar y=task x=start..end")
+    assert a.ok && a.check.contains("the solid part of each bar is how much is done")
+    assert a.check.contains("drew 3 bars")
+    assert !taste(WORK, "bar y=task x=start..end opacity=1").check.contains("solid part")
+    // A column that goes past 100 isn't a share.
+    assert !taste(WORK.replace(",60", ",640"), "bar y=task x=start..end").check.contains("solid part")
+}
+
+test "a few rows dated far too late are left out and told, and a filter keeps them" {
+    let t = "${daily(300, 0.0)}2046-01-01,5\n2045-01-01,5\n"
+    let a = taste(t, "line x=date y=level")
+    assert a.ok && a.check.contains("left out 2 of 302 rows")
+    assert !taste(t, "line x=date y=level where date>2019").check.contains("left out")
+    // Early rows are thin in most data, and real.
+    assert !taste("${daily(300, 0.0)}1928-01-01,5\n", "line x=date y=level").check.contains("left out")
+}
+
+test "among many lines only the one the title is about has a colour" {
+    let a = taste(places(), "line x=year y=sold color=place")
+    assert a.ok && a.check.contains("only P21 is in colour")
+    assert a.views[0].scene.contains("P21 ends highest at 101")
+    let b = taste(places(), "line x=year y=sold color=place focus=P12")
+    assert b.ok && !b.check.contains("only P21")
+    assert !taste(places(), "line x=year y=sold color=place \"Mine\"").check.contains("only P21")
+}
+
+test "the finding is the title and what is drawn stands under it, unless the agent wrote a title" {
+    let t = "team,cost\nRed,30\nBlue,50\nGreen,20\n"
+    let a = taste(t, "bar y=team x=cost")
+    assert a.views[0].scene.contains("Blue is highest at $50\"") && a.views[0].scene.contains("Cost by team")
+    // The tab keeps the plain name.
+    assert a.views[0].name == "Cost by team"
+    let b = taste(t, "bar y=team x=cost \"What teams cost\"")
+    assert b.views[0].scene.contains("What teams cost") && !b.views[0].scene.contains("Blue is highest at $50\"")
+}
+
+test "a point without its other half makes no room on the axis, and ratings are averaged" {
+    let a = taste("year,rating\n2000,5\n2001,6\n2001,8\n2002,7\n2090,\n", "line x=year y=rating")
+    assert a.ok && !a.views[0].scene.contains("2080")
+    assert a.check.contains("is the average")
+}

@@ -60,6 +60,16 @@ pub struct Layer {
     pub wind: Option<Wind> = .None
     /// `nokey` leaves out the lines that say how to read a made-up shape, which are kept in `teach`.
     pub no_key: bool = false
+    /// `vs=`: what amounts are measured from, and what came of it.
+    pub vs: Option<Expr> = .None
+    pub found: Vec<str> = []
+    pub top: str = ""
+    /// Its amounts are distances, so those above zero get a plus sign.
+    pub gap: bool = false
+    /// Added by the picture itself to go with another line.
+    pub echo: bool = false
+    /// Readings that step back behind their trend: a note marks the trend and leaves them faint.
+    pub behind: bool = false
     /// `label=none`: names that would be written by themselves are left out.
     pub hush: bool = false
     /// `bold` words.
@@ -155,7 +165,7 @@ priv fn wants_value(out: [Tok]) -> bool {
     while k > 1 && out[k - 1].t == .Sym && out[k - 1].s == "," && out[k - 2].t != .Sym { k -= 2 }
     if k < 2 || out[k - 1].t != .Sym || !one_of(out[k - 1].s, ["=", "!=", "~"]) { return false }
     let key = lower(out[k - 2].s)
-    if key == "focus" { return true }
+    if key == "focus" || key == "vs" { return true }
     if k > 2 && one_of(lower(out[k - 3].s), ["where", "and", "or", "not"]) { return true }
     key_of(key).is_none() && out.any({ q => q.t == .Word && lower(q.s) == "where" })
 }
@@ -718,6 +728,13 @@ priv fn words() -> Vec<str> {
     ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "note", "canvas", "sharp", "nokey", "bold", "moving", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "shine", "shadow", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
+/// What `vs=` names: a value, a number or an amount.
+priv fn measured_by(mut f: Feed) -> Expr fails { Fault } {
+    let c = chan(mut f, .Focus)?
+    if c.vals.len() != 1 || c.to.is_some() { fail .Say { text: "`vs=` takes one thing to measure from: a name, a number or a column" } }
+    c.vals[0].clone()
+}
+
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
     let vals: Vec<Expr> = []
     let to: Option<Expr> = .None
@@ -788,6 +805,12 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 }
                 f.i = from
             }
+            if w == "vs" || w == "versus" {
+                f.i += 2
+                if l.vs.is_some() { fail .Say { text: "`vs=` is given twice" } }
+                l.vs = .Some(measured_by(mut f)?)
+                continue
+            }
             if key_of(w) is .Some(k) {
                 f.i += 2
                 if k == .T {
@@ -837,7 +860,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             }
             if w == "top" { f.i += 2 } else {
                 if w == "level" || w == "smooth" { fail .Say { text: "`$w=` is for contours, which `path` draws as lines and `shape` as filled bands: `shape x=A y=B level=count()`" } }
-                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip", "z", "align", "moving"]
+                let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip", "z", "align", "moving", "vs"]
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
@@ -911,6 +934,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         let how = recipe(w)
         if how != "" { fail .Say { text: "there is no `$raw`; write it with pieces: $how" } }
         if one_name(w, names) { fail .Say { text: "`$raw` is a column, so give it a key, such as `color=$raw` or `label=$raw`" } }
+        if (w == "vs" || w == "versus") && marked && l.vs.is_none() && !f.done() { l.vs = .Some(measured_by(mut f)?); continue }
         // `color team` and `focus team=Core` mean `color=team` and `focus=Core`.
         if key_of(w) is .Some(k) {
             let ahead = f.i + 1 < f.toks.len() && f.toks[f.i + 1].t == .Sym && f.toks[f.i + 1].s == "="
@@ -1254,6 +1278,7 @@ priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
         }
         if change.tops.len() > 0 { out[i].tops = change.tops.clone() }
         if change.pile != .Auto { out[i].pile = change.pile }
+        if change.vs.is_some() && i == lead { out[i].vs = change.vs.clone() }
         for w in change.wear.words { if !out[i].wear.words.contains(w) { out[i].wear.words.push(w.clone()) } }
         if change.wear.tint != "" { out[i].wear.tint = change.wear.tint.clone(); out[i].wear.to = change.wear.to.clone(); out[i].chans.retain({ q => q.key != .Color }) }
         if change.wear.round >= 0.0 { out[i].wear.round = change.wear.round }

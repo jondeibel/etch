@@ -1,0 +1,58 @@
+/// `vs=`, names that count, and what is never added up.
+namespace core
+
+priv const ROUNDS: str = "round,who,won\n4-1,New,60\n4-1,Real,40\n4-2,New,50\n4-2,Real,45\n10-1,New,41\n10-1,Real,51\n5-1,New,52\n5-1,Real,44\n"
+priv const SHOP_GOALS: str = "month,region,sales,target\nJan,North,120,110\nJan,South,90,100\nFeb,North,130,115\nFeb,South,95,100\nMar,North,118,120\nMar,South,108,105\n"
+
+priv fn versus_of(t: str, spec: str) -> Answer { answer_to(t, spec) }
+
+test "vs= draws the distance from a name, a number or a column, and the amounts stay one click away" {
+    let a = versus_of(ROUNDS, "bar x=round y=won color=who vs=Real")
+    assert a.ok && a.check.contains("New falls below Real in 10-1") && a.check.contains("4-1 +20") && a.check.contains("10-1 -10")
+    assert a.views.len() == 2 && a.views[0].way == "Gap" && a.views[1].way == "Values"
+    let b = versus_of(SHOP_GOALS, "bar x=month y=sum(sales) vs=target")
+    assert b.ok && b.check.contains("Jan 0, Feb +10, Mar +1")
+    let c = versus_of(SHOP_GOALS, "bar x=month y=sum(sales) vs=220")
+    assert c.ok && c.check.contains("Jan -10")
+}
+
+test "vs= says what it takes when it finds nothing by that name" {
+    let a = versus_of(ROUNDS, "bar x=round y=won color=who vs=Nobody")
+    assert !a.ok && a.check.contains("`vs=` found no `Nobody`") && a.check.contains("New, Real")
+}
+
+test "of two, the title says who is ahead, and the gap is offered" {
+    let a = versus_of(ROUNDS, "line x=round y=won color=who")
+    assert a.ok && a.check.contains("New falls below Real in 10-1")
+    assert a.views.any({ v => v.way == "Gap" })
+}
+
+test "names that count keep their order, and other names with a number don't" {
+    let t = "week,n\nWeek 2,9\nWeek 10,5\nWeek 1,7\n"
+    assert versus_of(t, "line x=week y=n").check.contains("Week 1 7, Week 2 9, Week 10 5") || versus_of(t, "line x=week y=n").check.contains("7 in Week 1 to 5 in Week 10")
+    assert from_texts(["Stage 6", "Stage 2"], "s").ordered
+    assert from_texts(["4-10", "4-2"], "s").levels[0] == "4-2"
+    assert !from_texts(["Product 12", "Product 3"], "s").ordered
+    assert from_texts(["Nov", "Dec", "Jan", "Feb"], "m").levels[0] == "Nov"
+    assert from_texts(["Mar", "Jan", "Dec"], "m").levels[0] == "Jan"
+}
+
+test "a target or a group that holds the others is never stacked or added up" {
+    let t = "month,kind,v\nJan,Sales,5\nJan,Target,6\nFeb,Sales,7\nFeb,Target,8\n"
+    let a = versus_of(t, "bar x=month y=v color=kind")
+    assert a.ok && a.check.contains("side by side, since Target and the rest") && !a.check.contains("in all") && !a.check.contains("In all")
+}
+
+test "a comparison asked for as a line stands on zero as bars, and says so" {
+    let a = versus_of(ROUNDS, "line x=round y=won color=who vs=Real")
+    assert a.ok && a.check.contains("drew 4 bars") && a.check.contains("`thick=2` draws a line") && !a.views[0].scene.contains("and side")
+    assert versus_of(ROUNDS, "line x=round y=won color=who vs=Real thick=2").check.contains("drew 1 line")
+    assert shortened("After is below before in 4 of 6, most of all for /search and everything under it, by 101.5", "before") == "After is below before in 4 of 6"
+}
+
+test "a stretch of readings that jump is told by its average" {
+    let t = "at,v\n"
+    for i in 0u64..28 { t.push("2026-01-${if i < 9 { "0" } else { "" }}${i + 1},${(if i < 14 { 10u64 } else { 20u64 }) + (if i % 2 == 0 { 0u64 } else { 6u64 })}\n") }
+    let a = versus_of(t, "line x=at y=v ;; note \"New\" x=2026-01-15..2026-01-28")
+    assert a.ok && a.check.contains("23 on average, 13 in the rest")
+}

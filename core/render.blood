@@ -335,7 +335,12 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
                 let shown: Vec<str> = if v.kind == .Num && (w.paint.job == .Which || w.paint.job == .Step) { as_levels(v).levels } else { present(v) }
                 // What isn't in focus is grey, so its colours aren't in the picture to be looked up.
                 let lit: Vec<str> = if w.r.focus.len() == v.nums.len() && v.kind == .Text && w.r.focus.any({ f => f == 1.0 }) { let some: Map<str, u64> = Map.new(); for i in 0..v.nums.len() { if w.r.focus[i] == 1.0 && !std.f64.is_nan(v.nums[i]) { some.insert(v.levels[v.nums[i].to_u64()].clone(), 1) } }; some.keys() } else { [] }
-                if lit.len() > 0 && lit.len() < shown.len() { o.key(w.paint, v, lit); if !o.legend.any({ l => l.0 == "other" }) { o.legend.push(("other", "The rest")) } } else { o.key(w.paint, v, shown) }
+                if lit.len() > 0 && lit.len() < shown.len() {
+                    let was = o.legend.any({ l => l.0 == "other" })
+                    o.key(w.paint, v, lit)
+                    // Everything out of focus is grey, not only what there were no colours for.
+                    if !was { o.legend.retain({ l => l.0 != "other" }); o.legend.push(("other", if shown.len() - lit.len() > 1 { "${shown.len() - lit.len()} others" } else { "The rest" })) }
+                } else { o.key(w.paint, v, shown) }
                 if w.piled && w.up && w.runs > 1 && o.legend.len() > 2 { o.legend.reverse() }
             }
         }
@@ -645,6 +650,8 @@ priv fn frame_lines(p: Panel, ws: [Drawn], first_col: bool, last_row: bool, no_x
             o.text(p.x.pos(names[i].at), b.y + b.h + 12.0, t, "middle", "tick", "", "")
         }
     }
+    // Distances from something else stand on it, whatever they are drawn with.
+    for w in ws { if w.r.gap && (w.r.mark == .Line || w.r.mark == .Dot) && p.y.kind == .Amount && p.y.lo < 0.0 && p.y.hi > 0.0 { let y = p.y.pos(0.0); o.path("M${px(b.x)} ${px(y)}H${px(b.x + b.w)}", Look { c: "axis", sw: 1.0 }); break } }
     for w in ws {
         if w.r.mark != .Bar && w.r.mark != .Area { continue }
         if w.r.x2.is_some() && w.r.loose_x || w.r.y2.is_some() && w.r.loose_y { continue }
@@ -810,7 +817,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
         }
         // Something that starts and ends at once, such as a launch, is a point in time.
         // The done part of a task that hasn't started is nothing at all.
-        if ranged && over && len < 0.5 {
+        if ranged && (over || w.r.echo) && len < 0.5 {
             if w.r.label is .Some(l) { let whole = o.spots.get_cloned_str(w.r.ids[i]) ?? place.Rect { x: g0, y: mid - 8.0, w: 0.0, h: 16.0 }; if !w.up { o.offer(whole, "rl", label_at(l, i), "label", w.r.ids[i], 1000.0) } }
             continue
         }
@@ -830,7 +837,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
         let rect = if w.up { place.Rect { x: mid - thick / 2.0, y: lo, w: thick, h: len } } else { place.Rect { x: lo, y: mid - thick / 2.0, w: len, h: thick } }
         // A second bar inside the first one, such as the part that is done, is slimmer so both can be seen.
         let outer: Option<place.Rect> = if ranged { o.spots.get_cloned_str(w.r.ids[i]) } else { .None }
-        if outer is .Some(q) { if lies_in(rect, q) { rect = if w.up { place.Rect { x: rect.x + rect.w * 0.3, y: rect.y, w: rect.w * 0.4, h: rect.h } } else { place.Rect { x: rect.x, y: rect.y + rect.h * 0.3, w: rect.w, h: rect.h * 0.4 } } } else { outer = .None } }
+        if outer is .Some(q) { if w.r.echo { outer = .None } else if lies_in(rect, q) { rect = if w.up { place.Rect { x: rect.x + rect.w * 0.3, y: rect.y, w: rect.w * 0.4, h: rect.h } } else { place.Rect { x: rect.x, y: rect.y + rect.h * 0.3, w: rect.w, h: rect.h * 0.4 } } } else { outer = .None } }
         let round = if ranged { "all" } else { if w.piled && w.runs > 1 { "" } else { if w.up { if g1 <= g0 { "top" } else { "bottom" } } else { if g1 >= g0 { "right" } else { "left" } } } }
         // On the way from one total to the next, what goes down is red.
         let c = if steps && w.r.color.is_none() && v0 < v && (w.r.focus.len() == 0) { "s8" } else { hue(w, i) }
@@ -842,14 +849,15 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
         if steps && lab == "" && idx.len() <= 24 && !mini_run(w, idx) {
             let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
             if m is .Some(q) { let by = brief(q, std.f64.abs(v0 - v)); lab = if v == 0.0 { by } else { if v0 < v { "−$by" } else { "+$by" } } }
-            o.offer(rect, if w.up { "u" } else { if g1 >= g0 { "rc" } else { "lc" } }, lab, "label", w.r.ids[i], 1000.0 + len)
+            o.offer(rect, if w.up { if g1 > g0 { "d" } else { "u" } } else { if g1 >= g0 { "rc" } else { "lc" } }, lab, "label", w.r.ids[i], 1000.0 + len)
             continue
         }
         if quiet || (lab != "" && !w.piled) {
             let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
             let t = if lab != "" { lab.clone() } else { if m is .Some(k) { brief(k, k.nums[i]) } else { "" } }
-            // A name that fits stays inside its bar, on two lines if need be.
-            if ranged && outer.is_none() && lab != "" && rect.h >= 14.0 && rect.w > 24.0 && alone {
+            // A name that fits stays inside its bar, on two lines if need be; on a pale bar with a solid part it could be read on neither.
+            let pale = ranged && w.r.wear.fade > 0.0 && w.r.wear.fade < 0.5
+            if ranged && !pale && outer.is_none() && lab != "" && rect.h >= 14.0 && rect.w > 24.0 && alone {
                 if width_of(lab, "inside") + 10.0 < rect.w { o.text(rect.x + rect.w / 2.0, mid_y(rect), lab, "middle", "inside", w.r.ids[i], c); o.shown += 1; continue }
                 let two = if rect.h >= 28.0 { fold_two(lab, rect.w - 8.0, "inside") } else { [] }
                 if two.len() == 2 && !two[1].ends_with("…") && !two[0].ends_with("…") {
@@ -858,7 +866,7 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], quiet: bool, ove
                     continue
                 }
             }
-            o.offer(outer ?? rect, if outer.is_some() { "rl" } else { if ranged { "crl" } else { if w.up { "u" } else { if g1 >= g0 { "rc" } else { "lc" } } } }, t, "label", w.r.ids[i], 1000.0 + len)
+            o.offer(outer ?? rect, if outer.is_some() || pale { "rl" } else { if ranged { "crl" } else { if w.up { if g1 > g0 { "d" } else { "u" } } else { if g1 >= g0 { "rc" } else { "lc" } } } }, t, "label", w.r.ids[i], 1000.0 + len)
         } else {
             if w.piled {
                 let m = if w.up { w.r.y.clone() } else { w.r.x.clone() }
@@ -1120,7 +1128,7 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], mini: bool, mut
             pen = true
         }
         let own = "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
-        o.seek(own, [w.r.ids[i].clone() for i in l], [(p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 }), p.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })) for i in l])
+        if !w.r.behind { o.seek(own, [w.r.ids[i].clone() for i in l], [(p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 }), p.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })) for i in l]) }
         let timed = false
         if along_line(w.r, l, Vec.from_fn(if w.r.moving { l.len() } else { 0 }, { j => (p.x.pos(if w.x.len() > 0 { w.x[l[j]] } else { 0.0 }), p.y.pos(if w.y.len() > 0 { w.y[l[j]] } else { 0.0 })) }), o) is .Some(q) { timed = q.go != "" || q.secs != 0.0; o.rides.insert(own.clone(), move q) }
         let c = hue(w, l[0])
@@ -1182,7 +1190,7 @@ priv fn end_labels(ws: [Drawn], p: Panel, room: f64, bare: bool, mut o: Out) {
         let low = w.runs
         if w.runs > 8 && w.r.focus.len() == 0 { for k in 0..w.runs { if last[k] is .Some(i) { if low == w.runs || (if last[low] is .Some(j) { w.y[i] < w.y[j] } else { true }) { low = k } } } }
         for k in 0..w.runs {
-            if last[k] is .Some(i) { if (w.runs <= 8 || k == low || hue(w, i) != "other") && (w.r.focus.len() == 0 || w.r.focus[i] == 1.0 || w.runs <= 8) { ks.push(k) } }
+            if last[k] is .Some(i) { if (w.runs <= 8 || k == low || hue(w, i) != "other" || (w.r.focus.len() > 0 && p.box.h >= w.runs.to_f64() * 15.0)) && (w.r.focus.len() == 0 || w.r.focus[i] == 1.0 || w.runs <= 8 || p.box.h >= w.runs.to_f64() * 15.0) { ks.push(k) } }
         }
         let at: Vec<f64> = [if last[k] is .Some(i) { p.y.pos(w.y[i]) } else { 0.0 } for k in ks]
         let put = place.spread(at, Vec.filled<f64>(ks.len(), 14.0), 1.0, p.box.y - 4.0, p.box.y + p.box.h + 4.0)
