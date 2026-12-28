@@ -125,7 +125,7 @@ priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs
     let spec = word(args, "spec") ?? ""
     if name == "draw" {
         let a = try { desk.ask(data, spec)? } catch { NoData { why } => return told(why, true) }
-        desk.shown = desk.drawn[a.at].payload.clone()
+        desk.shown = in_the_words(desk.drawn[a.at], data, spec)
         return told(a.text, false)
     }
     // The page asks in the words of the call it belongs to, which may name a picture and only say what changes.
@@ -139,6 +139,19 @@ priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs
     let d = desk.drawn[at]
     let p: view str = d.payload[0..d.payload.len() - 1]
     "{\"content\":[],\"structuredContent\":$p,\"check\":${quoted(d.check)}}}"
+}
+
+/// The page also gets the call as the agent wrote it. That is how it knows its own picture, since the file has its whole path by then and names may have been put right.
+/// Without it the page asked for the picture a second time, and T3 Code refuses that once the thread has stopped, so nothing was shown.
+priv fn in_the_words(d: Drawn, data: str, spec: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(d.payload[0..d.payload.len() - 1])
+    out.push_str(",\"call\":{\"data\":")
+    std.json.push_str(mut out, if d.data.starts_with("#") && picture_named(data).is_none() { d.data } else { data })
+    out.push_str(",\"spec\":")
+    std.json.push_str(mut out, spec)
+    out.push_str("}}")
+    out.into_str_lossy()
 }
 
 priv fn told(text: str, bad: bool) -> str {

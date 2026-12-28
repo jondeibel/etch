@@ -1,7 +1,7 @@
 // The real server behind a fake host page that speaks MCP Apps, under T3 Code's page policy: `bun page/check/host.mjs [etch.exe]`.
 // Every message between the page and the server goes over the server's own stdin and stdout.
 import { spawn } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { browser } from './chrome.mjs'
 
@@ -151,6 +151,24 @@ await check('two calls at once: the page that got the other picture fetches its 
   await gone.eval(`post({id:queue.shift().id,error:{code:-32000,message:'closed'}})`)
   await gone.wait(100)
   ok((await gone.inside('document.body.innerText')).includes('couldn’t be loaded'), 'never shows the wrong picture')
+})
+await check('a file by its short name, and a picture changed by its name, stay when the file is gone', async () => {
+  const D = at('out/host/gone.csv'), short = 'out/host/gone.csv'
+  writeFileSync(D, 'name,count\nx,1\ny,2\n')
+  const calls = [{ data: short, spec: 'bar x=count y=name' }]
+  const said = (await draw(short, calls[0].spec)).result.content[0].text
+  const pages = [await read()]
+  calls.push({ data: /#\w+$/.exec(said)[0], spec: 'sort=-count' })
+  ok(/^OK/.test((await draw(calls[1].data, calls[1].spec)).result.content[0].text), 'changed')
+  pages.push(await read())
+  rmSync(D)
+  for (const [i, html] of pages.entries()) {
+    const t = await open('gone' + i, html, calls[i])
+    await t.wait(150)
+    ok(await t.eval('queue.length') === 0, 'asks for nothing: ' + i)
+    ok(await t.inside(`document.querySelectorAll('.main .shape').length`) >= 2, 'still there: ' + i)
+    t.clean()
+  }
 })
 await check('long inline data is asked for by its tag', async () => {
   const long = 'n\n' + '12345\n'.repeat(60000)

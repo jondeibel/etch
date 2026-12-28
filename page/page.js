@@ -2815,8 +2815,8 @@ function context(c) {
 }
 /** T3 Code reads the page once per call from one address, so two calls at once can leave this page holding the other one's picture. */
 function belongs(args) {
-  const d = String(args.data ?? ''), mine = picture.data || ''
-  return (picture.spec || '') === String(args.spec ?? '') && (mine === d || (mine[0] === '#' && +mine.split('-')[1] === new TextEncoder().encode(d).length))
+  const own = picture.call || picture, d = String(args.data ?? ''), mine = own.data || ''
+  return (own.spec || '') === String(args.spec ?? '') && (mine === d || (mine[0] === '#' && +mine.split('-')[1] === new TextEncoder().encode(d).length))
 }
 async function redraw(data, spec, swap) {
   if (swap) only = []

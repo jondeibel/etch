@@ -120,6 +120,12 @@ It reads CSV, JSON, YAML, TOML, XML, logs, Markdown tables, Mermaid, DOT and CPU
 
 `etch mcp` runs Etch as an MCP server over stdin and stdout. It runs locally and doesn't send your data anywhere.
 
+If Codex keeps writing its own HTML charts instead of using Etch, add this to `~/.codex/AGENTS.md`.
+
+```
+For charts and diagrams, call `mcp__etch__draw` first, without opening the data file. Use it instead of writing HTML, and don't add a second chart.
+```
+
 Each reply ends with a name for the picture, like `#k3f9`. To change that picture, the agent sends the name and only what's different.
 
 ```
