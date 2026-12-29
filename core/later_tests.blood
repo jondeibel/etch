@@ -1,0 +1,56 @@
+/// Words that are kept for later keys: what used them before still means what it did.
+namespace core
+
+priv const LOOMS: str = "name,state,high,full,cloth,made\nAda,high,3,full,60,2026-01-02\nBo,full,5,low,30,2026-01-03\nCy,busy,4,low,45,2026-01-04"
+priv fn looms_drawn(spec: str) -> str { let a = reply(LOOMS, spec); if a.ok && a.views.len() > 0 { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+priv fn looms_told(spec: str) -> str { reply(LOOMS, spec).check.clone() }
+
+test "a name that a line runs through stays its own, though a key is called so too" {
+    for q in [("bar y=name x=high*wide wide=1..3 color=wide", "9 bars"), ("circle(at) canvas at=1..3", "3 shapes"), ("dot x=at y=high at=0..4", "15 dots"), ("bar y=name x=high*shape shape=1..2 color=shape", "6 bars"), ("circle(at) canvas at=1,2,3", "3 shapes")] {
+        assert looms_told(q.0).starts_with("OK") && looms_told(q.0).contains("drew ${q.1}")
+    }
+}
+
+test "a colour behind the word of a later key is that of a name" {
+    let wrong: Vec<str> = []
+    let l = parse("bar y=name x=high color=state high=red full=blue busy=teal", ["looms"], ["name", "state", "high", "full", "cloth"], mut wrong)[0].layers[0].clone()
+    assert wrong.len() == 0 && l.tints.len() == 3 && l.tints[0].0 == "high" && l.tints[1].0 == "full"
+    assert !looms_drawn("bar y=name x=high color=state high=red full=blue busy=teal").starts_with("refused")
+    // Unless a column goes by the colour's name.
+    parse("bar y=name x=high color=state full=blue", ["looms"], ["name", "state", "high", "blue"], mut wrong)
+    assert wrong.len() == 1 && wrong[0].contains("`full=` fills the shapes of a drawing")
+}
+
+test "values, arguments and tables may be called like a later key" {
+    for spec in ["def full = cloth/60\nbar y=name x=full", "def wide = cloth/2\nbar y=name x=wide", "rect(wide=.3) x=high y=cloth", "rect() x=high y=cloth wide=.3", "def bow(wide,high) = rect(wide,high)\nbow(wide=1,high=2) canvas"] { assert !looms_drawn(spec).starts_with("refused") }
+    for name in ["slide", "choose", "part"] {
+        let t = "{\"$name\":[{\"who\":\"a\",\"n\":3},{\"who\":\"b\",\"n\":5}]}"
+        assert reply(t, "$name bar y=who x=n").ok
+        assert reply(t, "$name bar y=who x=n\npart \"Again\"\n$name dot y=who x=n").ok
+    }
+    assert looms_told("def slide(a) = circle(a)\nslide(2) canvas").contains("kept for something else")
+}
+
+test "what is still to come says so" {
+    for q in [("dot x=high y=cloth shape=state", "shape=`"), ("dot x=high y=cloth link=name", "link=`"), ("dot x=high y=cloth image=name", "image=`"),
+        ("slide rate=2..8\nbar y=name x=high", "line 1: `slide` isn't there yet"), ("choose name\nbar y=name x=high", "`choose` isn't")] {
+        let t = looms_told(q.0)
+        assert t.contains(q.1) && t.contains("isn't there yet")
+    }
+}
+
+test "a band between two parts written without their zeros" {
+    let wrong: Vec<str> = []
+    let all: [(str, f64)] = [("bar x=.2...6 y=name", 0.6), ("bar x=1...5 y=name", 5.0), ("bar x=.2..6 y=name", 6.0)]
+    for q in all {
+        let l = parse(q.0, ["looms"], ["name"], mut wrong)[0].layers[0].clone()
+        let .Some(c) = l.chan(.X) else { assert false; return }
+        let .Some(to) = c.to.clone() else { assert false; return }
+        assert plain_num(to) == .Some(q.1)
+    }
+}
+
+test "words between columns name no column" {
+    let a = reply("shelf,kg\n1,4\n2,6", "bar y=\"shelf{shelf}\" x=kg label=\"kg-{kg}\"")
+    assert a.ok && a.views[0].scene.contains("\"shelf1\"") && a.views[0].scene.contains("\"kg-6\"")
+}

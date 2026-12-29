@@ -24,6 +24,10 @@ pub struct Shape {
     pub tall: f64 = 1.0
     /// The shapes are currents through a field.
     pub flow: bool = false
+    /// A drawn piece: its paper, every look it has, and which of them each item wears.
+    pub paper: place.Rect = place.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }
+    pub prints: Vec<Print> = []
+    pub print: Vec<u64> = []
 }
 
 priv fn trigs(e: Expr, want: str) -> bool {
@@ -104,10 +108,14 @@ priv fn draw_node(w: Drawn, plain: Ready, i: u64, x: f64, y: f64, r: f64, move l
 /// The same items without what would make their outline a line of some width.
 priv fn as_plain(r: Ready) -> Ready { if r.shape.is_some() { Ready { size: .None, label: .None, ..r.clone() } } else { r.clone() } }
 
+/// The marks that `dx=` and `dy=` move from their spot; with a `path` they are the shape itself.
+priv fn can_move(m: Mark) -> bool { m == .Dot || m == .Bar || m == .Line || m == .Area || m == .Text }
+
 /// Takes the outline out of a `path` line, so that what is left is handled like any other mark.
 priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
     if l.mark != .Path {
-        for c in l.chans { if c.key == .Dx || c.key == .Dy || c.key == .T { fail .Say { text: "`${match c.key { .Dx => "dx", .Dy => "dy", _ => "t" }}=` belongs to `path`, which draws shapes of your own: `path x=A y=B dx=cos(t) dy=sin(t) t=0..tau`" } } }
+        let moves = can_move(l.mark) && l.place == .Free && !l.polar && l.wind.is_none()
+        for c in l.chans { if c.key == .T || (c.key == .Dx || c.key == .Dy) && !moves { fail .Say { text: if c.key != .T { "`${key_word(c.key)}=` moves a dot, bar, line, area or text from its spot on a chart with axes; with `path` it draws a shape of your own: `path x=A y=B dx=cos(t) dy=sin(t) t=0..tau`" } else { "`${key_word(c.key)}=` belongs to `path`, which draws shapes of your own: `path x=A y=B dx=cos(t) dy=sin(t) t=0..tau`" } } } }
         return []
     }
     // In a drawing a shape is in the same units as its spot, so the two are added up.
@@ -126,7 +134,7 @@ priv fn outline_of(mut l: Layer) -> Vec<Chan> fails { Fault } {
             } }
         }
     }
-    if l.polar || l.rail || !(l.place == .Free || l.place == .Grid || l.place == .Map || for_nodes(l.place)) { fail .Say { text: "a `path` goes by `x` and `y`, on a `grid` or a `map`, or as the things of a `web`, `ring` or `pack`; for a round one use `cos(t)` and `sin(t)`" } }
+    if l.polar || l.rail || !(l.place == .Free || l.place == .Grid || l.place == .Map || l.place == .Swarm && l.own != "" || for_nodes(l.place)) { fail .Say { text: "a `path` goes by `x` and `y`, on a `grid` or a `map`, or as the things of a `web`, `ring` or `pack`; for a round one use `cos(t)` and `sin(t)`" } }
     if l.has(.Dx) != l.has(.Dy) { fail .Say { text: "`dx=` and `dy=` go together: they are the shape around its spot" } }
     let spot = l.has(.Dx)
     if !spot && (!l.has(.X) || !l.has(.Y)) { fail .Say { text: "`path` needs `x=` and `y=` along `t`, such as `path x=cos(t) y=sin(t) t=0..tau`, or corners, `x=0,10,5 y=0,0,8`; `dx=` and `dy=` draw it around a spot" } }
@@ -187,7 +195,7 @@ priv fn told_by(l: Layer) -> Vec<str> {
 priv fn parts_told(e: Expr, mut out: Vec<str>) {
     let bits: Vec<Expr> = []
     added(e, mut bits)
-    if bits.any({ b => b is .Quote(_) }) { for b in bits { if !(b is .Quote(_)) { out.push(expr_text(b)) } } }
+    if bits.any({ b => b is .Quote(_) || b is .Words(_) }) { for b in bits { if !(b is .Quote(_) || b is .Words(_)) { out.push(expr_text(b)) } } }
 }
 priv fn added(e: Expr, mut out: Vec<Expr>) {
     if e is .Two { op, a, b } { if op == .Add { added(a.view(), mut out); added(b.view(), mut out); return } }
@@ -246,7 +254,7 @@ priv fn one_value(d: data.Data, sc: Scope, l: Layer, outline: [Chan], g: Option<
 priv fn expr_text(e: Expr) -> str {
     match e {
         .Name(s) => lower(s)
-        .Quote(s) => "'$s'"
+        .Words(s) | .Quote(s) => "'$s'"
         .Num(x) => "$x"
         .When(x, _) => "$x"
         .Call { f, args } => "$f(${std.text.join([expr_text(a) for a in args], ",")})"
@@ -480,7 +488,10 @@ priv fn into_cells(mut r: Ready, w: f64, bx: Span, by: Span, all: [str]) {
     if s.named() { s.cell = [view_index(all, s.cells[k]) for k in s.cell] }
     s.cells = all.to_vec()
     let n = s.cells.len()
-    let most = std.num.clamp(std.f64.floor(w / 92.0).to_u64(), 1, n)
+    // Short names let more stand side by side on a phone, or a few cells would fill it several times over.
+    let widest: f64 = 0.0
+    for c in all { widest = std.f64.max(widest, width_of(c, "label")) }
+    let most = std.num.clamp(std.f64.floor(w / (if w < 480.0 { std.f64.clamp(widest + 10.0, 62.0, 92.0) } else { 92.0 })).to_u64(), 1, n)
     // What is drawn stands in the middle of its cell, wherever its formulas put it, and at the same place in all of them.
     let (mx, my) = ((bx.lo + bx.hi) / 2.0, (by.lo + by.hi) / 2.0)
     let far = std.f64.max(std.f64.max((bx.hi - bx.lo) / 2.0, (by.hi - by.lo) * 0.2), 1e-9)
@@ -572,7 +583,30 @@ priv fn figure_reach(ws: [Drawn], x: Axis, y: Axis, wide: f64, tall: f64) -> f64
 priv fn figure_scale(ws: [Drawn], x: Axis, y: Axis, wide: f64, tall: f64) -> f64 {
     let far: f64 = 1e-12
     for w in ws { if round_spots(w) { if w.r.shape is .Some(s) { far = std.f64.max(far, shape_far(s)) } } }
-    figure_reach(ws, x, y, wide, tall) / far
+    let reach = figure_reach(ws, x, y, wide, tall)
+    for w in ws { if w.r.shape is .Some(s) { if s.print.len() > 0 { return std.f64.max(std.f64.min(reach / far, room_for_prints(w, x, y, wide, tall, s)), if w.r.n > 600 { 0.0 } else { LEAST_PRINT / s.paper.h }) } } }
+    reach / far
+}
+
+/// A drawn piece is at least this many pixels high while there are few enough of them.
+priv const LEAST_PRINT: f64 = 24.0
+
+/// The scale at which hardly any two drawn pieces touch, though they stay 24 px high where that can't be helped: a drawing under another one can't be read.
+priv fn room_for_prints(w: Drawn, x: Axis, y: Axis, wide: f64, tall: f64, s: Shape) -> f64 {
+    let n = w.r.n
+    let (pw, ph) = (s.paper.w, s.paper.h)
+    let least = LEAST_PRINT / ph
+    if n > 600 || w.x.len() < n || w.y.len() < n { return 1e9 }
+    let near: Vec<f64> = []
+    let at: Vec<(f64, f64)> = [(share_of(x, w.x[i]) * wide, share_of(y, w.y[i]) * tall) for i in 0..n]
+    for i in 0..n {
+        let best = std.f64.INFINITY
+        for j in 0..n { if i == j { continue }; let q = std.f64.max(std.f64.abs(at[i].0 - at[j].0) / pw, std.f64.abs(at[i].1 - at[j].1) / ph); if q > 1e-6 && q < best { best = q } }
+        if std.f64.is_finite(best) { near.push(best) }
+    }
+    if near.len() == 0 { return 1e9 }
+    near.sort_by({ a, b => order(a, b) })
+    std.f64.max(near[near.len() / 10] * 0.9, least)
 }
 
 /// How far along its axis a value is, from 0 to 1.
@@ -736,9 +770,52 @@ priv fn shape_far(s: Shape) -> f64 {
     far
 }
 
+/// The room on each side of a chart that its shapes need beyond the ends of the scales: what stands well inside needs none.
+priv fn room_around(ws: [Drawn], x: Axis, y: Axis, wide: f64, tall: f64, whole: bool) -> (f64, f64, f64, f64) {
+    let far = figure_reach(ws, x, y, wide, tall)
+    for w in ws { if w.r.n <= 600 { if w.r.shape is .Some(s) { if s.print.len() > 0 { far = std.f64.max(far, LEAST_PRINT / s.paper.h * shape_far(s)) } } } }
+    let side = reach_sides(ws)
+    // Names stand under what they name.
+    let under: f64 = if ws.any({ w => round_spots(w) && w.r.label.is_some() }) { 18.0 } else { 3.0 }
+    let ends: (f64, f64, f64, f64) = if whole { (0.0, 0.0, 0.0, 0.0) } else { end_gaps(ws, x, y) }
+    // The scales end up shorter than the whole by the room itself, so only a part of the way is counted on.
+    (std.f64.max(far * side.0 - ends.0 * wide * 0.6, 0.0) + 3.0, std.f64.max(far * side.1 - ends.1 * wide * 0.6, 0.0) + 3.0, std.f64.max(far * side.2 + under - ends.2 * tall * 0.5, 3.0), std.f64.max(far * side.3 - ends.3 * tall * 0.5, 0.0) + 3.0)
+}
+
+/// How far the outermost shapes stand from the ends of the scales, as shares of them: left, right, down and up.
+priv fn end_gaps(ws: [Drawn], x: Axis, y: Axis) -> (f64, f64, f64, f64) {
+    let (l, r, d, u): (f64, f64, f64, f64) = (1.0, 1.0, 1.0, 1.0)
+    for w in ws {
+        if !round_spots(w) { continue }
+        for v in w.x { let q = share_of(x, v); if std.f64.is_finite(q) { l = std.f64.min(l, q); r = std.f64.min(r, 1.0 - q) } }
+        for v in w.y { let q = share_of(y, v); if std.f64.is_finite(q) { d = std.f64.min(d, q); u = std.f64.min(u, 1.0 - q) } }
+        if w.x.len() == 0 { l = 0.0; r = 0.0 }
+        if w.y.len() == 0 { d = 0.0; u = 0.0 }
+    }
+    (std.f64.max(l, 0.0), std.f64.max(r, 0.0), std.f64.max(d, 0.0), std.f64.max(u, 0.0))
+}
+
+/// The first line that draws shapes, by which a chart that moves knows them again.
+priv fn spots_line(ws: [Drawn]) -> u64 { for w in ws { if round_spots(w) { return w.r.at } }; 0 }
+
+/// How far the shapes reach to the left, the right, down and up, as shares of the farthest of all: what stands on its foot needs no room below it.
+priv fn reach_sides(ws: [Drawn]) -> (f64, f64, f64, f64) {
+    let far: f64 = 1e-12
+    let (l, r, d, u): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0)
+    for w in ws { if round_spots(w) { if w.r.shape is .Some(s) {
+        far = std.f64.max(far, shape_far(s))
+        for k in 0..s.xs.len() {
+            if !std.f64.is_finite(s.xs[k]) || !std.f64.is_finite(s.ys[k]) { continue }
+            l = std.f64.max(l, -s.xs[k]); r = std.f64.max(r, s.xs[k]); d = std.f64.max(d, -s.ys[k]); u = std.f64.max(u, s.ys[k])
+        }
+    } } }
+    (l / far, r / far, d / far, u / far)
+}
+
 /// The outline itself, filled or as a line. False when there is nothing to see.
 priv fn shape_on(r: Ready, i: u64, pts: [(f64, f64)], move look: Look, many: u64, mut o: Out) -> bool {
     let .Some(s) = r.shape else { return false }
+    if s.print.len() > 0 { return print_on(s, i, pts, look, mut o) }
     let there: Vec<(f64, f64)> = [q for q in pts if std.f64.is_finite(q.0) && std.f64.is_finite(q.1)]
     if there.len() < 2 { return false }
     let (x0, x1) = range_of([q.0 for q in there])
@@ -748,7 +825,7 @@ priv fn shape_on(r: Ready, i: u64, pts: [(f64, f64)], move look: Look, many: u64
     let meets = there.len() > 3 && std.f64.abs(a.0 - z.0) < 0.6 && std.f64.abs(a.1 - z.1) < 0.6 && (x1 - x0 > 1.2 || y1 - y0 > 1.2)
     let filled = (r.pile == .Fill && r.wear.thick == 0.0) || s.ribbon || (meets && r.size.is_none() && r.wear.thick == 0.0 && !r.moving)
     let text = path_text(if filled { there } else { pts.to_vec() }, filled || meets)
-    if filled { o.area(text, Look { sw: 1.0, o: if many > 1 { 0.9 } else { 1.0 }, ..look }); return true }
+    if filled { o.area(text, Look { sw: 1.0, o: if many > 1 && !r.solid { 0.9 } else { 1.0 }, ..look }); return true }
     let t = thick(r, i)
     if t <= 0.0 { return false }
     o.path(text, Look { sw: t, arrow: r.pointed, o: if r.moving && t == 1.2 { if s.flow { 0.55 } else { 0.4 } } else { look.o }, ..look })
@@ -758,7 +835,7 @@ priv fn shape_on(r: Ready, i: u64, pts: [(f64, f64)], move look: Look, many: u64
 /// Draws the shape of item `i` through `pts`, which are places on the page; `many` is how many it is drawn with.
 priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, mut o: Out) {
     let .Some(s) = w.r.shape else { return }
-        let there: Vec<(f64, f64)> = [q for q in pts if std.f64.is_finite(q.0) && std.f64.is_finite(q.1)]
+        let there: Vec<(f64, f64)> = [q for q in seen_corners(s, i, pts) if std.f64.is_finite(q.0) && std.f64.is_finite(q.1)]
         if there.len() < 2 { return }
         let (x0, x1) = range_of([q.0 for q in there])
         let (y0, y1) = range_of([q.1 for q in there])
@@ -769,6 +846,10 @@ priv fn one_shape(d: data.Data, w: Drawn, i: u64, pts: [(f64, f64)], many: u64, 
         if !shape_on(w.r, i, pts, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip, own: own_hue(w, i) }, many, mut o) { return }
         let hold = place.Rect { x: x0, y: y0, w: std.f64.max(x1 - x0, 1.0), h: std.f64.max(y1 - y0, 1.0) }
         if o.small < 1.0 && (filled || meets) && hold.h > 7.0 && o.plates.len() < 400 { o.plates.push(Plate { at: hold.clone(), text: path_text(if filled { there } else { pts.to_vec() }, true), pts: there.clone() }) }
+        // Names keep off drawn pieces, which can't be read under words.
+        if s.print.len() > 0 { o.solid.push(hold.clone()) }
+        // The name of a figure in several parts stands beside all of it.
+        if w.r.label.is_some() && s.spot { if o.spots.get_cloned(w.r.ids[i]) is .Some(q) { if hits(place.Rect { x: q.x - 4.0, y: q.y - 4.0, w: q.w + 8.0, h: q.h + 8.0 }, hold) { hold = around_both(hold, q) } } }
         o.middles.push((hold.x + hold.w / 2.0, hold.y + hold.h / 2.0))
         o.spots.insert(w.r.ids[i].clone(), hold.clone())
         // Links find a shape by the name of its row, whether that is written beside it or not.

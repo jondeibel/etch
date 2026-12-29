@@ -2,7 +2,14 @@
 
 An agent points at any data and writes a few short lines. Etch answers in one call with an interactive picture for the person and a text check for the agent. The language has no chart types, only pieces that combine.
 
-What it is judged on, in this order: correct, easy to understand, beautiful, wall time from question to picture, tokens.
+What it is for, in this order:
+
+1. World-class pictures. They are correct first, then easy to understand, then beautiful.
+2. Building blocks as flexible as HTML. Anything an agent could draw by hand can be said with the pieces, or drawn as `<svg>` inside a page.
+3. Data that is easy to see again. A picture is changed by saying only what changes, and the person can turn, filter and compare it on their own.
+4. As quick and as light on tokens as it can be within that. An agent writes a few lines where HTML takes hundreds, and that is where the speed comes from.
+
+A picture or a building block is never made worse to save time or tokens. Every saving that costs neither is taken: a fault that forces a redraw, a text that says something twice, a call that brings nothing new. Where a quick way and a slow way draw different pictures, the better picture wins.
 
 ## Parts
 
@@ -72,12 +79,141 @@ packages box pack=lines in=group color=group label=name
 - **Look:** `color= size= label= sort= focus= `
 - **Values:** a column, a path (`team.region`), `count() sum() avg() median() min() max()`, `share() cum() rank()`, `bin()`, `year() quarter() month() week() weekday() day() hour()`, `log()`, arithmetic, `"text"`. An aggregate groups by the other plain values on the line.
 - **Filter:** `where price>100 and region=EU`, `top 10 by lines`
+- **Width and place:** `wide=.3` is a share of the place a bar or a `rule` has, `wide=sum(v)` makes whole bars as wide as an amount (`core/broad.blood`, where an axis of names gets places of different widths). Bars of different widths lie on each other instead of side by side. `dx=` and `dy=` move a mark in the numbers of its axis, after everything that goes by its spot is worked out, so facts and tips keep the true values.
 - **Reference and notes:** `rule y=50 "target"`, `text x=2020-03 "lockdown"`
-- **Nesting:** an indented line is drawn inside every item of the line above it, with the rows that belong to that item.
+- **Nesting:** an indented line is drawn inside every box of the line above it, with the rows that belong to it, whether the boxes were placed by a word or stand on axes. All share one scale. Where there is no room or no box to go into, the reply says that the line was left out. Boxes in one place stand side by side (`core/shelves.blood`).
 - **Link sets** draw with `arrow`. Ends attach to the layer that shows those things; without one, Etch makes the set `ends` itself. `rail` gives each thing a line to hang calls on (sequence diagrams).
-- A line in quotes is the title. `---` starts another view of the same data; views become tabs.
+- A line in quotes is the title. Formulas in braces are worked out in it over the rows of the picture under it, and the reply says what it came to. Names from `def` work in everything that is written. A test counts as 1 or 0, so `sum(price>5)` is how many rows meet it and `avg(price>5)` is which part. `---` starts another view of the same data; views become tabs.
+- Words are kept for later keys before those are built (`core/later.blood`): `shape= image= link=`, lines that start with `slide` or `choose`, and a few more. Until then the reply says `isn't there yet`. A line that already used such a word keeps its meaning: a name it runs through (`x=high*wide wide=1..3`), a name's colour (`color=state full=blue`), a `def` that gives a value, an argument of a piece, and a table with a mark behind its name.
 
 Rules that come from how agents fail with these languages (arXiv 2610.01873): every channel is a named key with one meaning everywhere; Etch owns all spacing; every guess is reported; anything unknown or unsupported is an error that names the nearest valid thing, never a silent drop or a lookalike.
+
+### A page in one call
+
+A picture can be a page: `stat` lines are big numbers on top, `part "Title"` starts another picture below (`part beside` next to it), `note` puts words on the thing they are about, and `foot` is small print. `core/page.blood` lays the page out and `core/point.blood` decides what gets colour.
+
+A page is rows of columns (`core/placed.blood`). A `part` starts a row, `beside`, `left`, `above` and `under` say where the next one goes, and `wide=` and `high=` how much room it gets. The places hang on the picture that began the row, so the order in the spec changes nothing. Rows that use any of this are drawn twice, once to learn the heights: a picture may grow by a quarter so that columns end on one line. A column with less than 150 pixels (110 for words) goes under the others and the reply says so. Pages with three columns are laid out at 720 instead of 660.
+
+An `inset` lies on the picture that began its row (`core/inset.blood`). `Busy` finds the emptiest place, a corner first, on charts and drawings alike; when every place has marks in it, the picture goes beside instead and the reply says so. An inset about the same two columns with a narrower filter is a close-up: a thin frame marks its part on the picture under it, with two hairlines to the inset. `x=A..B y=C..D` gives it a place on the axes and `at=SHAPE` one inside a drawing. It has a plate in the colour of the page, letters one size smaller and at most three numbers on a scale. The pointer reads what is on the plate when it is over it. On a phone it comes after its picture at full width, unless it lies in a shape with 110 pixels or more.
+
+Neighbours in such a row share an axis when they mean the same thing (`core/bonds.blood`): the same column, or `bin(v)` beside `v`, or `month(date)` beside `date`. Amounts have to overlap by 70 %, names have to be the same or a part of the others. The picture that began the row is drawn first and leaves a `Rim`, which says where its plot and its names stand, and the neighbour takes its axis from there. A neighbour that only counts or adds up, next to a picture that doesn't, is an edge: low, close by, without a grid and with one round number as its scale. `free` turns all of it off.
+
+`facts` on the first line makes the call answer with numbers only, and the person sees nothing. The agent looks first, then draws with `data=#id`, so that the words on the page come from the file and not from a guess.
+
+`column` puts figures beside every row of a chart, small picture or line end (`core/columns.blood`, `core/ends.blood`). `table y=NAME` is the same with nothing drawn (`core/table.blood`). In little room the figures stay in columns and the words go under the row. `step` numbers a moment of an explanation and draws its picture beside the words (`core/steps.blood`).
+
+### What makes a page easy to read
+
+These rules come from looking at many pictures of the same data and asking which one a person understands first. They hold for any data. No rule, example or default may be made for one question or one file, and the examples in the tool text are about other things than what Etch is tried out on.
+
+| What a reader needs | The rule in Etch |
+|---|---|
+| The figures for a row stand beside it and line up, with a quieter second line under the name, so nobody has to look them up | `column`, `column left` |
+| The one row that matters is found at a glance | The row, small picture or line that the title or a note names keeps its colour, and in a table it gets a band |
+| Something that happens in moments is easiest to follow as numbered steps with the state drawn at each | `step`. Steps share their order and scales, and only what is new since the step before has the colour |
+| Before and after stand next to the name, so the change is read without the axis | A line ends in its name and "900 → 1,800" |
+| Many dots over time need a line through them, or only the noise is seen | Dots over time that jump up and down get a trend by themselves. Readings that already lie on a line don't |
+| Whole numbers, wide bars and low charts read faster. Words never cover data, and no name is cut off | `same_digits` for decimals, bars of 82% of their slot with their figures, side by side too, a plot height of 0.4 of the width, words that wrap, and a dear price in `placeWords` for covering a mark |
+| A dot without a name says little, and a note on one dot must not take the names of others away | Up to 24 dots are all named. Dots of one row are joined by a grey line, and dots in one place stand side by side |
+| Three or four things that differ in many ways are compared in a small table with a verdict | `table`, whose words wrap and whose bare form leaves out what is the same in every row |
+| Losses have a colour of their own | Bars below zero are orange, or red where more is better, unless colour already means something |
+| A thing keeps its colour through every step of an explanation | A step's title never recolours the names in it, and `Name=colour` sets one on the line of a mark |
+| How a real thing works is understood from a drawing of it, with its parts where they are in life | `<svg>` in a spec, see below |
+| The page follows the story. One layout for every answer hides what is particular about each | Steps run the way the thing runs: apart where two things happen at once, together where they meet, with what is handed on beside the arrows (`core/arrange.blood`) |
+| When the answer changes along the axis, each stretch has its verdict on top | Two or more notes that each mark a stretch of `x` cut the chart into columns with their words over them, in every panel by itself too (`core/zones.blood`). Marks of one look take the colour of their stretch |
+| Rows stand in groups under headings, the ones to act on first | Names in groups keep their columns, a coloured group gets a tint and its count, and comes before the grey ones in the order the colours were named |
+| A share says what it came to | A stack writes "90% → 40%" at the end of every band |
+| What is said about a row stands with that row | A note about one row goes under it, and the row gets the room |
+| A few series over time are clear one under the other. Piled up, only the lowest has a level foot to be read from | A stack of 3 to 5 colours over 12 or more places becomes a row for each colour on one scale, each only as tall as it needs, with its name, total and part of all beside it (`core/tiers.blood`). What hardly moves from step to step, such as a number of people, says where it is and where it came from, as adding it up means nothing |
+| Someone who has to choose wants a small table with the best value in each column shaded | `column lowest` and `column highest` shade the winner in the colour its row has in the chart and say so, and names in a table have their colour from the chart beside them |
+| The answer stands in bold figures under the title, before any chart, and bars show the reason as well as the result | `**…**` in the second line, in the colour of what it is about (`stressed` in `core/page.blood`), and `column bar` |
+| The likely cause runs along under the chart, so that both are seen at the same moment | A `cell` layer without `y` lies under the plot on the same axis, in warm colours of its own (`core/strip.blood`) |
+| People or things that come back in every step are drawn small, in one compact picture | Told in `guide about=drawing`: a lane for each, and a small table that goes through one example |
+| Every figure and axis has its unit. Without one a number can't be read | A unit comes from the column's name, the title or the formula and stands on ticks, bars and figures: £, %, °C, "min". Shares made of 0 and 100 are in percent, hours of a day read "6 pm" and "noon", and an average of hundreds has no tenths |
+| A second and third measure stand low under the first on the same axis, with the stretch the answer is about running through all of them | A `part` with the same `x` and another `y` joins the picture above it (`core/together.blood`). The axis is written once, a low line says its first, last and furthest value where a scale would stand, and a coloured note over `x=A..B` runs through all of them |
+| A line is quiet and has a colour only where something happened | Inside a stretch that a note colours a line is red, or whatever the note is, and slate outside it. Bars and dots do the same |
+| The same hours before and after lie in one chart with the difference filled in, since two charts leave the comparing to the reader | Two lines of which one is called before, until, since or after have the gap between them tinted, and the later one has the colour |
+| Each chart says in a bold word or two what it is, with the unit beside it in grey, and the second line of the page holds the evidence and not a description | Quotes at the end of a mark's line name its chart, `line x=date y=avg(rent) "Rent of a flat" "a month"`. The skill asks for the evidence in the second line |
+| Words lie on the picture without a box around them | Words of a note have a rim in the colour of the paper. They get a box only on something solid |
+| A dozen lines drawn and named alike are a tangle. They stand back behind one thick line for each group | Seven lines or more in two to four colours (`by=` one thing, `color=` its group) go thin and lose their names, and each colour gets its average as a thick line with the group's name at its end (`core/crowd.blood`). An average ends where the first of its lines does, since after that it would jump for no reason in the data |
+| A thousand readings before and after a date need height, the average of either side, the old average carried on as a dashed line and the difference in figures beside it | Stretches of colour along `x` say their averages with as many decimals as tell them apart, the first runs on dashed, and "down 6.8" stands beside it (`level_lines` in `core/point.blood`). Two or three rows of many dots get a height of 130 to 180 and a scale even beside a `column`. A `note` at one place along many dots brings up before and after in the reply |
+| Names of narrow stretches stand over them in full | Words over a stretch run on over free ground up to the next one (`words_to` in `core/zones.blood`) |
+| An idea that rests on a number that adds up is shown as that number, with its values, and not as the objects around it | Told in `guide about=drawing` |
+| Several figures for each row are compared in columns. Folded into sentences under the rows they can't be, and words about one dot belong at that dot and not at the top | Figures stay in columns while the plot keeps enough room. Second words that are the same in every row are said once, under the heading. A note about one of many dots stands under that dot with a line to it, and the row gets the room (`Aside.spot` in `core/columns.blood`). Folded words break between two things and not inside one, and neither grid lines nor dots run through them |
+| A row of dots needs a tick at its middle value to be held against the others | Rows of five dots or more have a line at their median, and the small print says so (`row_middles` in `core/render.blood`) |
+| Names and last values stand close to where the lines end. Two lines of words for each push them away, and "27.6 → 41" beside "28.1 → 41.9" is hard to compare | Where the blocks would move further than their own height, the name and the figure share a line, the figures in a column (`core/ends.blood`). Figures at the same place in a column have as many decimals |
+| A colour without a reason sends the reader looking for one | A note without a colour, about something several did alike, leaves the line it stands on as it is. It colours a line only when its words name that line, or when nothing else on the page has a colour (`core/point.blood`) |
+| Shapes that would lie on each other get a small picture each, with the single weeks thin and their average thick, under a limit with a name | Thin lines and a thick average in each panel of `each=`, a limit named once, and grey panels around the one with a colour (`core/crowd.blood`). In one chart a grey line that leaves the others has its name where it is furthest from them (`core/apart.blood`) |
+| A bar stands for its own date. The Mondays of a round scale under bars that are Thursdays are wrong | Up to 14 bars along time have their own date under the middle and their figure on top (`core/stands.blood`) |
+| A cause is only understood when its last link is drawn too, and waves and arrow heads worked out by hand come out bent | `guide about=drawing` asks for every link up to the result, and a job for every part. `arrow="1"` and `wave="8"` on a line of a drawing work out the head and the wave (`core/waving.blood`) |
+
+One scene with the whole cause and three numbered notes of a line or two explains more than a long page. A note says in a few plain words what a thing is, and the skill asks for that.
+
+Still missing: a small table lined up under the stretches of a chart, words at the ends of an axis that say which way is which, branch diagrams, lanes with bars and arrows between times, and words for every message of a sequence.
+
+Looking closely at pictures of many other questions finds the small faults: words of a note that vanished when they found no place, a heatmap faded by its own notes, a week that started on Wednesday, a trend in other colours than its dots, axis names that spelled out a formula ("Month ÷ 12" is "Years"), words of a note that stood in the panel of something else, six columns of figures folded into lines of words while the bars kept most of the width, numbers of bars lost behind a target line, the longest bar without its number, folded words on top of bars side by side on a phone, a reused shape that lost the colour of the group it was made in and came out black, words about a narrow stretch that stood far away because a filled gap was taken for a full box, a thin line that led over another point, words of a note on top of the axis, prices without their pence, a colour the agent had asked for that a note on another line turned grey, small print about the whole page cut off under its last picture, letters of a drawing with a place each that stood in a heap, a title about Thursdays that didn't find Thu in the data, pence beside thousands of pounds, a percent sign on a count per hundred, small print that repeated what the chart had just said of its lines or spoke of shading a phone doesn't show, a key with one name in it that the heading had said already. Each became a rule with a test in `core/layout_tests.blood`, `core/plain_tests.blood` or `page/check/check.mjs`.
+
+### Bars made of parts
+
+A chart of steps in time, two versions in each small picture, showed what such bars were missing.
+
+- **Order.** When no two bars disagree about which part follows which, the stack, the key and the colours keep the order of the data, and a bar may leave parts out (`core/turn.blood`). Bars that disagree go by how often a part occurs. A colour picked by hand moves nothing, and a part that would get nearly the same colour by itself takes another one.
+- **Numbers.** A number stands in its part when it has 3 px on either side. One that was asked for and doesn't fit stands over the part, and the rows get the room for it.
+- **Notes.** Parts have nothing free between them, so a row makes room under it for words about its parts, with a line under each of them (`core/room.blood`). The thin line from words to their mark never runs through a number or other words, and through another bar only if every other place is worse. Words that still have to leave the picture get a number in their colour, and so does the mark.
+- **Figures.** A `column` beside small pictures with names in them has one for every name in each picture.
+
+### A look that was asked for
+
+- A given colour is drawn as given. On a light page a fill so pale that it would vanish gets the edge of a card (`page/page.js`); on a dark page a colour too dark to be seen is drawn lighter and the reply says so.
+- `ramp=`, `colors=` and `Won=teal` work on the line itself. A colour for a name that isn't in the picture, a colour without a key, and two ways to colour one mark are told, never dropped.
+- `thick=` on a bar is its thickness, and a row grows if it has to.
+- Marks on the same date share a centre: when bars fill a day, a rule or a dot on that day moves to its middle (`core/centre.blood`).
+- Parts whose lengths add up to the same whole in every place have to lie end to end from one line on. If they don't, the reply says so with a spec that does it (`core/endtoend.blood`).
+- The rows of a page leave no hole: parts that don't fit on one line share the next one's whole width.
+- A figure (`stat`) in a picture that plays is that of the moment on show, unless its own `where` names one.
+
+### What a question costs
+
+`bench/simple.py` asks four plain questions (a trend, a ranking, a comparison, a flow), each in two fresh sessions, and prints seconds, requests and tokens for every build it's given. Its limits only point at a change. The pictures are looked at side by side as well, and a better picture is worth more than a second.
+
+Every session gets a room of its own (`bench/room.py`): a new folder outside every project, with no memory, no personal instructions and no git, so that neither side of a comparison knows more than its question.
+
+- A question about data takes two calls, `facts` and then the page. One call saved a request and about 250 written tokens, but all six pictures drawn that way lacked the line of evidence, and most of their titles only named one number.
+- `facts` brings the first rows of a file. Before, agents opened the file themselves to see them.
+- Faults cost more than words. Two names in one pair of quotes, a pound sign typed twice and a needless `new` each made agents draw the same picture again.
+
+### Drawings
+
+An `<svg>` where a chart would stand is a drawing (`core/svg.blood` reads it, `core/svg_whole.blood` writes it into the scene as it is, `core/art.blood` lays it out). A model draws well when it is told what makes a drawing good, which is `guide about=drawing` (`DRAWING` in `app/guide.blood`). Etch does the rest, because that is what a model gets wrong or leaves out:
+
+- **Callouts** are notes with a place on the paper. Etch finds room for each, off the strong marks and words of the drawing and off each other, and takes a smaller drawing when that pays. In little room they turn into numbers with their words underneath, and a number stands beside what it is about.
+- **Steps** share one size, so that states can be compared. Four tall drawings stand two by two.
+- **Values in braces** (`core/braces.blood`) are worked out on the tree of tags, after it is read and before looks are handed down, so a value can never become a tag and passes the same filter as what was typed. In a tag an unreadable formula is wrong, in a text it may be code and stays. A line whose length is an amount gets flat ends, since a round one would add half its width.
+- **Data on the shapes.** `rooms shape at=room color=temp` gives each row the shape whose `id` it names (`core/bound.blood` ties them, `core/dye.blood` colours the outlines and writes the labels). The colours, key, facts and tooltips are those of a chart. A shape without a row is pale and named in the reply, but only when it is drawn like those that have one: the terrace of a floor plan isn't a room without a thermometer. A shape that only a filter leaves out says so in other words than one the data says nothing about.
+- **How full.** `full=` cuts the outline itself at the level (`core/pour.blood`), so bends, holes, turned shapes and open vessels are right, and no clip has to be carried along. Only a share is taken. A bare 62 is refused with ways to write it, because a level against a guessed top is a wrong picture that looks right. More than all of it is drawn to the brim with its figure on the shape, since a full vessel looks the same at 100% and at 112%.
+- **A level is a height unless the line says otherwise.** A gauge on the wall reads height, and most amounts in a table are shares of what fits. The two are the same only where the sides are straight, so `full=area(…)` and `full=volume(…)` measure the outline slice by slice (`level_of`), the second as a body turned around its middle. It isn't guessed from the shape: only the writer knows whether a column is a gauge or an amount.
+- **Marks on the paper.** Under a drawing every mark but contours and layouts stands on its paper (`core/paper.blood`): by the numbers of the viewBox with y downwards, as the drawing itself is written, or on the shape that `at=` names. There are no axes, so a column of names or dates in `x=` is refused with both ways out, and so are numbers that lie far beside the paper: such a line was meant as a chart. Rows on one shape stand beside each other, in rows that follow its form, because dots on top of each other say one where there are five. An arrow with `from=` and `to=` ends at the outlines and takes the straightest way that runs over no other shape and no word. A piece such as `person(20)` keeps its own up inside its brackets; `dx=` and `dy=` behind them move the whole of it in the numbers of the paper, as they do for a dot.
+- **One drawing in several states.** A step or part with a line that can only stand on a drawing goes on with the last one of its page, and `again` says so for the others (`core/reel.blood`). A step that repeats a mark of the drawing without the word is a chart, and the reply asks. The states share their paper, size, colours and scales.
+- **A drawing that plays** is worked out anew for every moment, so a needle, a level, a label and a person all move from one `play=`. The page is sent the first moment whole and of every other only the tags that changed (`core/once.blood`), which is how sixty moments of a plant stay near 200 KB beside the page itself. Numbers in those tags glide from one moment to the next. A level is a window over the whole outline there, since a cut outline has another number of points at every height. `play=` runs the first picture of a page and is refused further down, where it used to be ignored and piled every moment on one chart.
+- **A drawing as a mark.** `def lamp = <svg>…</svg>` makes a piece that stands wherever a shape such as `circle(5)` can: on axes, in a grid, on a map, in a web and on another drawing (`core/own.blood`). It is a shape whose outline is its paper, so places, names, hovering and pointing are those of every other shape, and only what is painted differs. Each row works out the braces, `currentColor` takes the row's colour, and the page is sent the first piece whole and of the others only the tags that differ. Its size is the room its neighbours leave, at least 24 px high, because a fixed size was either lost on a wide chart or a heap on a phone. `size=` scales it by area. On a dark page the greys of a piece turn when its face does, or a dark needle would vanish on its dial. There is no shared symbol for equal pieces: 2,000 of eight tags open in half a second, and a chart with more of them wants dots.
+- **Whose numbers a note says.** On a drawing a note can stand anywhere, so its `where` doesn't only find a shape, it also says which rows the words are about (`Layer.about`). A `where` that finds no row refuses the picture, and words that go by several rows are told in the reply.
+- **Words on a phone.** A shape's own label stays in it: in more lines, then smaller. A short reading beside a shape may touch its edge. What still has no room gets a number where it would begin, counted in reading order, and the reply says which.
+- **Nothing calls out.** Only attributes on the list are kept, every value that names something outside the drawing is left out (`calls_out`), animations may only move what is on the list and never a link, and a saved page forbids fetching as a whole. `page/check/silent.mjs` tries 80 ways beside a server that counts.
+- **Dark pages.** What lies behind everything (muted, and running across the paper or pale and up against its edge) turns dark, and so do empty plates that were next to white. Things keep their order from dark to light, since that can be the point: a new moon must not shine and a lit cabin must not go out. Our first version turned every grey around and got both wrong. Colours marked `g#rrggbb` in the scene are ground, `#rrggbb` are things.
+- **Words** keep their hue and get as light or dark as it takes to read them on what they lie on.
+
+What we learned about the advice: the first drawings had strong colours everywhere, black outlines and plain boxes, and looked poor. A good one has about 20 flat shapes, quiet greys and two strong colours that each meant something. With that written down, six fresh sessions each drew a good picture of something Etch was never tuned on, in 34 to 115 seconds and with no second try at the drawing itself. Flat pale fills with a thin outline look better than gradients and soft shadows. One large word that says how each moment ends, with a tick or a cross, helps, and so does a second view of the same moment lined up with the first. The advice says all of this now.
+
+### What a page to send holds
+
+A page that is saved (`-o`, or the page for an app that can't show pictures) goes to people who never saw the data. So it is drawn a second time, from data in which every column that its picture doesn't show is blank (`core/shown.blood`, `Desk.kept`). A column is shown when a line draws it as it is: an axis, a colour, a label, `tip=`, the names of boxes. One that is only tested, sorted by or added up is used and not shown. Tests and totals read the true values (`true_cell`, `true_nums`); everything that Etch writes by itself, such as hover cards, names and titles, reads the blank ones. That way round a new feature can't bring a name along by accident.
+
+- **The lines under "Drawn from"** have `…` for every value that nobody can see in the picture (`core/masked.blood`), such as the names a `where` leaves out. Remarks are left out.
+- **Rows keep their numbers** only between pictures where a reader could match the marks by eye (`Palette.tie_rows`). Otherwise two harmless pictures side by side would say who is who.
+- **Data that was typed** is called "typed data", and files go by their names without folders.
+- **The reply** names the columns that hover cards do without, and how to put one in. Pictures in a chat keep their full hover cards.
+
+The page still has the marks in the order of the file, and an average over one row is that row's number.
 
 ### Changes
 
@@ -87,7 +223,11 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - A key goes to the main line, which is the first that isn't a rule, a text or an arrow, and to the lines that said exactly the same.
 - A filter takes the place of tests on the same columns wherever they stand, also inside a `set`. Otherwise it holds for the whole view, and for every view when no tab is named.
 - Line numbers are those of the spec before the change. The answer lists the changed lines under their new numbers.
-- `app/memory.blood` keeps the specs. A picture's name comes from its data and its spec, so the same picture always has the same name.
+- `-where` takes the main line's tests, and the same ones on other lines. A dot on the highest value keeps its own test, or it would become a dot on every value.
+- Lines told apart only by colour stay apart when one colour takes the place of the names: the column becomes their `by=`.
+- A change with a mistake in it changes nothing and gets no name, whether the spec or the drawing found the mistake. Only what never was a whole picture gets one, so that two mistakes can be put right one after the other.
+- `#k3f9, more.csv` is that picture with more data. Two names are the data of both, for a new spec.
+- `app/memory.blood` keeps the specs. A picture's name comes from its data and its spec, so the same picture always has the same name. It keeps where the files are as well. A page that is saved (`-o`, or the link for an app without pictures) has only their names (`page_to_keep` in `app/picture.blood`), and a file is never named by more of its folders than it takes to tell it from another.
 
 ## Stories, ways and cuts
 
@@ -108,6 +248,12 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 - **The finding as title** over bars, lines, areas, dots and cells, with what is drawn under it. A title in quotes wins, and tabs keep the plain name.
 - **A trend in front:** a line of 100 readings or more that jumps up and down is drawn faint, behind its own smoothed line. A note over such a line gives averages, inside its stretch and outside it. `thick=2` keeps it plain.
 - **One line in colour** among more than eight, the one the finding is about, with the names of the others in grey where they fit. `focus=` picks others.
+- **Grey first, one thing in colour:** with a note, a `focus=` or a `vs=`, what the picture is about gets blue (or red when the note says red) and the rest is grey. A stack of more than four colours picks out the one or two that are named. A colour stays with its name through the big numbers, the main chart and the parts below.
+- **Averages where a line jumps:** a series that changes level at a note or a change of colour gets a thick line per stretch at its average, over the pale readings, and "Thick lines are averages." in the small print.
+- **What explains is lower than what answers:** the charts of a `part` are lower than the first one, and a chart whose name only repeats the heading of its part loses it.
+- **Notes stand where they belong:** a note finds its place from `where` or `x=`, and goes above when it would cover bars. Charts that fill their area keep numbered notes above.
+- **Big numbers are the key:** a `stat` line with the name of a colour gets its dot, and the legend goes.
+- **Said once:** an axis title that the title or subtitle already says is left out.
 - **What is done:** bars with a start and an end over data with a column such as `done` or `progress` are pale with a solid part. `opacity=1` keeps them plain.
 - **Who is ahead:** two lines or bars side by side get a title that says which one leads and where that turns, and a "Gap" button. `vs=` starts with the gap and keeps the amounts one click away. One thing measured from another is drawn as bars, up to 40 of them.
 - **What doesn't add up isn't stacked:** a colour such as "All players", "Average" or "Target" next to the others puts bars side by side, and no total is claimed for them.
@@ -154,6 +300,26 @@ Rules that come from how agents fail with these languages (arXiv 2610.01873): ev
 | The latest again: same picture, new numbers. A new question may change it. | Tory and Setlur | text |
 | The finest steps there are. | our own, from watching a real thread | text |
 
+## Questions about code
+
+There is no picture for code. Files, links and commits are tables like any other, and `guide about=code` (`CODE` in `app/guide.blood`) says where to start with each question. The tool's own text only points there, since it is paid for on every request and is nearly as long as Claude Code allows. Where the rules come from, and how sure they are:
+
+| Rule | Source | How sure |
+|---|---|---|
+| Settle one question first. No picture shows a whole system. | Kruchten 1995, SEI, Brown, Fowler; no study found | experts agree |
+| One level of detail and one kind of arrow. | the same | experts agree |
+| Links come from a script, and what is left out is said. | ToCS 2026: one strong model named links with 98% precision but found only half of them | measured |
+| About 20 boxes, 50 with few links, then group, cut down or use a grid. | Yoghourdjian et al. 2020: people fail half the time at 100 boxes with 2 links each, 75 with 4, 50 with 6, in still pictures | a cap is measured, the number is ours |
+| Where bugs are likely needs history, not size alone. | Nagappan and Ball 2005, Nagappan et al. 2008, Hassan 2009; all correlations | measured |
+| What is risky is found by reading. | our own trial: told to chart history, an agent named the most edited file and missed code that could delete a user's data | one trial |
+| What could break and what has changed together are two things. | Geipel and Schweitzer 2012; Ajienka and Capiluppi 2017 | measured |
+| Sorted bars for "which has the most". | Wettel et al. 2011: a spreadsheet beat the 3D city on exact answers | measured, small |
+| A grid for layers and loops. | Sangal et al. 2005, who make such a tool | opinion |
+| Where to start is a suggestion. | nothing found | not known |
+| "Why" is answered in words. | LaToza and Myers 2010: the most asked of the hard questions | the need is measured, the answer is ours |
+
+Whether pictures of code made by an AI help anyone understand it faster has not been studied, as far as we found.
+
 ## Maps
 
 `geo/shapes.blood` holds 534 outlines from Natural Earth 1:50m (public domain): countries, and the states of the largest ones. `node geo/build.mjs COUNTRIES STATES` makes it again from the two GeoJSON files.
@@ -185,7 +351,9 @@ Diagrams: few crossings first, then few bends; no line through a box; arrows end
  "cross":{"x0":40,"x1":700,"y0":10,"y1":360,"stops":[[40,"Jan 2020",[["s1","Tonight","14"]]]]}}
 ```
 
-Text `y` is the baseline. `on` names the colour token of the mark a text sits inside, so the page can pick ink that reads on it. `ends` holds the ids a line joins.
+A drawing is `{"k":"art","x":0,"y":0,"w":446,"h":164,"vb":"0 0 640 236","art":["g",{},[…]],"c":"ink"}`, its tags as `[name, attributes, children]`.
+
+Text `y` is the baseline, and `b` its pieces, each with 1 if it is bold. `on` names the colour token of the mark a text sits inside, so the page can pick ink that reads on it. `ends` holds the ids a line joins.
 
 Colours: `s1`..`s8`, `other`, `ink`, `soft`, `grid`, `axis`, `frame`, `card`, `good`, `bad`, and `q0`..`q100` (one hue, light to dark), `d-100`..`d100` (blue, grey, red). Text styles `s`: `label strong tick axis head inside note`. `id` is the same for the same row in every view, so marks move between views. Items paint in order. `o` is opacity, `dash` 1 is dashed.
 

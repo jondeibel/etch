@@ -1,0 +1,416 @@
+/// Shapes of a drawing that stand for data: `rooms shape at=room color=temp`. Each takes the row whose name is its id,
+/// and with it a colour, words, a tooltip and a place in the key, while its outline stays the one that was drawn.
+namespace core
+
+// ---- Reading the line
+
+/// What `at=` names: a column, or words with columns in them such as `"room-{number}"`.
+priv fn shape_named(mut f: Feed, names: [str]) -> Expr fails { Fault } {
+    let c = chan(mut f, .By)?
+    if c.vals.len() != 1 || c.to.is_some() { fail .Say { text: "`at=` takes the one column that names the shapes, such as `at=room`" } }
+    match c.vals[0] {
+        .Quote(t) => if t.contains("{") { filled(t, f.odd)? } else if one_name(lower(t), names) { Expr.Name(t.clone()) } else { c.vals[0].clone() }
+        .Two { op, a, b: _ } => if op == .Sub && !one_name(lower(expr_name(a.view())), names) { .Quote(said_id(c.vals[0])) } else { c.vals[0].clone() }
+        _ => c.vals[0].clone()
+    }
+}
+/// The name of a shape as it stands in a line: `room-2` is one, and not a room less two.
+priv fn said_id(e: Expr) -> str {
+    match e {
+        .Quote(t) => t.trim().clone()
+        .Num(x) => number(x)
+        .Two { op, a, b } => if op == .Sub { "${said_id(a.view())}-${said_id(b.view())}" } else { expr_name(e) }
+        _ => expr_name(e)
+    }
+}
+/// A number that nothing goes on after.
+priv fn lone_number(toks: [Tok], i: u64) -> bool { i < toks.len() && toks[i].t == .Num && !(i + 1 < toks.len() && toks[i + 1].t == .Sym && one_of(toks[i + 1].s, ["*", "/", "+", "-", "^"])) }
+
+/// A line with `at=` and no mark means the shape itself; nothing else could be meant.
+/// `person(20)` and other outlines of many points, which stand on a shape; `shape` is the shape itself, however it is moved.
+priv fn is_piece(l: Layer) -> bool { l.mark == .Path && l.has(.Dx) && (l.has(.T) || (if l.chan(.Dx) is .Some(c) { c.vals.len() > 1 || c.to.is_some() } else { false })) }
+priv fn on_a_shape(move l: Layer, marked: bool) -> Layer fails { Fault } {
+    if marked && (l.mark != .Path || is_piece(l)) { return l }
+    for c in l.chans {
+        if one_of(key_word(c.key), ["color", "label", "tip", "focus", "size", "dx", "dy", "play"]) { if c.vals.len() != 1 && c.key != .Tip && c.key != .Focus || c.to.is_some() { fail .Say { text: "`${key_word(c.key)}=` takes one value for each shape" } }; continue }
+        fail .Say { text: "`shape at=` takes `color=`, `full=`, `label=`, `tip=`, `opacity=`, `size=`, `dx=`, `dy=`, `play=` and `where`, not `${key_word(c.key)}=`" }
+    }
+    if l.down.is_some() && l.full.is_none() { fail .Say { text: "`across` fills a shape from its left side, so it goes with `full=`" } }
+    if l.runs.len() > 0 { fail .Say { text: "`shape at=` can't be repeated with `${l.runs[0].name}=`; the rows of a table name the shapes" } }
+    if l.vs.is_some() { fail .Say { text: "`shape at=` has no `vs=`; work the distance out in `color=`, such as `color=level-target`" } }
+    l.mark = .Cell
+    l.pile = .Auto
+    l
+}
+
+// ---- Which shape a row means
+
+/// Names as people type them: without case, spaces, dashes and underscores.
+priv fn loosely(t: str) -> str { lower(t).replace(" ", "").replace("-", "").replace("_", "") }
+
+/// The shapes and groups that have a name, in the order they are drawn, groups with names in them last.
+priv fn shape_ids(n: Leaf, mut out: Vec<str>) { let around: Vec<str> = []; names_under(n, mut out, mut around); for q in around { add(mut out, q.clone()) } }
+/// Words with a name can be pointed at, though they are no shape that data could colour.
+priv fn word_ids(n: Leaf, mut out: Vec<str>) { if one_of(lower(n.tag), ["defs", "symbol"]) { return }; if lower(n.tag) == "text" && n.get("id") != "" { add(mut out, n.get("id")) }; for k in n.kids { word_ids(k, mut out) } }
+priv fn names_under(n: Leaf, mut out: Vec<str>, mut around: Vec<str>) {
+    let tag = lower(n.tag)
+    if one_of(tag, ["defs", "symbol", "marker", "lineargradient", "radialgradient", "filter", "mask", "clippath", "pattern", "style", "script", "text", "tspan", "title", "desc"]) { return }
+    let was = out.len()
+    for k in n.kids { names_under(k, mut out, mut around) }
+    let id = n.get("id")
+    if id != "" && tag != "svg" { if out.len() > was { add(mut around, id) } else { add(mut out, id) } }
+}
+
+/// What a line of the spec has found in a drawing: a name for each item, the shape it stands for, and the rows behind it.
+priv struct Tied { priv names: Vec<str>, priv who: Vec<str>, priv rows: Vec<Vec<u32>>, priv set: u64, priv lost: Vec<str> = [], priv both: Vec<str> = [] }
+/// Whether some shape stands for more than one row.
+priv fn Tied.many(t: Tied) -> bool { for i in 0..t.who.len() { if t.who[i] != "" && t.rows[i].len() > 1 { return true } }; false }
+/// The rows of each shape, for the braces in it.
+priv fn Tied.owns(t: Tied) -> Vec<(str, Seen)> { [(t.who[i].clone(), Seen { set: t.set, rows: t.rows[i].clone(), own: true }) for i in 0..t.who.len() if t.who[i] != ""] }
+
+/// The shape that goes by this name, and whether two do.
+priv fn shape_for(ids: [str], name: str) -> (str, bool) {
+    for q in ids { if q == name { return (q.clone(), false) } }
+    let near: Vec<str> = [q.clone() for q in ids if loosely(q) == loosely(name)]
+    if near.len() == 1 { (near[0].clone(), false) } else { ("", near.len() > 1) }
+}
+/// The names of the items, as an id would be written: numbers without commas.
+priv fn plain_names(v: Vals) -> Vec<str> { Vec.from_fn(v.nums.len(), { i => if v.kind == .Num { bare_number(v.nums[i]) } else { say_at(v, i) } }) }
+
+/// The same line with other things to work out for each shape.
+priv fn shape_line(l: Layer, more: Vec<Chan>) -> Layer {
+    let chans: Vec<Chan> = [Chan { key: .Y, vals: [l.on.clone() ?? Expr.Quote("")], to: .None, down: false }]
+    for c in more { chans.push(c.clone()) }
+    Layer { at: l.at, depth: 0, set: l.set, on: l.on.clone(), mark: .Cell, chans, filter: l.filter.clone(), tops: l.tops.clone(), wear: l.wear.clone(), kids: [] }
+}
+
+priv fn tie(d: data.Data, l: Layer, ids: [str]) -> Tied fails { Fault } {
+    let quiet = Said.new()
+    quiet.keeps_rows = true
+    let r = ready(d, shape_line(l, [Chan { key: .Color, vals: [Expr.Call { f: "count", args: [] }], to: .None, down: false }]), .None, .None, mut quiet)?
+    let .Some(y) = r.y else { fail .Say { text: "`at=` names nothing" } }
+    let t = Tied { names: plain_names(y), who: [], rows: r.rows.clone(), set: r.set }
+    for i in 0..t.names.len() {
+        let (id, two) = if t.names[i] == "" { ("", false) } else { shape_for(ids, t.names[i]) }
+        // Two rows that differ only in case can't both have the one shape.
+        if id != "" && t.who.contains(id) { id = "" }
+        t.who.push(id.clone())
+        if two { t.both.push(t.names[i].clone()) } else if id == "" && t.names[i] != "" { t.lost.push(t.names[i].clone()) }
+    }
+    t
+}
+
+priv fn few_of(all: [str], most: u64) -> str { "${std.text.join([all[i].clone() for i in 0..std.num.min(all.len(), most)], ", ")}${if all.len() > most { ", …" } else { "" }}" }
+
+/// `tank-{tank}`, when that is how most of the names become ids.
+priv fn fitting_way(col: str, names: [str], ids: [str]) -> str {
+    for id in ids { for n in names {
+        if n == "" || id.len() <= n.len() { continue }
+        let k = id.len() - n.len()
+        if !id.is_char_boundary(k) || !id.is_char_boundary(n.len()) { continue }
+        for way in [if loosely(id[k..id.len()]) == loosely(n) { (id[0..k].clone(), "") } else { ("", "") }, if loosely(id[0..n.len()]) == loosely(n) { ("", id[n.len()..id.len()].clone()) } else { ("", "") }] {
+            if way.0 == "" && way.1 == "" { continue }
+            if [1u64 for q in names if shape_for(ids, "${way.0}$q${way.1}").0 != ""].len() * 2 >= names.len() { return "${way.0}{$col}${way.1}" }
+        }
+    } }
+    ""
+}
+
+/// What a line that names no shape at all is told, and what it says about those it missed.
+priv fn missed(t: Tied, l: Layer, ids: [str], mut wrong: Vec<str>, mut look: Vec<str>) {
+    let at = l.on.clone() ?? Expr.Quote("")
+    if t.who.all({ q => q == "" }) && t.both.len() == 0 {
+        if ids.len() == 0 { wrong.push("line ${l.at}: no shape in the drawing has a name; give each the `id` that the data has for it, such as `<rect id=\"${if t.names.len() > 0 { t.names[0].clone() } else { "a" }}\" …/>`"); return }
+        let way = if at is .Name(c) { fitting_way(c, t.names, ids) } else { "" }
+        let named = [q.clone() for q in t.names if q != ""]
+        wrong.push("line ${l.at}: none of the ${named.len()} names in ${if at is .Name(c) { "`$c`" } else { "`at=`" }} is an `id` in the drawing: ${few_of(named, 6)}. It has ${few_of(ids, 8)}${if way != "" { ". To match them write `at=\"$way\"`" } else { "" }}")
+        return
+    }
+    if t.lost.len() > 0 { add(mut look, "${t.lost.len()} ${if t.lost.len() == 1 { "row has" } else { "rows have" }} no shape: ${few_of(t.lost, 8)}. The drawing has ${few_of(ids, 10)}") }
+    for q in t.both { add(mut look, "`$q` fits more than one shape of the drawing (${few_of([p.clone() for p in ids if loosely(p) == loosely(q)], 4)}), so none is taken") }
+}
+
+// ---- Before the drawing is read
+
+/// Takes the lines out that put data on the shapes of a drawing, and finds which shape each row means.
+priv fn bind_lines(d: data.Data, mut sh: Sheet, only: Option<Expr>, tree: Leaf, mut wrong: Vec<str>, mut look: Vec<str>) -> (Vec<Layer>, Vec<(str, Seen)>) {
+    let lines: Vec<Layer> = [l.clone() for l in sh.layers if l.on.is_some() && l.mark == .Cell]
+    sh.layers.retain({ l => l.on.is_none() || l.mark != .Cell })
+    let ids: Vec<str> = []
+    shape_ids(tree, mut ids)
+    let owns: Vec<(str, Seen)> = []
+    let out: Vec<Layer> = []
+    // `where year=2025` on a line of its own and what the page keeps go for these lines, too.
+    let whole = with_shared(d, lines, sh.shared)
+    if only is .Some(f) { whole = narrowed(d, whole, f) }
+    for g in whole {
+        let l = g.clone()
+        // `at=attic` names the shape itself when no column is called so.
+        if g.on is .Some(e) { if e is .Name(n) { if reach(d, set_for(d, l, .None), n).is_none() && shape_for(ids, n).0 != "" { l.on = .Some(Expr.Quote(n.clone())) } } }
+        try {
+            let t = tie(d, l, ids)?
+            let before = wrong.len()
+            missed(t, l, ids, mut wrong, mut look)
+            if wrong.len() > before { continue }
+            for q in t.owns() { owns.push(q.clone()) }
+            out.push(l.clone())
+        } catch { Fault.Say { text: why } => { wrong.push("line ${l.at}: $why") } }
+    }
+    let notes: Vec<Layer> = []
+    let spots = ids.clone()
+    word_ids(tree, mut spots)
+    for n in sh.notes { let q = n.clone(); if aim_note(d, mut q, out, spots, mut wrong) { notes.push(move q) } }
+    sh.notes = notes
+    (out, owns)
+}
+
+/// `id=desk and room=Attic` as the shape it names and what is left of it.
+priv fn named_and_rest(e: Expr, ids: [str]) -> Option<(str, Expr)> {
+    let .Two { op, a, b } = e else { return .None }
+    if op != .And { return .None }
+    for q in [(a.view(), b.view()), (b.view(), a.view())] {
+        let id = named_shape(Layer { at: 0, depth: 0, chans: [], kids: [], filter: .Some(q.0.to_owned()) })
+        if id != "" && shape_for(ids, id).0 != "" { return .Some((id, q.1.to_owned())) }
+        if named_and_rest(q.0, ids) is .Some(r) { return .Some((r.0.clone(), .Two { op: .And, a: Box.new(r.1.clone()), b: Box.new(q.1.to_owned()) })) }
+    }
+    .None
+}
+/// A note about rows points at the shape of the row it finds, and one with `at=` at the shape of that name. False when it finds none.
+/// Where it has a place of its own, its `where` says which rows its words are about.
+priv fn aim_note(d: data.Data, mut n: Layer, lines: [Layer], ids: [str], mut wrong: Vec<str>) -> bool {
+    if n.filter is .Some(f) { if named_and_rest(f, ids) is .Some(q) { n.on = .Some(Expr.Quote(q.0.clone())); n.filter = .Some(q.1.clone()) } }
+    if n.on is .Some(e) {
+        let said = said_id(e)
+        let (id, two) = shape_for(ids, said)
+        if id == "" { wrong.push("line ${n.at}: ${if two { "more than one shape in the drawing goes by" } else { "nothing in the drawing has" }} `id=\"$said\"`; it has ${few_of(ids, 8)}"); return false }
+        n.on = .None
+        n.about = n.filter.clone()
+        n.filter = .Some(at_id(id))
+        return true
+    }
+    if n.filter.is_none() && n.tops.len() == 0 { return true }
+    if n.span.len() > 1 { if !one_of(named_shape(n), ids) { n.about = n.filter.clone() }; return true }
+    let asked = named_shape(n)
+    if asked != "" && (lines.len() == 0 || ids.any({ q => lower(q) == lower(asked) })) { return true }
+    let why = ""
+    for l in lines {
+        let set = set_for(d, l, .None)
+        let probe = Layer { at: n.at, depth: 0, set: .Some(set), chans: [], kids: [], filter: if l.filter is .Some(f) { if n.filter is .Some(g) { .Some(.Two { op: .And, a: Box.new(f.clone()), b: Box.new(g.clone()) }) } else { l.filter.clone() } } else { n.filter.clone() }, tops: n.tops.clone() }
+        if strangers(d, set, probe) { continue }
+        try {
+            let t = tie(d, l, ids)?
+            let quiet = Said.new()
+            let found = found_there(d, probe, [], set, mut quiet)?
+            let rows: Vec<u32> = if found.len() > 0 { found[0].rows.clone() } else { [] }
+            let hit: Vec<str> = [t.who[i].clone() for i in 0..t.who.len() if t.who[i] != "" && t.rows[i].any({ k => rows.contains(k) })]
+            if hit.len() == 0 { why = "line ${n.at}: the ${if rows.len() == 1 { "row" } else { "rows" }} this `note` picks have no shape in the drawing"; continue }
+            if hit.len() > 1 { why = "line ${n.at}: this `note` picks ${hit.len()} shapes, ${few_of(hit, 6)}; pick one, or write a `note` for each"; continue }
+            n.about = n.filter.clone()
+            n.set = .Some(set)
+            n.filter = .Some(at_id(hit[0]))
+            return true
+        } catch { Fault.Say { text } => { if why == "" { why = "line ${n.at}: $text" } } }
+    }
+    if why == "" { return true }
+    wrong.push(why)
+    false
+}
+priv fn at_id(id: str) -> Expr { .Two { op: .Eq, a: Box.new(Expr.Name("id")), b: Box.new(Expr.Quote(id.clone())) } }
+
+/// `at=` where there is no drawing.
+priv fn unbound(mut sh: Sheet, mut wrong: Vec<str>) {
+    let say = "`at=` stands on a drawing, and this picture has none; `x=` and `y=` place it on a chart"
+    for l in sh.layers { if l.on.is_some() { wrong.push("line ${l.at}: $say") } }
+    sh.layers.retain({ l => l.on.is_none() })
+    for l in sh.layers { if l.moved.len() > 0 { wrong.push("line ${l.at}: `d${if l.moved[0].key == .Dx { "x" } else { "y" }}=` after a shape moves it on the paper of a drawing; here write it inside, as in `person(20,dx=3)`") } }
+    for n in sh.notes { if n.on.is_some() { wrong.push("line ${n.at}: `at=` points at a shape of a drawing, and this picture has none; `where …` picks what a note on a chart is about") } }
+    sh.notes.retain({ n => n.on.is_none() })
+    for k in 0..sh.shots.len() { for l in sh.shots[k].layers { if l.on.is_some() { wrong.push("line ${l.at}: $say") } }; sh.shots[k].layers.retain({ l => l.on.is_none() }) }
+}
+
+// ---- What each shape shows
+
+/// One value for each shape out of its rows: amounts by their average, anything else by the first.
+priv fn averaged(d: data.Data, set: u64, rows: [u32], e: Expr) -> Expr {
+    let whole = Told { of: "", finds: [], set, rows: rows.to_vec() }
+    if has_agg(e) {
+        if !beside_totals(d, set, e) { return e.clone() }
+        // `litres/max(litres)` is against the largest of all.
+        let flat = totals_filled(d, e, whole)
+        return if has_agg(flat) { flat } else { averaged(d, set, rows, flat) }
+    }
+    match e {
+        .Quote(_) | .Words(_) | .Num(_) | .When(_, _) => e.clone()
+        .Two { op, a, b } => {
+            let v = try { valued(d, e, whole, [])?.kind } catch { Fault.Say { .. } => return e.clone() }
+            if v == .Num { averaging(e) } else if op == .Add { .Two { op, a: Box.new(averaged(d, set, rows, a.view())), b: Box.new(averaged(d, set, rows, b.view())) } } else { Expr.Call { f: "first", args: [e.clone()] } }
+        }
+        .Call { f, args } => if one_of(f, ["round", "named"]) && args.len() == 2 { .Call { f: f.clone(), args: [if f == "named" { args[0].clone() } else { averaged(d, set, rows, args[0]) }, if f == "named" { averaged(d, set, rows, args[1]) } else { args[1].clone() }] } } else { first_or_mean(d, e, whole) }
+        _ => first_or_mean(d, e, whole)
+    }
+}
+priv fn averaging(e: Expr) -> Expr { Expr.Call { f: "avg", args: [e.clone()] } }
+priv fn first_or_mean(d: data.Data, e: Expr, whole: Told) -> Expr {
+    let v = try { valued(d, e, whole, [])?.kind } catch { Fault.Say { .. } => return e.clone() }
+    if v == .Num { averaging(e) } else { Expr.Call { f: "first", args: [e.clone()] } }
+}
+/// A formula with its totals worked out over these rows.
+priv fn totals_filled(d: data.Data, e: Expr, t: Told) -> Expr {
+    match e {
+        .Call { f, args } => {
+            if is_agg(f) { let v = try { valued(d, e, t, [])? } catch { Fault.Say { .. } => return e.clone() }; return if v.nums.len() > 0 && v.kind == .Num { Expr.Num(v.nums[0]) } else { e.clone() } }
+            .Call { f: f.clone(), args: [totals_filled(d, a, t) for a in args] }
+        }
+        .Two { op, a, b } => .Two { op, a: Box.new(totals_filled(d, a.view(), t)), b: Box.new(totals_filled(d, b.view(), t)) }
+        .Not(a) => .Not(Box.new(totals_filled(d, a.view(), t)))
+        _ => e.clone()
+    }
+}
+
+/// How one shape is dressed. `tone` is empty where it stays as it was drawn; `fade` below 0 means it wasn't asked for.
+priv struct Dyed { priv id: str, priv tone: str = "", priv fade: f64 = -1.0, priv label: str = "", priv tip: u64 = 0, priv key: str = "", priv bare: bool = false,
+    /// From which share of it to which one it is filled, how large it is against how it was drawn, and how far from there.
+    priv from: f64 = 0.0, priv full: f64 = std.f64.NAN, priv held: str = "", priv across: bool = false, priv grow: f64 = 1.0, priv dx: f64 = 0.0, priv dy: f64 = 0.0, priv void: bool = false }
+
+/// Works out what every named shape shows, and hands the key, the facts and the tooltips to the picture.
+priv fn shapes_worn(d: data.Data, a: Art, mut o: Out, mut s: Said, mut pal: Palette, mut shown: Vec<Ready>, mut who: Vec<str>, mut left: Vec<str>) -> Vec<Dyed> {
+    let ids: Vec<str> = []
+    shape_ids(a.root, mut ids)
+    let out: Vec<Dyed> = []
+    for l in a.binds {
+        try {
+            let t = tie(d, l, ids)?
+            let rows: Vec<u32> = []
+            for q in t.rows { for k in q { rows.push(k) } }
+            let more: Vec<Chan> = [c.clone() for c in l.chans if !one_of(key_word(c.key), ["focus", "size", "dx", "dy"])]
+            let sums = l.chans.any({ c => c.key != .Focus && agg_chan(c) }) || [l.fade.clone(), l.full.clone()].any({ q => if q is .Some(e) { has_agg(e) } else { false } })
+            let many = t.rows.any({ q => q.len() > 1 })
+            let joined = many || sums
+            if joined { more = [Chan { key: c.key, vals: [averaged(d, t.set, rows, e) for e in c.vals], to: .None, down: false } for c in more] }
+            let bare = l.chan(.Color).is_none() && l.full.is_none()
+            // Without an amount the rows of a shape would stay apart.
+            if joined && !more.any({ c => c.key != .Tip && agg_chan(c) }) { more.push(Chan { key: .Size, vals: [Expr.Call { f: "count", args: [] }], to: .None, down: false }) }
+            for c in l.chans { if c.key == .Focus { more.push(c.clone()) } }
+            let r = ready(d, shape_line(l, more), .None, .None, mut s)?
+            if joined { r.size = .None }
+            let .Some(y) = r.y.clone() else { continue }
+            // The picture is about the shapes it has, so rows without one don't stretch the colours or the facts.
+            let every = plain_names(y)
+            let fades = if l.fade is .Some(e) { amounts_of(d, l, t, rows, e, joined, "opacity")? } else { [] }
+            let of: Vec<u64> = [view_index(t.names, q) for q in every]
+            for k in of { if k < t.who.len() && t.who[k] != "" && k < fades.len() && fades[k] <= 0.0 { out.push(Dyed { id: t.who[k].clone(), fade: 0.0 }) } }
+            let drawn = [i for i in 0..r.n if of[i] < t.who.len() && t.who[of[i]] != "" && !(of[i] < fades.len() && fades[of[i]] <= 0.0)]
+            if drawn.len() < r.n { r = only_these(r, drawn) }
+            let names = [every[i].clone() for i in drawn]
+            let showing = more.any({ c => c.key != .Focus && c.key != .Size }) || l.fade.is_some() || (if l.full is .Some(e) { !typed_in(e) } else { false }) || (if l.chan(.Size) is .Some(c) { !typed_in(c.vals[0]) } else { false })
+            if t.many() && !sums && showing { let k = [t.names[i].clone() for i in 0..t.who.len() if t.who[i] != "" && t.rows[i].len() > 1]; add(mut s.guess, "${few_of(k, 4)} ${if k.len() == 1 { "has" } else { "have" }} more than one row, so ${if k.len() == 1 { "it shows" } else { "they show" }} the ${if says_mean(more) || l.fade.is_some() || l.full.is_some() || l.has(.Size) { "average" } else { "first" }}") }
+            // Shapes whose rows a filter leaves out are not the same as those the data says nothing about.
+            let asked = without_moment(l.filter)
+            if asked.is_some() || l.tops.len() > 0 { try { let all = tie(d, Layer { filter: .None, tops: [], ..l.clone() }, ids)?; for q in all.who { if q != "" { add(mut left, q.clone()) } } } catch { Fault.Say { .. } => {} } }
+            // What a shape is called is its name, not what is written on it.
+            // The mean of one row is that row.
+            if !many { if r.color is .Some(v) { r.color = .Some(Vals { title: one_row_title(v.title), ..v.clone() }) } }
+            let bare_r = Ready { label: .None, ..r.clone() }
+            let kept: Vec<u64> = [of[i] for i in drawn]
+            let (fills, from, sizes): (Option<Vals>, Vec<f64>, Option<Vals>) = (.None, [], .None)
+            if l.full is .Some(e) {
+                let v = as_shares(e, some_of(.Some(measured_for(d, l, t, rows, e, joined, "full")?), kept) ?? numbers([], ""), mut s)?
+                if l.full_to is .Some(q) { from = v.nums.clone(); v = as_shares(q, some_of(.Some(measured_for(d, l, t, rows, q, joined, "full")?), kept) ?? numbers([], ""), mut s)? } else { from = Vec.filled(kept.len(), 0.0) }
+                past_the_brim(names, v, mut s)
+                fills = .Some(v)
+            }
+            if l.chan(.Size) is .Some(c) { sizes = some_of(.Some(measured_for(d, l, t, rows, c.vals[0], joined, "size")?), kept) }
+            let (right, down) = (if l.chan(.Dx) is .Some(c) { amounts_of(d, l, t, rows, c.vals[0], joined, "dx")? } else { [] }, if l.chan(.Dy) is .Some(c) { amounts_of(d, l, t, rows, c.vals[0], joined, "dy")? } else { [] })
+            let times = if l.chan(.Size) is .Some(c) { typed_in(c.vals[0]) } else { false }
+            let most = if sizes is .Some(v) { range_of(v.nums).1 } else { 0.0 }
+            // How full it is comes first; a colour in numbers has something to tell as well.
+            let told: Vec<Vals> = []
+            for q in [fills.clone(), if times { .None } else { sizes.clone() }] { if q is .Some(v) { if v.title != "" { told.push(v.clone()) } } }
+            bare_r.sources = told.clone()
+            if fills is .Some(v) { if v.title != "" { if (if l.full_to.is_some() { l.full_to } else { l.full }) is .Some(e) { bare_r.sources[0] = Vals { nums: [x * 100.0 for x in v.nums], unit: .Percent, adds: false, title: share_named(e, if many { v.title } else { one_row_title(v.title) }), ..v.clone() } } } }
+            let own = if r.color is .Some(v) { v.kind == .Num } else { false }
+            let views: Vec<Ready> = [Ready { color: .Some(v.clone()), sources: [], ..bare_r.clone() } for v in bare_r.sources]
+            if own || views.len() == 0 { views.push(Ready { sources: [], ..bare_r.clone() }) }
+            for q in views { facts(d, q, mut s); if q.color is .Some(v) { if v.kind == .Num { all_numbers(Ready { mark: .Bar, x: .Some(v.clone()), color: .None, ..q.clone() }, mut s) } } }
+            shown.push(views[0].clone())
+            r.sources = bare_r.sources.clone()
+            let paint = pal.paint(d, r, [], mut s)
+            let w = Drawn { x: [], x2: [], y: [], y2: [], run: [], runs: 1, apart: false, piled: false, up: true, paint, r }
+            if w.r.color is .Some(v) { o.key(w.paint, v, present(v)) }
+            let plain = if l.on is .Some(e) { e is .Name(_) } else { false }
+            for i in 0..w.r.n {
+                let at = view_index(t.names, names[i])
+                if at >= t.who.len() || t.who[at] == "" { continue }
+                let one = Dyed { id: t.who[at].clone(), key: "shape/${t.who[at]}", bare }
+                if !bare || w.r.wear.tint != "" || w.r.focus.len() > 0 { one.tone = hue(w, i) }
+                if w.r.wear.fade > 0.0 { one.fade = w.r.wear.fade }
+                if at < fades.len() { one.fade = if std.f64.is_nan(fades[at]) { 1.0 } else { std.f64.clamp(fades[at], 0.0, 1.0) } }
+                if fills is .Some(v) {
+                    if w.r.color.is_none() && w.r.wear.tint == "" { one.tone = "s1" }
+                    one.across = l.down == .Some(false)
+                    one.held = l.held.clone()
+                    if std.f64.is_nan(v.nums[i]) || std.f64.is_nan(from[i]) { one.void = true; one.tone = "land"; if a.moves { one.full = 0.0 } } else { one.from = from[i]; one.full = v.nums[i] }
+                }
+                if sizes is .Some(v) { if !std.f64.is_nan(v.nums[i]) { one.grow = if times { v.nums[i] } else if most > 0.0 { std.f64.sqrt(std.f64.max(v.nums[i], 0.0) / most) } else { 1.0 } } else { one.void = true; one.tone = "land" } }
+                if at < right.len() && std.f64.is_finite(right[at]) { one.dx = right[at] }
+                if at < down.len() && std.f64.is_finite(down[at]) { one.dy = down[at] }
+                if w.r.label is .Some(v) { one.label = label_at(v, i) }
+                // A vessel can't be seen to hold more than all of it, so that is written on it.
+                if one.full > 1.0049 && !one.label.contains(brief_share(one.full).replace("%", "")) { one.label = if one.label == "" { brief_share(one.full) } else { "${one.label}, ${brief_share(one.full)}" } }
+                if one.fade != 0.0 { one.tip = shape_tip(d, w.r, i, if plain { names[i].clone() } else { "" }, mut o) }
+                out.push(move one)
+            }
+            if plain { if l.on is .Some(e) { add(mut who, expr_name(e)) } }
+        } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
+    }
+    out
+}
+
+/// Only these of its items. Totals were worked out over all of them before.
+priv fn only_these(r: Ready, at: [u64]) -> Ready {
+    Ready {
+        n: at.len(), x: some_of(r.x, at), y: some_of(r.y, at), color: some_of(r.color, at), size: some_of(r.size, at), label: some_of(r.label, at), by: some_of(r.by, at), sort: some_of(r.sort, at)
+        ins: [some_of(.Some(v.clone()), at) ?? v.clone() for v in r.ins], tips: [some_of(.Some(v.clone()), at) ?? v.clone() for v in r.tips]
+        focus: [r.focus[i] for i in at if i < r.focus.len()], row: [r.row[i] for i in at if i < r.row.len()], count: [r.count[i] for i in at if i < r.count.len()], ids: [r.ids[i].clone() for i in at if i < r.ids.len()], rows: [r.rows[i].clone() for i in at if i < r.rows.len()]
+        ..r.clone()
+    }
+}
+
+priv fn one_row_title(t: str) -> str { if t.starts_with("Average ") && t.len() > 9 { pretty(t[8..t.len()].clone()).clone() } else { t.clone() } }
+priv fn says_mean(cs: [Chan]) -> bool { cs.any({ c => c.key != .Size && c.vals.any({ e => has_mean(e) }) }) }
+priv fn has_mean(e: Expr) -> bool { match e { .Call { f, args } => f == "avg" || args.any({ a => has_mean(a) }), .Two { op: _, a, b } => has_mean(a.view()) || has_mean(b.view()), _ => false } }
+
+/// One value for each shape, in the order of `t`; nothing where a shape has none.
+priv fn measured_for(d: data.Data, l: Layer, t: Tied, rows: [u32], e: Expr, joined: bool, key: str) -> Vals fails { Fault } {
+    let quiet = Said.new()
+    let more: Vec<Chan> = [Chan { key: .Size, vals: [if joined { averaged(d, t.set, rows, e) } else { e.clone() }], to: .None, down: false }]
+    if typed_in(e) || joined && !agg_chan(more[0]) {
+        let v = valued(d, e, Told { of: "", finds: [], set: t.set, rows: rows.to_vec() }, [])?
+        v.nums = Vec.filled(t.who.len(), if v.nums.len() > 0 { v.nums[0] } else { std.f64.NAN })
+        return v
+    }
+    let r = ready(d, shape_line(l, more), .None, .None, mut quiet)?
+    let (Option.Some(y), Option.Some(v)) = (r.y.clone(), r.size.clone()) else { fail .Say { text: "`$key=` names nothing" } }
+    if v.kind != .Num && v.kind != .Flag { fail .Say { text: "`$key=` takes a number for each shape, and ${soft(v.title)} holds none" } }
+    let names = plain_names(y)
+    let out: Vec<f64> = Vec.filled(t.who.len(), std.f64.NAN)
+    for i in 0..r.n { let k = view_index(t.names, names[i]); if k < out.len() { out[k] = v.nums[i] } }
+    v.nums = out
+    v
+}
+/// The same as plain numbers, a share in percent as a share of one.
+priv fn amounts_of(d: data.Data, l: Layer, t: Tied, rows: [u32], e: Expr, joined: bool, key: str) -> Vec<f64> fails { Fault } {
+    let v = measured_for(d, l, t, rows, e, joined, key)?
+    [x / (if v.unit == .Percent { 100.0 } else { 1.0 }) for x in v.nums]
+}
+
+/// Its name first, as the page goes by that when only some are kept.
+priv fn shape_tip(d: data.Data, r: Ready, i: u64, name: str, mut o: Out) -> u64 {
+    let q = r.clone()
+    q.label = .None
+    let (title, pairs) = tell_in(d, q, i, false)
+    if name == "" || title == name { return o.tip(title, pairs) }
+    let rest: Vec<(str, str)> = [p.clone() for p in pairs if p.1 != name]
+    if title != "" && !rest.any({ p => p.1 == title }) && !is_number(title) { let more: Vec<(str, str)> = [("", title)]; for p in rest { more.push(p.clone()) }; rest = more }
+    o.tip(name, rest)
+}

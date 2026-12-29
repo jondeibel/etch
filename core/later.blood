@@ -1,0 +1,33 @@
+/// Keys and words that are kept for what is being built, so that a spec means the same later on.
+namespace core
+
+/// What a new key is called; the older ones are in `key_of`. They came later than specs that use these words as names,
+/// so `later_key` decides whether one stands for the key at all.
+priv const LATER: [str; 7] = ["at", "full", "wide", "high", "shape", "image", "link"]
+/// Those of them that do nothing yet.
+priv const COMING: [str; 3] = ["shape", "image", "link"]
+
+priv fn coming_yet(w: str) -> str { "`$w` isn't there yet" }
+
+/// Whether `w=…` at `f.i` is one of the later keys. It stays what it was before where a line uses the word as a name of its own:
+/// `bar y=name x=high*wide wide=1..3` draws one for each, and `color=state full=blue` gives one name its colour.
+priv fn later_key(mut f: Feed, w: str, l: Layer, names: [str]) -> bool {
+    if !one_of(w, LATER) { return false }
+    let v = f.i + 2
+    if v < f.toks.len() && (l.has(.Color) || l.has(.Each)) && name_tint(f.toks[v].s).is_some() && !one_name(lower(f.toks[v].s), names) && !(v + 1 < f.toks.len() && f.toks[v + 1].t == .Sym && one_of(f.toks[v + 1].s, ["(", "..", "+", "-", "*", "/"])) { return false }
+    if !named_elsewhere(f.toks, w) { return true }
+    let g = Feed { toks: f.toks.clone(), i: v, odd: f.odd.clone() }
+    let run = try { read_field(mut g, w)? } catch { Fault.Say { .. } => return true }
+    run.to.is_none() && run.vals.len() < 2
+}
+
+/// Whether a line has the name `w` in it more than once, in its texts too.
+priv fn named_elsewhere(toks: [Tok], w: str) -> bool { let n: u64 = 0; for q in toks { if q.t != .Sym && (lower(q.s) == w || q.t == .Quote && lower(q.s).contains("{$w}")) { n += 1 } }; n > 1 }
+
+/// `slide rate=2..8` and `choose site`, unless a table goes by that name and is drawn there.
+priv fn is_control(toks: [Tok], sets: [str], names: [str]) -> bool {
+    if toks.len() < 2 || toks[0].t != .Word || !one_of(lower(toks[0].s), ["slide", "choose"]) || toks[1].t != .Word { return false }
+    let next = lower(toks[1].s)
+    let own = toks.len() > 2 && toks[2].t == .Sym && toks[2].s == "=" && key_of(next).is_none() && !one_of(next, LATER)
+    set_of(toks[0].s, sets).is_none() || own || one_name(next, names) && mark_of(next).is_none()
+}

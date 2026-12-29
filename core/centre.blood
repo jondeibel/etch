@@ -1,0 +1,33 @@
+/// Marks for the same date share a centre. A bar for a day fills that day, while a line or a dot for it would stand where the day begins.
+namespace core
+
+/// Moves what stands on the dates of upright bars, or of bars lying down, into the middle of those bars.
+priv fn share_centres(mut out: Vec<Drawn>) {
+    for side_x in [true, false] {
+        let starts: Set<u64> = Set.new()
+        let wide: f64 = 0.0
+        for w in out {
+            if w.r.mark != .Bar || w.up != side_x || (if side_x { w.x2.len() } else { w.y2.len() }) > 0 { continue }
+            let own = w.r.on(side_x)
+            let .Some(v) = own else { continue }
+            if v.kind != .Time || v.mid { continue }
+            wide = if side_x { step_of(w.r.x, w.x) } else { step_of(w.r.y, w.y) }
+            for t in if side_x { w.x.view_of() } else { w.y.view_of() } { if std.f64.is_finite(t) { starts.insert(t.to_bits()) } }
+        }
+        if !(wide > 0.0) || !std.f64.is_finite(wide) { continue }
+        for q in mut out {
+            // A section knows its edges already.
+            if q.r.about.is_some() || !one_of_kinds(q.r.mark) || (if side_x { q.x2.len() } else { q.y2.len() }) > 0 { continue }
+            if !(if q.r.on(side_x) is .Some(v) { v.kind == .Time } else { false }) { continue }
+            let at: Vec<f64> = if side_x { q.x.clone() } else { q.y.clone() }
+            if !at.any({ t => std.f64.is_finite(t) }) || !at.all({ t => !std.f64.is_finite(t) || starts.contains(t.to_bits()) }) { continue }
+            // A line across the whole picture at the first of a month is that moment; only on a chart of days does it mean the day.
+            let across = q.r.mark == .Rule && (if side_x { q.y.len() } else { q.x.len() }) == 0
+            if across && std.f64.abs(wide - DAY) > 1.0 { continue }
+            let moved: Vec<f64> = [t + wide / 2.0 for t in at]
+            if side_x { q.x = moved } else { q.y = moved }
+            q.nudge = wide / 2.0
+        }
+    }
+}
+priv fn one_of_kinds(m: Mark) -> bool { m == .Dot || m == .Rule || m == .Line || m == .Area || m == .Text }

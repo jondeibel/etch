@@ -1,0 +1,106 @@
+/// One drawing through several steps, through the moments that `play=` runs through, and what the page is sent of it.
+namespace core
+
+priv const TIDE: str = "hour,dock,depth,most,kind\n0,east,1,4,Boat\n0,west,2,8,Ferry\n1,east,3,4,Boat\n1,west,4,8,Ferry\n2,east,4,4,Boat\n2,west,8,8,Ferry\n3,west,6,8,Ferry"
+priv const PIER: str = "<svg viewBox='0 0 400 200'><g fill='#eee' stroke='#567' stroke-width='2'><rect id='east' x='10' y='20' width='100' height='120'/><circle id='west' cx='300' cy='90' r='60'/></g><path d='M0 0V-20' stroke='#a33' transform='translate(200 60) rotate({avg(hour)*30})'/><text x='60' y='170' font-size='13'>East dock</text></svg>\n"
+priv fn tide() -> data.Data { try { data.read(TIDE, "tide")? } catch { _ => data.Data { sets: [], notes: [] } } }
+priv fn at_pier(spec: str, wide: f64 = 720.0) -> Answer { draw(tide(), spec.replace("PIER", PIER), wide, "") }
+
+test "a step goes on with the last drawing when it says so, or has something that stands on one" {
+    let a = at_pier("\"A day\"\nstep \"Low\"\nPIERtide shape at=dock full=depth/most where hour=0\nstep again \"Dots\"\ntide dot x=60+hour*80 y=180\nstep \"High\"\ntide shape at=dock full=depth/most where hour=2\nstep \"All\"\ntide line x=hour y=depth color=dock")
+    assert a.ok
+    for t in ["Step \"Low\": drew a drawing of 3 shapes, 2 of them by dock", "Step \"Dots\": drew on the drawing of step 1; 7 dots from tide", "Step \"High\": drew on the drawing of step 1, 2 shapes by dock of tide", "Step \"All\": drew 2 lines"] { assert a.check.contains(t) }
+    assert often(a.views[0].scene, "\"art\":[") == 3
+}
+
+test "a step that repeats a mark of the drawing without a word is a chart, and the reply asks" {
+    let a = at_pier("step \"Low\"\nPIERtide dot x=60+hour*80 y=180\nstep \"Later\"\ntide dot x=hour y=depth")
+    assert a.ok && a.check.contains("Look: step \"Later\" is a chart with axes; `step again` puts it on the drawing")
+    assert !at_pier("step \"Low\"\nPIERtide dot x=60+hour*80 y=180\nstep \"Later\"\ntide line x=hour y=depth color=dock").check.contains("is a chart with axes")
+}
+
+test "`again` without a drawing before it says so" {
+    let a = at_pier("step \"One\"\ntide line x=hour y=depth\nstep again \"Two\"\ntide dot x=20 y=20")
+    assert !a.ok && a.check.contains("`step again \"Two\"` goes on with the last drawing of the page, and no `<svg>` stands before it")
+}
+
+test "a drawing plays: levels, marks and formulas are those of each moment" {
+    let a = at_pier("PIERtide shape at=dock full=depth/most label=\"{depth} m\" play=hour\ntide dot x=60+hour*80 y=180 play=hour")
+    assert a.ok && a.check.contains("Plays 4 moments, 0 to 3") && a.views[0].steps.len() == 4
+    let s = [q.scene.clone() for q in a.views[0].steps]
+    assert s[0].contains("\"t\":\"1 m\"") && s[0].contains("rotate(0)") && s[2].contains("\"t\":\"8 m\"") && s[2].contains("rotate(60)")
+    assert spots_in(s[1], "dot").len() == 2 && spots_in(s[1], "dot")[0].0 > spots_in(s[0], "dot")[0].0 + 60.0
+    // A shape without a row at one moment has no data then, which nobody left out.
+    assert !s[3].contains("Not included") && s[3].contains("No data")
+    // Everything stays where it is, whatever is written on it.
+    for q in s { assert written_at(q, "East dock") == written_at(s[0], "East dock") }
+}
+
+test "a note that has nothing to say at a moment is left out then, and an unknown name is still wrong" {
+    let a = at_pier("PIERtide shape at=dock full=depth/most play=hour\nnote \"Spring tide\" where dock=west and depth=8")
+    assert a.ok
+    let has = [q.scene.contains("Spring tide") for q in a.views[0].steps]
+    assert has == [false, false, true, false]
+    assert at_pier("PIERtide shape at=dock full=depth/most play=hour\nnote \"Here\" at=north").check.contains("nothing in the drawing has `id=\"north\"`")
+}
+
+test "the moments of a drawing are sent as what changes" {
+    let a = at_pier("PIERtide shape at=dock full=depth/most play=hour")
+    let once = Once.new()
+    let sent = [once.pass(q.scene) for q in a.views[0].steps]
+    assert sent[0].contains("\"art\":[") && often(std.text.join(sent, ""), "\"art\":[") == 1
+    for k in 1..3 { assert sent[k].contains("\"same\":0,\"set\":[[") && sent[k].len() < sent[0].len() }
+    // Another drawing is sent whole.
+    assert once.pass(at_pier("<svg viewBox='0 0 90 40'><circle r='9' cx='20' cy='20'/></svg>").views[0].scene).contains("\"art\":[")
+    assert once.pass(reply(TIDE, "bar x=dock y=depth").views[0].scene) == reply(TIDE, "bar x=dock y=depth").views[0].scene
+}
+
+test "a new drawing goes to the step that is named above it and leaves the others and the lines" {
+    let base = "step \"Low\"\n<svg viewBox='0 0 90 40'><rect id='east' width='20' height='20'/></svg>\ntide shape at=dock full=depth/most where hour=0\nstep \"High\"\ntide shape at=dock full=depth/most where hour=2\nstep \"Later\"\n<svg viewBox='0 0 90 40'><circle id='east' r='9' cx='20' cy='20'/></svg>"
+    let c = changed_spec(tide(), base, "step \"Later\"\n<svg viewBox='0 0 90 40'><path d='M0 0H9V9Z'/></svg>")
+    assert c.wrong == "" && c.said.contains("The drawing of step \"later\" is new") && c.text.contains("<rect id='east'") && c.text.contains("M0 0H9V9Z") && !c.text.contains("<circle") && often(c.text, "step \"") == 3
+    // One that went on with the drawing before it gets its own, and a step that isn't there yet is added.
+    let e = changed_spec(tide(), base, "step \"High\"\n<svg viewBox='0 0 90 40'><path d='M0 0H9V9Z'/></svg>")
+    assert e.wrong == "" && often(e.text, "<svg") == 3 && next_at(e.text, "M0 0H9V9Z", 0) > next_at(e.text, "step \"High\"", 0) && next_at(e.text, "M0 0H9V9Z", 0) < next_at(e.text, "step \"Later\"", 0)
+    let n = changed_spec(tide(), base, "step \"After\"\n<svg viewBox='0 0 90 40'><path d='M0 0H9V9Z'/></svg>\ntide shape at=dock color=kind")
+    assert n.wrong == "" && next_at(n.text, "step \"After\"", 0) > next_at(n.text, "<circle", 0) && next_at(n.text, "M0 0H9V9Z", 0) > next_at(n.text, "step \"After\"", 0) && draw(tide(), n.text.replace("M0 0H9V9Z'", "M0 0H9V9Z' id='west'"), 720.0, "").ok
+    assert changed_spec(tide(), base, "<svg viewBox='0 0 90 40'><path d='M0 0H9V9Z'/></svg>").wrong.contains("the picture has 2 drawings and the change 1; write above each new one the `step")
+}
+
+test "a line is added to a drawing by a word, and its colour changed" {
+    let base = "PIERtide shape at=dock color=kind where hour=0".replace("PIER", PIER)
+    let c = changed_spec(tide(), base, "+ tide text at=dock label=depth")
+    assert c.wrong == "" && draw(tide(), c.text, 720.0, "").check.contains("labels from")
+    assert changed_spec(tide(), base, "color=depth").text.contains("shape at=dock color=depth")
+}
+
+test "a figure made of several outlines has its name once" {
+    assert often(pots("pots person(40) at=pot label=kind where pot=a").views[0].scene, "\"t\":\"Clay\",\"s\"") == 1
+}
+
+test "`play=` further down a page says where it runs, on a chart as on a drawing" {
+    for t in ["bar x=dock y=depth where hour=0\npart \"By hour\"\nbar x=dock y=depth play=hour", "bar x=dock y=depth where hour=0\npart \"By hour\"\nPIERtide shape at=dock color=depth play=hour"] {
+        let a = at_pier(t)
+        assert !a.ok && a.check.contains("part \"By hour\": `play=` runs the first picture of a page")
+    }
+}
+
+test "steps on one drawing share their colours, and a smaller number stays paler" {
+    let a = at_pier("step \"Low\"\nPIERtide shape at=dock color=depth where hour=0\nstep \"High\"\ntide shape at=dock color=depth where hour=2")
+    assert a.ok && often(a.views[0].scene, "\"lo\":\"1\",\"hi\":\"8\"") >= 1 && !a.views[0].scene.contains("\"hi\":\"2\"")
+}
+
+test "a formula with a smaller-than sign stays a text" {
+    let a = at_pier("<svg viewBox='0 0 300 80'><text x='10' y='40' font-size='14'>{if(max(depth)<9,'Below 9 m','Over')} and 3 < 4</text></svg>\ntide dot x=20+hour*40 y=60")
+    assert a.ok && says_text(a, "Below 9 m and 3 \\u003c 4")
+}
+
+test "while a drawing plays it keeps one frame, with room for what is seen at any of its moments" {
+    let svg = "<svg viewBox='0 0 300 100'><rect width='300' height='100' fill='#dde6ee'/><circle cx='{100+max(hour)*67}' cy='50' r='6' fill='#c33' opacity='{if(max(hour)=3,1,0)}'/><text x='20' y='50' font-size='14'>Quay</text></svg>\n"
+    let a = at_pier("${svg}tide dot x=20+hour*40 y=80 play=hour")
+    assert a.ok && a.views[0].steps.len() == 4
+    let first = written_at(a.views[0].steps[0].scene, "Quay")
+    for q in a.views[0].steps { assert written_at(q.scene, "Quay") == first }
+    let still = at_pier("${svg}tide dot x=20+hour*40 y=80 where hour<3")
+    assert written_at(still.views[0].scene, "Quay") != first
+}

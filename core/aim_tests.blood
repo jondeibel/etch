@@ -1,0 +1,89 @@
+/// Notes on a drawing with data: whose numbers their words hold, what they point at, and what a phone does with the readings.
+namespace core
+
+priv const KEGS: str = "keg,held,room,tone\nk1,30,40,Dark\nk2,12,40,Pale\nk3,25,30,Dark"
+priv const RACK: str = "<svg viewBox='0 0 400 200'><g fill='#eee' stroke='#567' stroke-width='2'><rect id='k1' x='10' y='20' width='90' height='150'/><rect id='k2' x='150' y='20' width='90' height='150'/><rect id='k3' x='290' y='20' width='90' height='150'/></g><circle id='hoop' cx='125' cy='90' r='12' fill='none' stroke='#567'/><rect id='gap' x='245' y='60' width='30' height='30' fill='none'/></svg>\nkegs shape at=keg full=held/room\n"
+priv fn kegs(lines: str, wide: f64 = 720.0) -> Answer { draw(try { data.read(KEGS, "kegs")? } catch { _ => data.Data { sets: [], notes: [] } }, "$RACK$lines", wide, "") }
+priv fn says_text(a: Answer, t: str) -> bool { a.ok && a.views.len() > 0 && a.views[0].scene.contains("\"t\":\"$t\"") }
+
+test "the words of a note hold the numbers of the rows its `where` picks, wherever it stands" {
+    for n in ["note \"Room for {room-held}\" x=195 y=60 where keg=k2", "note \"Room for {room-held}\" x=150..240 y=20..170 where keg=k2", "note \"Room for {room-held}\" x=195 y=60 top 1 keg by room-held", "note \"Room for {room-held}\" at=k1 where keg=k2", "note \"Room for {room-held}\" where id=hoop and keg=k2", "note \"Room for {room-held}\" where keg=k2", "note \"Room for {room-held}\" at=k2"] {
+        let a = kegs(n)
+        assert says_text(a, "Room for 28")
+    }
+    assert says_text(kegs("note \"Free\" \"{room-held} left\" x=195 y=60 where keg=k2"), "28 left")
+    assert says_text(kegs("note \"{sum(held)} dark\" x=195 y=60 where tone=Dark"), "55")
+}
+
+test "a note about no row, or about a column that isn't there, is no picture" {
+    assert !kegs("note \"Room for {room-held}\" x=195 y=60 where keg=k9").ok
+    assert !kegs("note \"Room for {room-held}\" x=195 y=60 where cag=k2").ok
+}
+
+test "a note whose words go by several rows says so" {
+    let a = kegs("note \"Room for {room-held}\" x=195 y=60")
+    assert a.ok && a.check.contains("says a range for `{room - held}`") && a.check.contains("3 rows")
+    assert !kegs("note \"Room for {room-held}\" x=195 y=60 where keg=k2").check.contains("says a range")
+}
+
+test "on a chart a note at a mark of several rows tells only those it asked for" {
+    let t = "day,site,wind\n1,Hill,24\n1,Bay,31\n2,Hill,26\n2,Bay,20"
+    assert says_text(reply(t, "line x=day y=wind color=site\nnote \"{wind} there\" where day=1 and site=Bay"), "31 there")
+}
+
+test "an outline without paint and a shape nobody sees can be pointed at" {
+    for id in ["hoop", "gap"] {
+        let a = kegs("note \"Here\" at=$id")
+        assert a.ok && a.check.contains("with 1 callout") && says_text(a, "Here")
+    }
+    assert kegs("note \"Here\" at=hop").check.contains("nothing in the drawing has `id=\"hop\"`")
+}
+
+test "a note's dot lands inside its shape however long the words are" {
+    for w in [340.0f64, 360.0, 390.0] { for words in ["Room", "Room for a good deal more", "Room for a good deal more than that"] {
+        let a = kegs("note \"$words\" at=k2", w)
+        assert a.ok
+        let s = a.views[0].scene
+        let art = numbers_in(s[next_at(s, "\"k\":\"art\"", 0) + 9..next_at(s, "\"vb\"", 0)])
+        let vb = numbers_in(s[next_at(s, "\"vb\"", 0) + 5..next_at(s, "\"vb\"", 0) + 60])
+        let dots = [(number_after(p, "\"x\":"), number_after(p, "\"y\":")) for p in s.split("\"k\":\"dot\"").slice(1, s.split("\"k\":\"dot\"").len()) if std.f64.abs(number_after(p, "\"r\":") - 2.5) < 0.6]
+        assert dots.len() > 0
+        let k = art[2] / vb[2]
+        for q in dots { assert q.0 > art[0] + (150.0 - vb[0]) * k && q.0 < art[0] + (240.0 - vb[0]) * k }
+    } }
+}
+
+test "short readings between shapes that stand close stay on a phone, and what can't says so" {
+    let rows = "jar,heat\nj1,24.5\nj2,26.5\nj3,31.5\nj4,17.5\nj5,16.5\nj6,21.5"
+    let jars = std.text.join(["<rect id='j${i + 1}' x='${10 + 102 * i}' y='10' width='62' height='150' fill='#ddd'/><text x='${91 + 102 * i}' y='100' text-anchor='middle' font-size='13'>${["24.5°", "26.5°", "31.5°", "17.5°", "16.5°", "21.5°"][i]}</text>" for i in 0..6u64], "")
+    let a = on_phone(rows, "<svg viewBox='0 0 640 170'>$jars</svg>\ngiven shape at=jar color=heat label=jar")
+    assert a.ok && a.phone == ""
+    for t in ["24.5°", "26.5°", "31.5°", "17.5°", "16.5°", "21.5°"] { assert letter(a, t).0 > 0.0 }
+    // Longer labels than their shapes have room for become numbers, in the order one reads them, and the others stay inside.
+    let b = on_phone(rows, "<svg viewBox='0 0 640 170'>${std.text.join(["<rect id='j${i + 1}' x='${10 + 70 * i}' y='10' width='${if i == 5 { 240u64 } else { 60u64 }}' height='90' fill='#ddd'/>" for i in 0..6u64], "")}</svg>\ngiven shape at=jar color=heat label=\"{jar} standing at {heat} degrees\"")
+    assert b.ok && b.phone.contains("5 texts of the drawing have no room and stand numbered under the picture: \"j1 standing at 24.5 degrees\"")
+    for i in 1..6u64 { assert letters(b).any({ q => q.0.starts_with("j$i standing") }) }
+    assert letter(b, "1").0 < letter(b, "2").0 && letter(b, "2").0 < letter(b, "3").0
+}
+
+test "a share of the area or of what a round vessel holds stands lower where it is wide at the foot" {
+    // A cone on its foot: half its area stands at 1 - √½ of the height, half of what it holds at 1 - ∛½.
+    let cone = ring("M50 0L100 100H0Z")
+    let box = place.Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+    assert std.f64.abs(level_of(cone, box, false, false, 0.5) - 0.2929) < 0.002 && std.f64.abs(level_of(cone, box, false, true, 0.5) - 0.2063) < 0.002
+    assert std.f64.abs(level_of(cone, box, true, false, 0.5) - 0.5) < 0.002
+    assert level_of(cone, box, false, true, 1.0) == 1.0 && level_of(cone, box, false, true, 0.0) == 0.0 && level_of(cone, box, false, true, 1.2) == 1.2
+    // Where the sides are straight all three are the same.
+    let s = vats("vats at=vat full=area(litres/capacity)").views[0].scene
+    assert s.contains("100.000 58.000") && s.contains("220.000 80.000")
+    assert vats("vats at=vat full=volume(.2)..volume(.6)").ok
+    assert vats("vats at=vat full=area(.2)...6").check.contains("both ends of a band")
+    assert vats("vats at=vat full=area(level)").check.contains("`full=` is a share")
+}
+
+test "a label stays inside its shape, in two lines where one is too wide" {
+    let a = kegs("kegs shape at=keg label=\"{keg} holds {held} of {room} at the last count\"", 720.0)
+    assert a.ok
+    let s = a.views[0].scene
+    assert s.contains("\"t\":\"k1 holds") && !s.contains("\"t\":\"k1 holds 30 of 40 at the last count\"")
+}

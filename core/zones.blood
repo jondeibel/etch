@@ -1,0 +1,124 @@
+/// Stretches of an axis that notes set side by side: each becomes a column of the picture with its own words over it, so that what holds where is read before the marks are.
+namespace core
+
+priv struct Zone { priv line: u64, priv x0: f64, priv x1: f64, priv head: Vec<str>, priv say: Vec<str>, priv tint: str, priv lit: Lit, priv size: f64 = 15.0, priv kept: bool = false,
+    /// How far its words may run on over free ground beside it.
+    priv x2: f64 = 0.0 }
+priv const ZONE_IN: f64 = 9.0
+/// What a stretch keeps free beside its words, less where it has little.
+priv fn zone_in(wide: f64) -> f64 { if wide < 110.0 { 5.0 } else { ZONE_IN } }
+/// A stretch narrower than this has no room for words over it.
+priv const ZONE_LEAST: f64 = 74.0
+
+/// The stretches of `x` that two or more notes mark without marking anything else, from left to right. None where they lie over each other or are too narrow to write over.
+priv fn zones_in(ws: [Drawn], ax: Axis, half: f64, from: f64, to: f64, o: Out, pan: f64) -> Vec<Zone> {
+    if !o.zoned { return [] }
+    let out: Vec<Zone> = []
+    for w in ws {
+        let .Some(k) = w.r.about else { continue }
+        if !on_panel(w.r, pan) { continue }
+        for n in o.notes {
+            if n.pre != o.pre || n.line != k || !n.zone || n.t == "" { continue }
+            if w.y.len() > 0 || w.x.len() == 0 || w.x2.len() == 0 { return [] }
+            let (a, b) = (ax.pos(w.x[0]), ax.pos(w.x2[0]))
+            let half = if w.r.full_x { 0.0 } else { half }
+            let tint = if n.c != "" { n.c.clone() } else { named_hue(ws, n.t) }
+            out.push(Zone { line: k, x0: std.f64.max(std.f64.min(a, b) - half, from), x1: std.f64.min(std.f64.max(a, b) + half, to), head: [n.t.clone()], say: if n.say == "" { [] } else { [n.say.clone()] }, lit: lit_of(w, tint), tint })
+        }
+    }
+    if out.len() < (if pan < 0.0 { 2 } else { 1 }) { return [] }
+    out.sort_by({ a, b => order(a.x0, b.x0) })
+    // The last bar of one and the first of the next share the edge between them, and the outermost reach the edge of the picture.
+    for i in 1..out.len() {
+        let over = out[i - 1].x1 - out[i].x0
+        if over > half * 2.0 + 2.0 { return [] }
+        if over > -12.0 { let mid = (out[i - 1].x1 + out[i].x0) / 2.0; out[i - 1].x1 = mid; out[i].x0 = mid }
+    }
+    if out[0].x0 - from < 24.0 { out[0].x0 = from }
+    let last = out.len() - 1
+    if to - out[last].x1 < 24.0 { out[last].x1 = to }
+    let size: f64 = 15.0
+    let bare = false
+    for i in 0..out.len() {
+        out[i].x2 = words_to(out[i], if i < last { out[i + 1].x0 } else { to })
+        let wide = out[i].x2 - out[i].x0 - zone_in(out[i].x1 - out[i].x0) * 2.0
+        if wide < ZONE_LEAST - 14.0 { if o.w >= 480.0 { return [] }; bare = true }
+        // A long word gets a smaller letter before it is broken.
+        let most: f64 = 0.0
+        for q in out[i].head[0].split(" ") { most = std.f64.max(most, place.text_w(q, 1.0, true)) }
+        size = std.f64.min(size, std.f64.floor(wide / most))
+        if out[i].say.len() > 0 { out[i].say = place.wrap_even(out[i].say[0], wide, 12.5, false, 12) }
+    }
+    if bare || size < 12.0 {
+        if o.w >= 480.0 { return [] }
+        for z in mut out { z.head = []; z.say = []; z.kept = true }
+        return out
+    }
+    // Words that would fill a narrow column stay in the list of notes, and only their headings stand here.
+    if out.any({ z => z.say.len() > (if o.w < 480.0 { 4 } else { 6 }) }) { for z in mut out { z.say = []; z.kept = true } }
+    for z in mut out { z.size = size; z.head = place.wrap_even(z.head[0], z.x2 - z.x0 - zone_in(z.x1 - z.x0) * 2.0, size, true, 3) }
+    out
+}
+/// Where the words over a stretch have to end: at its edge, or on the free ground after it when it is narrow.
+priv fn words_to(z: Zone, free: f64) -> f64 { if z.x1 - z.x0 >= 170.0 || free - z.x1 < 24.0 { z.x1 } else { std.f64.min(free, z.x0 + 240.0) } }
+/// The colour of what the words name, such as a line, unless it stands back.
+priv fn named_hue(ws: [Drawn], words: str) -> str {
+    for w in ws { if w.r.color is .Some(c) { if c.kind != .Num { for i in 0..w.r.n { if !std.f64.is_nan(c.nums[i]) { if same_name(words, say_at(c, i)) { let t = hue(w, i); return if one_of(t, ["other", "past"]) { "" } else { t } } } } } } }
+    ""
+}
+priv fn zones_high(all: [Zone]) -> f64 {
+    let most: f64 = 0.0
+    for z in all { most = std.f64.max(most, z.head.len().to_f64() * 19.0 + z.say.len().to_f64() * 16.0) }
+    if all.len() == 0 { 0.0 } else { most + (if most > 0.0 { 22.0 } else { 8.0 }) }
+}
+
+/// Draws them from `top` down to `low`, under everything else, and takes their notes off the page: their words stand here.
+priv fn draw_zones(all: [Zone], top: f64, low: f64, mut o: Out) {
+    for z in all {
+        let c = if z.tint == "" { "other" } else { z.tint.clone() }
+        let (x, w) = (z.x0 + 1.0, z.x1 - z.x0 - 2.0)
+        o.rect(place.Rect { x, y: top, w, h: low - top }, wash_look(z.tint))
+        o.rect(place.Rect { x, y: top, w, h: 3.0 }, Look { c })
+        let y = top + 17.0
+        o.ink = z.tint.clone()
+        for t in z.head { o.text(z.x0 + zone_in(z.x1 - z.x0), y, t, "start", "F${z.size.to_u64()}", "", ""); y += 19.0 }
+        o.ink = ""
+        for t in z.say { o.text(z.x0 + zone_in(z.x1 - z.x0), y - 1.0, t, "start", "f12.5", "", ""); y += 16.0 }
+        o.solid.push(place.Rect { x, y: top, w: std.f64.max(z.x2 - z.x0 - 2.0, w), h: y - top })
+    }
+    let pre = o.pre.clone()
+    if o.joined is .Some(j) { if !j.low { let q = j.clone(); q.wash = [(z.x0 + 1.0, z.x1 - 1.0, z.tint.clone()) for z in all]; o.joined = .Some(move q) } }
+    for n in mut o.notes { if n.pre == pre && all.any({ z => z.line == n.line && !z.kept }) { n.gone = true } }
+    for n in mut o.notes { if n.pre == pre && all.any({ z => z.line == n.line && z.kept }) { n.drawn = []; n.keyed = true; if n.c == "" { for z in all { if z.line == n.line { n.c = z.tint.clone() } } } } }
+}
+priv fn wash_look(tint: str) -> Look { Look { c: if tint == "" { "other" } else { tint.clone() }, o: if tint == "" { 0.13 } else { 0.08 } } }
+/// Whether what a note marks belongs to this panel. Without a panel of its own it belongs to all.
+priv fn on_panel(r: Ready, pan: f64) -> bool { if pan < 0.0 { return true }; if r.each is .Some(e) { e.nums.any({ v => v == pan }) } else { true } }
+/// The panel a note is about when its `where` names one and asks for nothing else: `where region=North` beside `each=region`.
+priv fn panel_of(l: Layer, rs: [Ready]) -> Option<Vals> {
+    let Expr.Two { op, a, b } = l.filter.clone()? else { return .None }
+    if op != .Eq { return .None }
+    let Expr.Name(n) = a.get().clone() else { return .None }
+    let want = match b.get().clone() { .Name(t) => t, .Quote(t) => t, .Num(v) => number(v), _ => { return .None } }
+    for r in rs {
+        if r.about.is_some() { continue }
+        let .Some(e) = r.each else { continue }
+        if lower(e.col) != lower(n) && lower(e.title) != lower(pretty(n)) { continue }
+        for k in 0..e.levels.len() { if same_name(e.levels[k], want) { return .Some(Vals { nums: [k.to_f64()], ..e.clone() }) } }
+    }
+    .None
+}
+priv fn whole_stretch(l: Layer, rs: [Ready]) -> bool { l.span.len() == 1 && l.span[0].key == .X && l.span[0].to.is_some() && (l.filter.is_none() || panel_of(l, rs).is_some()) && l.tops.len() == 0 && l.drawn.all({ t => t == "band" }) && !l.has(.By) && l.goal.is_none() }
+
+/// Marks that all look the same take the colour of the stretch they lie in, so that it is told by them and not only by the ground behind. Those in a stretch without one, or in none, step back.
+priv fn tint_by_zone(mut ws: Vec<Drawn>, all: [Zone]) {
+    if !all.any({ z => z.tint != "" }) { return }
+    for w in mut ws {
+        if w.r.mark != .Dot && w.r.mark != .Bar || w.r.color.is_some() || w.r.glow.len() > 0 && !w.r.signed || w.r.focus.len() > 0 || w.r.wear.tint != "" || w.r.about.is_some() || w.x.len() != w.r.n { continue }
+        w.r.glow = [{
+            let c = "other"
+            for z in all { if z.tint != "" && in_lit(z.lit, w, i) { c = z.tint.clone() } }
+            c
+        } for i in 0..w.r.n]
+    }
+}

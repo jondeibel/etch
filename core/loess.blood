@@ -1,0 +1,71 @@
+/// A smooth way through uneven readings: at each place a straight line fitted to the readings near it, where the nearest count most and far-off ones are heard less the second time.
+namespace core
+
+/// Whether readings stand unevenly along their axis, or several at one place. Evenly spaced ones are smoothed by a plain moving average.
+priv fn uneven(at: [f64]) -> bool {
+    let gaps: Vec<f64> = []
+    for i in 1..at.len() { if std.f64.is_finite(at[i]) && std.f64.is_finite(at[i - 1]) { gaps.push(at[i] - at[i - 1]) } }
+    if gaps.len() < 8 { return false }
+    let same = gaps.count({ g => g <= 0.0 })
+    gaps.sort_by({ a, b => order(a, b) })
+    same * 10 > gaps.len() || quantile(gaps, 0.95) > quantile(gaps, 0.5) * 3.0
+}
+
+/// `at` is in order. Every place takes the nearest two fifths of all readings into account.
+priv fn loess(at: [f64], v: [f64]) -> Vec<f64> {
+    let n = at.len()
+    let near = std.num.min(std.num.max(n * 2 / 5, 8), n)
+    let real: Vec<f64> = [x for x in v if std.f64.is_finite(x)]
+    if real.len() == 0 { return Vec.filled(n, std.f64.NAN) }
+    real.sort_by({ a, b => order(a, b) })
+    let least = (quantile(real, 0.9) - quantile(real, 0.1)) * 0.15
+    // A reading far from those just before and after it is heard less from the start, or it would pull its neighbours along.
+    let heed = heard([{
+        let few: Vec<f64> = [v[j] for j in (if k > 2 { k - 2 } else { 0 })..std.num.min(k + 3, n) if std.f64.is_finite(v[j])]
+        few.sort_by({ a, b => order(a, b) })
+        if few.len() == 0 { 0.0 } else { std.f64.abs(v[k] - quantile(few, 0.5)) }
+    } for k in 0..n], least)
+    let out: Vec<f64> = Vec.filled(n, std.f64.NAN)
+    for turn in 0u64..3 {
+        let a: u64 = 0
+        for k in 0..n {
+            if k > 0 && at[k] == at[k - 1] { out[k] = out[k - 1]; continue }
+            while a + near < n && at[a + near] - at[k] < at[k] - at[a] { a += 1 }
+            let far = std.f64.max(std.f64.max(at[k] - at[a], at[a + near - 1] - at[k]), 1e-12) * 1.0001
+            let (sw, sx, sy, sxx, sxy): (f64, f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0, 0.0)
+            for j in a..a + near {
+                if std.f64.is_nan(v[j]) { continue }
+                let q = std.f64.abs(at[j] - at[k]) / far
+                let c = 1.0 - q * q * q
+                let w = c * c * c * heed[j]
+                let x = at[j] - at[k]
+                sw += w; sx += w * x; sy += w * v[j]; sxx += w * x * x; sxy += w * x * v[j]
+            }
+            if sw <= 0.0 { continue }
+            let flat = sw * sxx - sx * sx
+            out[k] = if flat > sw * sxx * 1e-9 { (sxx * sy - sx * sxy) / flat } else { sy / sw }
+        }
+        if turn == 2 { break }
+        heed = heard([std.f64.abs(v[k] - out[k]) for k in 0..n], least)
+    }
+    out
+}
+
+/// How much each reading counts, by how far off it lies: all of it near the line, nothing from six times the usual distance on.
+priv fn heard(off: [f64], least: f64) -> Vec<f64> {
+    let all: Vec<f64> = [x for x in off if std.f64.is_finite(x)]
+    if all.len() == 0 { return Vec.filled(off.len(), 1.0) }
+    all.sort_by({ a, b => order(a, b) })
+    let usual = std.f64.max(quantile(all, 0.5) * 6.0, least)
+    if usual <= 0.0 { return Vec.filled(off.len(), 1.0) }
+    [{ let u = std.f64.min(x / usual, 1.0); if std.f64.is_nan(u) { 0.0 } else { (1.0 - u * u) * (1.0 - u * u) } } for x in off]
+}
+
+test "uneven readings get a round way through them that a far-off one doesn't bend" {
+    let at: Vec<f64> = [0.0, 1.0, 1.0, 2.0, 5.0, 6.0, 6.0, 7.0, 9.0, 13.0, 14.0, 14.0, 15.0]
+    assert uneven(at) && !uneven([i.to_f64() for i in 0u64..20])
+    let v: Vec<f64> = [x * 2.0 for x in at]
+    v[5] = 90.0
+    let got = loess(at, v)
+    assert std.f64.abs(got[4] - 10.0) < 1.5 && std.f64.abs(got[7] - 14.0) < 1.5 && got[1] == got[2]
+}

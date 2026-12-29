@@ -83,7 +83,7 @@ test "the lists are valid and the page can call only what it needs" {
         assert text_at(r, "/result/tools/0/name") == "draw"
         assert text_at(r, "/result/tools/0/_meta/ui/resourceUri") == VIEW
         assert text_at(r, "/result/tools/1/name") == "guide"
-        assert value_at(r, "/result/tools/1/_meta") == std.json.Value.Null
+        assert value_at(r, "/result/tools/1/_meta/ui") == std.json.Value.Null
         assert text_at(r, "/result/tools/2/_meta/ui/visibility/0") == "app"
         assert text_at(sent(mut d, r#"{"id":1,"method":"resources/list"}"#), "/result/resources/0/uri") == VIEW
         assert text_at(sent(mut d, r#"{"id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#), "/result/protocolVersion") == "2025-06-18"
@@ -99,6 +99,8 @@ test "the description stays short and the guide has the whole language" {
         // It is paid for on every request, and Claude Code cuts a long one off.
         assert text_at(sent(mut d, r#"{"id":1,"method":"tools/list"}"#), "/result/tools/0/description").len() < 4000
         assert text_at(sent(mut d, r#"{"id":1,"method":"tools/call","params":{"name":"guide"}}"#), "/result/content/0/text") == GUIDE
+        assert text_at(sent(mut d, r#"{"id":1,"method":"tools/call","params":{"name":"guide","arguments":{"about":"code"}}}"#), "/result/content/0/text") == CODE
+        assert CODE.len() < 4000
     }
 }
 
@@ -335,8 +337,8 @@ test "a small file goes along whole, and a colour that isn't there doesn't stop 
         assert a.text.contains("Every row of plan:\ntask,days,done\nDesign,3,100") && d.drawn[a.at].spec == "bar y=task x=days"
         let id = a.text[a.text.len() - 5..a.text.len()].clone()
         // A change that only asks for that colour changes nothing, so it is still refused, and the rows aren't told twice.
-        let b = d.ask(id, "color=status")?
-        assert b.text.starts_with("WRONG") && !b.text.contains("Every row")
+        let b = try { d.ask(id, "color=status")?.text.clone() } catch { NoData { why } => why }
+        assert b.starts_with("WRONG") && !b.contains("Every row") && b.ends_with("Nothing was changed: $id is as it was.")
         assert d.ask("/p/plan.csv", "bar y=job x=days")?.text.contains("Every row of plan:")
         assert !d.ask("task,days\na,1\nb,2", "bar y=task x=days")?.text.contains("Every row")
     }
@@ -354,5 +356,152 @@ test "an app that can't show pictures gets a link to each, and one that can does
         let e = Desk.new("/home/etch")
         let _ = sent(mut e, r#"{"id":1,"method":"initialize","params":{"capabilities":{"extensions":{"io.modelcontextprotocol/ui":{}}},"clientInfo":{"name":"x"}}}"#)
         assert !text_at(sent(mut e, ask), "/result/content/0/text").contains("file://")
+    }
+}
+
+test "a file may be drawn with a needless `new`, and facts bring the first rows of a long one" {
+    provide { std.sys.MemFs } {
+        let long = "loom,metres,remark\n"
+        for i in 0u64..90 { long.push("Loom $i,${i * 7},woven on the old floor by the window\n") }
+        std.sys.write_text("/looms.csv", long)?
+        std.sys.write_text("/two.json", "{\"new\":[{\"k\":\"a\",\"n\":1},{\"k\":\"b\",\"n\":2}],\"old\":[{\"k\":\"a\",\"n\":5}]}")?
+        let d = Desk.new()
+        let a = d.ask("/looms.csv", "new\n\"T\" \"S\"\nbar x=bin(metres) y=count()")?
+        assert a.text.starts_with("OK") && !a.text.contains("First rows") && !d.drawn[a.at].spec.contains("new")
+        // A table may be called that.
+        assert d.ask("/two.json", "new bar y=k x=n")?.text.contains("drew 2 bars")
+        let f = d.ask("/looms.csv", "facts\nbar x=bin(metres) y=count()")?.text.clone()
+        assert f.contains("First rows of looms:\nloom,metres,remark\nLoom 0,0,woven on the old floor") && f.contains("\nLoom 2,14,") && !f.contains("Loom 3,")
+    }
+}
+
+test "`facts` answers without showing anything" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.csv", "k,n\na,1\nb,3\n")?
+        let d = Desk.new()
+        let a = d.ask("/a.csv", "facts\nbar y=k x=n")?
+        assert a.text.starts_with("OK") && a.text.contains("b is highest at 3") && a.text.contains("The person sees nothing yet") && d.drawn[a.at].payload.contains("\"wide\":[]")
+        // The picture is then made from the same lines.
+        let id = a.text[(std.text.find(a.text, "Name #") ?? 0) + 5..a.text.len()].trim().clone()
+        let b = d.ask(id, "\"B leads\"")?
+        assert b.text.starts_with("OK") && b.text.contains("Picture #") && d.drawn[b.at].payload.contains("B leads") && d.drawn[b.at].spec.starts_with("bar y=k x=n") || d.drawn[b.at].spec.contains("\nbar y=k x=n")
+        assert !d.drawn[d.draw("/a.csv", "bar y=k x=n")?].payload.contains("\"wide\":[]")
+        assert facts_of("facts bar x=n").is_none() && facts_of("facts ;; bar x=n") == .Some("bar x=n") && facts_of("facts") == .Some("")
+    }
+}
+
+test "a change with a mistake in it changes nothing, and what was never a picture is worked on" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        let a = d.ask("name,n\nx,1\ny,2", "bar x=n y=name")?
+        let id = last_name(a.text)
+        for by in ["color=nmae", "where name=z", "+ dot x=nn y=name", "rubbish"] {
+            let said = try { d.ask(id, by)?.text.clone() } catch { NoData { why } => why }
+            assert said.starts_with("WRONG") && said.ends_with("Nothing was changed: $id is as it was.") && !said.contains("Changed:") && !said.contains("drew")
+        }
+        assert d.ask(id, "color=name")?.text.contains("Changed:\n1: bar x=n y=name color=name\nPicture #")
+        // Two mistakes can be put right one after the other.
+        let b = d.ask("name,n\nx,1\ny,2", "bar x=nn y=nmae")?
+        assert b.text.starts_with("WRONG") && b.text.contains("\nPicture #")
+        let c = d.ask(last_name(b.text), "x=n")?
+        assert c.text.starts_with("WRONG") && c.text.contains("\nPicture #")
+        assert d.ask(last_name(c.text), "y=name")?.text.starts_with("OK")
+        let back = try { d.ask(id, "undo")?.text.clone() } catch { NoData { why } => why }
+        assert back.contains("every earlier picture is still there under its own name") && back.ends_with("$id is as it was.")
+    }
+}
+
+test "a picture's name can stand in a list of files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/a.csv", "day,wind\n1,4\n2,6\n3,5\n")?
+        std.sys.write_text("/p/b.csv", "hour,rain\n1,2\n2,0\n3,7\n")?
+        let d = Desk.new("", "/p")
+        let one = last_name(d.ask("a.csv", "line x=day y=wind")?.text)
+        let two = last_name(d.ask("b.csv", "bar x=hour y=rain")?.text)
+        // One picture and a file is that picture with more data.
+        for list in ["$one, b.csv", "b.csv,$one", "$one,/p/b.csv"] { assert d.ask(list, "+ line b x=hour y=rain")?.text.starts_with("OK") }
+        assert d.ask("$one,b.csv", "color=crimson")?.text.contains("line x=day y=wind color=crimson")
+        // Two pictures are the data of both.
+        assert d.ask("$one,$two", "line a x=day y=wind\nline b x=hour y=rain")?.text.starts_with("OK")
+        let bare = try { d.ask("$one,$two", "")?.text.clone() } catch { NoData { why } => why }
+        assert bare.starts_with("WRONG") && bare.contains("line x=day y=wind") && bare.contains("bar x=hour y=rain")
+        let typed = last_name(d.ask("k,v\nq,1\nw,2", "bar x=v y=k")?.text)
+        let mixed = try { d.ask("$typed,b.csv", "color=k")?.text.clone() } catch { NoData { why } => why }
+        assert mixed.contains("was drawn from text, and only files can be put together")
+        let none = try { d.ask("#zzzz,b.csv", "")?.text.clone() } catch { NoData { why } => why }
+        assert none.contains("doesn't have the picture #zzzz any more")
+    }
+}
+
+priv fn last_name(t: str) -> str { t[t.len() - 5..t.len()].clone() }
+
+test "a saved page has the names of its files and not where they are, and the picture can still be changed" {
+    provide { std.sys.MemFs } {
+        for dir in ["/keep", "/Users/marlowe/postroom/may", "/Users/marlowe/postroom/june"] { std.sys.Fs.make_dir_all(dir)? }
+        let home = "/Users/marlowe/postroom"
+        std.sys.write_text("$home/post.csv", "day,sent\n1,4\n2,6\n3,5\n")?
+        std.sys.write_text("$home/may/post.csv", "day,sent\n1,4\n2,6\n")?
+        std.sys.write_text("$home/june/post.csv", "day,sent\n1,7\n2,3\n")?
+        let d = Desk.new("/keep", home)
+        d.linked = true
+        for given in ["$home/post.csv", "post.csv", "$home/may/post.csv,$home/june/post.csv", "$home/*/post.csv"] {
+            let a = d.ask(given, "bar x=day y=sum(sent)")?
+            let id = a.text.split("Picture #")[1][0..4].clone()
+            // The one that is saved for an app without pictures, and the one that `-o` writes.
+            for page in [std.sys.Fs.read_text("/keep/$id.html")?, d.kept(a.at)?.page] {
+                assert page.contains("\"spec\":\"bar x=day y=sum(sent)\"") && page.contains("post.csv\"")
+                assert !page.contains("marlowe") && !page.contains("Users") && !page.contains("postroom")
+            }
+            assert d.ask("#$id", "color=crimson")?.text.contains("bar x=day y=sum(sent) color=crimson")
+            // The same after a new start, when only what was kept is left.
+            let later = Desk.new("/keep", "")
+            assert later.ask("#$id", "color=teal")?.text.contains("bar x=day y=sum(sent) color=teal")
+        }
+    }
+    assert without_folders("C:\\Users\\marlowe\\a b.csv") == "a b.csv" && without_folders("a/b,c\n1,2") == "a/b,c\n1,2" && without_folders("[\"a/b\"]") == "[\"a/b\"]"
+}
+
+test "a page to send has no rows, says what it leaves out, and calls typed data that" {
+    provide { std.sys.MemFs } {
+        for dir in ["/keep", "/w"] { std.sys.Fs.make_dir_all(dir)? }
+        let rows = "carver,shed,pay,mail\nOttoline,North,51207,ottoline@shed\nBartolo,North,48911,bartolo@shed\nCressida,South,60233,cressida@shed\n"
+        std.sys.write_text("/w/carvers.csv", rows)?
+        for given in ["/w/carvers.csv", rows.clone()] {
+            let d = Desk.new("/keep", "/w")
+            d.linked = true
+            let typed = given == rows
+            let sums = d.ask(given, "bar x=shed y=avg(pay) where carver!=Bartolo")?
+            let page = std.sys.Fs.read_text("/keep/${sums.text.split("Picture #")[1][0..4]}.html")?
+            for w in ["Ottoline", "Bartolo", "bartolo@shed", "48911"] { assert !page.contains(w) && !d.kept(sums.at)?.page.contains(w) }
+            assert page.contains("where carver!=…") && page.contains(if typed { "\"data\":\"typed data\"" } else { "\"data\":\"carvers.csv\"" }) && !sums.text.contains("The page leaves out")
+            let dots = d.ask(given, "dot x=shed y=pay")?
+            assert dots.text.contains("The page leaves out 2 columns that the picture doesn't show: carver, mail (tip=carver puts one in)")
+            assert !d.kept(dots.at)?.page.contains("Ottoline") && d.drawn[dots.at].payload.contains("Ottoline") && d.drawn[dots.at].payload.contains("ottoline@shed")
+            let named = d.ask(given, "dot x=shed y=pay tip=carver")?
+            assert d.kept(named.at)?.page.contains("Ottoline") && !d.kept(named.at)?.page.contains("ottoline@shed")
+            // Naming one of them says which are still left out.
+            assert named.text.contains("The page leaves out 1 column that the picture doesn't show: mail (tip=mail puts one in)")
+            assert !d.ask(given, "dot x=shed y=pay tip=carver,mail")?.text.contains("The page leaves out")
+            // An app that shows the picture is told nothing about a page.
+            d.linked = false
+            assert !d.ask(given, "dot x=shed y=pay color=shed")?.text.contains("The page leaves out")
+        }
+    }
+}
+
+test "files of one name are told apart by no more folders than it takes" {
+    assert told_by(["C:/Users/marlowe/runs/a/log.csv", "D:/old/b/log.csv"]) == ["a", "b"]
+    assert told_by(["/w/a/one/log.csv", "/w/b/one/log.csv"]) == ["a/one", "b/one"]
+    assert told_by(["/w/x.csv", "/w/y.csv"]) == ["x", "y"]
+    assert folder_of(["C:/Users/marlowe/x.csv", "C:/Users/marlowe/y.csv"]) == "" && folder_of(["C:/Users/marlowe/runs/x.csv", "C:/Users/marlowe/runs/y.csv"]) == "runs"
+}
+
+test "a page that can't be written says why and what to do" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/there")?
+        assert unwritten("/w/nosuch/x.html", .NotFound) == "No page was written: there is no folder /w/nosuch. Make it first, or give -o a file in a folder that is there."
+        assert unwritten("/w/there", .Denied) == "No page was written: /w/there is a folder. Give -o a file in it, such as /w/there/page.html."
+        assert unwritten("/w/there/x.html", .Denied).starts_with("No page was written: couldn't write /w/there/x.html (")
     }
 }

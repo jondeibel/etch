@@ -92,6 +92,12 @@ if GRADE:
     rows = [(x["tool"], x["round"], {x["q"] - 1: x}) for x in json.load(open(OUT + "/result.json"))]
 else:
     with ThreadPoolExecutor(4) as ex: rows = list(ex.map(lambda a: one(*a), [(t, k) for k in range(ROUNDS) for t in HOW]))
+# The instruction for Vega-Lite says {"url": "FILE"}, and a model that copies the word means the file of the question. That is no mistake about the chart.
+copied = 0
+for p in Path(OUT).glob("*-vegalite-*.json"):
+    s = p.read_text(encoding="utf-8"); t = re.sub(r'("url"\s*:\s*)"FILE"', lambda m: f'{m[1]}"{ASK[int(p.name[:2]) - 1][0]}"', s)
+    if t != s: copied += 1; p.write_text(t, encoding="utf-8")
+if copied: print(f"vegalite: {copied} answers had the word FILE in place of the file's name, which was put in")
 r = subprocess.run(["bun", "bench/marks.mjs", OUT], cwd=ROOT, env=ENV, capture_output=True, text=True); print(r.stderr[-500:])
 marks = json.load(open(OUT + "/marks.json"))
 # The same Vega-Lite specs on a computer set to UTC, where days don't slide into the day before.

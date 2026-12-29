@@ -1,0 +1,186 @@
+/// A drawing of one's own that is used as a mark: `def lamp = <svg viewBox="0 0 20 30">…</svg>`, and then `lamp x=day y=watt`, `lamp grid label=room` or `lamp at=post`.
+/// For everything that finds places it is a shape as large as its paper. Only what is painted there is the drawing, with its braces worked out for the row it stands for.
+namespace core
+
+/// One look of a drawn piece: its tags for the page, and the part of its paper where something is seen.
+pub struct Print { pub body: str, pub seen: place.Rect }
+/// What paints in the colour of the row.
+priv const OWN: str = "own"
+/// The words that carry the drawing along on a line. Nobody can type a word that begins with a blank.
+priv const OWN_WORD: str = " own"
+priv const NO_PRINT: u64 = 999999999
+
+priv fn holds_svg(body: str) -> bool { lower(body.trim()).starts_with("<svg") }
+
+/// The paper of a drawing as its first tag gives it.
+priv fn paper_of(root: Leaf) -> place.Rect fails { Fault } {
+    let top = root.clone()
+    for k in root.kids { if lower(k.tag) == "svg" { top = k.clone() } }
+    let v = numbers_in(top.get("viewbox"))
+    let box = if v.len() == 4 { place.Rect { x: v[0], y: v[1], w: v[2], h: v[3] } } else { place.Rect { x: 0.0, y: 0.0, w: top.num("width"), h: top.num("height") } }
+    if box.w <= 0.0 || box.h <= 0.0 { fail .Say { text: "a drawn piece needs to say how large its paper is: `<svg viewBox=\"0 0 20 30\">`" } }
+    box
+}
+/// The point of the paper that stands on the spot: 0,0, or the middle when that is only the corner of the paper.
+priv fn foot_on(p: place.Rect) -> (f64, f64) { if p.x == 0.0 && p.y == 0.0 { (p.w / 2.0, p.h / 2.0) } else { (0.0, 0.0) } }
+
+/// `def lamp(on) = <svg>…</svg>` as a piece: a shape with the corners of the paper, which carries the drawing along.
+priv fn drawn_piece(at: u64, head: str, body: str, odd: [str], values: [str]) -> Piece fails { Fault } {
+    let h = head.trim().clone()
+    let (name, args) = if h.ends_with(")") && h.contains("(") { let c = h.find("(") ?? 0; (h[0..c].trim().clone(), h[c + 1..h.len() - 1].trim().clone()) } else { (h, "") }
+    if args == "" && !h_has_brackets(head) && (mark_of(lower(name)).is_some() || words().contains(lower(name))) { fail .Say { text: "`$name` already means something here, so give your piece another name" } }
+    // The change tool reads definitions with their drawings taken out.
+    let box = if body.trim().starts_with("<svg #") { place.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 } } else { paper_of(read_tags(body)?)? }
+    let (ax, ay) = foot_on(box)
+    let (l, r) = (fixed(box.x - ax, 4), fixed(box.x + box.w - ax, 4))
+    let (t, b) = (fixed(ay - box.y, 4), fixed(ay - box.y - box.h, 4))
+    let more: Vec<str> = if args == "" { [] } else { [args.clone()] }
+    for d in ["dx", "dy"] { if !" ${lower(args).replace(",", " ").replace("=", " ")} ".contains(" $d ") { more.push("$d=0") } }
+    let p = read_piece(at, "$name(${std.text.join(more, ",")})", [(0, "path sharp dx=dx+($l),dx+($r),dx+($r),dx+($l) dy=dy+($t),dy+($t),dy+($b),dy+($b)")], odd, values)?
+    p.called = h_has_brackets(head) && p.called
+    p.lines[0].toks.push(Tok { t: .Word, s: OWN_WORD, n: 0.0, at: 0 })
+    p.lines[0].toks.push(Tok { t: .Quote, s: body.trim().clone(), n: 0.0, at: 0 })
+    p.drawn = true
+    p
+}
+priv fn h_has_brackets(head: str) -> bool { head.contains("(") }
+
+/// Puts the drawings of definitions back on their lines, each on the one line that it is a piece on.
+priv fn with_own_drawings(mut lines: Vec<str>, arts: [str]) {
+    for i in 0..lines.len() {
+        if !is_def(lines[i]) || !lines[i].contains("<svg #") { continue }
+        for k in 0..arts.len() { if lines[i].contains("<svg #$k>") { lines[i] = lines[i].replace("<svg #$k>", arts[k].replace("\r", " ").replace("\n", " ").replace(";;", "; ;")) } }
+    }
+}
+
+/// `currentColor` is the colour of the row.
+priv fn in_own_colour(n: Leaf) -> Leaf {
+    let at: Vec<(str, str)> = [if one_of(q.0, PAINTS) && lower(q.1.trim()) == "currentcolor" { (q.0.clone(), "$DATA$OWN") } else { q.clone() } for q in n.at]
+    Leaf { tag: n.tag.clone(), at, kids: [in_own_colour(k) for k in n.kids], text: n.text.clone() }
+}
+priv fn says_own(n: Leaf) -> bool { n.at.any({ q => q.1 == "$DATA$OWN" }) || n.kids.any({ k => says_own(k) }) }
+/// The tag with this number painted in the colour of the row.
+priv fn painted_own(n: Leaf, no: u64, key: str) -> Leaf {
+    let at = n.at.clone()
+    if n.num("etch-no").to_u64() == no { at.retain({ q => q.0 != key }); at.push((key.clone(), "$DATA$OWN")) }
+    Leaf { tag: n.tag.clone(), at, kids: [painted_own(k, no, key) for k in n.kids], text: n.text.clone() }
+}
+/// The formulas in the braces of a drawing.
+priv fn formulas_in(n: Leaf, odd: [str], mut out: Vec<Expr>) {
+    if one_of(lower(n.tag), ["style", "script"]) { return }
+    let said: Vec<str> = [q.1.clone() for q in n.at if !one_of(q.0, ["id", "href", "xlink:href"])]
+    said.push(n.text.clone())
+    for t in said {
+        let rest = t.clone()
+        while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
+            let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { break }
+            try { out.push(in_braces(rest[a + 1..z].trim(), odd)?) } catch { Fault.Say { .. } => {} }
+            rest = rest[z + 1..rest.len()].clone()
+        }
+    }
+    for k in n.kids { formulas_in(k, odd, mut out) }
+}
+
+/// Works the drawing of a line out for each of its items, sizes them by `size=`, and says what they show.
+priv fn printed(d: data.Data, l: Layer, mut r: Ready, mut s: Said) fails { Fault } {
+    let .Some(shape) = r.shape.clone() else { return }
+    let odd = odd_names([q.name.clone() for q in d.sets], all_names(d))
+    let src = in_own_colour(styled_tree(read_tags(l.own)?))
+    shape.paper = paper_of(src)?
+    let braced = l.own.contains("{")
+    let b = Braces { main: Layer { at: l.at, depth: 0, set: .Some(r.set), chans: [], kids: [], filter: l.filter.clone() }, pieces: [], odd: odd.clone(), at: "in the drawn piece" }
+    let tinted = r.color.is_some() || r.wear.tint != ""
+    let known: Map<str, u64> = Map.new()
+    for i in 0..r.n {
+        if i > 0 && !braced { shape.print.push(shape.print[0]); continue }
+        let tree = if braced { leaf_filled(mut b, d, src, .Some(Seen { set: r.set, rows: if i < r.rows.len() { r.rows[i].clone() } else { [] }, own: true }), []) } else { Option<Leaf>.Some(src.clone()) }
+        if b.wrong.len() > 0 { fail .Say { text: b.wrong[0].clone() } }
+        let .Some(t) = tree else { shape.print.push(NO_PRINT); continue }
+        let q = try { Option<Print>.Some(print_of(t, tinted)?) } catch { Fault.Say { text } => { if !braced { fail .Say { text } }; Option<Print>.None } }
+        let .Some(p) = q else { shape.print.push(NO_PRINT); continue }
+        let k = known.ensure(p.body.clone(), shape.prints.len())
+        if k == shape.prints.len() { shape.prints.push(p) }
+        shape.print.push(k)
+    }
+    for t in b.look { add(mut s.look, t.clone()) }
+    for t in b.guess { add(mut s.guess, t.clone()) }
+    if r.size is .Some(z) { if !for_nodes(r.place) && r.place != .Swarm {
+        let most = std.f64.max(range_of(z.nums).1, 1e-12)
+        for i in 0..r.n { let f = if z.title == "" { z.nums[i] } else { std.f64.sqrt(std.f64.max(z.nums[i], 0.0) / most) }; for k in i * shape.per..(i + 1) * shape.per { shape.xs[k] *= f; shape.ys[k] *= f } }
+    } }
+    // What its braces go by is what it shows.
+    let (all, made): (Vec<Expr>, Vec<Expr>) = ([], [])
+    formulas_in(src, odd, mut all)
+    for e in all { measures_in(d, r.set, e, mut made) }
+    for e in made {
+        if shape.told.len() >= 6 { break }
+        let like: Option<Vals> = .None
+        let nums: Vec<f64> = []
+        for i in 0..r.n {
+            let v = try { valued(d, e, Told { of: "", finds: [], set: r.set, rows: if i < r.rows.len() { r.rows[i].clone() } else { [] } }, [])? } catch { Fault.Say { .. } => break }
+            nums.push(if v.nums.len() > 0 { v.nums[0] } else { std.f64.NAN })
+            if like.is_none() { like = .Some(v) }
+        }
+        let .Some(v) = like else { continue }
+        if nums.len() < r.n || v.kind != .Num || shape.told.any({ q => q.title == v.title }) || [r.x.clone(), r.y.clone(), r.color.clone(), r.size.clone()].any({ q => if q is .Some(o) { o.title == v.title } else { false } }) { continue }
+        shape.told.push(Vals { nums, ..v })
+    }
+    r.shape = .Some(shape)
+    if r.place == .Swarm { r.mark = .Dot }
+}
+/// One look of it. Without a part that says `currentColor`, a colour from the data goes on its largest filled shape.
+priv fn print_of(tree: Leaf, tinted: bool) -> Print fails { Fault } {
+    let (root, _) = looks_settled(tree, [])
+    if tinted && !says_own(root) {
+        let no: u64 = 0
+        root = with_numbers(root, [], mut no)
+        let a = art_from(root, [], true)?
+        let p = coloured_parts(a.shapes, Named { id: "", tag: "", from: 0, to: no, in: 0 })
+        for i in p.fills { root = painted_own(root, a.shapes[i].no, "fill") }
+        for i in p.lines { root = painted_own(root, a.shapes[i].no, "stroke") }
+    }
+    let a = art_from(root, [], true)?
+    let seen: Option<place.Rect> = .None
+    for q in a.shapes {
+        let e = if q.line != "" { q.thick / 2.0 } else { 0.0 }
+        let one = place.Rect { x: q.box.x - e, y: q.box.y - e, w: q.box.w + e * 2.0, h: q.box.h + e * 2.0 }
+        seen = .Some(if seen is .Some(b) { around_both(b, one) } else { one })
+    }
+    Print { body: greys_along(a.body), seen: seen ?? a.box }
+}
+
+/// A face that turns dark with the page takes the greys on it along, or a dark needle would be lost on it.
+priv fn greys_along(body: str) -> str {
+    if !body.contains("\"g#") { return body.clone() }
+    let out = body.clone()
+    for key in ["fill", "stroke"] {
+        let parts: Vec<str> = [q.clone() for q in out.split("\"$key\":\"#")]
+        for k in 1..parts.len() { let grey = if parts[k].len() > 6 { if shade_of("#${parts[k][0..6]}") is .Some(q) { q.1 < 0.14 } else { false } } else { false }; parts[k] = "\"$key\":\"${if grey { "g#" } else { "#" }}${parts[k]}" }
+        out = std.text.join(parts, "")
+    }
+    out
+}
+
+/// Where the paper of item `i` lies on the page when its corners are `pts`.
+priv fn print_at(pts: [(f64, f64)]) -> place.Rect { place.Rect { x: pts[0].0, y: pts[0].1, w: pts[1].0 - pts[0].0, h: pts[3].1 - pts[0].1 } }
+/// The corners of what is seen of it, for its name and for the pointer.
+priv fn seen_corners(s: Shape, i: u64, pts: [(f64, f64)]) -> Vec<(f64, f64)> {
+    if s.print.len() <= i || s.print[i] == NO_PRINT || pts.len() < 4 { return pts.to_vec() }
+    let (at, on) = (print_at(pts), s.prints[s.print[i]].seen)
+    let k = at.w / s.paper.w
+    let (x, y) = (at.x + (on.x - s.paper.x) * k, at.y + (on.y - s.paper.y) * k)
+    [(x, y), (x + on.w * k, y), (x + on.w * k, y + on.h * k), (x, y + on.h * k), (x, y)]
+}
+/// Paints item `i`, and lays an unseen shape over it that answers when it is pointed at.
+priv fn print_on(s: Shape, i: u64, pts: [(f64, f64)], look: Look, mut o: Out) -> bool {
+    if i >= s.print.len() || s.print[i] == NO_PRINT || pts.len() < 4 { return false }
+    let at = print_at(pts)
+    if !std.f64.is_finite(at.x + at.y + at.w + at.h) || at.w < 0.3 { return false }
+    if o.limit is .Some(b) { if !hits(at, b) { return false } }
+    let worn = o.worn
+    o.worn = 0
+    o.print(at, s.paper, s.prints[s.print[i]].body, Look { tip: 0, ..look.clone() })
+    o.part_of("*", false, path_text(seen_corners(s, i, pts), true), Look { sw: 0.0, ..look.clone() })
+    o.worn = worn
+    true
+}

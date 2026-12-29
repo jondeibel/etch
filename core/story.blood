@@ -4,12 +4,32 @@ namespace core
 /// What must stay still while frames change: scales, sizes and colours. Filled by looking at every frame first, then obeyed.
 /// `free` names the columns a step looks closer at, whose axes may change. `x_names` and `y_names` are the slots of a table that fills up.
 /// `cell` and `cells` are how far a shape reaches and the names of the places in a `grid` of shapes.
-pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub x_title: str = "", pub y_title: str = "", pub x_names: Vec<str> = [], pub y_names: Vec<str> = [], pub free: Vec<str> = [], pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub cell_x: Option<Span> = .None, pub cell_y: Option<Span> = .None, pub tall: f64 = std.f64.NEG_INFINITY, pub cells: Vec<str> = [], pub tints: Map<str, Span> }
+pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub x_title: str = "", pub y_title: str = "", pub x_names: Vec<str> = [], pub y_names: Vec<str> = [], pub free: Vec<str> = [], pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub right: f64 = 0.0, pub cell_x: Option<Span> = .None, pub cell_y: Option<Span> = .None, pub tall: f64 = std.f64.NEG_INFINITY, pub cells: Vec<str> = [],
+    /// How large a drawing that plays is, as a part of the most there is room for, and how far its words reach over it and down.
+    pub paper: f64 = 0.0, pub over: f64 = 0.0, pub deep: f64 = 0.0, pub tints: Map<str, Span>,
+    /// The room around the shapes of a chart, left, right, down and up, and the pixels of one unit of theirs, by the line that draws them.
+    pub around: Vec<(u64, (f64, f64, f64, f64))> = [], pub unit: Vec<(u64, f64)> = [] }
 @derive(Copy) pub struct Span { pub lo: f64, pub hi: f64 }
 
 pub fn Hold.new() -> Hold { Hold { looking: true, x: no_span(), y: no_span(), tints: Map.new() } }
 priv fn no_span() -> Span { Span { lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY } }
 pub fn Span.wider(s: Span, lo: f64, hi: f64) -> Span { Span { lo: std.f64.min(s.lo, lo), hi: std.f64.max(s.hi, hi) } }
+
+/// The room for shapes stays as it is from moment to moment, or the scales would jump: as much as the moment needs that needs most.
+pub fn Hold.room(mut h: Hold, line: u64, need: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    for q in mut h.around { if q.0 == line {
+        if h.looking { q.1 = (std.f64.max(q.1.0, need.0), std.f64.max(q.1.1, need.1), std.f64.max(q.1.2, need.2), std.f64.max(q.1.3, need.3)) }
+        return q.1
+    } }
+    if h.looking { h.around.push((line, need)) }
+    need
+}
+/// And a shape its scale, as small as where they stand closest.
+pub fn Hold.scale(mut h: Hold, line: u64, k: f64) -> f64 {
+    for q in mut h.unit { if q.0 == line { if h.looking { q.1 = std.f64.min(q.1, k) }; return q.1 } }
+    if h.looking { h.unit.push((line, k)) }
+    k
+}
 
 /// False when this axis shows something else than the held one, or the step looks closer at it.
 priv fn Hold.covers(mut h: Hold, ax: Axis, side_x: bool) -> bool {

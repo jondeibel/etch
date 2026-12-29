@@ -1,0 +1,64 @@
+/// How full, how large and where: `full=`, `size=`, `dx=` and `dy=` on the shapes of a drawing.
+namespace core
+
+priv const VATS: str = "vat,litres,capacity,level,part,product\nv1,620,1000,62,0.62,Oil\nv2,400,1000,40,0.4,Oil\nv3,1120,1000,112,0.9,Water\nv4,,1000,,,Water"
+priv const FOUR: str = "\"Four vats\"\n<svg viewBox='0 0 480 140'><g fill='#eef' stroke='#567' stroke-width='2'><rect id='v1' x='10' y='20' width='90' height='100'/><rect id='v2' x='130' y='20' width='90' height='100'/><rect id='v3' x='250' y='20' width='90' height='100'/><rect id='v4' x='370' y='20' width='90' height='100'/></g></svg>\n"
+priv fn vats(lines: str) -> Answer { draw(try { data.read(VATS, "vats")? } catch { _ => data.Data { sets: [], notes: [] } }, "$FOUR$lines", 720.0, "") }
+priv fn ring(d: str) -> Vec<Curve> { try { art_from(read_tags("<svg viewBox='0 0 100 100'><path d='$d' fill='#ccc'/></svg>")?, [])?.shapes[0].bends.clone() } catch { Fault.Say { .. } => [] } }
+
+test "a vessel is filled from its foot to its share, and no other one changes" {
+    let a = vats("vats at=vat full=litres/capacity")
+    assert a.ok
+    for t in ["v3 is highest at 112%, then v1 62%; v2 is lowest at 40%", "v3 is 112% full, drawn to the brim", "no value for v4; it is pale"] { assert a.check.contains(t) }
+    let s = a.views[0].scene
+    // The foot of each is at 120 and its top at 20: 62% stands at 58, 40% at 80, and more than all of it at the brim.
+    for t in ["M100.000 58.000", "M220.000 80.000"] { assert s.contains(t.replace("M", "")) }
+    assert s.contains("\"112%\"") && s.contains("0.15")
+}
+
+test "only a share fills a shape, and what isn't one says how to write it" {
+    assert vats("vats at=vat full=level").check.contains("`full=` is a share, and level goes from 40 to 112. Write level/100 for percent, level/CAPACITY or level/max(level) against the largest")
+    assert vats("shape at=v1 full=62").check.contains("62 is more than all of it; write 62% or 0.62")
+    assert vats("vats at=vat full=sum(litres)").check.contains("Write sum(litres)/CAPACITY")
+    let a = vats("vats at=vat full=part")
+    assert a.ok && a.check.contains("part is read as a share; write part/CAPACITY if it is an amount")
+    for q in ["full=62%", "full=.62", "full=level/100", "full=part", "full=litres/max(litres)", "full=.2...6"] { assert vats("vats at=vat $q").ok }
+    assert reply(VATS, "bar x=vat y=litres full=.3").check.contains("so the line needs `at=`")
+}
+
+test "a level cuts bends and holes where they are" {
+    let round = ring("M50 10A40 40 0 1 1 49.99 10Z")
+    let half = poured(round, bounds_of(round), 0.0, 0.5, false)
+    let box = bounds_of(half)
+    assert std.f64.abs(box.y - 50.0) < 0.1 && std.f64.abs(box.h - 40.0) < 0.1 && half.any({ b => b.k == "C" })
+    assert std.f64.abs(area_held(half) * 2.0 - area_held(round)) < area_held(round) * 0.01
+    // Two legs of an arch are two rings with their feet on the ground.
+    let legs = poured(ring("M10 90V10H90V90H70V40H30V90Z"), place.Rect { x: 10.0, y: 10.0, w: 80.0, h: 80.0 }, 0.0, 0.25, false)
+    assert std.f64.abs(area_held(legs) - 800.0) < 0.5
+    let band = poured(ring("M0 0H100V100H0Z"), place.Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }, 0.2, 0.6, true)
+    assert std.f64.abs(bounds_of(band).x - 20.0) < 0.01 && std.f64.abs(bounds_of(band).w - 40.0) < 0.01
+}
+
+test "the level stays level in a shape that is turned and scaled" {
+    let m = turns(Turn { a: 0.0, b: 2.0, c: -2.0, d: 0.0, e: 60.0, f: 5.0 }, Turn { e: 3.0, f: 4.0 })
+    let there = bends_by(turned_back(m), bends_by(m, ring("M10 10H40V30Z")))
+    assert std.f64.abs(there[1].x - 40.0) < 0.001 && std.f64.abs(there[2].y - 30.0) < 0.001
+}
+
+test "a shape grows and moves in the numbers of the paper" {
+    let a = vats("vats at=vat size=litres label=litres")
+    assert a.ok && a.check.contains("Litres: 2,140 in all") && a.check.contains("no value for v4; it is pale")
+    let b = vats("vats at=vat size=1.5 dy=-30 color=product")
+    // 1.5 times as large around its middle and 30 higher: 90 wide is 135, and the top stands at -35.
+    assert b.ok && b.views[0].scene.contains("matrix(1.50000 0.00000 0.00000 1.50000 -27.50000 -65.00000)")
+    assert vats("vats at=vat across color=product").check.contains("goes with `full=`")
+}
+
+test "a level is changed by a word" {
+    let base = "${FOUR}vats at=vat full=litres/capacity"
+    let d = try { data.read(VATS, "vats")? } catch { _ => data.Data { sets: [], notes: [] } }
+    for q in ["full=part", "across", "color=product", "-full color=product", "size=litres"] {
+        let c = changed_spec(d, base, q)
+        assert c.wrong == "" && draw(d, c.text, 720.0, "").ok
+    }
+}

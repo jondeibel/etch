@@ -1,0 +1,98 @@
+/// The order in which the parts of stacked bars follow each other, such as the steps of a job.
+/// A bar that has no such part just leaves it out, and the rest keep to the order they have in the data.
+namespace core
+
+/// Where the colour of a name stands: s1 first, grey last. A colour picked by hand stands where the one it was given `first` did.
+priv fn slot_no(t: str, first: str) -> f64 {
+    let q = if t.starts_with("#") { first.clone() } else { t.clone() }
+    if q == "other" { return 1000.0 }
+    if q.starts_with("s") { std.num.parse_f64(q[1..q.len()]) ?? 0.0 } else { 0.0 }
+}
+
+/// The parts in the order that every bar keeps to, or nothing when two bars disagree or no bar has more than one.
+/// Parts are numbered as they are first met; `NONE` is no part.
+priv fn parts_after(bar: [u64], part: [u64], n: u64) -> Option<Vec<u64>> {
+    if n < 2 || n > MOST_PARTS { return .None }
+    let before: Vec<bool> = Vec.filled(n * n, false)
+    let last: Map<u64, u64> = Map.new()
+    let seen: Set<u64> = Set.new()
+    let any = false
+    for i in 0..bar.len() {
+        let p = part[i]
+        if p >= n || !seen.insert(bar[i] * MOST_PARTS + p) { continue }
+        if last.lookup(bar[i]) is .Some(q) {
+            if before[p * n + q] { return .None }
+            before[q * n + p] = true
+            any = true
+        }
+        last.insert(bar[i], p)
+    }
+    if !any { return .None }
+    let out: Vec<u64> = []
+    let placed: Vec<bool> = Vec.filled(n, false)
+    for turn in 0..n {
+        let next = n
+        for p in 0..n {
+            if placed[p] { continue }
+            let waits = false
+            for q in 0..n { if !placed[q] && before[q * n + p] { waits = true } }
+            if !waits { next = p; break }
+        }
+        if next == n { return .None }
+        placed[next] = true
+        out.push(next)
+    }
+    .Some(out)
+}
+priv const MOST_PARTS: u64 = 32
+
+/// The names that colour stacked bars or bands, in the order they follow each other in the data, or nothing when there is no such order.
+/// It goes by the whole table and not by what a filter leaves of it, so that a filter changes neither order nor colours.
+priv fn parts_in_turn(d: data.Data, r: Ready) -> Vec<str> {
+    if r.mark != .Bar && r.mark != .Area { return [] }
+    let .Some(c) = r.color else { return [] }
+    if c.kind != .Text || c.ordered || c.levels.len() < 2 { return [] }
+    let names: Map<str, u64> = Map.new()
+    let bars: Map<str, u64> = Map.new()
+    let bar: Vec<u64> = []
+    let part: Vec<u64> = []
+    let set = d.sets[r.set]
+    // What tells one bar from the next: the names or dates along the axis, and the small picture it stands in.
+    let along: Vec<Vals> = []
+    if (if grows_up(r) { r.x.clone() } else { r.y.clone() }) is .Some(v) { along.push(v) }
+    if r.each is .Some(v) { along.push(v.clone()) }
+    let of = find_col(set, c.col)
+    let on: Vec<u64> = []
+    for v in along { if find_col(set, v.col) is .Some(k) { on.push(k) } }
+    if of is .Some(q) { if c.col != "" && set.cols[q].kind == .Text && on.len() == along.len() && along.all({ v => v.col != "" }) {
+        for i in 0..set.cols[q].texts.len() {
+            let t = set.cols[q].texts[i]
+            if t == "" { continue }
+            let key = ""
+            for k in on { key = "$key|${if set.cols[k].kind == .Text { set.cols[k].texts[i].clone() } else { "${set.cols[k].nums[i].to_bits()}" }}" }
+            bar.push(bars.ensure(key, bars.len()))
+            part.push(names.ensure(t.clone(), names.len()))
+        }
+        let all = names.keys()
+        if parts_after(bar, part, all.len()) is .Some(idx) { return [all[k].clone() for k in idx] }
+        return []
+    } }
+    // Places that are worked out, such as the month of a date, are only there for what is drawn.
+    let idx: Vec<u64> = [i for i in 0..r.n if !std.f64.is_nan(c.nums[i])]
+    idx.sort_by({ a, b => r.row[a].cmp(r.row[b]) })
+    for i in idx {
+        let key = ""
+        for v in along { key = "$key|${v.nums[i].to_bits()}" }
+        bar.push(bars.ensure(key, bars.len()))
+        part.push(names.ensure(say_at(c, i), names.len()))
+    }
+    let all = names.keys()
+    if parts_after(bar, part, all.len()) is .Some(k) { return [all[q].clone() for q in k] }
+    []
+}
+
+/// Puts the names of a colour in that order, for the stack and for the key.
+pub fn Paint.follow(mut p: Paint, names: [str]) {
+    if names.len() < 2 || p.job != .Which || p.folded > 0 || !p.names.all({ t => t == "" || view_index(names, t) < names.len() }) { return }
+    p.turn = [view_index(names, t).to_f64() for t in p.names]
+}

@@ -1,16 +1,19 @@
 # Etch
 
-Etch draws charts and diagrams from a line or two of text. I built it so coding agents could show me things without writing a page of HTML every time, and it works fine by hand too.
+Etch lets coding agents show you things. An agent writes a few lines of text, and you get a chart, a page of charts or a labelled drawing that you can hover, filter and play. I built it so agents didn't have to write a page of HTML every time, and it works fine by hand too.
 
-You give it a data file and say what goes where, and it writes an interactive HTML page. It also prints the main numbers in the picture, so an agent can check its work without looking at a screenshot.
+You give it a data file and say what goes where. This one is [US jobs from 2006 to 2015](gallery/data/us-employment.csv).
 
 ```
-$ etch stocks.csv "line x=date y=price color=symbol" -o page.html
-OK
-drew 5 lines from 560 rows of stocks
-GOOG: $102.37 in Aug 2004 to $560.19 in Mar 2010, up 447%; peak $707 in Oct 2007.
-...
+"Construction lost three in ten jobs, and schools and hospitals kept hiring" "Construction fell to **71%** of its 2006 jobs, and was back at 87% by the end of 2015"
+def since2006(jobs) = jobs/first(jobs)*100
+line x=month y=since2006(construction),since2006(manufacturing),since2006(education_and_health_services) color=field "US jobs" "January 2006 = 100%"
+note red "The crash" x=2008-09..2009-06
 ```
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/jobs-dark.png"><img width="100%" alt="Jobs in US construction, manufacturing, and education and health, against January 2006. Construction falls to 71% in the crash and is back at 87% by the end of 2015" src="docs/pictures/jobs-light.png"></picture>
+
+Etch also answers with the main numbers in the picture, so an agent can check its work without looking at a screenshot.
 
 ## Install
 
@@ -31,48 +34,57 @@ For anything else, including T3 Code, add an MCP server with the command below, 
 
 Some agents can show the picture right in the chat. In a terminal you get a link that opens it in your browser.
 
-**Updates.** Etch looks for a new version about once a day when an agent starts it, and the new one is there the next time. `~/.etch/etch update` does it right away, and running `npx etch-viz` again also refreshes the skill. Set `ETCH_NO_UPDATE=1` if you'd rather do it yourself.
+**Updates.** Etch looks for a new version about once a day when an agent starts it, and the new one is there the next time. To get it right away, run `~/.etch/etch update` on Mac and Linux or `& "$HOME\.etch\etch.exe" update` in PowerShell. Only `npx etch-viz` also updates the skill that tells your agents how to use Etch, so run it again after a big release such as 0.2.0. Set `ETCH_NO_UPDATE=1` if you'd rather update by hand.
 
 **Removing it.** `npx etch-viz remove` takes it out of every agent and deletes it.
 
-## Speed and tokens
+## What it can draw
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="100%" alt="From a question to a finished chart, Etch takes 5 seconds, writes 439 tokens and uses 23,572 in all; seaborn 19, 1,875 and 46,383; Vega-Lite 22, 2,417 and 48,790; Plotly 24, 2,378 and 48,549" src="docs/pictures/compare-light.png"></picture>
+The text above each picture is what an agent or you would write, with the drawings themselves shortened. All of the data below is made up.
 
-I gave Claude Opus the same plain questions with four different tools and counted everything up to the finished chart. With Etch it took about 5 seconds instead of 19 to 24, wrote about a quarter of the tokens and used half as many in all. That's three simple charts, each done three times per tool, on well-known data files. On six files Claude had never seen, Etch took about 9.5 seconds, and I haven't timed the other tools on those yet.
+### A page that answers a question
 
-Drawing the picture is a small part of that time. It takes Etch about 0.05 seconds, seaborn 1.9, and Plotly and Vega-Lite 0.9.
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/tokens-dark.png"><img width="100%" alt="Tokens for 13 pictures from a plain line chart to a year of weather in a ring: Etch needs 12 to 38 for every chart, and the other tools 22 to 146" src="docs/pictures/tokens-light.png"></picture>
-
-This one is only the code for the chart, for 13 pictures against nine other tools. Each orange bar runs from the shortest tool to the longest. The harder the chart, the more Etch saves. Diagrams you type out yourself are the exception, and there it's about the same as Mermaid and D2.
-
-In a separate accuracy test, Etch, Plotly and seaborn got all 72 charts right, and Vega-Lite got 55. Etch got 70 the first time, and I fixed what the test turned up before running it again. [How I tested](bench/README.md)
-
-## Examples
-
-The code above each picture is all it took to draw it.
-
-Every bubble is a country in [countries.csv](gallery/made/countries.csv), sized by population.
+A page can have big numbers, notes, tables and more charts next to the first one. Charts side by side share an axis when they show the same thing, so the bars here line up with the rows and columns of the grid. The data is in [ferry.csv](gallery/made/ferry.csv).
 
 ```
-"Smaller families, longer lives"
-dot x=fertility y=life_expect size=pop color=region label=country where year=2005
+"The Friday evening ferry is full, and most others have room" "How many of the seats are taken, by day and hour"
+stat red "{sum(passengers)/sum(seats)*100:.0f}%" "Friday at 6 pm" where weekday(sailing)=Fri and hour(sailing)=18
+stat "{sum(passengers)/sum(seats)*100:.0f}%" "Monday to Thursday at 6 pm" where weekday(sailing)=Mon,Tue,Wed,Thu and hour(sailing)=18
+stat "{sum(passengers)/sum(seats)*100:.0f}%" "All sailings"
+cell x=hour(sailing) y=weekday(sailing) color=sum(passengers)/sum(seats)*100
+part above
+bar x=hour(sailing) y=sum(passengers)
+part beside
+bar y=weekday(sailing) x=sum(passengers)
+part "Friday pulls away in the afternoon" "Passengers on each sailing, on average"
+line x=hour(sailing) y=avg(passengers) color=if(weekday(sailing)=Fri,"Friday","Monday to Thursday") Friday=red where weekday(sailing)!=Sat,Sun
+rule y=240 "240 seats"
+foot "Made-up crossings in September 2026"
 ```
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/gapminder-dark.png"><img width="100%" alt="Bubbles of 62 countries: the fewer children, the longer the life expectancy" src="docs/pictures/gapminder-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/ferry-dark.png"><img width="100%" alt="A grid of days and hours with the Friday evening sailings darkest, bars with the sums along two sides, and a line chart where Friday reaches the 240 seats" src="docs/pictures/ferry-light.png"></picture>
 
-A note marks part of a chart. This one is on [stocks.csv](gallery/data/stocks.csv).
+### Your data on a drawing
+
+Agents can draw the real thing in SVG and let Etch fill it in from a file. The five tanks here are plain outlines named T1 to T5. These lines put [cellar.csv](gallery/made/cellar.csv) on them, and the levels, colours and labels follow the data. The thermometers have a formula in the drawing itself. The whole text is in [cellar.etch](gallery/made/cellar.etch).
 
 ```
-"The 2008 crash hit all five"
-line x=date y=price color=symbol
-note "The crash" x=2008-09..2009-03
+"T3 is too warm, and T2 has room for three quarters of it" "How full and how warm each tank is, with the 28° limit marked on every thermometer"
+<svg viewBox="0 0 720 320">…</svg>
+cellar shape at=tank full=litres/capacity color=wine Red=#9c2f4b White=#d8b13c label="{litres:,} l"
+note red "Above the 28° limit" at=T3-heat
+note "Room for {capacity-litres:,} l" at=T2
 ```
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/stocks-dark.png"><img width="100%" alt="Five share prices from 2000 to 2010 with the 2008 crash marked" src="docs/pictures/stocks-light.png"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/cellar-dark.png"><img width="100%" alt="Five wine tanks filled to their level, each with a thermometer. Tank T3 is above the 28 degree limit" src="docs/pictures/cellar-light.png"></picture>
 
-Diagrams work the same way. [shop.json](gallery/made/shop.json) has a list of services and a list of calls between them, and Etch works out the layout.
+A drawing can run through time as well. In the next one `play=clock` takes a pumped storage plant through a day, and the water, the pump, the sun and the words all come from [plant.csv](gallery/made/plant.csv). The text is in [plant.etch](gallery/made/plant.etch).
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/plant-dark.gif"><img width="100%" alt="A lake on a hill fills from a lower lake at night and at noon, and runs back down through a turbine in the evening" src="docs/pictures/plant-light.gif"></picture>
+
+### Systems and steps
+
+[shop.json](gallery/made/shop.json) has a list of services and a list of calls between them, and Etch works out the layout.
 
 ```
 services box layers color=team label=name
@@ -81,7 +93,7 @@ calls arrow size=rps label=rps
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/services-dark.png"><img width="100%" alt="Thirteen services in layers, joined by bands as wide as their traffic" src="docs/pictures/services-light.png"></picture>
 
-Sequence diagrams don't need a file. You type out the calls, then say how to draw them, and it comes to about as many tokens as Mermaid.
+You don't need a file for something small. You type out the calls, then say how to draw them.
 
 ```
 Browser -> API: POST /login
@@ -99,24 +111,19 @@ arrow rail label=label
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/login-dark.png"><img width="100%" alt="Sequence diagram of a sign-in between browser, API, database and session store" src="docs/pictures/login-light.png"></picture>
 
-CPU profiles open as flame graphs, and a note can point at the slow part. The samples are in [stacks.txt](gallery/made/stacks.txt).
+It also draws heatmaps, histograms, Sankey diagrams, treemaps, networks, timelines, schedules, maps and flame graphs. `etch guide` has them all.
 
-```
-"Where the time goes"
-frames box tree size=total label=name
-note "Waiting on the database" where name~wait
-```
+## Speed and tokens
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/profile-dark.png"><img width="100%" alt="Flame graph with the wait for the database picked out" src="docs/pictures/profile-light.png"></picture>
+<picture><source media="(max-width: 500px) and (prefers-color-scheme: dark)" srcset="docs/pictures/compare-phone-dark.png"><source media="(max-width: 500px)" srcset="docs/pictures/compare-phone-light.png"><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/compare-dark.png"><img width="100%" alt="The chart is made after 4.6 seconds with Etch, 13.5 with seaborn, 14.3 with Vega-Lite and 15.0 with Plotly, and the answer is finished after 7.6, 18.8, 18.2 and 30.4. Claude writes 790 tokens with Etch, 1,914 with Vega-Lite, 1,644 with seaborn and 2,272 with Plotly" src="docs/pictures/compare-light.png"></picture>
 
-`polar` wraps a chart into a circle. Each bar is one day in [seattle-weather.csv](gallery/data/seattle-weather.csv), from its low to its high.
+I gave Claude Opus the same plain questions with four different tools. With Etch the chart was made after about 5 seconds instead of 14 to 15, and Claude wrote about 800 tokens instead of 1,600 to 2,300.
 
-```
-"A year of Seattle weather"
-bar polar=year x=date y=temp_min..temp_max color=temp_max where date=2015
-```
+The finished answer took about 8 seconds instead of 18 to 30, but that isn't quite a fair race. With the other tools Claude opened its finished picture and looked at it every time before it answered. Etch was measured without that look, because its own instructions tell Claude not to open the chart. Without the looking, the others would have taken about 16 to 18 seconds.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/weather-dark.png"><img width="100%" alt="A ring with a bar for every day of 2015 from its low to its high, longest and darkest in summer" src="docs/pictures/weather-light.png"></picture>
+Counting what Claude reads as well, Etch uses more tokens than seaborn and Vega-Lite, about 45,000 against 42,000 and 32,000. Plotly uses 57,000. At list prices a chart came to about $0.07, against $0.08 to $0.10 with the others. When I told all four not to look at their chart, in three sessions each, Etch used the most tokens, about 45,000 against 30,000, and was no longer the cheapest.
+
+These are medians of nine sessions per tool, over three simple charts from well-known data files: lines, histograms and sorted bars. Etch's skill was installed, as `npx etch-viz` does it, but Claude never opened it. I improved Etch with these same three questions before 0.1.0, so they suit it. On a scatter plot matrix and a fit with a confidence band, tried once per tool, seaborn wrote fewer tokens and cost about half as much or less. I haven't compared the tools on whole pages or drawings. [How I tested](bench/README.md)
 
 ## Using it by hand
 
@@ -149,7 +156,7 @@ data: #k3f9
 spec: where region=Europe
 ```
 
-Etch keeps the last 400 specs in `%LOCALAPPDATA%\etch` so this still works after a restart. If the data was pasted in rather than read from a file, it's saved there too.
+Etch keeps the last 400 specs in `%LOCALAPPDATA%\etch` on Windows and `~/.cache/etch` on Mac and Linux, so this still works after a restart. If the data was pasted in rather than read from a file, it's saved there too.
 
 ## Other things it does
 
@@ -167,17 +174,13 @@ line x=date y=price color=symbol
 > "The crash halved it" focus=GOOG where date>=2007
 ```
 
-**Notes.** A note highlights part of the picture and works out the number for it.
-
-```
-note "Strong and thirsty" box where power>190
-```
+**Pages to send.** `-o page.html` writes a page that works anywhere and loads nothing from the web. It leaves out the folder your file is in and every column the picture doesn't show, and the reply says which columns those are. The values behind the marks you can see are still in there.
 
 **Profiles.** Profiles from Node, Bun, Chrome, Firefox, samply and speedscope open as flame graphs. Record samply with `--unstable-presymbolicate`, otherwise function names are missing.
 
 ## Working on it
 
-You'll need [Blood](https://github.com/anomalyco/blood) 0.0.23 and clang 16 or newer. `env.sh` has the paths from my Windows machine, so change those to yours first.
+You'll need [Blood](https://github.com/anomalyco/blood) 0.0.23 and clang 16 or newer. `env.sh` looks for Blood in `~/.blood` and for clang on your `PATH`, and its first lines say what to set if yours are somewhere else.
 
 ```
 . ./env.sh
@@ -185,17 +188,17 @@ blood build app.main -o out/etch.exe
 ```
 
 ```
-blood test core                # also data, app, place, geo
+blood test core                # also data, app and place, and geo with --all-reaching
 bun page/build.mjs             # after changing page/
-bun page/check/check.mjs       # browser tests, also host.mjs and live.mjs
+bun page/check/check.mjs       # browser tests, also host.mjs, live.mjs and silent.mjs
 node setup/check.mjs out/etch.exe etch-windows-x64.exe   # installs, updates and removes it in an empty home folder, after npm ci
-bun docs/pictures/make.mjs     # redraw the pictures above
+bun docs/pictures/make.mjs     # redraw the pictures above, with ffmpeg for the moving one
 ```
 
 [DESIGN.md](DESIGN.md) explains how the pieces fit together.
 
-Every push is built and tested on Linux, Mac and Windows. To release, put the new version in `app/update.blood` and `package.json`, then push a tag like `v0.1.0`. The files, the release and the npm package follow from that.
+Every push is built and tested on Linux, Mac and Windows. To release, put the new version in `app/update.blood`, `package.json` and `package-lock.json`, and its notes in `docs/releases`, then push a tag like `v0.2.0`. That builds the files and makes the release. The npm package is published by hand with `npm publish`, unless the workflow is set up as its trusted publisher.
 
 ## License
 
-[MIT](LICENSE). The sample data in `gallery/data` comes from other people, so check where it's from before you reuse it.
+[MIT](LICENSE). The data in `gallery/made` is made up, apart from countries.csv, which is taken from gapminder.json. The data in `gallery/data` comes from other people, so check where it's from before you reuse it.

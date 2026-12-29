@@ -1,0 +1,42 @@
+/// Parts that were placed by hand and should lie end to end, such as the shares of a whole in each column.
+namespace core
+
+/// Says when the parts in every place add up to one and the same whole and still leave gaps, lie on each other or start higher from place to place.
+/// That is what a running total gives that never starts again.
+priv fn loose_parts(ws: [Drawn], mut s: Said) {
+    for w in ws {
+        if w.r.mark != .Bar && w.r.mark != .Box && w.r.mark != .Cell || w.r.canvas || w.r.n < 4 { continue }
+        for up in [true, false] {
+            let own = w.r.on(!up)
+            let .Some(m) = own else { continue }
+            let (lo, hi) = if up { (w.y.clone(), w.y2.clone()) } else { (w.x.clone(), w.x2.clone()) }
+            if m.kind != .Num || lo.len() != w.r.n || hi.len() != w.r.n { continue }
+            let at = if up { w.x.clone() } else { w.y.clone() }
+            if at.len() != w.r.n { continue }
+            let places: Map<str, Vec<u64>> = Map.new()
+            for i in 0..w.r.n { if std.f64.is_finite(lo[i] + hi[i] + at[i]) { places.push_entry("${at[i]}/${if w.r.each is .Some(e) { e.nums[i] } else { 0.0 }}", i) } }
+            if places.len() < 2 { continue }
+            let wholes: Vec<f64> = [length_of_all([std.f64.abs(hi[i] - lo[i]) for i in l]) for l in places.values_view()]
+            let (least, most) = range_of(wholes)
+            if !(least > 0.0) || most - least > most * 0.02 || places.values_view().all({ l => l.len() < 2 }) { continue }
+            let (from, to) = (range_of(lo).0, range_of(hi).1)
+            // In every place they also have to start from the same line.
+            let starts: Vec<f64> = [range_of([std.f64.min(lo[i], hi[i]) for i in l]).0 for l in places.values_view()]
+            let (low, high) = range_of(starts)
+            if high - low <= most * 0.02 && places.values_view().all({ l => end_to_end(l, lo, hi, most) }) { continue }
+            add(mut s.look, "the parts in each place run from ${say(m, from)} to ${say(m, to)} and don't lie end to end from one line on. With a row for each part, shares that start again in each place are `set p = lo=(cum(v)-v)/sum(v) hi=cum(v)/sum(v) by=PLACE`")
+            return
+        }
+    }
+}
+/// Whether these parts follow each other from one end to the other.
+priv fn end_to_end(l: Vec<u64>, lo: Vec<f64>, hi: Vec<f64>, whole: f64) -> bool {
+    let turn = l.clone()
+    turn.sort_by({ a, b => order(std.f64.min(lo[a], hi[a]), std.f64.min(lo[b], hi[b])) })
+    for k in 1..turn.len() {
+        let (a, b) = (turn[k - 1], turn[k])
+        if std.f64.abs(std.f64.max(lo[a], hi[a]) - std.f64.min(lo[b], hi[b])) > whole * 0.02 { return false }
+    }
+    true
+}
+priv fn length_of_all(xs: [f64]) -> f64 { let t: f64 = 0.0; for x in xs { t += x }; t }

@@ -16,6 +16,11 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.smooth || r.rail || r.mark == .Level { return }
     if r.z is .Some(z) { if r.mark == .Line { rank_fact(d, r, z, mut s); return }; if (if r.color is .Some(c) { c.title != z.title } else { true }) { rank_fact(d, r, z, mut s) } }
     if r.mark == .Path {
+        // A drawn piece on axes is read as a dot is, and shows something of its own besides.
+        if r.shape is .Some(q) { if q.print.len() > 0 {
+            let there = [r.x.clone(), r.y.clone()].all({ v => if v is .Some(k) { k.title != "" } else { false } })
+            if there && !r.canvas && r.place == .Free { facts(d, Ready { mark: .Dot, shape: .None, ..r.clone() }, mut s) } else if r.size is .Some(z) { if z.title != "" { rank_fact(d, r, z, mut s) } }
+        } }
         shape_facts(d, r, mut s)
         if r.lap is .Some(v) { if distinct(v) > 1 && v.title != "" { rank_fact(d, r, Vals { nums: [std.f64.abs(q) for q in v.nums], ..v.clone() }, mut s) } }
         return
@@ -223,7 +228,7 @@ priv fn whole_bars(r: Ready, v: Vals, along: Vals, mut s: Said) {
         first = std.f64.min(first, along.nums[i])
         last = std.f64.max(last, along.nums[i])
     }
-    if sums.len() < 2 || sums.len() == r.n { return }
+    if sums.len() < 2 || sums.len() == r.n || v.unit == .Percent && sums.all({ q => std.f64.abs(q.1 - 100.0) < 0.01 }) { return }
     if r.mark == .Area && along.kind == .Time {
         let a = sums[at.index_of_opt(first.to_bits()) ?? 0].clone()
         let z = sums[at.index_of_opt(last.to_bits()) ?? 0].clone()
@@ -391,7 +396,7 @@ priv fn names_together(s: data.Set) -> Vec<u64> {
     let part: Vec<u32> = Vec.filled(s.rows, 0)
     for c in 0..s.cols.len() {
         let q = s.cols[c]
-        if q.aid || q.run || !(q.kind == .Text || q.kind == .Time || q.years) || (q.kind == .Text && q.texts.len() < s.rows) || (q.kind != .Text && q.nums.len() < s.rows) { continue }
+        if q.hid || q.aid || q.run || !(q.kind == .Text || q.kind == .Time || q.years) || (q.kind == .Text && q.texts.len() < s.rows) || (q.kind != .Text && q.nums.len() < s.rows) { continue }
         if ks.len() == 3 { return [] }
         ks.push(c)
         split(mut part, if q.kind == .Text { from_texts(q.texts, "") } else { numbers(q.nums.clone(), "") })
@@ -514,7 +519,7 @@ priv fn parts_of_whole(v: Vals, along: Vals) -> Vals {
 
 /// Bars side by side over steps in order, such as a win rate by stage: unless the amounts were summed or counted, a sum over all of them is made up.
 priv fn stands_apart(r: Ready, v: Vals) -> bool {
-    if v.counted || v.unit == .Dollar || v.title.starts_with("Total ") || r.color.is_none() || !(r.pile == .Group || r.mark == .Line || r.mark == .Dot) { return false }
+    if v.counted || is_money(v.unit) || v.title.starts_with("Total ") || r.color.is_none() || !(r.pile == .Group || r.mark == .Line || r.mark == .Dot) { return false }
     [r.x.clone(), r.y.clone()].any({ q => if q is .Some(k) { k.kind == .Text && k.ordered } else { false } })
 }
 
@@ -592,7 +597,7 @@ priv fn rank_fact(d: data.Data, r: Ready, v: Vals, mut s: Said) {
         for i in [top, low] { if r.count[i].to_f64() * 4.0 <= usual && r.count[i] < 10 { add(mut s.look, "${who(d, r, i, v.title)} rests on only ${r.count[i]} ${if r.count[i] == 1 { "row" } else { "rows" }} (the middle group has ${number(usual)})") } }
     }
     // "Feb 2010, Construction is highest" puts the date before what it is about.
-    if r.mark == .Cell && !tied && v.nums[top] > 0.0 { for (when, what) in [(r.x.clone(), r.y.clone()), (r.y.clone(), r.x.clone())] { if when is .Some(w) { if what is .Some(q) { if w.kind == .Time && q.kind == .Text { s.head = "${say_at(q, top)} is $most at ${say_at(v, top)} ${when_word(w, true)} ${say_at(w, top)}" } } } } }
+    if r.mark == .Cell && !tied && v.nums[top] > 0.0 { for (when, what) in [(r.x.clone(), r.y.clone()), (r.y.clone(), r.x.clone())] { if when is .Some(w) { if what is .Some(q) { if (w.kind == .Time || w.kind == .Text && w.ordered && !q.ordered) && q.kind == .Text { s.head = "${say_at(q, top)} is $most at ${say_at(v, top)} ${if w.kind == .Text { "in" } else { when_word(w, true) }} ${say_at(w, top)}" } } } } }
     if v.nums[top] == v.nums[low] { s.lead("All ${idx.len()} are equal at ${say_at(v, top)}"); return }
     let binned = if r.on(true) is .Some(x) { x.step > 0.0 } else { false }
     if binned && v.counted && !tied { s.lead("$first is the most common, with ${say_at(v, top)} of ${say(v, all)}"); return }
@@ -826,7 +831,7 @@ priv fn run_name(d: data.Data, r: Ready, i: u64, skip: str) -> str {
 
 pub fn in_degrees(y: Vals) -> bool {
     let t = lower(y.title)
-    t.contains("temp") || t.contains("celsius") || t.contains("fahrenheit")
+    one_of_degrees(y.unit) || t.contains("temp") || t.contains("celsius") || t.contains("fahrenheit")
 }
 
 /// "up 12%", "down 4%" or "40 times as much"; empty when a ratio would mean nothing.
@@ -863,6 +868,8 @@ priv fn together(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     for i in 0..r.n { if std.f64.is_nan(y.nums[i]) || std.f64.is_nan(x.nums[i]) { gone += 1 } }
     if gone > 0 { add(mut s.look, "$gone of ${r.n} dots have a missing value and aren't drawn") }
     if r.n - gone < 5 || distinct(x) < 2 || distinct(y) < 2 { return }
+    // Several columns drawn as one have no name to speak of, and no one thing they could rise with.
+    if x.title == "" || y.title == "" { return }
     let c = correlation(x.nums, y.nums)
     let a = std.f64.abs(c)
     let way = if c > 0.0 { "rises" } else { "falls" }
@@ -971,7 +978,8 @@ priv fn hub(d: data.Data, r: Ready, mut s: Said) {
 
 /// Small loops among one-way links, such as two packages that each need the other: marks the links and names who is in them.
 /// Where going round is normal, as in a network of friends, nothing is said.
-pub fn mark_loops(d: data.Data, mut r: Ready, mut s: Said) {
+/// They get a colour when nothing else has one, which is what `free` says.
+pub fn mark_loops(d: data.Data, mut r: Ready, free: bool, mut s: Said) {
     if r.mark != .Arrow || r.rail || r.place == .Web || r.n < 5 || r.n > 1500 || r.color.is_some() || r.size.is_some() || r.focus.len() > 0 || !r.single { return }
     if d.sets[r.set].link.is_none() { return }
     let ends = ends_of(d, r.set)
@@ -1009,6 +1017,8 @@ pub fn mark_loops(d: data.Data, mut r: Ready, mut s: Said) {
     let t = std.text.join(told, "; ")
     add(mut s.facts, "$t.")
     s.lead(t)
+    // Boxes in colours of their own would make a second key that means something else.
+    if !free { return }
     r.color = .Some(Vals { kind: .Flag, nums: [if h.0 != h.1 && part[h.0] < n && part[h.0] == part[h.1] { 1.0 } else { 0.0 } for h in hops], levels: [], title: "Part of a loop", adds: false })
 }
 
@@ -1109,7 +1119,7 @@ pub fn plain_title(d: data.Data, r: Ready) -> str {
     if yt.kind != .Num { return with_by(d, r, set, [yt, xt], "") }
     let measured = if y_name == "" || (r.free && r.each.is_some() && r.fields == 1) { listed(r) ?? (if y_name == "" { set } else { y_name }) } else { y_name }
     if xt.kind == .Time { return with_by(d, r, measured, [], " over time") }
-    if xt.kind == .Num && !even_steps(xt) && !lower(xt.title).ends_with("year") { return with_by(d, r, measured, [], " against ${soft(x_name)}") }
+    if xt.kind == .Num && x_name != "" && !even_steps(xt) && !lower(xt.title).ends_with("year") { return with_by(d, r, measured, [], " against ${soft(x_name)}") }
     with_by(d, r, measured, [xt], "")
 }
 
@@ -1143,7 +1153,7 @@ priv fn with_by(d: data.Data, r: Ready, of: str, along: [Vals], how: str) -> str
     if r.color is .Some(c) { if c.kind != .Num && !(r.gap && c.title == "Side") && c.title != of && !(along.len() > 0 && c.title == along[0].title) { by.push(soft(c.title)) } }
     if r.each is .Some(e) { by.push(soft(e.title)) }
     let clean: Vec<str> = []
-    for b in by { if b != "" && !lower(what).contains(" each ${lower(b)}") && b != "field" && b != "value" && "${b}s" != lower(what) && !clean.contains(b) { clean.push(b.clone()) } }
+    for b in by { if b != "" && !lower(what).contains(" each ${lower(b)}") && !one_of(b, ["field", "value", "after", "before", "from", "to", "when", "since", "until"]) && "${b}s" != lower(what) && !clean.contains(b) { clean.push(b.clone()) } }
     let t = "$what$how"
     if clean.len() == 0 { return t }
     let last = clean[clean.len() - 1].clone()

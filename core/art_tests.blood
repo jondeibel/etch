@@ -1,0 +1,134 @@
+/// Drawings by hand: reading an `<svg>`, its colours, its callouts, and what is said when something doesn't fit.
+namespace core
+
+priv fn drawn_at(spec: str, w: f64) -> Answer { draw(try { data.read("words\n1", "words")? } catch { _ => data.Data { sets: [], notes: [] } }, spec, w) }
+priv fn close_to(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.02 }
+/// Where on the page a text was written.
+priv fn written_at(scene: str, t: str) -> (f64, f64) {
+    let at = scene.find("\"t\":\"$t\"") catch { NotFound => 0 }
+    let head = scene[0..at]
+    let v = numbers_in(head[next_last(head, "\"x\":")..head.len()])
+    (v[0], v[1])
+}
+priv fn next_last(t: str, what: str) -> u64 { let k: u64 = 0; let i: u64 = 0; while i < t.len() { let q = next_at(t, what, i); if q >= t.len() { break }; k = q; i = q + 1 }; k }
+
+test "a path reads all its short forms" {
+    let p = read_path("M10-5.5.5 20h10v-5l-1 1z")?
+    assert p.len() == 6 && p[0].x == 10.0 && p[0].y == -5.5 && p[1].x == 0.5 && p[1].y == 20.0
+    assert p[2].x == 10.5 && p[3].y == 15.0 && p[4].x == 9.5 && p[5].k == "Z" && p[5].x == 10.0
+    // A smooth bend mirrors the last handle, and one with a single handle becomes one with two.
+    let s = read_path("M0 0C0 10 10 10 10 0S20-10 20 0Q25 10 30 0")?
+    assert s[2].x1 == 10.0 && s[2].y1 == -10.0 && close_to(s[3].x1, 20.0 + 10.0 / 3.0)
+    // Half a circle over the middle, with its flags written without gaps.
+    let a = read_path("M0 0a10 10 0 0120 0")?
+    assert a.len() == 3 && close_to(a[1].x, 10.0) && close_to(a[1].y, -10.0) && close_to(a[2].x, 20.0) && close_to(a[2].y, 0.0)
+}
+
+test "tags are read with any quotes, groups hand down their looks, and pieces are used again" {
+    let a = read_art("<svg viewBox='0 0 100 50'><defs><g id=cup><rect x=0 y=0 width=10 height=10 /></g></defs><g transform='translate(20 5) scale(2)' style='fill:#ef4444;stroke:black'><use href='#cup' x=1 /></g><!-- a > b --><text x='5' y='9' font-size='8'>a &amp; b<tspan x='5' dy='10'>below</tspan></text></svg>", [])?
+    assert a.shapes.len() == 1 && a.words.len() == 2
+    assert a.shapes[0].box.x == 22.0 && a.shapes[0].box.w == 20.0 && a.shapes[0].thick == 2.0 && a.shapes[0].line == "ink" && a.shapes[0].fill == "#ef4444"
+    assert a.words[0].t == "a & b" && a.words[1].t == "below" && close_to(a.words[1].y - a.words[0].y, 10.0)
+    // A later drawing may use a piece of an earlier one.
+    assert read_art("<svg viewBox='0 0 9 9'><use href='#dot'/></svg>", ["<svg viewBox='0 0 9 9'><circle id='dot' r='4' cx='4' cy='4'/></svg>"])?.shapes.len() == 1
+}
+
+test "colours go with the page, light or dark" {
+    assert drawn_tone("#111").0 == "ink" && drawn_tone("white").0 == "surface" && drawn_tone("#f8fafc").0 == "land" && drawn_tone("#94a3b8").0 == "other" && drawn_tone("#334155").0 == "ink"
+    assert drawn_tone("none").0 == "" && drawn_tone("blue").0 == "s1" && drawn_tone("#ea580c").0 == "#ea580c"
+    // A pale tint is a colour of the page, thinned.
+    assert drawn_tone("#dbeafe").0 == "s1" && drawn_tone("#dbeafe").1 < 0.3 && drawn_tone("#93c5fd").1 > 0.4 && drawn_tone("#dcfce7").0 == "s6" && drawn_tone("rgb(254, 226, 226)").0 == "bad"
+}
+
+test "drawings are taken out of a spec and put back" {
+    let spec = "\"Title\" <svg a>\n<g/>\n</svg>\nnote \"x\"\npart \"b\"\n<svg b></svg>"
+    let (t, arts) = take_art(spec)
+    assert arts.len() == 2 && t.lines().len() == spec.lines().len() && t.contains("\"Title\" \n<svg #0>\n")
+    assert with_art(t, arts).contains("<svg a>\n<g/>\n</svg>")
+}
+
+priv const TANK: str = "\"How a tank fills\"\n<svg viewBox='0 0 600 300'>\n<rect width='600' height='300' fill='#fff'/><rect id='tank' x='200' y='60' width='200' height='200' fill='#dbeafe' stroke='#111'/><path d='M60 90H200' stroke='#1d4ed8' stroke-width='6' marker-end='url(#a)'/><text x='300' y='160' text-anchor='middle' font-size='14'>Water</text>\n</svg>\n"
+
+test "a drawing gets its callouts beside what they are about, off its words" {
+    let a = drawn_at("${TANK}note \"Pipe\" \"Brings the water in from the street.\" x=120 y=90\nnote \"Float\" \"Shuts the pipe when the tank is full.\" where id=tank", 720.0)
+    assert a.ok && a.check.contains("a drawing of 2 shapes with 2 callouts")
+    let s = a.views[0].scene
+    // The drawing goes onto the page as it was written, without its sheet of paper, and explanations are numbered.
+    assert s.split("\"k\":\"art\"").len() == 2 && !s.contains("#ffffff") && s.contains("#dbeafe") && s.contains("head-") && s.contains("\"t\":\"Pipe\"") && s.contains("\"t\":\"1\"")
+    let (w, p) = (written_at(s, "Water"), written_at(s, "Float"))
+    assert std.f64.abs(w.0 - p.0) > 40.0 || std.f64.abs(w.1 - p.1) > 20.0
+}
+
+test "on a narrow page the callouts are numbers with their words under the drawing" {
+    let s = drawn_at("${TANK}note \"Pipe\" \"Brings the water in.\" x=120 y=90\nnote \"Float\" \"Shuts the pipe.\" where id=tank", 360.0).views[0].scene
+    assert s.split("\"t\":\"1\"").len() == 3 && written_at(s, "Pipe").1 > written_at(s, "Water").1 + 50.0
+    // A single name has room beside what it names.
+    assert drawn_at("${TANK}note \"Float\" x=380 y=70", 360.0).views[0].scene.split("\"t\":\"1\"").len() == 1
+}
+
+test "a drawing that can't be drawn says why" {
+    assert drawn_at("<svg viewBox='0 0 9 9'><rect width='4' height='4'></svg>", 720.0).check.contains("`<rect>` is still open")
+    assert drawn_at("<svg><rect width='4' height='4'/></svg>", 720.0).check.contains("viewBox")
+    assert drawn_at("<rect width='4' height='4'/>", 720.0).check.contains("shapes go inside `<svg")
+    assert drawn_at("${TANK}note \"Where?\"", 720.0).check.contains("where id=pump")
+    assert drawn_at("${TANK}note \"Here\" where id=lid", 720.0).check.contains("it has tank")
+    assert drawn_at("${TANK}bar y=\"of water\" x=count()", 720.0).check.contains("a chart with axes goes under `part")
+    assert drawn_at("<svg viewBox='0 0 9 9'><image href='a.png'/><circle r='4' cx='4' cy='4'/></svg>", 720.0).check.contains("left out of the drawing: <image>")
+}
+
+test "what runs off the paper ends at its edge" {
+    let s = drawn_at("<svg viewBox='0 0 600 300'><rect x='10' y='10' width='580' height='280' stroke='#111' fill='none'/><circle cx='300' cy='1200' r='1000' fill='#16a34a'/></svg>", 720.0).views[0].scene
+    let v = numbers_in(s[next_at(s, "\"vb\":", 0)..next_at(s, "\"art\":", 0)])
+    assert v.len() == 4 && v[0] >= 0.0 && v[1] >= 0.0 && v[2] <= 600.0 && v[3] <= 306.0
+}
+
+test "a change keeps a drawing whole, and a new one takes its place" {
+    let d = data.read("words\n1", "words")?
+    let base = "${TANK}note \"Pipe\" x=120 y=90"
+    let c = changed_spec(d, base, "\"What fills a tank\"")
+    assert c.wrong == "" && c.text.contains("\"What fills a tank\"") && c.text.contains("<rect id='tank'") && c.text.contains("note \"Pipe\"")
+    let e = changed_spec(d, base, "<svg viewBox='0 0 600 300'><circle r='40' cx='90' cy='90'/></svg>")
+    assert e.wrong == "" && e.text.contains("<circle") && !e.text.contains("<rect") && e.said.contains("The drawing is new") && drawn_at(e.text, 720.0).ok
+    assert changed_spec(d, base, "<svg></svg><svg></svg>").wrong.contains("write above each new one")
+}
+
+test "the drawings of all steps are the same size, and their callouts need no numbers" {
+    let s = drawn_at("step \"Empty\" \"The tap is open.\"\n<svg viewBox='0 0 600 300'><rect id='tank' x='200' y='60' width='200' height='200' fill='#dbeafe'/></svg>\nnote \"Tap\" \"open\" x=210 y=70\nnote \"Drain\" \"shut\" x=390 y=250\nstep \"Full\" \"The float shuts it.\"\n<svg viewBox='0 0 600 300'><use href='#tank'/><path d='M20 90H580' stroke='#1d4ed8'/></svg>", 720.0).views[0].scene
+    let one = next_at(s, "\"k\":\"art\"", 0)
+    let two = next_at(s, "\"k\":\"art\"", one + 5)
+    let (a, b) = (numbers_in(s[one + 9..next_at(s, "\"vb\"", one)]), numbers_in(s[two + 9..next_at(s, "\"vb\"", two)]))
+    assert a[2] == b[2] && a[3] == b[3] && a[0] == b[0] && s.split("\"t\":\"1\"").len() == 2
+}
+
+test "on a dark page only what lies behind turns, and things stay as light as they are" {
+    let s = drawn_at("<svg viewBox='0 0 600 300'><defs><linearGradient id='sky'><stop offset='0' stop-color='#d5e5f3'/><stop offset='1' stop-color='#eef5fb'/></linearGradient><linearGradient id='steel'><stop offset='0' stop-color='#eef1f4'/><stop offset='1' stop-color='#c3cad2'/></linearGradient></defs><rect width='400' height='240' fill='url(#sky)'/><path d='M0 240H600V300H0Z' fill='#cbbba3'/><rect x='100' y='60' width='120' height='120' fill='url(#steel)'/><circle cx='160' cy='120' r='20' fill='#fff'/><circle cx='460' cy='120' r='50' fill='#3b424b'/><rect x='520' y='40' width='60' height='30' fill='#eef0f2'/></svg>", 720.0).views[0].scene
+    // Sky and soil are ground, and so is an empty plate on bare paper.
+    assert s.contains("\"g#d5e5f3\"") && s.contains("\"g#cbbba3\"") && s.contains("\"g#eef0f2\"")
+    // Steel, a lamp on it and an unlit disc are things.
+    assert s.contains("\"#eef1f4\"") && s.contains("\"fill\":\"#ffffff\"") && s.contains("\"fill\":\"#3b424b\"")
+}
+
+test "four tall steps stand two by two, and three side by side" {
+    let one = "\n<svg viewBox='0 0 300 260'><rect x='10' y='10' width='280' height='240' fill='#7db4e0'/></svg>\n"
+    let four = drawn_at("step \"A\"${one}step \"B\"${one}step \"C\"${one}step \"D\"$one", 720.0).views[0].scene
+    let three = drawn_at("step \"A\"${one}step \"B\"${one}step \"C\"$one", 720.0).views[0].scene
+    assert written_at(four, "B").1 == written_at(four, "A").1 && written_at(four, "C").1 > written_at(four, "A").1 && written_at(four, "C").0 == written_at(four, "A").0
+    assert written_at(three, "B").1 == written_at(three, "A").1 && written_at(three, "C").0 > written_at(three, "B").0
+}
+test "a piece that is used again keeps the colour of the group it was made in, unless its new place has one" {
+    let one = "step \"One\"\n<svg viewBox=\"0 0 400 200\"><defs><g fill=\"#e2762d\"><path id=\"pin\" d=\"M0 0H40V60H0Z\"/></g></defs><use href=\"#pin\" x=\"50\" y=\"50\"/><g fill=\"#15834b\"><use href=\"#pin\" x=\"150\" y=\"50\"/></g></svg>"
+    let s = drawn_at("\"T\"\n$one\nstep \"Two\"\n<svg viewBox=\"0 0 400 200\"><use href=\"#pin\" x=\"250\" y=\"50\"/></svg>", 720.0).views[0].scene
+    assert s.split("e2762d").len() >= 3 && s.contains("15834b")
+}
+
+test "what nobody can see takes no room in a drawing, and words that are hidden are not written" {
+    let paper = "<rect width='400' height='200' fill='#dde6ee'/><text x='40' y='100' font-size='20'>Here</text>"
+    let at = written_at(drawn_at("<svg viewBox='0 0 400 200'>$paper</svg>", 720.0).views[0].scene, "Here")
+    for q in ["<circle cx='404' cy='100' r='8' fill='#c33' opacity='0'/>", "<g opacity='0'><circle cx='200' cy='-4' r='8' fill='#c33'/></g>", "<circle cx='404' cy='100' r='8' fill='#c33' fill-opacity='0'/>", "<text x='-60' y='50' opacity='0'>Gone</text>"] {
+        let s = drawn_at("<svg viewBox='0 0 400 200'>$paper$q</svg>", 720.0).views[0].scene
+        assert written_at(s, "Here") == at && !s.contains("Gone")
+    }
+    // Seen, it is shown whole.
+    assert written_at(drawn_at("<svg viewBox='0 0 400 200'>$paper<circle cx='404' cy='100' r='8' fill='#c33'/></svg>", 720.0).views[0].scene, "Here") != at
+    assert drawn_at("<svg viewBox='0 0 400 200'>$paper<text x='40' y='140' opacity='.4'>Faint</text></svg>", 720.0).views[0].scene.contains("\"o\":0.40")
+}

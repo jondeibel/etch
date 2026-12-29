@@ -1,0 +1,481 @@
+/// Where the parts of a page stand, and how much room each of them asks for.
+namespace core
+
+/// What a `part` line says about its place, besides its words.
+pub struct Seat {
+    /// `beside`, `left`, `above`, `under` or `inset`; nothing starts a new row.
+    pub spot: str = "",
+    /// Its share of the row, how many times as high as usual it is, and whether it keeps an axis of its own.
+    pub wide: f64 = 0.0, pub high: f64 = 0.0, pub free: bool = false,
+    /// What is said after its name and the line under it.
+    pub more: Vec<str> = [],
+    /// Keys that were read as another one.
+    pub told: Vec<str> = [],
+    /// Of an inset: the line it was written on, the picture it lies on by its number, the stretch it covers there, and the shape it goes into.
+    /// `off`: it found no room there on a page of one column and comes under it.
+    pub off: bool = false,
+    pub at: u64 = 0, pub host: u64 = 0, pub span: Vec<Chan> = [], pub on: str = "" }
+
+/// Whether it asks for anything that a page didn't have when all it knew was `beside`.
+pub fn Seat.asks(q: Seat) -> bool { !one_of(q.spot, ["", "beside"]) || q.wide > 0.0 || q.high > 0.0 || q.free }
+
+/// The place a word stands for. `next` and `below` are where a part goes anyway.
+priv fn stand_of(w: str) -> Option<str> {
+    match lower(w) {
+        "beside" | "right" => .Some("beside")
+        "left" => .Some("left")
+        "above" | "over" => .Some("above")
+        "under" => .Some("under")
+        "inset" => .Some("inset")
+        "next" | "below" => .Some("")
+        _ => .None
+    }
+}
+
+/// The token after the value of the key at `i`: `1/3`, `0..40` or `"Mon".."Wed"`.
+priv fn past_value(toks: [Tok], i: u64) -> u64 {
+    let k = i + 3
+    while k < toks.len() {
+        let was = toks[k - 1]
+        if toks[k].t != .Sym && (was.t != .Sym || one_of(was.s, [")", "%"])) { break }
+        k += 1
+    }
+    std.num.min(k, toks.len())
+}
+
+/// `part beside "Costs" wide=1/3` and `step "It opens"`: only words, places and sizes, and no mark.
+pub fn is_part(toks: [Tok]) -> bool {
+    if toks[0].t != .Word || !one_of(lower(toks[0].s), ["part", "step"]) { return false }
+    if lower(toks[0].s) == "step" && !toks.any({ t => t.t == .Quote }) { return false }
+    let inset = toks.any({ t => t.t == .Word && lower(t.s) == "inset" })
+    let i: u64 = 1
+    while i < toks.len() {
+        let q = toks[i]
+        if q.t == .Quote { i += 1; continue }
+        if q.t != .Word { return false }
+        if at_key(toks, i) {
+            if !one_of(lower(q.s), ["wide", "width", "high", "height"]) && !(inset && one_of(lower(q.s), ["x", "y", "at"])) { return false }
+            i = past_value(toks, i)
+            continue
+        }
+        if stand_of(q.s).is_none() && !one_of(lower(q.s), ["again", "free"]) && colour_of(q.s).is_none() { return false }
+        i += 1
+    }
+    true
+}
+
+/// What stands behind `part` or `step`: its place, its sizes and the texts from the third on, where a step has what it hands on first.
+priv fn read_seat(toks: [Tok]) -> Seat fails { Fault } {
+    let step = lower(toks[0].s) == "step"
+    let q = Seat {}
+    let (said, i): (u64, u64) = (0, 1)
+    while i < toks.len() {
+        let t = toks[i]
+        let w = lower(t.s)
+        if t.t == .Quote { said += 1; if said > (if step { 3 } else { 2 }) { q.more.push(t.s.clone()) }; i += 1; continue }
+        if at_key(toks, i) {
+            let e = past_value(toks, i)
+            let v = share_said(toks[i + 2..e])
+            if one_of(w, ["wide", "width"]) {
+                if step { fail .Say { text: "steps are all as wide as each other; `wide=` goes on a `part`" } }
+                let .Some(x) = v else { fail .Say { text: "`wide=` is a share of the row, such as `wide=1/3`" } }
+                if !(x > 0.0) || x > 1.0 { fail .Say { text: "`wide=` is a share of the row, such as `wide=1/3`" } }
+                if q.wide > 0.0 { fail .Say { text: "`wide=` is given twice" } }
+                q.wide = x
+                if w != "wide" { q.told.push("`$w=` on a part as `wide=`") }
+            } else if one_of(w, ["high", "height"]) {
+                let .Some(x) = v else { fail .Say { text: HIGH_SAYS } }
+                if !(x > 0.0) || x > 4.0 { fail .Say { text: HIGH_SAYS } }
+                if q.high > 0.0 { fail .Say { text: "`high=` is given twice" } }
+                q.high = x
+                if w != "high" { q.told.push("`$w=` on a part as `high=`") }
+            } else if w == "at" { q.on = std.text.join([t.s.clone() for t in toks[i + 2..e]], "") } else if stretch_said(toks[i + 2..e]) is .Some(p) { q.span.push(Chan { key: if w == "x" { .X } else { .Y }, vals: [p.0.clone()], to: p.1.clone(), down: false }) } else { fail .Say { text: "`$w=` on an inset is the stretch it covers there, such as `$w=A..B`" } }
+            i = e
+            continue
+        }
+        if w == "free" { q.free = true }
+        if stand_of(w) is .Some(p) {
+            if step && p != "" && p != "beside" { fail .Say { text: "steps go one after the other, so of the places only `beside` is for them; `$w` goes with `part`" } }
+            if q.spot != "" && p != q.spot { fail .Say { text: "a part has one place, and here are `${q.spot}` and `$w`" } }
+            if p != "" { q.spot = p }
+        }
+        i += 1
+    }
+    q
+}
+priv const HIGH_SAYS: str = "`high=` is how many times as high as usual, such as `high=.5`"
+/// `1/3`, `.4` or `40%`.
+priv fn share_said(toks: [Tok]) -> Option<f64> {
+    if toks.len() == 1 && toks[0].t == .Num { return .Some(toks[0].n) }
+    let f = Feed { toks: [t.clone() for t in toks], i: 0, odd: [] }
+    let e = try { plus(mut f)? } catch { Fault.Say { .. } => return .None }
+    if f.done() { plain_num(e) } else { .None }
+}
+
+/// `540..600`, `2024-03..2024-06` or a place alone.
+priv fn stretch_said(toks: [Tok]) -> Option<(Expr, Option<Expr>)> {
+    let f = Feed { toks: [t.clone() for t in toks], i: 0, odd: [] }
+    try {
+        let a = plus(mut f)?
+        let to: Option<Expr> = if f.eat("..") { .Some(plus(mut f)?) } else { .None }
+        if f.done() { .Some((a, to)) } else { .None }
+    } catch { Fault.Say { .. } => .None }
+}
+
+/// How many times as high as usual a picture is, as its part or one of its lines says.
+priv fn times_high(c: Cast) -> f64 {
+    if c.seat.high > 0.0 { return c.seat.high }
+    for l in c.layers { if l.high > 0.0 { return l.high } }
+    1.0
+}
+
+/// Whether a page has three columns or more somewhere, which need all the width there is.
+pub fn is_broad(spec: str) -> bool {
+    let (n, asked): (u64, bool) = (1, false)
+    for l in spec.replace(";;", "\n").lines() {
+        let t = l.trim()
+        if !t.starts_with("part") { continue }
+        // The texts say nothing about places.
+        let bits: Vec<str> = [b.clone() for b in t.split("\"")]
+        let bare = lower(std.text.join([bits[k].clone() for k in 0..bits.len() if k % 2 == 0], " "))
+        let words: Vec<str> = [w.clone() for w in bare.split(" ")]
+        let side = words.any({ w => one_of(w, ["beside", "left", "right"]) })
+        if !side && !words.any({ w => one_of(w, ["above", "over", "under", "inset"]) }) { n = 1; asked = false }
+        if side { n += 1 }
+        if words.any({ w => w == "left" || w.starts_with("wide=") || w.starts_with("width=") }) { asked = true }
+        if n > 2 && asked { return true }
+    }
+    false
+}
+
+// ---- Rows made of columns
+
+/// A picture needs this much for its axis and something to see, and words need less.
+priv const LEAST_PICTURE: f64 = 150.0
+priv const LEAST_WORDS: f64 = 110.0
+/// A page narrower than this has one column.
+priv const ONE_COLUMN: f64 = 480.0
+/// Between two parts of one column.
+priv const STACKED: f64 = 14.0
+
+/// The parts of a page by number, 0 being the picture it began with: those of one column from top to bottom, and where it stands. `edge`: it only counts what the picture beside it shows; `counts`: it does, but stands under it.
+priv struct PageCol { priv cells: Vec<u64>, priv edge: bool = false, priv counts: bool = false, priv wide: f64 = 0.0, priv x: f64 = 0.0, priv w: f64 = 0.0 }
+/// `main` is the column of the picture that began the row, and `last` that of the part that was written last.
+priv struct PageRow { priv cols: Vec<PageCol>, priv main: u64 = 0, priv last: u64 = 0, priv lead: u64 = 0, priv steps: bool = false, priv asked: bool = false }
+priv fn new_row(id: u64, wide: f64) -> PageRow { PageRow { cols: [PageCol { cells: [id], wide }], lead: id } }
+
+priv fn led_by(q: PageCol, rest: [PageCol]) -> Vec<PageCol> { let out: Vec<PageCol> = [q.clone()]; for k in rest { out.push(k.clone()) }; out }
+priv fn put_part(mut r: PageRow, id: u64, seat: Seat) {
+    r.asked = r.asked || seat.asks()
+    let at = r.last
+    match seat.spot {
+        "left" => { r.cols = led_by(PageCol { cells: [id] }, r.cols); r.main += 1; r.last = 0; at = 0 }
+        "beside" => { r.cols.push(PageCol { cells: [id] }); r.last = r.cols.len() - 1; at = r.last }
+        "above" => { r.cols[r.main].cells = [if k == 0 { id } else { r.cols[r.main].cells[k - 1] } for k in 0..r.cols[r.main].cells.len() + 1]; at = r.main }
+        _ => { r.cols[at].cells.push(id) }
+    }
+    if r.cols[at].wide == 0.0 { r.cols[at].wide = seat.wide }
+}
+
+/// The rows as they were written. The first `run` parts stand on the axis of the first picture already.
+priv fn rows_written(c: Cast, run: u64) -> Vec<PageRow> {
+    let rows: Vec<PageRow> = []
+    if pictured(c) { rows.push(new_row(0, 0.0)) }
+    // What stands left of a picture or above it may be written before it.
+    let early: Vec<u64> = []
+    // An inset that found no room on its picture comes where it was written.
+    let order_of: Vec<u64> = [k for k in run..c.more.len()]
+    order_of.sort_by({ a, b => order(c.more[a].seat.at.to_f64(), c.more[b].seat.at.to_f64()) })
+    for k in order_of {
+        let q = c.more[k]
+        let id = k + 1
+        if q.seat.spot == "inset" { continue }
+        let n = rows.len()
+        if q.step {
+            if n > 0 && rows[n - 1].steps { rows[n - 1].cols[0].cells.push(id) } else { let r = new_row(id, 0.0); r.steps = true; rows.push(move r) }
+            continue
+        }
+        let open = n > 0 && !rows[n - 1].steps && early.len() == 0
+        let spot = q.seat.spot.clone()
+        if one_of(spot, ["left", "above"]) && !open { early.push(id); continue }
+        // Beside pictures that share an axis from edge to edge there is no room.
+        let full = run > 0 && n == 1 && rows[0].cols.len() == 1 && spot == "beside"
+        if spot == "" || !open || full {
+            let r = new_row(id, q.seat.wide)
+            r.asked = q.seat.asks()
+            for e in early { put_part(mut r, e, c.more[e - 1].seat) }
+            early = []
+            r.last = r.main
+            rows.push(move r)
+            continue
+        }
+        put_part(mut rows[n - 1], id, q.seat)
+    }
+    for e in early { let n = rows.len(); if n > 0 && !rows[n - 1].steps { put_part(mut rows[n - 1], e, c.more[e - 1].seat) } else { rows.push(new_row(e, 0.0)) } }
+    for r in mut rows { mark_edges(c, mut r) }
+    rows
+}
+
+priv fn cast_of(c: Cast, id: u64) -> view Cast { if id == 0 { return c }; c.more[id - 1] }
+priv fn only_words(c: Cast) -> bool { !pictured(c) && c.stats.len() == 0 }
+
+/// How wide each column is: the shares that were asked for, and the rest shared by the others, of which the first picture of the page has half as much more.
+/// Says whether the shares had to give way.
+priv fn share_out(mut r: PageRow, w: f64) -> bool {
+    let n = r.cols.len()
+    let gaps = GUTTER * (n - 1).to_f64()
+    let (asked, open, light): (f64, f64, f64) = (0.0, 0.0, 9.0)
+    for k in 0..n { if r.cols[k].wide > 0.0 { asked += r.cols[k].wide } else { let own: f64 = if r.lead == 0 && k == r.main { 1.5 } else { 1.0 }; open += own; light = std.f64.min(light, own) } }
+    // Those without a share of their own still need room.
+    let most = 1.0 - open / light * (LEAST_PICTURE + GUTTER) / (w + GUTTER)
+    let k = if asked > std.f64.max(most, 0.1) + 0.001 { std.f64.max(most, 0.1) / asked } else { 1.0 }
+    let taken: f64 = 0.0
+    for q in mut r.cols { if q.wide > 0.0 { q.w = q.wide * k * (w + GUTTER) - GUTTER; taken += q.w } }
+    let x: f64 = 0.0
+    for i in 0..n {
+        if r.cols[i].wide <= 0.0 { r.cols[i].w = (w - gaps - taken) / open * (if r.lead == 0 && i == r.main { 1.5 } else { 1.0 }) }
+        r.cols[i].x = x
+        x += r.cols[i].w + GUTTER
+    }
+    k < 1.0 && asked > 1.001
+}
+priv fn least_of(c: Cast, q: PageCol) -> f64 { if q.edge { LEAST_EDGE - 0.5 } else if q.cells.all({ i => only_words(cast_of(c, i)) }) { LEAST_WORDS - 0.5 } else { LEAST_PICTURE - 0.5 } }
+priv fn all_fit(c: Cast, r: PageRow) -> bool { r.cols.all({ q => q.w >= least_of(c, q) }) }
+
+/// The rows as they fit on a page `w` wide: what finds no room beside the others goes under them.
+priv fn rows_set(c: Cast, rows: [PageRow], w: f64, mut s: Said) -> Vec<PageRow> {
+    let out: Vec<PageRow> = []
+    for k in 0..rows.len() {
+        let r = rows[k].clone()
+        if r.steps { out.push(move r); continue }
+        if w < ONE_COLUMN {
+            // What stands over or under a picture on its axis stays there. An edge at its side goes under it, as a picture with names of its own.
+            let (near, sides) = (r.cols[r.main].clone(), [q.cells[0] for q in r.cols if q.edge])
+            let (a, z) = stacked_with(c, near, cell_at(near.cells, r.lead))
+            let bound = near.cells.slice(a, z)
+            for id in read_down(c, r) {
+                if id != r.lead && bound.any({ t => t == id }) { continue }
+                let one = if id == r.lead && bound.len() > 1 { PageRow { cols: [PageCol { cells: bound.clone() }], lead: id, asked: true } } else { new_row(id, 0.0) }
+                if sides.contains(id) { one.cols[0].counts = true }
+                share_out(mut one, w)
+                out.push(move one)
+                for q in insets_of(c, id) { if !stays_on(c, c.more[q - 1], w) { let next = new_row(q, 0.0); share_out(mut next, w); out.push(move next) } }
+            }
+            continue
+        }
+        if r.asked {
+            let was = share_out(mut r, w)
+            if was { add(mut s.look, "the widths of a row come to more than all of it, so each is less") }
+            let down: Vec<PageCol> = []
+            while r.cols.len() > 1 && !all_fit(c, r) {
+                // The one without room goes, and when that is the main picture the last one beside it.
+                let from = if r.main == r.cols.len() - 1 { 0 } else { r.cols.len() - 1 }
+                for i in 0..r.cols.len() { if i != r.main && r.cols[i].w < least_of(c, r.cols[i]) { from = i } }
+                let q = r.cols[from].clone()
+                q.wide = 0.0
+                r.cols = [r.cols[i].clone() for i in 0..r.cols.len() if i != from]
+                if from < r.main { r.main -= 1 }
+                add(mut s.look, "${called_part(c, q.cells[0])} is too narrow beside the others and stands under them")
+                down = led_by(q, down)
+                share_out(mut r, w)
+            }
+            out.push(move r)
+            if down.len() > 0 { let next = PageRow { cols: move down, lead: 1, asked: true }; share_out(mut next, w); out.push(move next) }
+            continue
+        }
+        share_out(mut r, w)
+        // The first picture has the most room, and is alone when that is not enough for the others.
+        if r.lead == 0 && r.cols.len() > 1 && r.cols[1].w < NARROW * 0.8 {
+            let next = PageRow { cols: r.cols.slice(1, r.cols.len()), lead: 1 }
+            r.cols = [r.cols[0].clone()]
+            share_out(mut r, w)
+            out.push(move r)
+            r = move next
+        }
+        if r.lead == 0 { out.push(move r); continue }
+        // As many beside each other as there is room for, the rest under them.
+        // None is left alone beside a hole: each line shares its whole width.
+        let most = std.num.max(((w + GUTTER) / (NARROW + GUTTER)).to_u64(), 1)
+        let n = r.cols.len()
+        let lines = (n + most - 1) / most
+        let (i, line): (u64, u64) = (0, 0)
+        while i < n {
+            let across = (n - i + lines - line - 1) / (lines - line)
+            let next = PageRow { cols: r.cols.slice(i, i + across), lead: 1 }
+            share_out(mut next, w)
+            out.push(move next)
+            i += across
+            line += 1
+        }
+    }
+    out
+}
+/// The parts of a row one under the other: the picture first, then the rest as they were written. Words that were written before it stay before it, and so do those above it.
+priv fn read_down(c: Cast, r: PageRow) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for q in r.cols { for id in q.cells { all.push(id) } }
+    all.sort()
+    let first: Vec<u64> = [id for id in all if id != r.lead && only_words(cast_of(c, id)) && (id < r.lead || cast_of(c, id).seat.spot == "above")]
+    let out = first.clone()
+    out.push(r.lead)
+    for id in all { if id != r.lead && !first.contains(id) { out.push(id) } }
+    out
+}
+priv fn called_part(c: Cast, id: u64) -> str { let q = cast_of(c, id); if q.title != "" { "\"${q.title}\"" } else { "part ${id + 1}" } }
+
+// ---- Drawing a row
+
+/// What one part took: how high it is, and how much of that grows with its picture.
+priv fn cell_at(ids: [u64], id: u64) -> u64 { for k in 0..ids.len() { if ids[k] == id { return k } }; 0 }
+
+priv struct Took { priv id: u64, priv h: f64, priv grew: f64 }
+
+/// Draws all parts of a row in the order they were written, so that the first of them picks the colours, each at its own place.
+/// `tops` are the places down the page and `tall` how much higher than usual each is; without them every part starts at `y`.
+priv fn draw_row(d: data.Data, c: Cast, r: PageRow, y: f64, tops: [(u64, f64, f64)], bonds: Map<u64, Bond>, least: f64, figures: [Figure], w: f64, mut main: Drawing, mut o: Out, mut s: Said, mut pal: Palette) -> Vec<Took> {
+    let out: Vec<Took> = []
+    let ids: Vec<(u64, f64, f64)> = []
+    for q in r.cols { for id in q.cells { ids.push((id, q.x, q.w)) } }
+    ids.sort_by({ a, b => order(a.0.to_f64(), b.0.to_f64()) })
+    // What stands level with a picture has to know where that is.
+    if bonds.len() > 0 { ids.sort_by({ a, b => order(if a.0 == r.lead { -1.0 } else { a.0.to_f64() }, if b.0 == r.lead { -1.0 } else { b.0.to_f64() }) }) }
+    o.rims = []
+    o.row_keys = []
+    for q in ids {
+        let (top, tall): (f64, f64) = (y, 1.0)
+        for t in tops { if t.0 == q.0 { top = t.1; tall = t.2 } }
+        let at = place.Rect { x: q.1, y: top, w: q.2, h: 0.0 }
+        let was = (o.tall, o.grew)
+        let cut_so_far = o.clipped
+        o.tall = tall
+        o.grew = 0.0
+        o.part = q.0
+        o.part_asked = r.asked
+        o.bond = bonds.get_cloned(q.0)
+        let lain_on = !o.dry && insets_of(c, q.0).len() > 0
+        if lain_on { o.traces = []; o.tracing = true }
+        let level = if o.bond is .Some(b) { b.level.is_some() } else { false }
+        let end = if q.0 == 0 { draw_first(d, c, at, figures, w, mut main, mut o, mut s, mut pal) } else {
+            let own = if edge_in(c, r, q.0) || r.cols.any({ k => k.counts && k.cells[0] == q.0 }) { as_edge(c.more[q.0 - 1]) } else { c.more[q.0 - 1].clone() }
+            let stands_first = r.cols.any({ k => k.cells[0] == q.0 })
+            part_of(d, own, q.0, at, if stands_first && !level && (r.lead > 0 || own.title != "") { least } else { 0.0 }, mut o, mut s, mut pal)
+        }
+        if lain_on { o.tracing = false; insets_on(d, c, q.0, place.Rect { h: end - top, ..at.clone() }, mut o, mut s, mut pal) }
+        if r.asked && r.cols.len() > 1 && o.clipped > cut_so_far { add(mut s.look, "${called_part(c, q.0)} is ${q.2.to_u64()} wide, too narrow for ${o.clipped - cut_so_far} of its names; a larger `wide=` shows them whole"); o.clipped = cut_so_far }
+        out.push(Took { id: q.0, h: end - top, grew: o.grew })
+        o.tall = was.0
+        o.bond = .None
+        o.grew = was.1
+    }
+    out
+}
+/// The picture the page began with, and then the large figures over it, which take its colours.
+priv fn draw_first(d: data.Data, c: Cast, at: place.Rect, figures: [Figure], w: f64, mut main: Drawing, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    main = laid(d, c, at, false, mut o, mut s, mut pal)
+    ink_figures(figures, w, mut o)
+    at.y + main.h
+}
+
+/// Draws one row of columns from `y` on and gives back where it ends.
+priv fn lay_row(d: data.Data, c: Cast, r: PageRow, y: f64, figures: [Figure], w: f64, mut main: Drawing, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let alone: Map<u64, Bond> = Map.new()
+    let least: f64 = 0.0
+    if r.lead > 0 || r.asked { for q in r.cols { if q.cells[0] > 0 { let own = c.more[q.cells[0] - 1]; let (a, _, h) = heading(own, q.w); least = std.f64.max(least, if only_words(own) { a.len().to_f64() * 20.0 } else { h }) } } }
+    if !r.asked {
+        let end = y
+        for t in draw_row(d, c, r, y, [], alone, least, figures, w, mut main, mut o, mut s, mut pal) { end = std.f64.max(end, y + t.h) }
+        return end
+    }
+    // Once without keeping it, to learn how high everything is and who can share an axis.
+    let (took, rims) = tried_row(d, c, r, y, alone, least, figures, w, main, o, s, pal)
+    let bonds = bonds_in(c, r, rims)
+    if bonds.len() > 0 { return lay_bonded(d, c, r, y, bonds, rims, least, figures, w, mut main, mut o, mut s, mut pal) }
+    let tops: Vec<(u64, f64, f64)> = []
+    let most: f64 = 0.0
+    for q in r.cols { most = std.f64.max(most, column_high(c, q, took, alone)) }
+    for q in r.cols { set_column(c, q, y, most, took, alone, mut tops, mut o) }
+    let end = y
+    for t in draw_row(d, c, r, y, tops, alone, least, figures, w, mut main, mut o, mut s, mut pal) { for q in tops { if q.0 == t.id { end = std.f64.max(end, q.1 + t.h) } } }
+    end
+}
+/// A row drawn without keeping any of it.
+priv fn tried_row(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bond>, least: f64, figures: [Figure], w: f64, main: Drawing, o: Out, s: Said, pal: Palette) -> (Vec<Took>, Vec<Rim>) {
+    let (one, quiet, trial, hush) = (o.clone(), Said.new(), pal.clone(), main.clone())
+    quiet.keeps_rows = s.keeps_rows
+    one.dry = true
+    let took = draw_row(d, c, r, y, [], bonds, least, figures, w, mut hush, mut one, mut quiet, mut trial)
+    (took, one.rims.clone())
+}
+/// Finds the place of each part of a column that ends at `most` below `y` where a little more height does it.
+priv fn set_column(c: Cast, q: PageCol, y: f64, most: f64, took: [Took], bonds: Map<u64, Bond>, mut tops: Vec<(u64, f64, f64)>, mut o: Out) {
+    let short = most - column_high(c, q, took, bonds)
+    let grows: Option<u64> = .None
+    for id in q.cells { for t in took { if t.id == id && t.grew > 0.0 && short > 1.0 && short <= t.grew * 0.25 && !(if bonds.get_cloned(id) is .Some(b) { b.y.is_some() } else { false }) { grows = .Some(id) } } }
+    // Pictures on one axis grow together.
+    let all: f64 = 0.0
+    if bonds.len() > 0 && !q.cells.any({ id => if bonds.get_cloned(id) is .Some(b) { b.y.is_some() } else { false } }) { for id in q.cells { for t in took { if t.id == id { all += t.grew } } } }
+    let each = if short > 1.0 && short <= all * 0.4 { short / all } else { 0.0 }
+    let at = y
+    for k in 0..q.cells.len() {
+        let id = q.cells[k]
+        for t in took { if t.id == id {
+            let gap = if k == 0 { 0.0 } else { gap_over(c, q.cells[k - 1], id, bonds) }
+            at += gap
+            let more = if each > 0.0 { t.grew * each } else if grows == .Some(id) { short } else { 0.0 }
+            tops.push((id, at, 1.0 + (if t.grew > 0.0 { more / t.grew } else { 0.0 })))
+            if gap > STACKED { o.rect(place.Rect { x: q.x, y: at - STACKED, w: q.w, h: 1.0 }, Look { c: "grid" }) }
+            at += t.h + more
+        } }
+    }
+}
+/// The room between two parts of a column. Those that share an axis stand close to each other.
+priv fn gap_over(c: Cast, before: u64, id: u64, bonds: Map<u64, Bond>) -> f64 {
+    let shared = if bonds.get_cloned(before) is .Some(b) { b.bare_x } else { false }
+    if shared && cast_of(c, id).title == "" || shared && id == 0 { CLOSE_BY } else { seam_over(c, id) }
+}
+/// Draws a row whose parts share axes: their plots stand level with the picture that leads it, whatever each has written over its own.
+priv fn lay_bonded(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bond>, free: [Rim], least: f64, figures: [Figure], w: f64, mut main: Drawing, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let (took, rims) = tried_row(d, c, r, y, bonds, least, figures, w, main, o, s, pal)
+    let tops: Vec<(u64, f64, f64)> = []
+    let lead = if rim_of(rims, r.lead) is .Some(m) { m.box.y - y } else { 0.0 }
+    let dry = Out.new(w)
+    set_column(c, r.cols[r.main], y, 0.0, took, bonds, mut tops, mut dry)
+    let plot = y
+    for t in tops { if t.0 == r.lead { plot = t.1 + lead } }
+    // What stands over a neighbour's plot may need more room than there is over the picture.
+    let down: f64 = 0.0
+    let over: Vec<(u64, f64)> = []
+    for q in r.cols { if bonds.get_cloned(q.cells[0]) is .Some(b) { if b.level.is_some() { if rim_of(free, q.cells[0]) is .Some(m) {
+        let need = m.box.y - y - (if m.named { 16.0 } else { 0.0 })
+        over.push((q.cells[0], need))
+        down = std.f64.max(down, y - (plot - need))
+    } } } }
+    tops = []
+    // Where nothing has to stand level with it, the picture's column ends with the longest of the others.
+    let far: f64 = 0.0
+    if over.len() == 0 { for k in 0..r.cols.len() { if k != r.main { far = std.f64.max(far, column_high(c, r.cols[k], took, bonds)) } } }
+    set_column(c, r.cols[r.main], y + down, far, took, bonds, mut tops, mut o)
+    plot += down
+    let most: f64 = std.f64.max(column_high(c, r.cols[r.main], took, bonds) + down, far)
+    for k in 0..r.cols.len() {
+        if k == r.main { continue }
+        let q = r.cols[k]
+        let from: Option<f64> = .None
+        for v in over { if v.0 == q.cells[0] { from = .Some(v.1) } }
+        let .Some(need) = from else { set_column(c, q, y, most, took, bonds, mut tops, mut o); continue }
+        // In the trial its plot stood level with the picture's, so what it took under that is known.
+        let own = took.clone()
+        for t in mut own { if t.id == q.cells[0] { t.h += need - lead } }
+        set_column(c, q, plot - need, 0.0, own, bonds, mut tops, mut o)
+    }
+    let end = y
+    for t in draw_row(d, c, r, y, tops, bonds, least, figures, w, mut main, mut o, mut s, mut pal) { for q in tops { if q.0 == t.id { end = std.f64.max(end, q.1 + t.h) } } }
+    end
+}
+/// The room over a part that stands under another: a line parts it from that when it has words over it.
+priv fn seam_over(c: Cast, id: u64) -> f64 { let q = cast_of(c, id); if id > 0 && q.title != "" { STACKED * 2.0 } else { STACKED } }
+priv fn column_high(c: Cast, q: PageCol, took: [Took], bonds: Map<u64, Bond>) -> f64 {
+    let h: f64 = 0.0
+    for k in 0..q.cells.len() { for t in took { if t.id == q.cells[k] { h += t.h + (if k > 0 { gap_over(c, q.cells[k - 1], t.id, bonds) } else { 0.0 }) } } }
+    h
+}

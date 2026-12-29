@@ -24,10 +24,20 @@ pub struct Axis {
     pub same: bool = false
     /// In a panel that lists only its own names, the slot each of all the names has there. Empty when every name has one.
     pub own: Vec<f64> = []
+    /// How many slots it is long when some names take more than one, as a row with words under it does. Zero when each takes one.
+    pub long: f64 = 0.0
+    /// How many slots the place of each of all the names takes, where bars are as wide as an amount, and what says so. Empty when each takes one.
+    pub broad: Vec<f64> = []
+    pub by: str = ""
+    /// How far its numbers lie apart, when that is settled already, as for rows that share one scale. Zero lets the axis choose.
+    pub pace: f64 = 0.0
     /// The one value there is, when there is only one.
     pub lone: Option<f64> = .None
     /// On a picture that is wound up, places go by how much of a turn has passed: a leap year is as long as any other.
     pub wind: Option<Wind> = .None
+    /// The dates of a few bars, each where its bar begins, with what they are called; `half` is how far their middles lie from there.
+    pub dates: Vec<(f64, str)> = []
+    pub half: f64 = 0.0
 }
 
 pub struct Tick { pub at: f64, pub text: str }
@@ -37,15 +47,18 @@ pub fn no_axis() -> Axis { Axis { kind: .Nothing, levels: [], like: numbers([], 
 pub fn Axis.set(mut x: Axis, a: f64, b: f64) { x.a = a; x.b = b }
 
 /// Width of one slot, without sign.
-pub fn Axis.slot(x: Axis) -> f64 { std.f64.abs(x.b - x.a) / std.f64.max(x.levels.len().to_f64(), 1.0) }
+pub fn Axis.slot(x: Axis) -> f64 { std.f64.abs(x.b - x.a) / x.slots() }
+pub fn Axis.slots(x: Axis) -> f64 { if x.long > 0.0 { x.long } else { std.f64.max(x.levels.len().to_f64(), 1.0) } }
 
 /// Where a value sits. On a band axis the value is a level number and the answer is the slot's middle.
 pub fn Axis.pos(x: Axis, v: f64) -> f64 {
     match x.kind {
         .Nothing => (x.a + x.b) / 2.0
         .Band => {
-            let at = if x.own.len() == 0 { v } else { if v >= 0.0 && v < x.own.len().to_f64() { x.own[v.to_u64()] + v - std.f64.floor(v) } else { std.f64.NAN } }
-            x.a + (x.b - x.a) * (at + 0.5) / std.f64.max(x.levels.len().to_f64(), 1.0)
+            // A mark a little beside the middle of its name still goes by that name.
+            let k = std.f64.max(std.f64.ceil(v - 0.5), 0.0)
+            let at = if x.own.len() == 0 { v } else { if k < x.own.len().to_f64() { x.own[k.to_u64()] + (v - k) * (if x.broad.len() > 0 { x.broad[k.to_u64()] } else { 1.0 }) } else { std.f64.NAN } }
+            x.a + (x.b - x.a) * (at + 0.5) / x.slots()
         }
         .Amount | .Time => {
             if x.log {
@@ -104,7 +117,9 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
         .Band => {
             for i in 0..x.levels.len() { out.push(Tick { at: i.to_f64(), text: if x.levels[i] == "" { "Not given" } else { x.levels[i].clone() } }) }
             // Values go by their number among all the names.
-            for k in 0..x.own.len() { if !std.f64.is_nan(x.own[k]) { out[x.own[k].to_u64()].at = k.to_f64() } }
+            let ks: Vec<u64> = [k for k in 0..x.own.len() if !std.f64.is_nan(x.own[k])]
+            ks.sort_by({ a, b => order(x.own[a], x.own[b]) })
+            for j in 0..std.num.min(ks.len(), out.len()) { out[j].at = ks[j].to_f64() }
         }
         .Amount => {
             if x.log {
@@ -123,9 +138,9 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
                 }
                 return out
             }
-            let step = step_for(x.like.unit, x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0))
+            let step = if x.pace > 0.0 { x.pace } else { step_for(x.like.unit, x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0)) }
             // Rounding the step up can leave a short scale with one or two numbers, too few to read values from.
-            if gap <= 46.0 && x.hi > x.lo {
+            if gap <= 46.0 && x.hi > x.lo && x.pace == 0.0 {
                 for n in 2u64..12 {
                     if std.f64.floor(x.hi / step + 1e-6) - std.f64.ceil(x.lo / step - 1e-6) >= 2.0 { break }
                     let finer = step_for(x.like.unit, x.lo, x.hi, n.to_f64())
@@ -149,14 +164,14 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
                 let shown = if x.both || x.like.flip { std.f64.abs(v) } else { v }
                 let t = if big && mark != "" && parts_of(like.unit) == 0 { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {
                     let s = fixed(shown, places)
-                    match like.unit { .Dollar => if shown < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", _ => s }
+                    dress(s, like.unit)
                 }
                 }
                 out.push(Tick { at: v, text: t })
                 k += 1.0
             }
         }
-        .Time => { return time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0), x.like.grain) }
+        .Time => { let own = date_ticks(x.dates, x.half, x.a, x.b, x.lo, x.hi); if own.len() > 0 { return own }; return time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0), x.like.grain) }
     }
     out
 }

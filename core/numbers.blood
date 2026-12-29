@@ -76,7 +76,7 @@ pub fn all_numbers(r: Ready, mut s: Said) {
     }
     // Readings such as a response time could be added up too, but the sum would mean nothing.
     let sums_up = g.v.counted && !g.v.title.starts_with("Different ") || g.v.adds && (r.mark == .Bar || r.mark == .Area || g.v.title.starts_with("Total "))
-    if !sums_up || rows.len() < 2 || r.fields > 1 || stands_apart(r, g.v) { return }
+    if !sums_up || rows.len() < 2 || r.fields > 1 || stands_apart(r, g.v) || shares_of_each(g.v, g.along) { return }
     let whole: Vec<str> = []
     for q in rows { let t: f64 = 0.0; for i in q.1 { t += g.v.nums[i] }; whole.push("${q.0} ${say(g.v, t)}") }
     add(mut s.facts, "In all: ${std.text.join(whole, ", ")}.")
@@ -86,4 +86,11 @@ pub fn all_numbers(r: Ready, mut s: Said) {
     for q in rows { for i in q.1 { let name = say_at(g.along, i); let k = spot.ensure(name.clone(), 0); if k == sums.len() { sums.push((g.along.nums[i], name, 0.0)) }; sums[k].2 += g.v.nums[i] } }
     if g.along.kind != .Text { sums.sort_by({ a, b => order(a.0, b.0) }) }
     add(mut s.facts, "Together: ${std.text.join(["${q.1} ${say(g.v, q.2)}" for q in sums], ", ")}.")
+}
+/// Whether the figures are parts of a hundred at every step along the way. Added up over the steps they mean nothing.
+priv fn shares_of_each(v: Vals, along: Vals) -> bool {
+    if v.unit != .Percent || along.nums.len() != v.nums.len() { return false }
+    let sum: Map<u64, f64> = Map.new()
+    for i in 0..v.nums.len() { if std.f64.is_nan(v.nums[i]) { continue }; let k = along.nums[i].to_bits(); let t = sum.lookup(k) ?? 0.0; sum.insert(k, t + v.nums[i]) }
+    sum.len() > 1 && [k for k in along.nums].all({ k => std.f64.abs((sum.lookup(k.to_bits()) ?? 100.0) - 100.0) < 0.01 })
 }

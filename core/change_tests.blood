@@ -160,3 +160,47 @@ test "a title in front of the mark and a set in backticks are seen" {
     assert after(base, "3: \"Costs now\" color=product") == "\"Sales\" bar y=region x=sum(sales) | --- | \"Costs now\" bar y=region x=sum(cost) color=product"
     assert after("`shops` bar y=region x=sum(sales)", "`shops` bar color=product") == "`shops` bar y=region x=sum(sales) color=product"
 }
+
+test "the parts of a page are changed like any other line" {
+    let page = "\"One\" \"two\"\nstat \"{sum(sales)}\" \"Sold\"\nbar y=region x=sum(sales)\npart \"By product\"\nbar y=product x=sum(sales)\nfoot \"Without tax.\""
+    let flat = page.replace("\n", " | ")
+    assert still_draws(page, "\"New\"") && after(page, "\"New\"") == flat.replace("\"One\"", "\"New\"")
+    // What has no number goes to the picture itself, and not into its last part.
+    assert after(page, "+ rule x=5").contains("rule x=5 | part")
+    assert after(page, "where region=EU").contains("region=EU | part \"By product\"") && still_draws(page, "where region=EU")
+    assert after(page, "stat red \"{count()}\" \"Orders\"").contains("stat red \"{count()}\" \"Orders\" | part") && still_draws(page, "stat red \"{count()}\" \"Orders\"")
+    // A new part comes last, with the line under it.
+    assert after(page, "+ part beside \"More\"\n+ bar y=region x=count()").ends_with("| part beside \"More\" | bar y=region x=count()") && still_draws(page, "+ part beside \"More\"\n+ bar y=region x=count()")
+    assert after("bar y=region x=sum(sales)\nfoot \"a\"", "foot \"b\"") == "bar y=region x=sum(sales) | foot \"b\""
+    assert after(page, "-4 -5").contains("sum(sales) | foot")
+}
+
+test "taking the filter away leaves what another line picks for itself" {
+    let base = "line x=month y=sales color=region where region=EU,US\ndot x=month y=sales where sales=max(sales)"
+    assert after(base, "-where") == "line x=month y=sales color=region | dot x=month y=sales where sales=max(sales)"
+    // What both have goes from both.
+    assert after("line x=month y=sales color=region where region=EU,US\ndot x=month y=sales where region=EU,US and sales=max(sales)", "-where") == "line x=month y=sales color=region | dot x=month y=sales where sales=max(sales)"
+    assert after("bar y=region x=sum(sales)\ndot y=region x=sales where sales>4", "-where") == "bar y=region x=sum(sales) | dot y=region x=sales"
+    assert after("bar y=region x=sum(sales)\ndot y=region x=sales where sales>4\ntext y=region x=sales label=sales where year=2024", "-where").starts_with("NO lines 2 and 3 each have a `where`")
+    assert after("bar y=region x=sum(sales) top 2 region by sum(sales)\ndot y=region x=sales top 1 region by max(sales)", "-top") == "bar y=region x=sum(sales) | dot y=region x=sales top 1 region by max(sales)"
+}
+
+test "several lines in one colour stay several" {
+    assert after("line x=month y=sales color=region", "color=crimson") == "line x=month y=sales color=crimson by=region"
+    assert after("line x=month y=sales color=region\ndot x=month y=sales color=region", "color=navy") == "line x=month y=sales color=navy by=region | dot x=month y=sales color=navy"
+    // Shades along one line, and stacks that add up, become one.
+    assert after("line x=month y=sales color=cost", "color=crimson") == "line x=month y=sales color=crimson"
+    assert after("bar y=region x=sum(sales) color=product", "color=crimson") == "bar y=region x=sum(sales) color=crimson"
+    assert after("line x=month y=sales color=region by=product", "color=crimson") == "line x=month y=sales color=crimson by=product"
+    assert draw(shops(), "line x=year y=sales color=crimson", 720.0, "").check.contains("`by=region` draws a line for each")
+}
+
+test "a change can give a name its colour and the shades theirs" {
+    let base = "bar y=region x=sum(sales) color=product"
+    assert after(base, "Tea=red") == "bar y=region x=sum(sales) color=product Tea=red"
+    assert after("bar y=region x=sum(sales) color=product Tea=red", "Tea=navy") == "bar y=region x=sum(sales) color=product Tea=navy"
+    assert after("cell x=year y=region color=sum(sales)", "ramp=white,#d9480f") == "cell x=year y=region color=sum(sales) ramp=white,#d9480f"
+    assert after("cell x=year y=region color=sum(sales) ramp=white,red", "ramp=white,navy") == "cell x=year y=region color=sum(sales) ramp=white,navy"
+    assert after("cell x=year y=region color=sum(sales) ramp=white,red", "-ramp") == "cell x=year y=region color=sum(sales)"
+    for by in ["Tea=red", "color=year ramp=white,red"] { assert still_draws(base, by) || by != "Tea=red" }
+}

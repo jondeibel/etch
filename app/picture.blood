@@ -4,17 +4,22 @@ namespace app
 /// One finished drawing. `payload` is the JSON the page reads.
 /// `less` says that a colour or label was left out of what was asked.
 /// `since` names the state of the data it shows, and `newest` is when that last changed.
-pub struct Drawn { pub asked: str = "", pub less: bool = false, pub since: str = "", pub newest: i64 = 0, pub data: str, pub spec: str, pub only: str, pub size: u64, pub modified: i64, pub check: str, pub payload: str }
+pub struct Drawn { pub quiet: bool = false, pub asked: str = "", pub less: bool = false, pub since: str = "", pub newest: i64 = 0, pub data: str, pub spec: str, pub only: str, pub size: u64, pub modified: i64, pub check: str, pub payload: str }
 
 /// T3 Code refuses a page over 5,242,880 bytes. The rest is for the page itself.
 pub const ROOM: u64 = 5_000_000
 priv const KEEP_DRAWN: u64 = 8
+/// How wide a picture is laid out. A page with a title of its own is read, so it is laid out narrower and shown as wide, which makes its words larger, unless it has three columns to fit in.
+priv const WIDE: f64 = 720.0
+priv const PAGE: f64 = 660.0
 
 /// Draws `spec` for a wide and a narrow page, or gives back the same drawing from before if the data hasn't changed.
 /// A column asked for by half its name is found, and the spec that is kept has its whole name.
 /// In a `fresh` picture a colour or label that goes by no column is left out, so there is still something to see.
-pub fn Desk.draw(mut d: Desk, arg: str, asked: str, only: str = "", fresh: bool = false) -> u64 needs { std.sys.Fs } fails { NoData } {
-    let spec = asked.clone()
+pub fn Desk.draw(mut d: Desk, given: str, asked: str, only: str = "", fresh: bool = false) -> u64 needs { std.sys.Fs } fails { NoData } {
+    let arg = data_or_words(given, asked)
+    let quiet = facts_of(asked).is_some()
+    let spec = facts_of(asked) ?? asked.clone()
     d.live = core.asks_live(spec)
     let at = d.find(arg)?
     let size = d.sources[at].size
@@ -22,15 +27,16 @@ pub fn Desk.draw(mut d: Desk, arg: str, asked: str, only: str = "", fresh: bool 
     let name = d.name_for(arg)
     for i in 0..d.drawn.len() {
         let k = d.drawn[i]
-        if k.data == name && (k.spec == spec || k.asked == spec && (fresh || !k.less)) && k.only == only && k.size == size && k.modified == modified && k.since == d.sources[at].since() { return i }
+        if k.quiet == quiet && k.data == name && (k.spec == spec || k.asked == spec && (fresh || !k.less)) && k.only == only && k.size == size && k.modified == modified && k.since == d.sources[at].since() { return i }
     }
-    let wide = core.draw(d.sources[at].data, spec, 720.0, only)
+    let across = across_for(spec)
+    let wide = core.draw(d.sources[at].data, spec, across, only)
     let took: Vec<str> = []
     while !wide.ok && took.len() < 8 {
         let .Some(q) = core.renamed(d.sources[at].data, spec, wide.check) else { break }
         spec = q.0.clone()
         took.push(q.1.clone())
-        wide = core.draw(d.sources[at].data, spec, 720.0, only)
+        wide = core.draw(d.sources[at].data, spec, across, only)
     }
     let left: Vec<str> = []
     if fresh && !wide.ok {
@@ -40,7 +46,7 @@ pub fn Desk.draw(mut d: Desk, arg: str, asked: str, only: str = "", fresh: bool 
             let .Some(q) = core.without(d.sources[at].data, less, check) else { break }
             less = q.0.clone()
             left.push(q.1.clone())
-            let again = core.draw(d.sources[at].data, less, 720.0, only)
+            let again = core.draw(d.sources[at].data, less, across, only)
             check = again.check.clone()
             if again.ok { wide = again; spec = less.clone(); break }
         }
@@ -55,12 +61,12 @@ pub fn Desk.draw(mut d: Desk, arg: str, asked: str, only: str = "", fresh: bool 
     if d.live { check.push(if modified == 0 { "Look: `live` needs a file to follow, and this data came as text.\n" } else { "Live: the picture follows ${if d.sources[at].tag.contains("*") || files_of(arg).len() > 0 { "the files" } else { "the file" }} by itself, so there is no need to draw it again.${if d.sources[at].held { " The last line has no end yet and waits for it." } else { "" }}\n" }) }
     let since = d.sources[at].since()
     // What is WRONG throughout has no picture, only words for the agent.
-    let blank = !wide.ok && wide.views.all({ v => v.scene.contains("\"items\":[]") })
+    let blank = quiet || !wide.ok && wide.views.all({ v => v.scene.contains("\"items\":[]") })
     let none: Vec<core.View> = []
     let (payload, fits) = pack(if blank { none } else { wide.views }, if blank { none } else { narrow.views }, name, spec, ROOM, if live { ",\"live\":{\"since\":\"$since\",\"at\":${d.sources[at].newest / 1_000_000}}" } else { "" })
     if !fits { check.push("\nLook: the picture is too large to show. Draw fewer marks: filter, take the top ones, or group them.") }
     if d.drawn.len() >= KEEP_DRAWN { let _ = try d.drawn.remove(0) }
-    d.drawn.push(Drawn { since, newest: d.sources[at].newest, data: name, spec: spec.clone(), asked: asked.clone(), less: left.len() > 0, only: only.clone(), size, modified, check, payload })
+    d.drawn.push(Drawn { quiet, since, newest: d.sources[at].newest, data: name, spec: spec.clone(), asked: asked.clone(), less: left.len() > 0, only: only.clone(), size, modified, check, payload })
     d.drawn.len() - 1
 }
 
@@ -70,9 +76,10 @@ pub fn pack(wide: [core.View], narrow: [core.View], data: str, spec: str, room: 
         let out = std.bytes.Bytes.new()
         out.push_str("{\"wide\":")
         let lines = Outlines.new()
-        push_views(mut out, mut lines, wide, step == 0)
+        let once = core.Once.new()
+        push_views(mut out, mut lines, mut once, wide, step == 0)
         out.push_str(",\"narrow\":")
-        if step < 2 { push_views(mut out, mut lines, narrow, step == 0) } else { out.push_str("[]") }
+        if step < 2 { push_views(mut out, mut lines, mut once, narrow, step == 0) } else { out.push_str("[]") }
         if lines.list.len() > 0 {
             out.push_str(",\"paths\":[")
             for i in 0..lines.list.len() { out.push_str(if i > 0 { ",\"${lines.list[i]}\"" } else { "\"${lines.list[i]}\"" }) }
@@ -96,7 +103,7 @@ priv fn push_ask(mut out: std.bytes.Bytes, data: str, spec: str) {
     out.push_str("}")
 }
 
-priv fn push_views(mut out: std.bytes.Bytes, mut lines: Outlines, views: [core.View], made: bool) {
+priv fn push_views(mut out: std.bytes.Bytes, mut lines: Outlines, mut once: core.Once, views: [core.View], made: bool) {
     out.push_str("[")
     let first = true
     for v in views {
@@ -120,13 +127,13 @@ priv fn push_views(mut out: std.bytes.Bytes, mut lines: Outlines, views: [core.V
                 out.push_str(",\"at\":")
                 std.json.push_str(mut out, q.at)
                 out.push_str(",\"scene\":")
-                out.push_str(lines.share(q.scene.replace("\n", " ")))
+                out.push_str(lines.share(once.pass(q.scene.replace("\n", " "))))
                 out.push_str("}")
             }
             out.push_str("]}")
             continue
         }
-        out.push_str(if v.scene == "" { "{}" } else { lines.share(v.scene.replace("\n", " ")) })
+        out.push_str(if v.scene == "" { "{}" } else { lines.share(once.pass(v.scene.replace("\n", " "))) })
         out.push_str("}")
     }
     out.push_str("]")
@@ -139,4 +146,67 @@ pub fn page_of(payload: str) -> str {
     out.push_str(if payload == "" { "{\"wide\":[],\"narrow\":[],\"data\":\"\",\"spec\":\"\"}" } else { payload.replace("<", "\\u003c") })
     out.push_str(PAGE_TAIL)
     out.into_str_lossy()
+}
+
+/// A page to keep or to send on, and what the reply says about it.
+pub struct Kept { pub page: str, pub said: str }
+
+/// The page to keep or to send on. It is drawn again from the columns that its pictures show, so nothing else of the data can be in it.
+/// It has the names of the files and not the folders they are in, and of data that was typed it says only that.
+/// Nothing in it may fetch anything, whatever a drawing says. An app that shows a picture has a policy of its own.
+pub fn Desk.kept(mut d: Desk, at: u64) -> Kept needs { std.sys.Fs } fails { NoData } {
+    let p = d.drawn[at].clone()
+    let k = d.find(p.data)?
+    let whole = core.to_send(d.sources[k].data)
+    let wide = core.draw(whole, p.spec, across_for(p.spec), p.only)
+    let narrow = core.draw(whole, p.spec, 360.0, p.only)
+    let given: Vec<str> = [p.spec.clone()]
+    for v in wide.views { given.push(v.spec.clone()) }
+    for v in narrow.views { given.push(v.spec.clone()) }
+    let specs = core.specs_to_send(whole, given, wide)
+    for i in 0..wide.views.len() { wide.views[i].spec = specs[1 + i].clone() }
+    for i in 0..narrow.views.len() { narrow.views[i].spec = specs[1 + wide.views.len() + i].clone() }
+    let live = if d.live && p.modified != 0 { ",\"live\":{\"since\":\"${p.since}\",\"at\":${p.newest / 1_000_000}}" } else { "" }
+    let (payload, _) = pack(wide.views, narrow.views, source_named(p.data), specs[0], ROOM, live)
+    let page = page_of(payload)
+    let from_here = "<meta charset=\"utf-8\">"
+    let cut = std.text.find(page, from_here) ?? 0
+    let left = [t.clone() for t in wide.left if !wide.open.contains(std.text.lower(t))]
+    let said = if left.len() == 0 { "" } else {
+        let few = std.text.join(left.slice(0, std.num.min(left.len(), 6)), ", ")
+        "The page leaves out ${left.len()} ${if left.len() == 1 { "column" } else { "columns" }} that the picture doesn't show: $few${if left.len() > 6 { " and more" } else { "" }} (tip=${if plain_name(left[0]) { left[0].clone() } else { "`${left[0]}`" }} puts one in)"
+    }
+    Kept { page: "${page[0..cut]}$from_here\n<meta http-equiv=\"Content-Security-Policy\" content=\"$POLICY\">${page[cut + from_here.len()..page.len()]}", said }
+}
+priv fn plain_name(t: str) -> bool { t != "" && std.bytes.of_str(t).all({ b => std.text.is_ascii_alnum(b) || b == 95 }) && !(t.byte(0) >= 48 && t.byte(0) <= 57) }
+/// How wide a picture is laid out.
+priv fn across_for(spec: str) -> f64 { if core.is_page(spec) && !core.is_broad(spec) { PAGE } else { WIDE } }
+/// What a page to send calls its data: the file without its folder.
+priv fn source_named(data: str) -> str { if data.starts_with("#") || data.contains("\n") && files_of(data).len() == 0 || is_text(data) { "typed data" } else { without_folders(data) } }
+priv const POLICY: str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'"
+/// `C:/work/a.csv,C:/work/b.csv` as `a.csv, b.csv`. Data that was typed stays as it is.
+pub fn without_folders(data: str) -> str {
+    let many = files_of(data)
+    if many.len() > 0 { return std.text.join([leaf(f) for f in many], ", ") }
+    if is_text(data) || data.contains("\n") { data.clone() } else { leaf(data) }
+}
+
+/// What stands under `facts`: the numbers of a picture that the person isn't shown, for an agent that wants to know the answer before it draws it.
+pub fn facts_of(spec: str) -> Option<str> {
+    let t = spec.trim()
+    if !(t.starts_with("facts") || t.starts_with("Facts")) { return .None }
+    let from: u64 = 5
+    while from < t.len() && t.byte(from) == 32 { from += 1 }
+    if from < t.len() && t.byte(from) != 10 && t.byte(from) != 13 && t.byte(from) != 59 { return .None }
+    while from < t.len() && (t.byte(from) == 59 || std.text.is_ascii_space(t.byte(from))) { from += 1 }
+    .Some(t[from..t.len()].clone())
+}
+
+/// A page of words or drawings, such as steps, needs no data; one row of nothing stands in for it, whatever was sent. A drawing with braces in it is about the data that came along.
+priv fn data_or_words(arg: str, spec: str) -> str {
+    let (rest, arts) = core.take_art(spec)
+    let lines: Vec<str> = [l.trim().clone() for l in rest.replace(";;", "\n").split("\n") if l.trim() != ""]
+    let told = ["\"", "step ", "note ", "part ", "foot ", "stat \"", "---", "style ", "<svg #"]
+    let bare = lines.len() > 0 && lines.any({ l => l.starts_with("step \"") || l.starts_with("step beside \"") || l.starts_with("stat \"") || l.starts_with("<svg #") }) && lines.all({ l => told.any({ t => l.starts_with(t) }) && !l.contains("{") })
+    if bare && !(arg.trim() != "" && arts.any({ t => t.contains("{") })) && !arg.trim().starts_with("#") || arg.trim() == "" && lines.any({ l => l.starts_with("<svg #") }) { "words\n1" } else { arg.clone() }
 }

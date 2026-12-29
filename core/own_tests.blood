@@ -1,0 +1,120 @@
+/// A drawing of one's own as a mark: on axes, on a grid, on a map and on another drawing.
+namespace core
+
+priv const VANES: str = "vane,x,y,wind,kind\nA,1,10,2,Old\nB,2,20,8,New\nC,3,15,4,Old"
+priv const FLAG: str = "def flag = <svg viewBox=\"-2 -30 24 32\"><path d=\"M0 0V-30\" stroke=\"#444444\" stroke-width=\"2\"/><path d=\"M0 -30H20V-16H0Z\" fill=\"currentColor\"/><rect x=\"3\" y=\"-27\" width=\"{wind*2}\" height=\"4\" fill=\"#c8372d\"/></svg>\n"
+priv fn vanes(spec: str) -> Answer { draw(try { data.read(VANES, "vanes")? } catch { _ => data.Data { sets: [], notes: [] } }, spec, 720.0, "") }
+/// Left, top, width and height of every drawn piece on the page.
+priv fn pieces_at(s: str) -> Vec<Vec<f64>> { let parts: Vec<str> = [q.clone() for q in s.split("\"pc\":1,")]; [numbers_in(parts[k][0..next_at(parts[k], "\"vb\"", 0)]) for k in 1..parts.len()] }
+
+test "a drawn piece stands with its 0,0 on the spot, or with its middle when that is its corner" {
+    let s = vanes("${FLAG}flag x=x y=y\ndot x=x y=y").views[0].scene
+    let (at, dots) = (pieces_at(s), spots_in(s, "dot"))
+    assert at.len() == 3 && dots.len() == 3
+    for i in 0u64..3 { let k = at[i][2] / 24.0; assert near_to(at[i][0] + 2.0 * k, dots[i].0, 0.4) && near_to(at[i][1] + 30.0 * k, dots[i].1, 0.4) }
+    let m = vanes("def badge = <svg viewBox='0 0 20 20'><circle cx='10' cy='10' r='9'/></svg>\nbadge x=x y=y\ndot x=x y=y").views[0].scene
+    let q = pieces_at(m)
+    let mid = spots_in(m, "dot")
+    for i in 0u64..3 { assert near_to(q[i][0] + q[i][2] / 2.0, mid[i].0, 0.4) && near_to(q[i][1] + q[i][3] / 2.0, mid[i].1, 0.4) }
+}
+
+test "its braces see the row, currentColor is the colour of the row, and it says what it shows" {
+    let a = vanes("${FLAG}flag x=x y=y color=kind label=vane")
+    let s = a.views[0].scene
+    for w in ["4", "16", "8"] { assert s.contains("\"width\":\"$w\",\"height\":\"4\"") }
+    assert often(s, "\"fill\":\"=own\"") == 3 && s.contains("\"c\":\"s1\"") && s.contains("\"c\":\"s2\"")
+    assert a.check.contains("Wind") && a.check.contains("drew 3 shapes")
+}
+
+test "without currentColor a colour goes on its largest filled shape, and only when one is asked for" {
+    let box = "def crate = <svg viewBox='0 0 20 20'><rect width='20' height='20' fill='#d9b98a'/><rect x='6' y='6' width='4' height='4' fill='#333333'/></svg>\n"
+    let plain = vanes("${box}crate x=x y=y").views[0].scene
+    assert !plain.contains("=own") && plain.contains("#d9b98a")
+    let s = vanes("${box}crate x=x y=y color=kind").views[0].scene
+    assert often(s, "=own") == 3 && !s.contains("#d9b98a") && s.contains("#333333")
+}
+
+test "a drawn piece takes values in brackets, and what is left out has its own" {
+    let g = "def dial(v,top=10) = <svg viewBox='0 0 40 40'><circle cx='20' cy='20' r='18'/><path d='M20 20V4' transform='rotate({360*v/top} 20 20)'/><text x='20' y='34' font-size='9'>{v:.1f}</text></svg>\n"
+    let s = vanes("${g}dial(wind) grid label=vane").views[0].scene
+    assert s.contains("rotate(72 20 20)") && s.contains("rotate(288 20 20)") && s.contains("\"t\":\"A\"")
+    assert vanes("${g}dial(wind,top=20) grid label=vane").views[0].scene.contains("rotate(144 20 20)")
+    assert vanes("${g}dial grid label=vane").check.contains("`dial` needs `v`")
+}
+
+test "a drawn piece on a grid, in rows of its own, in a swarm, in a web and on a map" {
+    assert pieces_at(vanes("${FLAG}flag grid label=vane").views[0].scene).len() == 3
+    let many = vanes("${FLAG}flag(dx=26*mod(k,4),dy=-34*floor(k/4)) grid label=vane k=0..wind-1").views[0].scene
+    assert pieces_at(many).len() == 14
+    assert pieces_at(vanes("${FLAG}flag swarm x=wind").views[0].scene).len() == 3
+    let web = draw(try { data.read("Mill -> Shop\nShop -> Home\nFarm -> Mill", "")? } catch { _ => data.Data { sets: [], notes: [] } }, "def hut = <svg viewBox='0 0 20 20'><path d='M0 20V8L10 0L20 8V20Z' fill='currentColor'/></svg>\nhut web label=name", 720.0, "")
+    assert web.ok && pieces_at(web.views[0].scene).len() == 4
+    let land = draw(try { data.read("land,v\nBrazil,3\nPeru,5", "")? } catch { _ => data.Data { sets: [], notes: [] } }, "def hut = <svg viewBox='0 0 20 20'><path d='M0 20V8L10 0L20 8V20Z' fill='currentColor'/></svg>\nhut map label=land", 720.0, "")
+    assert land.ok && pieces_at(land.views[0].scene).len() == 2 && land.views[0].scene.contains("Brazil")
+}
+
+test "on a drawing one unit of a piece is one of the paper, and `at=` puts it on a shape" {
+    let s = pots("def pin = <svg viewBox='-10 -30 20 30'><path d='M0 0L-10 -20H10Z' fill='#c8372d'/></svg>\npots pin x=px y=py\npots dot x=px y=py").views[0].scene
+    let (at, dots) = (pieces_at(s), spots_in(s, "dot"))
+    let k = (dots[1].0 - dots[0].0) / 150.0
+    assert near_to(at[0][3], 30.0 * k, 0.3) && near_to(at[0][1] + at[0][3], dots[0].1, 0.3) && near_to(at[1][0] - at[0][0], 150.0 * k, 0.3)
+    let q = pots("def pin = <svg viewBox='-10 -30 20 30'><path d='M0 0L-10 -20H10Z' fill='#c8372d'/></svg>\npots pin at=pot color=kind")
+    assert q.ok && pieces_at(q.views[0].scene).len() == 3
+}
+
+test "`size=` goes by the area, the largest as large as there is room for" {
+    let at = pieces_at(vanes("${FLAG}flag x=x y=y size=wind").views[0].scene)
+    assert near_to(at[0][2] / at[1][2], 0.5, 0.02) && near_to(at[2][2] / at[1][2], 0.707, 0.02)
+}
+
+test "a piece that is no drawing, has no paper or a name that is taken says so" {
+    assert vanes("def flag = <svg><circle r='3'/></svg>\nflag x=x y=y").check.contains("line 1: a drawn piece needs to say how large its paper is")
+    assert vanes("def bar = <svg viewBox='0 0 9 9'><circle r='3'/></svg>\nbar x=x y=y").check.contains("`bar` already means something here")
+    assert vanes("def flag = <svg viewBox='0 0 9 9'><rect width='{gust}' height='3'/></svg>\nflag x=x y=y").check.contains("`gust`")
+    assert vanes("def set2 = { dot ;; <svg viewBox='0 0 9 9'><circle r='3'/></svg> }\nset2 x=x y=y").check.contains("stands alone")
+}
+
+test "lines keep their numbers behind a piece that is written on many" {
+    let a = vanes("def flag =\n  <svg viewBox='0 0 9 9'>\n    <circle cx='4' cy='4' r='3'/>\n  </svg>\nflag x=x y=y\nbar x=nothing y=y")
+    assert !a.ok && a.check.contains("line 6")
+}
+
+test "a new drawing for a piece takes the place of that piece alone" {
+    let base = "${FLAG}<svg viewBox='0 0 90 40'><rect id='A' width='20' height='20'/></svg>\nvanes flag at=vane where vane=A"
+    let d = try { data.read(VANES, "vanes")? } catch { _ => data.Data { sets: [], notes: [] } }
+    let c = changed_spec(d, base, "def flag = <svg viewBox='0 0 10 10'>\n<circle cx='5' cy='5' r='4'/>\n</svg>")
+    assert c.wrong == "" && c.text.contains("r='4'") && !c.text.contains("M0 -30H20") && c.text.contains("<rect id='A'") && often(c.text, "def flag") == 1
+    assert draw(d, c.text, 720.0, "").ok
+    let e = changed_spec(d, base, "<svg viewBox='0 0 90 40'><circle id='A' cx='9' cy='9' r='7'/></svg>")
+    assert e.wrong == "" && e.text.contains("M0 -30H20") && e.text.contains("r='7'") && !e.text.contains("<rect id='A'")
+    assert changed_spec(d, base, "color=kind").text.contains("flag at=vane color=kind")
+}
+
+test "alike pieces are sent once" {
+    let scene = vanes("${FLAG.replace("{wind*2}", "5")}flag x=x y=y").views[0].scene
+    let once = Once.new()
+    let sent = once.pass(scene)
+    assert often(sent, "\"art\":[") == 1 && often(sent, "\"same\":0,\"set\":[]") == 2
+}
+
+priv fn lowest_spot(s: str) -> f64 { range_of([q.1 for q in spots_in(vanes("$s x=x y=y\ndot x=x y=y").views[0].scene, "dot")]).1 }
+
+test "room is kept above what stands on its foot, and none below" {
+    let foot = lowest_spot("def mast = <svg viewBox='-2 -60 4 60'><path d='M0 0V-60' stroke='#444444' stroke-width='2'/></svg>\nmast")
+    let top = lowest_spot("def cord = <svg viewBox='-2 0 4 60'><path d='M0 0V60' stroke='#444444' stroke-width='2'/></svg>\ncord")
+    assert foot > top + 15.0
+}
+
+test "scales and pieces keep their place and size while a chart plays" {
+    let rows = "vane,x,y,wind,hour\nA,1,2,2,1\nB,9,30,8,1\nA,1,28,4,2\nB,2,30,4,2\nA,4,1,4,3\nB,9,1,2,3"
+    let a = draw(try { data.read(rows, "vanes")? } catch { _ => data.Data { sets: [], notes: [] } }, "def disc = <svg viewBox='-15 -15 30 30'><circle r='14' fill='currentColor'/></svg>\ndisc x=x y=y color=vane play=hour", 720.0, "")
+    let zeros: Vec<str> = []
+    let wide: Vec<str> = []
+    for s in a.views[0].steps { for q in [s.scene] {
+        let parts: Vec<str> = [p.clone() for p in q.split("\"t\":\"0\"")]
+        if parts.len() > 1 { zeros.push(parts[0][std.num.max(parts[0].len(), 12) - 12..parts[0].len()].clone()) }
+        for p in pieces_at(q) { wide.push("${p[2]}") }
+    } }
+    assert zeros.len() == 3 && zeros.all({ z => z == zeros[0] })
+    assert wide.len() == 6 && wide.all({ z => z == wide[0] })
+}

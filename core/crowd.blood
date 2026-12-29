@@ -1,0 +1,160 @@
+/// Many lines in a few colours: the lines step back, and one thick line per colour shows what those have in common.
+namespace core
+
+priv const CROWD_FROM: u64 = 7
+
+/// The average line of one colour, or its only line, from where all of them have begun to where the first one ends.
+pub struct Middle { pub one: u64, pub name: str, pub lines: u64, pub at: Vec<(f64, f64)> }
+
+/// Whether the lines are too many to be told apart while their colours are few. Lines that are each about one thing the page names stay as they are.
+pub fn is_crowd(r: Ready) -> bool {
+    if r.mark != .Line || r.canvas || r.rail || r.polar || r.smooth || r.echo || r.sorted || r.live || r.moving || r.z.is_some() || r.size.is_some() || r.label.is_some() || r.place == .Map || r.pile != .Auto && r.pile != .Group || r.focus.len() > 0 { return false }
+    let (Option.Some(b), Option.Some(c), Option.Some(x), Option.Some(y)) = (r.by.clone(), crowd_groups(r), r.x.clone(), r.y.clone()) else { return false }
+    if c.kind != .Text || b.title == c.title || y.kind != .Num || r.x2.is_some() || r.y2.is_some() { return false }
+    let l = middle_lines(r)
+    if l.len() < 2 || l.len() > (if r.each.is_some() { 24 } else { 4 }) || l.any({ m => m.at.len() < 2 }) { return false }
+    let lines: u64 = 0
+    for m in l { lines += m.lines }
+    lines >= CROWD_FROM && l.any({ m => m.lines >= 3 })
+}
+
+/// What the lines are grouped by: the panels where there are any, else the colours.
+priv fn crowd_groups(r: Ready) -> Option<Vals> {
+    let Option.Some(e) = r.each.clone() else { return r.color.clone() }
+    if r.color is .Some(c) { if !same_column(c, e) { return .None } }
+    .Some(e)
+}
+
+/// Whether half of the lines or more have begun at `v` and not ended yet.
+priv fn half_there(lines: [Vec<u64>], x: Vals, v: f64) -> bool { let n: u64 = 0; for l in lines { if x.nums[l[0]] <= v && x.nums[l[l.len() - 1]] >= v { n += 1 } }; n * 2 >= lines.len() }
+
+/// The middles of a crowd, one per colour. One without points has lines that hardly run side by side, so that no average would be fair.
+pub fn middle_lines(r: Ready) -> Vec<Middle> {
+    let (Option.Some(b), Option.Some(c), Option.Some(x), Option.Some(y)) = (r.by.clone(), crowd_groups(r), r.x.clone(), r.y.clone()) else { return [] }
+    let of: Map<str, u64> = Map.new()
+    let lines: Vec<Vec<u64>> = []
+    for i in 0..r.n {
+        if !std.f64.is_finite(x.nums[i]) || !std.f64.is_finite(y.nums[i]) || std.f64.is_nan(c.nums[i]) || std.f64.is_nan(b.nums[i]) { continue }
+        let k = "${c.nums[i]}/${b.nums[i]}"
+        if of.get_cloned_str(k) is .Some(j) { lines[j].push(i) } else { of.insert(k, lines.len()); lines.push([i]) }
+    }
+    for l in mut lines { l.sort_by({ p, q => order(x.nums[p], x.nums[q]) }) }
+    let out: Vec<Middle> = []
+    for level in 0..c.levels.len() {
+        let own: Vec<Vec<u64>> = [l.clone() for l in lines if c.nums[l[0]] == level.to_f64()]
+        if own.len() == 0 { continue }
+        let (first, last) = (std.f64.INFINITY, -std.f64.INFINITY)
+        let (from, to) = (-std.f64.INFINITY, std.f64.INFINITY)
+        let all: Vec<f64> = []
+        for l in own {
+            let (p, q) = (x.nums[l[0]], x.nums[l[l.len() - 1]])
+            first = std.f64.min(first, p); last = std.f64.max(last, q)
+            from = std.f64.max(from, p); to = std.f64.min(to, q)
+            for i in l { all.push(x.nums[i]) }
+        }
+        // Where every line has the same few names to stand at, each name has an average of its own over the lines that reach it.
+        if x.kind == .Text && last > first {
+            from = first
+            while from < last && !half_there(own, x, from) { from += 1.0 }
+            to = last
+            while to > from && !half_there(own, x, to) { to -= 1.0 }
+        }
+        let m = Middle { one: own[0][0], name: say_at(c, own[0][0]), lines: own.len(), at: [] }
+        if to > from && to - from >= (last - first) * 0.5 {
+            all.sort_by({ p, q => order(p, q) })
+            let stops: Vec<f64> = []
+            for q in all { if q >= from && q <= to && (stops.len() == 0 || q > stops[stops.len() - 1]) { stops.push(q) } }
+            // More bends than there are pixels can't be seen.
+            if stops.len() > 400 && x.kind != .Text { let few: Vec<f64> = [from + (to - from) * k.to_f64() / 400.0 for k in 0u64..401]; stops = few }
+            let sums: Vec<f64> = Vec.filled(stops.len(), 0.0)
+            let over: Vec<f64> = Vec.filled(stops.len(), 0.0)
+            if x.kind == .Text {
+                for l in own { for i in l { for s in 0..stops.len() { if stops[s] == x.nums[i] { sums[s] += y.nums[i]; over[s] += 1.0 } } } }
+            } else { for l in own {
+                let j: u64 = 0
+                for s in 0..stops.len() {
+                    while j + 2 < l.len() && x.nums[l[j + 1]] < stops[s] { j += 1 }
+                    let (p, q) = (l[j], l[std.num.min(j + 1, l.len() - 1)])
+                    let wide = x.nums[q] - x.nums[p]
+                    sums[s] += y.nums[p] + (if wide > 0.0 { (y.nums[q] - y.nums[p]) * (stops[s] - x.nums[p]) / wide } else { 0.0 })
+                    over[s] += 1.0
+                }
+            } }
+            m.at = [(stops[s], sums[s] / over[s]) for s in 0..stops.len()]
+        }
+        out.push(m)
+    }
+    out
+}
+
+/// What the lines have come to, for the agent to quote.
+pub fn crowd_told(r: Ready) -> str {
+    let l = middle_lines(r)
+    let Option.Some(y) = r.y.clone() else { return "" }
+    if r.each.is_some() {
+        let tops: Vec<f64> = []
+        for m in l { let t = -std.f64.INFINITY; for q in m.at { t = std.f64.max(t, q.1) }; tops.push(t) }
+        return "Drawn as thin lines with their average as a thick line in each panel. The averages reach: ${std.text.join(["${l[k].name} ${say(y, rounded(tops[k]))}" for k in 0..l.len()], "; ")}."
+    }
+    let ends = levels_said(y, [m.at[m.at.len() - 1].1 for m in l])
+    "Drawn as thin lines with one thick average line per colour: ${std.text.join(["${l[k].name} (${l[k].lines} ${if l[k].lines == 1 { "line" } else { "lines" }}) ${say(y, rounded(l[k].at[0].1))} → ${ends[k]}" for k in 0..l.len()], "; ")}."
+}
+
+/// How far the names at the ends of the thick lines stick out on the right.
+pub fn crowd_room(w: Drawn) -> f64 {
+    if w.r.each.is_some() { return 0.0 }
+    let (_, hi) = range_of(w.x)
+    let (lo, _) = range_of(w.x)
+    let room: f64 = 0.0
+    for m in middle_lines(w.r) { if m.at[m.at.len() - 1].0 >= hi - (hi - lo) * 0.1 { room = std.f64.max(room, std.f64.min(width_of(m.name, "strong"), 150.0) + 17.0) } }
+    room
+}
+
+/// Where each value of `x` is drawn: hours and other steps stand one after another, whatever number they have.
+priv fn steps_of_x(w: Drawn) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let Option.Some(x) = w.r.x.clone() else { return out }
+    if x.nums.len() != w.x.len() { return out }
+    for i in 0..w.x.len() { if std.f64.is_finite(x.nums[i]) && std.f64.is_finite(w.x[i]) { out.push((x.nums[i], w.x[i])) } }
+    out.sort_by({ a, b => order(a.0, b.0) })
+    out.dedup()
+    if out.all({ q => q.0 == q.1 }) { [] } else { out }
+}
+priv fn place_along(steps: [(f64, f64)], v: f64) -> f64 { line_at(steps, v) ?? v }
+
+/// The thick lines, each with its name where it ends.
+pub fn crowd_lines(w: Drawn, p: Panel, mut o: Out) {
+    if !w.r.averaged { return }
+    let own = p.level
+    let l = middle_lines(w.r)
+    l.retain({ m => if w.r.each is .Some(e) { p.level < 0.0 || e.nums[m.one] == own } else { true } })
+    let some = l.any({ m => m.lines > 1 })
+    if some { let t = if l.any({ m => m.lines == 1 }) { "The thick line of a group is its average." } else { "Thick lines are averages." }; if !o.foots.contains(t) { o.foots.push(t) } }
+    let (lo, hi) = range_of(w.x)
+    let steps = steps_of_x(w)
+    let small = w.r.each.is_some()
+    for m in l {
+        let path = ""
+        for q in m.at { path.push("${if path == "" { "M" } else { "L" }}${px(p.x.pos(place_along(steps, q.0)))} ${px(p.y.pos(q.1))}") }
+        o.path(path, Look { c: "surface", sw: if small { 4.5 } else { 6.0 } })
+        o.path(path, Look { c: hue(w, m.one), sw: if small { 2.6 } else { 3.5 } })
+    }
+    // The name of a panel stands over it.
+    if w.r.each.is_some() { return }
+    let ends: Vec<(f64, f64)> = [(p.x.pos(place_along(steps, m.at[m.at.len() - 1].0)), p.y.pos(m.at[m.at.len() - 1].1)) for m in l]
+    for k in 0..l.len() { o.dot(ends[k].0, ends[k].1, 4.0, Look { c: hue(w, l[k].one) }); o.solid.push(place.Rect { x: ends[k].0 - 4.0, y: ends[k].1 - 4.0, w: 8.0, h: 8.0 }) }
+    let side: Vec<u64> = [k for k in 0..l.len() if l[k].at[l[k].at.len() - 1].0 >= hi - (hi - lo) * 0.1]
+    let put = place.spread([ends[k].1 for k in side], Vec.filled<f64>(side.len(), 15.0), 1.0, p.box.y - 4.0, p.box.y + p.box.h + 4.0)
+    for k in 0..l.len() {
+        let c = hue(w, l[k].one)
+        o.ink = if c == "other" { "" } else { c }
+        let nth: Option<u64> = .None
+        for j in 0..side.len() { if side[j] == k { nth = .Some(j) } }
+        if nth is .Some(j) { o.text(p.box.x + p.box.w + 9.0, put[j], cut(l[k].name, 150.0, "strong"), "start", "strong", "", "") } else {
+            // It ends among the lines that go on, so its name stands clear of the thick lines.
+            let up = !l.any({ m => m.one != l[k].one && m.at[m.at.len() - 1].1 > l[k].at[l[k].at.len() - 1].1 })
+            o.text(ends[k].0, ends[k].1 + (if up { -15.0 } else { 16.0 }), l[k].name, "middle", "strong", "", "")
+        }
+        o.ink = ""
+    }
+}

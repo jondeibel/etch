@@ -74,12 +74,9 @@ pub fn compact(x: f64) -> str {
 
 priv fn plus_sign(v: Vals, x: f64) -> str { if v.signed && x > 0.0 { "+" } else { "" } }
 priv fn dress(t: str, u: Unit) -> str {
-    match u {
-        .Plain => t.clone()
-        .Dollar => if t.starts_with("-") { "-$$${t[1..t.len()]}" } else { "$$$t" }
-        .Percent => "$t%"
-        _ => t.clone()
-    }
+    let sign = money_sign(u)
+    if sign != "" { return if t.starts_with("-") { "-$sign${t[1..t.len()]}" } else { "$sign$t" } }
+    "$t${unit_tail(u)}"
 }
 
 /// Money has two decimals or none: $560.20, $28, and more only for less than a cent.
@@ -100,6 +97,9 @@ pub fn say_at(v: Vals, i: u64) -> str { say_in(v, v.nums[i], if v.units.len() ==
 /// What a label says of one item: where there is nothing to say, nothing.
 pub fn label_at(v: Vals, i: u64) -> str { if std.f64.is_nan(v.nums[i]) { "" } else { say_at(v, i) } }
 
+/// Whether the numbers are years themselves, and not a share or a sum "within each year".
+priv fn counts_years(v: Vals) -> bool { let t = lower(v.title); t.ends_with("year") && v.unit != .Percent && !is_money(v.unit) && !t.contains("each year") && !t.contains("per year") }
+
 priv fn say_in(v: Vals, given: f64, unit: Unit, whole: bool) -> str {
     if std.f64.is_nan(given) { return "missing" }
     let x = if v.flip { 0.0 - given } else { given }
@@ -113,30 +113,53 @@ priv fn say_in(v: Vals, given: f64, unit: Unit, whole: bool) -> str {
             let p = parts_of(unit)
             if p > 0 { return if v.step > 0.0 { "${data.clock_text(x, p)} to ${data.clock_text(x + v.step, p)}" } else { data.clock_text(x, p) } }
             if v.step > 0.0 { return "${dress(number(x), unit)} to ${dress(number(x + v.step), unit)}" }
-            if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
+            if counts_years(v) && x == std.f64.floor(x) { return fixed(x, 0) }
+            if v.deep >= 0 { return "${plus_sign(v, x)}${dress(commas(fixed(x, v.deep.to_u64())), unit)}" }
             // What the person points at keeps every digit the data has; $28.8 is still $28.80.
             let of_cents = std.f64.abs(x * 100.0 - std.f64.round(x * 100.0)) < 1e-6
-            if whole && (exact(x) != number(x) || (unit == .Dollar && !of_cents)) { return dress(if unit == .Dollar && of_cents { cents(x, exact(x)) } else { exact(x) }, unit) }
-            "${plus_sign(v, x)}${dress(if unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { if unit == .Dollar { cents(x, number(x)) } else { number(x) } }, unit)}"
+            if whole && (exact(x) != number(x) || (is_money(unit) && !of_cents)) { return dress(if is_money(unit) && of_cents { cents(x, exact(x)) } else { exact(x) }, unit) }
+            "${plus_sign(v, x)}${dress(if unit == .Percent && std.f64.abs(x) >= 10.0 { trim_zeros(fixed(x, 1)) } else { if is_money(unit) { cents(x, number(x)) } else { number(x) } }, unit)}"
         }
     }
 }
 
 /// A value in few characters, for the picture itself.
 pub fn brief(v: Vals, given: f64) -> str {
-    if v.flip && !(v.kind != .Num || std.f64.is_nan(given) || v.step > 0.0 || parts_of(v.unit) > 0) { return brief(Vals { unit: v.unit, ..numbers([], v.title) }, 0.0 - given) }
+    if v.flip && !(v.kind != .Num || std.f64.is_nan(given) || v.step > 0.0 || parts_of(v.unit) > 0) { return brief(Vals { unit: v.unit, deep: v.deep, ..numbers([], v.title) }, 0.0 - given) }
     let x = given
     if v.unit == .Year && v.step <= 1.0 && !std.f64.is_nan(x) && x == std.f64.floor(x) { return fixed(x, 0) }
     if v.kind != .Num || std.f64.is_nan(x) || v.step > 0.0 || parts_of(v.unit) > 0 { return say(v, x) }
-    if lower(v.title).ends_with("year") && x == std.f64.floor(x) { return fixed(x, 0) }
+    if counts_years(v) && x == std.f64.floor(x) { return fixed(x, 0) }
+    if v.deep >= 0 { return say(v, x) }
     let a = std.f64.abs(x)
     let t = if a >= 10000.0 { compact(x) } else { if a >= 100.0 { commas(fixed(x, 0)) } else { if a >= 10.0 { trim_zeros(fixed(x, 1)) } else { number(x) } } }
-    "${plus_sign(v, x)}${dress(if v.unit == .Percent && a >= 1.0 { if a >= 10.0 { fixed(x, 0) } else { trim_zeros(fixed(x, 1)) } } else { if v.unit == .Dollar { cents(x, t) } else { t } }, v.unit)}"
+    "${plus_sign(v, x)}${dress(if v.unit == .Percent && a >= 1.0 { if a >= 10.0 { fixed(x, 0) } else { trim_zeros(fixed(x, 1)) } } else { if is_money(v.unit) { cents(x, t) } else { t } }, v.unit)}"
 }
 
 /// Two parts of a text. A price written as `"${price}"` has its sign already, and so has a share before a `%`.
 pub fn put_together(a: str, b: str) -> str {
     if b.starts_with("$$") && a.contains("$$") && !a.ends_with(" ") && !a.ends_with("(") { return "$a${b[1..b.len()]}" }
     if a.ends_with("%") && b.starts_with("%") { return "$a${b[1..b.len()]}" }
-    "$a$b"
+    if b.starts_with("%") { return "${tidy_share(a)}$b" }
+    "${less_sign(a, b)}$b"
+}
+
+/// The words before a figure, without the currency sign that the figure brings along itself: `£{price}` and `£ {price}` say it once.
+pub fn less_sign(words: str, figure: str) -> str {
+    let bare = words.trim_end()
+    for u in [Unit.Dollar, Unit.Pound, Unit.Euro, Unit.Yen, Unit.Rupee] {
+        let c = money_sign(u)
+        if bare.ends_with(c) && (figure.starts_with(c) || figure.starts_with("-$c")) { return bare[0..bare.len() - c.len()].clone() }
+    }
+    words.clone()
+}
+
+/// "65.32" before a percent sign is 65: what stands behind the point says nothing there. Close to all or to nothing it does.
+pub fn tidy_share(t: str) -> str {
+    let b = std.bytes.of_str(t)
+    let from = b.len()
+    while from > 0 && (b[from - 1] >= 48 && b[from - 1] <= 57 || b[from - 1] == 46) { from -= 1 }
+    let x = std.num.parse_f64(t[from..t.len()]) ?? 0.0
+    if x == std.f64.floor(x) || x > 99.0 && x < 100.0 || x < 1.0 { return t.clone() }
+    "${t[0..from]}${if x >= 10.0 { fixed(x, 0) } else { trim_zeros(fixed(x, 1)) }}"
 }

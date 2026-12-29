@@ -20,6 +20,7 @@ pub fn edited(d: data.Data, layers: [Layer]) -> Edited {
     let out: Vec<Layer> = []
     let told: Vec<str> = []
     for l in layers {
+        if l.mark == .Dot { for t in with_trend(d, l, mut told) { out.push(t.clone()) }; continue }
         if l.mark != .Line && l.mark != .Bar { out.push(l.clone()); continue }
         let q = without_strays(d, l, mut told)
         let two = if q.mark == .Line { calmed(d, q, mut told) } else { part_done(d, q, mut told) }
@@ -101,7 +102,7 @@ priv fn calmed(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
     trend.quote = ""
     trend.echo = true
     told.push("the readings are faint behind their trend, because they jump up and down; `thick=2` draws them as a plain line")
-    [move faint, move trend]
+    [faint, move trend]
 }
 priv fn series(r: Ready) -> Vals { numbers([k.to_f64() for k in series_of(r, true)], "") }
 
@@ -206,4 +207,52 @@ priv fn plain_mean(xs: [f64]) -> f64 {
     if step >= 1.0 { return std.f64.round(mean) }
     let k = std.f64.round(1.0 / step)
     std.f64.round(mean * k) / k
+}
+
+/// Many readings over time, one dot each, get the way they go drawn through them, and step back behind it.
+priv const TREND_FROM: u64 = 40
+priv fn with_trend(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
+    let plain: Vec<Layer> = [l.clone()]
+    if !untouched(l) || l.place != .Free || l.polar || l.wind.is_some() || l.moving || l.has(.Each) || l.has(.By) || l.has(.Size) || l.has(.Focus) || l.has(.Label) || l.has(.Tip) || l.vs.is_some() { return plain }
+    let .Some(y) = l.chan(.Y) else { return plain }
+    if y.vals.len() != 1 || y.to.is_some() || has_window(y.vals[0]) || has_agg(y.vals[0]) || !l.has(.X) { return plain }
+    let s = Said.new()
+    let r = try { ready(d, l, .None, .None, mut s)? } catch { Fault.Say { .. } => return plain }
+    let (Option.Some(rx), Option.Some(ry)) = (r.x.clone(), r.y.clone()) else { return plain }
+    if ry.kind != .Num || rx.kind != .Time || r.x2.is_some() || r.y2.is_some() || r.n < TREND_FROM { return plain }
+    let groups: Vec<str> = []
+    if r.color is .Some(c) {
+        if c.kind != .Text { return plain }
+        // Each colour needs enough of its own to go anywhere.
+        let own: Map<str, u64> = Map.new()
+        for i in 0..r.n { if !std.f64.is_nan(c.nums[i]) { let t = say_at(c, i); own.insert(t.clone(), (own.get_cloned_str(t) ?? 0) + 1) } }
+        groups = [k.clone() for k in own.keys() if (own.get_cloned_str(k) ?? 0) >= 15]
+        if groups.len() == 0 || own.keys().len() > 5 { return plain }
+        if groups.len() < own.keys().len() && l.chan(.Color) is .Some(q) { if q.vals.len() != 1 { return plain } }
+    }
+    // Before and after have an average each, which a trend would only blur.
+    if has_levels(r) { return plain }
+    // Readings that already lie on a line show their own way.
+    let ids: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(ry.nums[i]) && std.f64.is_finite(rx.nums[i])]
+    let of: Vec<f64> = if r.color is .Some(c) { c.nums.clone() } else { Vec.filled(r.n, 0.0) }
+    ids.sort_by({ a, b => if of[a] != of[b] { order(of[a], of[b]) } else { order(rx.nums[a], rx.nums[b]) } })
+    // Noise turns back at two readings of three, a line at hardly any.
+    let (turns, all): (u64, u64) = (0, 0)
+    for i in 2..ids.len() {
+        let (a, b, c) = (ids[i - 2], ids[i - 1], ids[i])
+        if of[a] != of[c] { continue }
+        all += 1
+        if (ry.nums[b] - ry.nums[a]) * (ry.nums[c] - ry.nums[b]) < 0.0 { turns += 1 }
+    }
+    if turns * 10 < all * 3 { return plain }
+    let faint = l.clone()
+    let trend = l.clone()
+    trend.mark = .Line
+    for c in mut trend.chans { if c.key == .Y { c.vals = [Expr.Call { f: "smooth", args: [y.vals[0].clone()] }] } }
+    trend.wear.thick = 3.0
+    trend.quote = ""
+    trend.echo = true
+    if l.chan(.Color) is .Some(q) { if r.color is .Some(c) { if groups.len() < distinct(c) { let some: Expr = .Two { op: .Eq, a: Box.new(q.vals[0].clone()), b: Box.new(Expr.Quote(groups[0].clone())) }; for g in groups[1..groups.len()] { some = .Two { op: .Or, a: Box.new(some.clone()), b: Box.new(Expr.Two { op: .Eq, a: Box.new(q.vals[0].clone()), b: Box.new(Expr.Quote(g.clone())) }) } }; trend.filter = .Some(both_tests(trend.filter, move some)) } } }
+    told.push("a trend runs through the dots; `opacity=1` draws the dots alone")
+    [faint, move trend]
 }

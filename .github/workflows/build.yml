@@ -17,6 +17,8 @@ concurrency:
 
 env:
   BLOOD_VERSION: 0.0.23
+  # geo has no tests of its own, only those in core that use it, and Blood refuses more than 500 of them without this.
+  BLOOD_TEST_ALL_REACHING: 1
 
 jobs:
   build:
@@ -114,9 +116,10 @@ jobs:
       - name: Pictures in a browser
         if: matrix.file != 'etch-linux-arm64'
         run: |
-          bun page/check/check.mjs
-          bun page/check/host.mjs "out/${{ matrix.file }}"
-          bun page/check/live.mjs "out/${{ matrix.file }}"
+          bad=0
+          bun page/check/check.mjs || bad=1
+          for c in host live silent; do bun page/check/$c.mjs "out/${{ matrix.file }}" || bad=1; done
+          exit $bad
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -135,10 +138,11 @@ jobs:
           v="${GITHUB_REF_NAME#v}"
           grep -q "VERSION: str = \"$v\"" app/update.blood || { echo "app/update.blood has another version than $v"; exit 1; }
           [ "$(node -p 'require("./package.json").version')" = "$v" ] || { echo "package.json has another version than $v"; exit 1; }
+          [ -f "docs/releases/$v.md" ] || { echo "docs/releases/$v.md, the notes, isn't there"; exit 1; }
           cd files
           sha256sum etch-* > SHA256SUMS.txt
           echo "$v" > version.txt
-          gh release create "$GITHUB_REF_NAME" --title "Etch $v" --generate-notes etch-* SHA256SUMS.txt version.txt
+          gh release create "$GITHUB_REF_NAME" --title "Etch $v" --notes-file "../docs/releases/$v.md" etch-* SHA256SUMS.txt version.txt
 
   # npm lets this workflow publish once it is named as the package's trusted publisher; until then the variable stays unset.
   npm:

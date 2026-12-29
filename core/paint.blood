@@ -2,7 +2,10 @@
 namespace core
 
 @derive(Copy, Eq, Show) pub enum Job { One, Which, Step, Amount, Side }
-pub struct Paint { pub job: Job, pub title: str, pub names: Vec<str>, pub tokens: Vec<str>, pub lo: f64 = 0.0, pub hi: f64 = 1.0, pub folded: u64 = 0 }
+/// `warm` sets the ramp of what lies under a chart apart from the colours in it.
+pub struct Paint { pub job: Job, pub title: str, pub names: Vec<str>, pub tokens: Vec<str>, pub lo: f64 = 0.0, pub hi: f64 = 1.0, pub folded: u64 = 0, pub warm: bool = false,
+    /// Where each name stands in the key and in a stack: by the colours it was given at first, or as the parts follow each other in the data.
+    pub turn: Vec<f64> = [] }
 
 pub fn one_paint(c: str) -> Paint { Paint { job: .One, title: "", names: [], tokens: [c.clone()] } }
 
@@ -77,7 +80,7 @@ pub fn Paint.of(p: Paint, v: Vals, i: u64) -> str {
         .Amount => {
             if std.f64.is_nan(x) { return "land" }
             let t = if p.hi > p.lo { (x - p.lo) / (p.hi - p.lo) } else { 0.6 }
-            "q${std.f64.round(5.0 + 95.0 * std.f64.clamp(t, 0.0, 1.0)).to_u64()}"
+            "${if p.warm { "w" } else { "q" }}${std.f64.round(5.0 + 95.0 * std.f64.clamp(t, 0.0, 1.0)).to_u64()}"
         }
         .Side => {
             if std.f64.is_nan(x) { return "land" }
@@ -96,7 +99,11 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
             let other = false
             let first = o.legend.len()
             if first == 0 && v.kind == .Text { o.tint = v.col.clone() }
-            for i in 0..p.names.len() {
+            let named: Vec<u64> = Vec.from_fn(p.names.len(), { i => i })
+            // The key goes the way the stack does.
+            let sorts = p.job == .Which && !v.ordered && first == 0
+            if sorts && p.turn.len() == p.names.len() { named.sort_by({ a, b => order(p.turn[a], p.turn[b]) }) }
+            for i in named {
                 let there = used.len() == 0 || view_index(used, p.names[i]) < used.len()
                 if yes_no(p.names) {
                     if p.names[i] == "" || !there { continue }
@@ -110,7 +117,7 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
                 if have.contains(p.names[i]) || !there || o.raws.any({ l => l.0 == p.tokens[i] && l.1 == p.names[i] }) { continue }
                 o.legend.push((p.tokens[i].clone(), if p.names[i] == "" { "Not given" } else { p.names[i].clone() }))
             }
-            if p.job == .Which && !v.ordered && first == 0 { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { let (p, q) = (a.0.len(), b.0.len()); if p != q && a.0.starts_with("s") && b.0.starts_with("s") { p.cmp(q) } else { std.text.cmp(a.0, b.0) } } }) }
+            if sorts && p.turn.len() != p.names.len() { o.legend.sort_by({ a, b => if (a.0 == "other") != (b.0 == "other") { if a.0 == "other" { std.Ordering.Greater } else { std.Ordering.Less } } else { let (p, q) = (a.0.len(), b.0.len()); if p != q && a.0.starts_with("s") && b.0.starts_with("s") { p.cmp(q) } else { std.text.cmp(a.0, b.0) } } }) }
             // The grey marks are the ones without a value.
             if p.title != "" && p.names.len() > 1 && !p.tokens.contains("other") && v.nums.any({ x => std.f64.is_nan(x) }) && v.nums.any({ x => !std.f64.is_nan(x) }) {
                 let t = "No ${soft(p.title)}"
@@ -122,7 +129,7 @@ pub fn Out.key(mut o: Out, p: Paint, v: Vals, used: [str]) {
             if other && p.folded == 0 && grey.len() == 1 && grey[0] != "" { if !have.contains(grey[0]) { o.legend.push(("other", grey[0].clone())) }; return }
             if other && !have.contains("Other") { o.legend.push(("other", if p.folded > 0 { "${p.folded} others" } else { "Other" })) }
         }
-        .Amount => { o.ramp = "{\"c\":\"seq\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}"; no_value(v, p, mut o) }
+        .Amount => { o.ramp = "{\"c\":\"${if p.warm { "warm" } else { "seq" }}\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}"; no_value(v, p, mut o) }
         .Side => { o.ramp = "{\"c\":\"div\",\"lo\":${quoted(brief(v, p.lo))},\"hi\":${quoted(brief(v, p.hi))},\"t\":${quoted(p.title)}}"; no_value(v, p, mut o) }
     }
 }

@@ -1,0 +1,82 @@
+/// What a part of the picture that someone marked with the mouse means as a filter.
+namespace core
+
+priv fn sign_of(op: Op) -> str {
+    match op { .Add => "+", .Sub => "-", .Mul => "*", .Div => "/", .Eq => "=", .Ne => "!=", .Lt => "<", .Gt => ">", .Le => "<=", .Ge => ">=", .Has => "~", .And => "and", .Or => "or" }
+}
+
+/// The formula behind an axis, such as `month(date)`, as a filter says it. Empty when a row alone doesn't tell it, as with an average.
+priv fn asked_as(s: data.Set, e: Expr) -> str {
+    match e {
+        .Name(n) => if find_col(s, n).is_some() && !n.contains("`") { "`$n`" } else { "" }
+        .Words(_) => ""
+        .Quote(t) => if t.contains("'") { "" } else { "'$t'" }
+        .Num(x) => "$x"
+        .When(_, _) => ""
+        .Call { f, args } => {
+            if one_of(f, ["into", "out", "hops", "random"]) || args.len() == 0 { return "" }
+            let bits: Vec<str> = [asked_as(s, a) for a in args]
+            if bits.contains("") { "" } else { "$f(${std.text.join(bits, ",")})" }
+        }
+        .Two { op, a, b } => {
+            let (l, r) = (asked_as(s, a.view()), asked_as(s, b.view()))
+            if l == "" || r == "" { "" } else { "($l ${sign_of(op)} $r)" }
+        }
+        .Not(a) => { let t = asked_as(s, a.view()); if t == "" { "" } else { "not $t" } }
+    }
+}
+/// The same for a whole axis, unless it is a column as it stands, which goes by its name.
+priv fn asks_of(s: data.Set, e: Expr) -> str { if plain_col(e) != "" || has_agg(e) || has_window(e) { "" } else { asked_as(s, e) } }
+
+/// The column the names of these marks come from, for marks that have no place on an axis.
+priv fn named_by(r: Ready) -> str { if r.label is .Some(l) { if l.kind == .Text && l.col != "" { return "\"who\":${quoted(l.col)}" } }; "" }
+
+/// Where each bar or cell along an axis begins and ends, so that a part that is kept holds whole ones: the picture made of it adds up what is in them again.
+priv fn whole_ones(ws: [Drawn], ax: Axis, side_x: bool) -> str {
+    if ax.kind == .Band { return "" }
+    let on: Vec<Ready> = [w.r.clone() for w in ws if w.r.mark == .Cell || w.r.mark == .Bar && w.up == side_x]
+    let slots = slots_on(on, side_x)
+    if slots.is_none() { for r in on { if slots.is_none() && r.far(side_x).is_none() { if r.on(side_x) is .Some(v) { if v.kind == .Num {
+        // A bar for the number 9 stands around it.
+        let wide = step_of(.Some(v.to_owned()), v.nums)
+        let from: Vec<f64> = [x - wide / 2.0 for x in v.nums if std.f64.is_finite(x)]
+        from.sort_by({ a, b => order(a, b) })
+        from.dedup()
+        if wide > 0.0 && std.f64.is_finite(wide) && from.len() > 0 { slots = .Some(Slots { from, wide }) }
+    } } } } }
+    let Option.Some(s) = slots else { return "" }
+    // Whole days are what the page asks for anyway.
+    if s.from.len() > 400 || ax.kind == .Time && std.f64.abs(s.wide - DAY) < 1.0 { return "" }
+    let grain: Grain = .Second
+    if ax.kind == .Time { for r in on { if r.on(side_x) is .Some(v) { grain = v.grain } } }
+    let long = grain == .Month || grain == .Quarter || grain == .Year
+    let ones: Vec<str> = []
+    for i in 0..s.from.len() {
+        let end = if long { step_from(s.from[i], grain, 1) } else { s.from[i] + s.wide }
+        ones.push("[${s.from[i]},${if i + 1 < s.from.len() { std.f64.min(s.from[i + 1], end) } else { end }}]")
+    }
+    ",\"ones\":[${std.text.join(ones, ",")}]"
+}
+
+/// Whether bars grow along this axis: how much of their length was dragged over doesn't narrow anything.
+priv fn long_along(ws: [Drawn], side_x: bool) -> bool { ws.any({ w => w.r.mark == .Bar && w.up != side_x && !w.r.polar && w.r.far(side_x).is_none() }) }
+
+/// Tells the page which stretch of each axis stands where, so that a part of the picture can be kept.
+priv fn cuts(p: Panel, ws: [Drawn], mut o: Out) {
+    let sides: Vec<str> = []
+    for side in [("x", true), ("y", false)] {
+        let ax = if side.1 { p.x.clone() } else { p.y.clone() }
+        let by = if ax.like.col != "" { "\"col\":${quoted(ax.like.col)}" } else { "\"col\":${quoted(ax.title)},\"as\":${quoted(ax.like.asks)}" }
+        if ax.like.col == "" && ax.like.asks == "" || ax.log || ax.kind == .Nothing || !(std.f64.is_finite(ax.lo) && std.f64.is_finite(ax.hi)) { continue }
+        if ax.kind == .Band {
+            if ax.levels.len() > 200 { continue }
+            let ts = ax.ticks(0.0)
+            let list = std.text.join(["[${px(ax.pos(ts[i].at))},${quoted(ax.levels[i])}]" for i in 0..ax.levels.len()], ",")
+            sides.push("\"${side.0}\":{$by,\"names\":[$list]}")
+        } else { sides.push("\"${side.0}\":{$by,\"time\":${ax.kind == .Time},\"a\":${px(ax.a)},\"b\":${px(ax.b)},\"lo\":${ax.lo},\"hi\":${ax.hi}${whole_ones(ws, ax, side.1)}${if long_along(ws, side.1) { ",\"long\":true" } else { "" }}}") }
+    }
+    if sides.len() == 0 { for w in ws { if w.r.mark == .Cell || w.r.mark == .Dot { let who = named_by(w.r); if who != "" { sides.push(who); break } } } }
+    let b = p.box
+    sides.push("\"box\":[${px(b.x)},${px(b.y)},${px(b.x + b.w)},${px(b.y + b.h)}]")
+    o.cuts.push("{${std.text.join(sides, ",")}}")
+}

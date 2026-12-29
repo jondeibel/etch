@@ -1,0 +1,78 @@
+/// Ranges drawn as a line, and where the words beside them go. On such a line 3.9 would read as -3.9.
+namespace core
+
+/// The level and upright lines from one value to another that these layers draw on a panel, as thin boxes.
+priv fn whiskers(ws: [Drawn], p: Panel) -> Vec<place.Rect> {
+    let out: Vec<place.Rect> = []
+    for w in ws {
+        if w.r.mark != .Rule || w.r.about.is_some() || w.x.len() == 0 || w.y.len() == 0 || (w.x2.len() == 0 && w.y2.len() == 0) { continue }
+        for i in mine(w, p) {
+            let (x, y) = (p.x.pos(w.x[i]), p.y.pos(w.y[i]))
+            if line_box(x, y, if w.x2.len() > 0 { p.x.pos(w.x2[i]) } else { x }, if w.y2.len() > 0 { p.y.pos(w.y2[i]) } else { y }) is .Some(q) { out.push(q) }
+        }
+    }
+    out
+}
+/// None for a line that slopes.
+priv fn line_box(x: f64, y: f64, x2: f64, y2: f64) -> Option<place.Rect> {
+    if !std.f64.is_finite(x + y + x2 + y2) || std.f64.abs(x - x2) > 1.0 && std.f64.abs(y - y2) > 1.0 { return .None }
+    .Some(place.Rect { x: std.f64.min(x, x2) - 1.0, y: std.f64.min(y, y2) - 1.0, w: std.f64.abs(x - x2) + 2.0, h: std.f64.abs(y - y2) + 2.0 })
+}
+/// A bar together with the range line that sticks out of it, so that its figure stands past both.
+priv fn with_whisker(bar: place.Rect, up: bool, lines: [place.Rect]) -> place.Rect {
+    let r = bar.clone()
+    for q in lines {
+        if up && q.w <= 2.0 && q.x + 1.0 >= bar.x && q.x + 1.0 <= bar.x + bar.w && q.y <= bar.y + bar.h && q.y + q.h >= bar.y {
+            let end = std.f64.max(r.y + r.h, q.y + q.h)
+            r.y = std.f64.min(r.y, q.y); r.h = end - r.y
+        }
+        if !up && q.h <= 2.0 && q.y + 1.0 >= bar.y && q.y + 1.0 <= bar.y + bar.h && q.x <= bar.x + bar.w && q.x + q.w >= bar.x {
+            let end = std.f64.max(r.x + r.w, q.x + q.w)
+            r.x = std.f64.min(r.x, q.x); r.w = end - r.x
+        }
+    }
+    r
+}
+/// Whether a dot or a word with a label stands in the middle of a line along its row, so that the label goes over it and the rows need room for that.
+priv fn held_on_lines(ws: [Drawn]) -> bool {
+    for w in ws {
+        if w.r.label.is_none() || w.r.mark != .Dot && w.r.mark != .Text || w.x.len() == 0 || w.y.len() == 0 { continue }
+        // Three dots of a row are joined, and the one in the middle has a line on both sides.
+        if w.r.mark == .Dot && w.r.color.is_some() && w.r.size.is_none() {
+            let each: Map<u64, u64> = Map.new()
+            for y in w.y { let had = each.lookup(y.to_bits()) ?? 0; each.insert(y.to_bits(), had + 1); if had == 2 { return true } }
+        }
+        for q in ws {
+            if q.r.mark != .Rule && q.r.mark != .Arrow || q.r.about.is_some() || q.x2.len() == 0 || q.y.len() == 0 { continue }
+            for i in 0..w.r.n { for k in 0..q.r.n { if w.y[i] == q.y[k] && w.x[i] > std.f64.min(q.x[k], q.x2[k]) && w.x[i] < std.f64.max(q.x[k], q.x2[k]) { return true } } }
+        }
+    }
+    false
+}
+/// How much room labels need past the first and the last dot of the rows, beyond what the scale leaves there anyway. Only dots at the end of a line need it.
+priv fn words_past_ends(ws: [Drawn], ax: Axis, wide: f64) -> (f64, f64) {
+    let (before, after) = (0.0f64, 0.0f64)
+    if !(ax.hi > ax.lo) || ax.log { return (before, after) }
+    let ruled = ws.any({ q => q.r.mark == .Rule && q.r.about.is_none() && q.x2.len() > 0 && q.y.len() > 0 })
+    for w in ws {
+        let .Some(t) = w.r.label else { continue }
+        if w.r.mark != .Dot || w.r.size.is_some() || !(ruled || w.r.color.is_some()) { continue }
+        let first: Map<u64, (f64, f64)> = Map.new()
+        for i in 0..w.r.n { if std.f64.is_finite(w.x[i]) { let had = first.lookup(w.y[i].to_bits()) ?? (w.x[i], w.x[i]); first.insert(w.y[i].to_bits(), (std.f64.min(had.0, w.x[i]), std.f64.max(had.1, w.x[i]))) } }
+        // With a line of its own under them, the ends are those of the line.
+        for q in ws { if q.r.mark == .Rule && q.r.about.is_none() && q.x2.len() > 0 && q.y.len() > 0 { for i in 0..q.r.n {
+            let (lo, hi) = (std.f64.min(q.x[i], q.x2[i]), std.f64.max(q.x[i], q.x2[i]))
+            let had = first.lookup(q.y[i].to_bits()) ?? (lo, hi)
+            if std.f64.is_finite(lo + hi) { first.insert(q.y[i].to_bits(), (std.f64.min(had.0, lo), std.f64.max(had.1, hi))) }
+        } } }
+        for i in 0..w.r.n {
+            let .Some(e) = first.lookup(w.y[i].to_bits()) else { continue }
+            if !ruled && e.0 == e.1 { continue }
+            let need = std.f64.min(width_of(label_at(t, i), "label") + 12.0, wide * 0.25)
+            let per = wide / (ax.hi - ax.lo)
+            if w.x[i] == e.1 { after = std.f64.max(after, need - (ax.hi - w.x[i]) * per) }
+            if w.x[i] == e.0 && e.0 != e.1 { before = std.f64.max(before, need - (w.x[i] - ax.lo) * per) }
+        }
+    }
+    (before, after)
+}

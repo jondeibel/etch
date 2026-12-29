@@ -2,10 +2,43 @@
 namespace core
 
 /// `Short` is a stretch of time in two parts (17:05) and `Long` one in three (2:36:43).
-@derive(Copy, Eq, Show) pub enum Unit { Plain, Dollar, Percent, Short, Long, Year }
+@derive(Copy, Eq, Show) pub enum Unit { Plain, Dollar, Percent, Short, Long, Year, Euro, Pound, Yen, Rupee, Celsius, Fahrenheit, Degree }
 
 /// How many parts a unit of time has, 0 for anything else.
 pub fn parts_of(u: Unit) -> u64 { match u { .Short => 2, .Long => 3, _ => 0 } }
+
+/// The sign of a currency, which stands before the number.
+pub fn money_sign(u: Unit) -> str { match u { .Dollar => "$$", .Euro => "€", .Pound => "£", .Yen => "¥", .Rupee => "₹", _ => "" } }
+pub fn is_money(u: Unit) -> bool { money_sign(u) != "" }
+pub fn one_of_degrees(u: Unit) -> bool { u == .Celsius || u == .Fahrenheit }
+/// What stands right behind the number.
+pub fn unit_tail(u: Unit) -> str { match u { .Percent => "%", .Celsius => "°C", .Fahrenheit => "°F", .Degree => "°", _ => "" } }
+/// The unit that cells were written with, when it goes with every number. Kilograms and the like stand in the name.
+pub fn signed_unit(t: str) -> Unit {
+    match lower(t) { "$" => .Dollar, "%" => .Percent, "€" => .Euro, "£" => .Pound, "¥" => .Yen, "₹" => .Rupee, "°c" => .Celsius, "°f" => .Fahrenheit, "°" => .Degree, _ => .Plain }
+}
+/// The unit a name ends in: `cost_gbp` is in pounds and `outside_c` in degrees.
+priv fn named_unit(name: str) -> Unit {
+    let t = pretty(name)
+    let last = if (try std.text.rfind(t, " ")) is .Ok(k) { t[k + 1..t.len()].clone() } else { return .Plain }
+    match upper(last) { "EUR" => .Euro, "EUROS" => .Euro, "GBP" => .Pound, "POUNDS" => .Plain, "JPY" => .Yen, "YEN" => .Yen, "INR" => .Rupee, "RUPEES" => .Rupee, "°C" => .Celsius, "°F" => .Fahrenheit, _ => signed_unit(last.replace("(", "").replace(")", "")) }
+}
+priv fn unit_for(c: data.Col, nums: [f64]) -> Unit {
+    if c.clock == 2 { return .Short }
+    if c.clock == 3 { return .Long }
+    if signed_unit(c.unit) != .Plain { return signed_unit(c.unit) }
+    if c.unit != "" { return .Plain }
+    if c.years || c.kind == .Num && are_years(c.name, nums) { return .Year }
+    if c.kind != .Num { return .Plain }
+    let own = named_unit(c.name)
+    if own != .Plain { own } else { unit_of(c.name) }
+}
+/// "Cost GBP" is Cost where every number has its £.
+priv fn without_sign(title: str, u: Unit) -> str {
+    let ends: Vec<str> = match u { .Dollar => [" $$", " USD", " ($$)"], .Euro => [" €", " EUR", " (€)", " euros"], .Pound => [" £", " GBP", " (£)"], .Yen => [" ¥", " JPY", " (¥)", " yen"], .Rupee => [" ₹", " INR", " (₹)", " rupees"], .Celsius => [" °C", " (°C)"], .Fahrenheit => [" °F", " (°F)"], .Degree => [" (°)"], _ => [] }
+    for t in ends { if lower(title).ends_with(lower(t)) && title.len() > t.len() { return title[0..title.len() - t.len()].clone() } }
+    title.clone()
+}
 
 /// For text, `nums` are positions in `levels`. `step` is the width of a bin, or 0.
 pub struct Vals {
@@ -18,6 +51,8 @@ pub struct Vals {
     pub unit: Unit = .Plain
     pub grain: Grain = .Day
     pub step: f64 = 0.0
+    /// Its cells lie around their place, not after it.
+    pub mid: bool = false
     pub log: bool = false
     /// The numbers add up to something, so bars of them may be stacked.
     pub adds: bool = true
@@ -34,12 +69,18 @@ pub struct Vals {
     pub base: str = ""
     /// The column these values are, when a filter on it would mean the same as cutting the axis.
     pub col: str = ""
+    /// Where that isn't a column but a formula, such as `month(date)`: the formula, as a filter says it.
+    pub asks: str = ""
     /// Named as they are in the data, with nothing worked out.
     pub as_is: bool = false
+    /// Says which of the grouped things an item is, such as the hour of a total for each hour, and not how much it is.
+    pub key: bool = false
     /// The axis runs from large to small; the numbers are held negated.
     pub flip: bool = false
     /// A distance from something, written `+4` when above it.
     pub signed: bool = false
+    /// So many decimals were asked for, as in `{x:.1f}`, and all of them are written: 5.0. Below zero nobody asked.
+    pub deep: i64 = -1
     /// When several columns are shown as one and are measured differently, what each value is measured in.
     pub units: Vec<Unit> = []
     /// Only counts off, as in `k=1..12`, so its highest and lowest say nothing.
@@ -98,10 +139,10 @@ pub fn match_rows(d: data.Data, set: u64, col: u64, of: u64, key: u64) -> Vec<u3
         })
     }
     let at: Map<str, u32> = Map.with_capacity(far.rows)
-    for i in 0..far.rows { at.ensure(cell(far.cols[key], i), i.to_u32()) }
+    for i in 0..far.rows { at.ensure(true_cell(far.cols[key], i), i.to_u32()) }
     // A key such as `users.id` names the table before its dot.
     Vec.from_fn(d.sets[set].rows, { i =>
-        let t = cell(c, i)
+        let t = true_cell(c, i)
         at.get_cloned_str(t) ?? (if (try std.text.find(t, ".")) is .Ok(k) { at.get_cloned_str(t[0..k]) ?? NONE } else { NONE })
     })
 }
@@ -197,17 +238,17 @@ pub fn shared_key(d: data.Data, set: u64, of: u64) -> Option<(u64, u64)> {
 priv fn names_rows(d: data.Data, set: u64, col: u64, of: u64, key: u64, least: u64) -> bool {
     let far = d.sets[of].cols[key]
     let seen: Set<str> = Set.new()
-    for i in 0..d.sets[of].rows { let t = cell(far, i); if t != "" && !seen.insert(t) { return false } }
+    for i in 0..d.sets[of].rows { let t = true_cell(far, i); if t != "" && !seen.insert(t) { return false } }
     let hit: Set<str> = Set.new()
-    for i in 0..d.sets[set].rows { let t = cell(d.sets[set].cols[col], i); if seen.contains(t) { hit.insert(t); if hit.len() >= least { return true } } }
+    for i in 0..d.sets[set].rows { let t = true_cell(d.sets[set].cols[col], i); if seen.contains(t) { hit.insert(t); if hit.len() >= least { return true } } }
     false
 }
 
 /// Whether every name in the column is a row of the other table.
 priv fn matched(d: data.Data, set: u64, col: u64, of: u64, key: u64) -> bool {
     let seen: Set<str> = Set.new()
-    for i in 0..d.sets[of].rows { seen.insert(cell(d.sets[of].cols[key], i)) }
-    for i in 0..d.sets[set].rows { let t = cell(d.sets[set].cols[col], i); if t != "" && !seen.contains(t) { return false } }
+    for i in 0..d.sets[of].rows { seen.insert(true_cell(d.sets[of].cols[key], i)) }
+    for i in 0..d.sets[set].rows { let t = true_cell(d.sets[set].cols[col], i); if t != "" && !seen.contains(t) { return false } }
     true
 }
 
@@ -305,6 +346,8 @@ pub fn pretty(name: str) -> str {
     if out.ends_with(" mi") && name.ends_with("Mi") { out = "${out[0..out.len() - 3]} MiB" }
     if out.ends_with(" gi") && name.ends_with("Gi") { out = "${out[0..out.len() - 3]} GiB" }
     out = std.text.join([known_short(w) for w in out.split(" ")], " ")
+    // `outside_c` is a temperature, `vitamin_c` isn't.
+    if out.ends_with(" c") || out.ends_with(" C") || out.ends_with(" f") || out.ends_with(" F") { let head = lower(out[0..out.len() - 2]); if ["temp", "outside", "inside", "indoor", "outdoor", "ambient", "air", "water", "sea", "surface", "room", "body", "oven", "cpu", "gpu", "coolant", "battery", "high", "low", "feels like", "dew point"].any({ w => head == w || head.ends_with(" $w") || head.starts_with("$w ") || head.contains("temperature") }) { out = "${out[0..out.len() - 2]} °${if out.ends_with("c") || out.ends_with("C") { "C" } else { "F" }}" } }
     // "Miles_per_Gallon" is one phrase, so only its first word keeps a capital.
     if !out.contains(" per ") { return out.trim() }
     let words: Vec<str> = [w.clone() for w in out.trim().split(" ")]
@@ -487,7 +530,8 @@ pub fn settle_levels(mut v: Vals) {
         let last: f64 = if lo > 12.0 { 27.0 } else { 12.0 }
         let runs_over = true
         for i in 1..ranks.len() { if !(ranks[i] == ranks[i - 1] + 1.0 || ranks[i - 1] == last && ranks[i] == first) { runs_over = false } }
-        if runs_over { v.ordered = true; return }
+        // All seven days from a Wednesday on are only where the data began; a week starts on Monday, or where it was put on Saturday or Sunday.
+        if runs_over && !(ranks.len() == 7 && lo > 12.0 && ranks[0] > 21.0 && ranks[0] < 26.0) { v.ordered = true; return }
     }
     let idx: Vec<u64> = Vec.from_fn(ranks.len(), { i => i })
     idx.sort_by({ a, b => order(ranks[a], ranks[b]) })
@@ -626,6 +670,8 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
     let .Some(r) = reach(d, sc.set, name) else { return .None }
     if r.set == sc.set && r.rows.is_none() { if end_names(d, sc, r.col) is .Some(v) { return .Some(v) } }
     let c = d.sets[r.set].cols[r.col]
+    let texts = if c.hid { c.true_texts.view_of() } else { c.texts.view_of() }
+    let every = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
     let n = sc.items.row.len()
     let rows: Vec<u32> = match r.rows {
         .None => sc.items.row.clone()
@@ -637,19 +683,19 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
         for k in rows {
             let i = k.to_u64()
             // A space left behind a name doesn't make it another name.
-            if i >= c.texts.len() || c.texts[i] == "" { nums.push(std.f64.NAN) } else { nums.push(at.ensure(if c.texts[i].ends_with(" ") { c.texts[i].trim_end().clone() } else { c.texts[i].clone() }, 0).to_f64()) }
+            if i >= texts.len() || texts[i] == "" { nums.push(std.f64.NAN) } else { nums.push(at.ensure(if texts[i].ends_with(" ") { texts[i].trim_end().clone() } else { texts[i].clone() }, 0).to_f64()) }
         }
         let v = Vals { kind: .Text, nums, levels: at.keys(), title: title_of(d.sets[r.set], r.col), adds: false }
         settle_levels(mut v)
         return .Some(v)
     }
-    let nums: Vec<f64> = [if k.to_u64() < c.nums.len() { c.nums[k.to_u64()] } else { std.f64.NAN } for k in rows]
+    let nums: Vec<f64> = [if k.to_u64() < every.len() { every[k.to_u64()] } else { std.f64.NAN } for k in rows]
     if c.kind == .Time { plain_dates(mut nums) }
     // The whole column tells how exact its dates are; one day that is left of many may happen to be the first of a year.
-    let grain = if c.kind == .Time { let whole = c.nums.clone(); plain_dates(mut whole); grain_of(whole) } else { Grain.Day }
+    let grain = if c.kind == .Time { let whole = every.to_vec(); plain_dates(mut whole); grain_of(whole) } else { Grain.Day }
     // Written as `2024 Q1`, so shown that way too.
-    if grain == .Month && c.texts.any({ t => t.contains("Q") || t.contains("q") }) { grain = .Quarter }
-    let unit = if c.clock == 2 { Unit.Short } else { if c.clock == 3 { Unit.Long } else { if c.unit == "$" { Unit.Dollar } else { if c.unit == "%" { Unit.Percent } else { if c.unit != "" { Unit.Plain } else { if c.years || c.kind == .Num && are_years(c.name, nums) { Unit.Year } else { unit_of(c.name) } } } } } }
+    if grain == .Month && texts.any({ t => t.contains("Q") || t.contains("q") }) { grain = .Quarter }
+    let unit = unit_for(c, nums)
     let w = lower(c.name)
     let adds = c.kind == .Num && !c.flat && unit != .Percent && unit != .Year && additive(w) && !(c.clock > 0 && of_day(w)) && !(c.kind == .Num && just_counts(nums))
     let title = title_of(d.sets[r.set], r.col)
@@ -659,7 +705,7 @@ priv fn column(d: data.Data, sc: Scope, name: str) -> Option<Vals> {
         if lower(title).ends_with(end) { title = title[0..title.len() - end.len()].clone() }
         if lower(title) != lower(c.unit) { title = "$title (${c.unit})" }
     }
-    if unit == .Dollar { for t in [" $", " USD", " usd"] { if title.ends_with(t) && title.len() > t.len() { title = title[0..title.len() - t.len()].clone() } } }
+    title = without_sign(title, unit)
     .Some(Vals { kind: c.kind, nums, levels: [], title, unit, grain, adds, made: c.run })
 }
 
@@ -671,7 +717,7 @@ priv fn end_names(d: data.Data, sc: Scope, col: u64) -> Option<Vals> {
     let far = d.sets[of]
     let name = far.cols[name_col(far)]
     let rows = match_rows(d, sc.set, col, of, k.key)
-    let texts: Vec<str> = Vec.from_fn(sc.items.row.len(), { i => let r = sc.items.row[i].to_u64(); if rows[r] == NONE { cell(d.sets[sc.set].cols[col], r) } else { cell(name, rows[r].to_u64()) } })
+    let texts: Vec<str> = Vec.from_fn(sc.items.row.len(), { i => let r = sc.items.row[i].to_u64(); if rows[r] == NONE { true_cell(d.sets[sc.set].cols[col], r) } else { true_cell(name, rows[r].to_u64()) } })
     .Some(from_texts(texts, if col == k.from { "From" } else { "To" }))
 }
 
@@ -679,7 +725,7 @@ priv fn end_ids(d: data.Data, sc: Scope, name: str) -> Vec<str> {
     let .Some(k) = d.sets[sc.set].link else { return [] }
     let .Some(r) = reach(d, sc.set, name) else { return [] }
     if k.of.is_none() || k.of == .Some(sc.set) || r.set != sc.set || r.rows.is_some() || (r.col != k.from && r.col != k.to) { return [] }
-    [lower(cell(d.sets[sc.set].cols[r.col], i.to_u64())) for i in sc.items.row]
+    [lower(true_cell(d.sets[sc.set].cols[r.col], i.to_u64())) for i in sc.items.row]
 }
 
 priv fn missing(d: data.Data, sc: Scope, name: str) -> Fault {
@@ -784,6 +830,8 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
                 for k in 0..ids.len() { out[ids[k]] = if k > 0 && xs[ids[k]] == xs[ids[k - 1]] { out[ids[k - 1]] } else { (k + 1).to_f64() } }
             }
             "smooth" => {
+                let at: Vec<f64> = if given { [run.ord[i] for i in ids] } else { [] }
+                if ids.len() <= 4000 && uneven(at) { let q = loess(at, [xs[i] for i in ids]); for k in 0..ids.len() { out[ids[k]] = q[k] }; continue }
                 let half = std.num.max(ids.len() / 24, 2)
                 for k in 0..ids.len() {
                     let a = if k > half { k - half } else { 0 }
@@ -873,7 +921,12 @@ priv fn of_day(w: str) -> bool {
 /// A round step for this unit: 15 seconds or 10 minutes for times, 20 or 50 for other numbers.
 pub fn step_for(u: Unit, lo: f64, hi: f64, want: f64) -> f64 {
     let raw = (hi - lo) / std.f64.max(want, 1.0)
-    if parts_of(u) == 0 || raw > 21600.0 { return nice_step(lo, hi, want) }
+    if parts_of(u) == 0 || raw > 21600.0 {
+        let s = nice_step(lo, hi, want)
+        // 0, 2, 4 is read sooner than 0.0, 2.5, 5.0.
+        for low in [2.5f64, 0.25, 0.025] { if std.f64.abs(s - low) < low * 1e-6 { return low * 0.8 } }
+        return s
+    }
     for s in [1.0f64, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 60.0, 120.0, 180.0, 300.0, 600.0, 900.0, 1200.0, 1800.0, 3600.0, 7200.0, 10800.0] { if s >= raw * 0.9999 { return s } }
     21600.0
 }
@@ -931,6 +984,9 @@ priv fn bins(v: Vals, want: f64) -> Vals {
 /// 0.56 as 56, not 56.00000000000001, which would leave the rows that are exactly 56% out of `>=56%`.
 priv fn hundred(x: f64) -> f64 { std.f64.round(x * 1e10) / 1e8 }
 
+/// Whether this second part of a `round` came from a format such as `:.1f`, whose decimals are all written.
+pub fn is_format(places: Expr) -> bool { places is .Quote(_) }
+priv fn bare_of_percent(t: str) -> str { if t.ends_with("%") { t[0..t.len() - 1].clone() } else { t.clone() } }
 priv fn literal(e: Expr) -> f64 { match e { .Num(n) => n, .Call { f, args } => if f == "pct" { hundred(literal(args[0])) } else { std.f64.NAN }, _ => std.f64.NAN } }
 
 /// Whether the 50 in `50%` is meant next to these numbers, and not 0.5: they are in percent, or run far past 1.
@@ -994,7 +1050,8 @@ pub fn things(s: data.Set) -> str {
     // One row for each day.
     if s.rows > 6 && s.rows <= 200000 { for c in s.cols { if c.kind == .Time && c.clock == 0 {
         let seen: Set<u64> = Set.new()
-        if c.nums.all({ x => x % DAY == 0.0 && seen.insert(x.to_bits()) }) && range_of(c.nums).1 - range_of(c.nums).0 < s.rows.to_f64() * 2.0 * DAY { return "days" }
+        let days = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+        if days.all({ x => x % DAY == 0.0 && seen.insert(x.to_bits()) }) && range_of(days).1 - range_of(days).0 < s.rows.to_f64() * 2.0 * DAY { return "days" }
     } } }
     "rows"
 }
@@ -1032,8 +1089,8 @@ priv fn by_links(d: data.Data, sc: Scope, f: str, args: [Expr]) -> Vals fails { 
         for a in args {
             let want = lower(expr_name(a))
             let hit = false
-            for i in 0..far.rows { if !hit && far.cols.any({ c => c.kind == .Text && lower(cell(c, i)) == want }) { n[i] = 0.0; next.push(i.to_u32()); starts.push(expr_name(a)); hit = true } }
-            if !hit { let c = far.cols[name_col(far)]; fail .Say { text: "`hops()` counts steps from one of ${far.name}, and none is called `${expr_name(a)}`. ${nearest(expr_name(a), [cell(c, i) for i in 0..far.rows])}" } }
+            for i in 0..far.rows { if !hit && far.cols.any({ c => c.kind == .Text && lower(true_cell(c, i)) == want }) { n[i] = 0.0; next.push(i.to_u32()); starts.push(expr_name(a)); hit = true } }
+            if !hit { let c = far.cols[name_col(far)]; fail .Say { text: "`hops()` counts steps from one of ${far.name}, and none is called `${expr_name(a)}`. ${nearest(expr_name(a), [true_cell(c, i) for i in 0..far.rows])}" } }
         }
         if starts.len() == 0 { fail .Say { text: "`hops()` needs the one to count from: `hops(\"NAME\")`" } }
         let k: u64 = 0
@@ -1089,8 +1146,8 @@ priv fn led_to(d: data.Data, sc: Scope, f: str, args: [Expr]) -> Vals fails { Fa
     let word = if args[0] is .Quote(s) { s.clone() } else { if args[0] is .Name(s) { if reach(d, of, s).is_none() { s.clone() } else { "" } } else { "" } }
     let from: Vec<bool> = if word != "" {
         let c = far.cols[name_col(far)]
-        let hit: Vec<bool> = Vec.from_fn(far.rows, { i => lower(cell(c, i)) == lower(word) })
-        if !hit.any({ h => h }) { fail .Say { text: "none of `${far.name}` is called `$word`. ${nearest(word, [cell(c, i) for i in 0..far.rows])}" } }
+        let hit: Vec<bool> = Vec.from_fn(far.rows, { i => lower(true_cell(c, i)) == lower(word) })
+        if !hit.any({ h => h }) { fail .Say { text: "none of `${far.name}` is called `$word`. ${nearest(word, [true_cell(c, i) for i in 0..far.rows])}" } }
         hit
     } else {
         let v = eval(d, scope_all(d, of), args[0], .None, Run { part: [], ord: [] })?
@@ -1122,12 +1179,13 @@ pub fn eval(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) 
     match e {
         .Num(x) => numbers(Vec.filled(n, x), "")
         .When(x, _) => Vals { kind: .Time, nums: Vec.filled(n, x), levels: [], adds: false }
+        .Words(s) => Vals { kind: .Text, nums: Vec.filled(n, 0.0), levels: [s.clone()], adds: false }
         .Quote(s) => {
             if s.trim() == s { if column(d, sc, s) is .Some(v) { return pick(move v, g) } }
             Vals { kind: .Text, nums: Vec.filled(n, 0.0), levels: [s.clone()], adds: false }
         }
         .Name(s) => {
-            if lower(s) == "field" && sc.fields.len() > 1 {
+            if lower(s) == "field" && sc.fields.len() > 0 {
                 let v = Vals { kind: .Text, nums: [k.to_f64() for k in sc.items.fld], levels: [pretty(f) for f in sc.fields], ordered: true, title: "", adds: false }
                 return pick(move v, g)
             }
@@ -1177,6 +1235,17 @@ priv fn side(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run)
     eval(d, sc, e, g, run)?
 }
 
+/// Where a test of smaller or larger has nothing to go by, because the number is missing.
+priv fn unsure(d: data.Data, sc: Scope, e: Expr, n: u64, g: Option<view Groups>, run: Run) -> Vec<bool> fails { Fault } {
+    let out: Vec<bool> = Vec.filled(n, false)
+    if e is .Not(a) { return unsure(d, sc, a.view(), n, g, run)? }
+    if e is .Two { op, a, b } {
+        if op == .And || op == .Or { let (p, q) = (unsure(d, sc, a.view(), n, g, run)?, unsure(d, sc, b.view(), n, g, run)?); return [p[i] || q[i] for i in 0..n] }
+        if op == .Lt || op == .Le || op == .Gt || op == .Ge { for part in [a.view(), b.view()] { if part is .Name(_) { let v = eval(d, sc, part, g, run)?; if v.kind != .Text && v.nums.len() == n { for i in 0..n { if std.f64.is_nan(v.nums[i]) { out[i] = true } } } } } }
+    }
+    out
+}
+
 /// What `if` gives back: words in quotes are always those words, even when a column has the same name.
 priv fn answer_of(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     if e is .Quote(s) { let n = eval(d, sc, .Num(0.0), g, run)?.nums.len(); return from_texts(Vec.filled(n, s.clone()), "") }
@@ -1188,8 +1257,20 @@ priv fn is_ratio(e: Expr, v: Vals) -> bool {
     match e {
         .Two { op, a, b } => op == .Div || (op == .Sub && b.view() is .Num(k) && k == 1.0 && is_ratio(a.view(), v))
         .Name(_) => v.unit == .Plain && v.nums.any({ x => x > 0.0 && x < 1.0 }) && v.nums.all({ x => std.f64.is_nan(x) || std.f64.abs(x) <= 1.0 })
+        .Call { f, args } => f == "avg" && args.len() == 1 && (yes_or_no(args[0], 1.0) || is_test(args[0]))
         _ => false
     }
+}
+
+/// Whether a formula is a test that each row meets or doesn't, such as `price>5`.
+priv fn is_test(e: Expr) -> bool { match e { .Not(_) => true, .Two { op, .. } => op == .Eq || op == .Ne || op == .Lt || op == .Gt || op == .Le || op == .Ge || op == .Has || op == .And || op == .Or, _ => false } }
+
+/// Whether a formula says `top` for some rows and 0 for the others, so that its average is how many of them do: `if(late, 100, if(broken, 100, 0))`.
+priv fn yes_or_no(e: Expr, top: f64) -> bool {
+    let .Call { f, args } = e else { return false }
+    if f != "if" || args.len() != 3 { return false }
+    for k in 1u64..3 { let ok = if args[k] is .Num(q) { q == 0.0 || q == top } else { yes_or_no(args[k], top) }; if !ok { return false } }
+    true
 }
 
 /// "Actual per plan" times a hundred, in the words people use for it.
@@ -1226,6 +1307,19 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         if y.kind == .Num { x = part_number(a, x) }
         if x.kind == .Num { y = part_number(b, y) }
     }
+    // `month(date)=8` is August, and `month(date)>=Aug` goes by the year and not by the alphabet.
+    if (op == .Eq || op == .Ne) && x.kind == .Text && y.kind == .Num { x = part_number(a, x) }
+    if (op == .Lt || op == .Gt || op == .Le || op == .Ge) && x.kind == .Text && y.kind == .Text { if in_turn(x, y) is .Some(q) { x = q.0.clone(); y = q.1.clone() } }
+    // `weekday(date)=Monday` is the day that is written Mon here, and the other way round.
+    if (op == .Eq || op == .Ne) && x.kind == .Text && y.kind == .Text {
+        for t in mut y.levels {
+            let .Some(k) = calendar_place(t) else { continue }
+            if x.levels.any({ q => lower(q) == lower(t) }) { continue }
+            for q in x.levels { if calendar_place(q) is .Some(p) { if p == k { t = q.clone(); break } } }
+        }
+    }
+    // `hour>=19` on a clock is 19:00, and not 19 minutes past midnight.
+    if !math && parts_of(x.unit) > 0 && x.kind == .Num && (b is .Num(_)) && parts_of(y.unit) == 0 { y.nums = [on_clock(x, q) for q in y.nums] }
     // A date in quotes is still a date; anything else in quotes next to one can only be a mistake.
     let ranks = op == .Lt || op == .Gt || op == .Le || op == .Ge
     if op != .Mul && op != .Div {
@@ -1245,12 +1339,13 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         if (op == .Mul || op == .Div) && (x.kind == .Time || y.kind == .Time) { fail .Say { text: "a date can't be ${if op == .Mul { "multiplied" } else { "divided" }}; ${soft(if x.kind == .Time { x.title } else { y.title })} is a date already, and `date+7` is a week later" } }
         if op == .Add && (x.kind == .Text || y.kind == .Text) {
             // Where one part is missing the other stands alone, without the signs that joined them.
-            let fixed_a = a is .Quote(_)
-            let fixed_b = b is .Quote(_)
+            let fixed_a = a is .Quote(_) || a is .Words(_)
+            let fixed_b = b is .Quote(_) || b is .Words(_)
             let t = from_texts(Vec.from_fn(n, { i =>
                 let (no_x, no_y) = (std.f64.is_nan(x.nums[i]), std.f64.is_nan(y.nums[i]))
-                if no_x || no_y { if (no_x && no_y) || (no_x && fixed_b) || (no_y && fixed_a) { "" } else { if no_y { bare_end(say_at(x, i)) } else { say_at(y, i) } } } else { put_together(say_at(x, i), say_at(y, i)) }
+                if no_x || no_y { if (no_x && no_y) || (no_x && fixed_b) || (no_y && fixed_a) { "" } else { if no_y { bare_end(say_at(x, i)) } else { say_at(y, i) } } } else if x.deep >= 0 && say_at(y, i).starts_with("%") { "${bare_of_percent(say_at(x, i))}${say_at(y, i)}" } else { put_together(say_at(x, i), say_at(y, i)) }
             }), if x.title != "" { x.title } else { y.title })
+            t.deep = y.deep
             return t
         }
         if g is .Some(gs) {
@@ -1399,6 +1494,14 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         }
         let v = eval(d, sc, args[0], .None, Run { part: [], ord: [] })?
         if (v.kind == .Text) && f != "count" && f != "unique" && f != "first" && f != "last" { fail .Say { text: "`$f()` needs numbers, and ${v.title} is text; `count()` and `unique()` work on text" } }
+        // Yes counts as 1 and no as 0: a total is how many rows meet the test, an average which part of them does.
+        if v.kind == .Flag && (f == "sum" || f == "avg" || f == "count" && is_test(args[0])) {
+            let which = in_words(args[0])
+            let q = numbers([tidy(x, x) for x in reduce(if f == "avg" { "avg" } else { "sum" }, v.nums, gs)], "${if f == "avg" { "Share" } else { "Number" }} of $set_name${if which == "" { "" } else { " with $which" }}")
+            q.adds = f != "avg"
+            q.counted = f != "avg"
+            return q
+        }
         let nums = [tidy(x, x) for x in reduce(f, v.nums, gs)]
         let r = v.clone()
         r.nums = nums
@@ -1406,6 +1509,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         r.adds = f == "count" || (f == "sum" && (v.adds || v.kind != .Num || !picks_out(args[0])))
         if f == "count" || f == "unique" { r = numbers(r.nums.clone(), if f == "count" { if v.kind == .Flag { "Number of $set_name" } else { "Number of ${soft(v.title)}" } } else { "Different ${soft(v.title)}" }); r.adds = f == "count"; r.counted = true; return r }
         r.base = v.title.clone()
+        if f == "avg" && v.title == "" && yes_or_no(args[0], 100.0) { r.unit = .Percent; return r }
         // What came in less what went out is a balance and not a total.
         if f == "sum" { if args[0] is .Call { f: g2, args: q } { if g2 == "if" && q.len() == 3 && expr_name(q[1]) == expr_name(q[2]) && (q[1] is .Two { .. }) != (q[2] is .Two { .. }) {
             r.title = if v.title == "" { "Net number of $set_name" } else { "Net ${soft(v.title)}" }
@@ -1480,12 +1584,15 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         // `if(net>0, hours)` leaves the others blank, and blank next to numbers or dates is no text.
         if args[2] is .Quote(q) { if q == "" && a.kind != .Text { b = Vals { nums: Vec.filled(a.nums.len(), std.f64.NAN), title: "", ..a.clone() } } }
         if args[1] is .Quote(q) { if q == "" && b.kind != .Text { a = Vals { nums: Vec.filled(b.nums.len(), std.f64.NAN), title: "", ..b.clone() } } }
+        // A night without a coffee hour is neither before nor after 2 pm.
+        let blank = unsure(d, sc, args[0], v.nums.len(), g, run)?
+        for i in 0..v.nums.len() { if v.nums[i] != 1.0 && blank[i] { v.nums[i] = std.f64.NAN } }
         if a.kind == .Text || b.kind == .Text {
-            let out: Vec<str> = Vec.from_fn(v.nums.len(), { i => let w = if v.nums[i] == 1.0 { a } else { b }; if std.f64.is_nan(w.nums[i]) { "" } else { say_at(w, i) } })
+            let out: Vec<str> = Vec.from_fn(v.nums.len(), { i => let w = if v.nums[i] == 1.0 { a } else { b }; if std.f64.is_nan(v.nums[i]) || std.f64.is_nan(w.nums[i]) { "" } else { say_at(w, i) } })
             return from_texts(out, "")
         }
         let r = a.clone()
-        r.nums = Vec.from_fn(v.nums.len(), { i => if v.nums[i] == 1.0 { a.nums[i] } else { b.nums[i] } })
+        r.nums = Vec.from_fn(v.nums.len(), { i => if v.nums[i] == 1.0 { a.nums[i] } else { if std.f64.is_nan(v.nums[i]) { v.nums[i] } else { b.nums[i] } } })
         // Hours of some rows only are not the hours.
         let which = in_words(args[0])
         let nothing = b.title == "" && b.nums.all({ x => std.f64.is_nan(x) || x == 0.0 })
@@ -1503,7 +1610,11 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
     let r = v.clone()
     if f == "abs" || f == "round" || f == "sqrt" || f == "log" {
         let ten: f64 = 1.0
-        if f == "round" && args.len() > 1 { for _ in 0u64..std.num.clamp(literal(args[1]), 0.0, 9.0).to_u64() { ten *= 10.0 } }
+        if f == "round" && args.len() > 1 {
+            let places = std.num.clamp(if args[1] is .Quote(s) { std.num.parse_f64(s) ?? 0.0 } else { literal(args[1]) }, 0.0, 9.0).to_u64()
+            for _ in 0u64..places { ten *= 10.0 }
+            if is_format(args[1]) { r.deep = places.to_i64() }
+        }
         r.nums = [match f { "abs" => std.f64.abs(x), "round" => std.f64.round(x * ten) / ten, "sqrt" => std.f64.sqrt(x), _ => if x > 0.0 { std.f64.log10(x) } else { std.f64.NAN } } for x in v.nums]
         if (f == "sqrt" || f == "log") && v.title != "" { r.title = "${if f == "sqrt" { "Square root" } else { "Logarithm" }} of ${soft(v.title)}"; r.unit = .Plain; r.adds = false }
         return r
@@ -1552,6 +1663,20 @@ priv fn named_parts(v: Vals) -> Option<Vals> {
     .None
 }
 
+/// Two names as their places in the year, in the week, or in the order the first of them has of its own. None when the alphabet is all there is.
+priv fn in_turn(x: Vals, y: Vals) -> Option<(Vals, Vals)> {
+    let months: Vec<str> = [month_name(m) for m in 1i64..13]
+    let lists: Vec<Vec<str>> = [months, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], ["Q1", "Q2", "Q3", "Q4"]]
+    if x.ordered { lists.push(x.levels.clone()) }
+    for l in lists {
+        let names: Vec<str> = [lower(t) for t in l]
+        let (p, q): (Vec<f64>, Vec<f64>) = ([turn_of(names, t) for t in x.levels], [turn_of(names, t) for t in y.levels])
+        if p.len() == 0 || q.len() == 0 || p.any({ k => k < 0.0 }) || q.any({ k => k < 0.0 }) { continue }
+        return .Some((Vals { kind: .Num, nums: [if std.f64.is_nan(v) { v } else { p[v.to_u64()] } for v in x.nums], levels: [], title: x.title.clone(), adds: false }, Vals { kind: .Num, nums: [if std.f64.is_nan(v) { v } else { q[v.to_u64()] } for v in y.nums], levels: [], title: y.title.clone(), adds: false }))
+    }
+    .None
+}
+
 /// `cost/1000` is not the cost: it's "Cost (thousands)", and `latency_ms/1000` is "Latency (s)".
 priv fn changed_by(title: str, op: Op, k: f64, first: bool, pct: bool) -> str {
     let n = if pct { "${number(k)}%" } else { number(k) }
@@ -1565,7 +1690,7 @@ priv fn changed_by(title: str, op: Op, k: f64, first: bool, pct: bool) -> str {
     if first { return "$n ÷ ${soft(title)}" }
     // A column called nothing but `ms` is in seconds then.
     if (try std.text.rfind(title, " ")) is .Err(_) {
-        let whole: Vec<(str, f64, str)> = [("ms", 1000.0, "Seconds"), ("ms", 60000.0, "Minutes"), ("sec", 60.0, "Minutes"), ("seconds", 60.0, "Minutes"), ("seconds", 3600.0, "Hours"), ("minutes", 60.0, "Hours"), ("hours", 24.0, "Days"), ("kg", 1000.0, "Tonnes"), ("bytes", 1000.0, "KB"), ("bytes", 1024.0, "KB"), ("bytes", 1000000.0, "MB"), ("bytes", 1048576.0, "MB"), ("bytes", 1000000000.0, "GB"), ("bytes", 1073741824.0, "GB"), ("kb", 1000.0, "MB"), ("kb", 1024.0, "MB"), ("mb", 1000.0, "GB"), ("mb", 1024.0, "GB")]
+        let whole: Vec<(str, f64, str)> = [("ms", 1000.0, "Seconds"), ("ms", 60000.0, "Minutes"), ("sec", 60.0, "Minutes"), ("seconds", 60.0, "Minutes"), ("seconds", 3600.0, "Hours"), ("minutes", 60.0, "Hours"), ("minute", 60.0, "Hours"), ("min", 60.0, "Hours"), ("hours", 24.0, "Days"), ("hour", 24.0, "Days"), ("days", 7.0, "Weeks"), ("day", 7.0, "Weeks"), ("days", 365.0, "Years"), ("day", 365.0, "Years"), ("weeks", 52.0, "Years"), ("week", 52.0, "Years"), ("months", 12.0, "Years"), ("month", 12.0, "Years"), ("kg", 1000.0, "Tonnes"), ("bytes", 1000.0, "KB"), ("bytes", 1024.0, "KB"), ("bytes", 1000000.0, "MB"), ("bytes", 1048576.0, "MB"), ("bytes", 1000000000.0, "GB"), ("bytes", 1073741824.0, "GB"), ("kb", 1000.0, "MB"), ("kb", 1024.0, "MB"), ("mb", 1000.0, "GB"), ("mb", 1024.0, "GB")]
         for (small, by, large) in whole {
             if lower(title) == small && k == by { return large.clone() }
         }
@@ -1573,7 +1698,7 @@ priv fn changed_by(title: str, op: Op, k: f64, first: bool, pct: bool) -> str {
     if (try std.text.rfind(title, " ")) is .Ok(j) {
         let last = title[j + 1..title.len()].clone()
         let bare = lower(last).replace("(", "").replace(")", "")
-        let known: Vec<(str, f64, str)> = [("ms", 1000.0, "s"), ("ms", 60000.0, "min"), ("s", 60.0, "min"), ("s", 3600.0, "h"), ("sec", 60.0, "min"), ("seconds", 60.0, "minutes"), ("seconds", 3600.0, "hours"), ("min", 60.0, "h"), ("minutes", 60.0, "hours"), ("hours", 24.0, "days"), ("g", 1000.0, "kg"), ("kg", 1000.0, "t"), ("m", 1000.0, "km"), ("b", 1000.0, "KB"), ("b", 1024.0, "KB"), ("bytes", 1000.0, "KB"), ("bytes", 1024.0, "KB"), ("bytes", 1000000.0, "MB"), ("bytes", 1048576.0, "MB"), ("bytes", 1000000000.0, "GB"), ("bytes", 1073741824.0, "GB"), ("kb", 1000.0, "MB"), ("kb", 1024.0, "MB"), ("mb", 1000.0, "GB"), ("mb", 1024.0, "GB"), ("gb", 1000.0, "TB"), ("gb", 1024.0, "TB")]
+        let known: Vec<(str, f64, str)> = [("ms", 1000.0, "s"), ("ms", 60000.0, "min"), ("s", 60.0, "min"), ("s", 3600.0, "h"), ("sec", 60.0, "min"), ("seconds", 60.0, "minutes"), ("seconds", 3600.0, "hours"), ("min", 60.0, "h"), ("minutes", 60.0, "hours"), ("hours", 24.0, "days"), ("days", 7.0, "weeks"), ("days", 365.0, "years"), ("weeks", 52.0, "years"), ("months", 12.0, "years"), ("g", 1000.0, "kg"), ("kg", 1000.0, "t"), ("m", 1000.0, "km"), ("b", 1000.0, "KB"), ("b", 1024.0, "KB"), ("bytes", 1000.0, "KB"), ("bytes", 1024.0, "KB"), ("bytes", 1000000.0, "MB"), ("bytes", 1048576.0, "MB"), ("bytes", 1000000000.0, "GB"), ("bytes", 1073741824.0, "GB"), ("kb", 1000.0, "MB"), ("kb", 1024.0, "MB"), ("mb", 1000.0, "GB"), ("mb", 1024.0, "GB"), ("gb", 1000.0, "TB"), ("gb", 1024.0, "TB")]
         for (small, by, large) in known {
             if bare == small && k == by { return "${title[0..j]} ($large)" }
         }
@@ -1607,7 +1732,7 @@ priv fn in_words(e: Expr) -> str {
             }
         }
         .Name(n) => if n == "null" { "blank" } else { soft(pretty(n)) }
-        .Quote(q) => q.clone()
+        .Words(q) | .Quote(q) => q.clone()
         .Num(n) => number(n)
         _ => ""
     }
@@ -1665,6 +1790,9 @@ pub fn is_code(v: Vals) -> bool {
     n <= 3 || (n <= 6 && t.ends_with("year"))
 }
 
+/// Two or three readings of as many shapes are amounts, unless they are called a code.
+priv fn each_its_own(v: Vals) -> bool { let n = distinct(v); n > 1 && n <= 3 && n == v.nums.count({ x => !std.f64.is_nan(x) }) && !is_code(Vals { nums: [0.0, 1.0, 2.0, 3.0], ..v.clone() }) }
+
 /// Largest first, with missing values last.
 pub fn falling(a: f64, b: f64) -> std.Ordering { if std.f64.is_nan(a) || std.f64.is_nan(b) { order(a, b) } else { order(b, a) } }
 
@@ -1715,7 +1843,7 @@ priv fn picked(d: data.Data, sc: Scope, args: [Expr], v: Vals, g: Option<view Gr
     let many = args.len() - 1
     // The whole column tells whether it counts from 0 or from 1, however few of its rows are here.
     let whole = v.nums.clone()
-    if args[0] is .Name(s) { if reach(d, sc.set, s) is .Some(r) { whole = d.sets[r.set].cols[r.col].nums.clone() } }
+    if args[0] is .Name(s) { if reach(d, sc.set, s) is .Some(r) { let q = d.sets[r.set].cols[r.col]; whole = if q.hid { q.true_nums.clone() } else { q.nums.clone() } } }
     let (lo, hi) = range_of(whole)
     let from = if lo >= 1.0 && hi >= many.to_f64() { 1.0f64 } else { 0.0 }
     if hi - from >= many.to_f64() || lo < from { fail .Say { text: "`pick()` has $many names, and ${if v.title == "" { "the number" } else { soft(v.title) }} goes from ${number(lo)} to ${number(hi)}" } }
@@ -1728,3 +1856,12 @@ priv fn picked(d: data.Data, sc: Scope, args: [Expr], v: Vals, g: Option<view Gr
     }
     Vals { nums: Vec.from_fn(v.nums.len(), { i => if std.f64.is_nan(at[i]) { at[i] } else { parts[at[i].to_u64()].nums[i] } }), adds: false, ..parts[0].clone() }
 }
+/// A bare 19 next to clock times such as 8:00 and 21:30, in the parts those are counted in. A number too large for an hour stays what it is.
+pub fn on_clock(v: Vals, q: f64) -> f64 {
+    let part: f64 = if v.unit == .Short { 60.0 } else { 3600.0 }
+    let most = range_of(v.nums).1
+    if most >= part * 2.0 && q >= 0.0 && q <= std.f64.max(24.0, most / part * 1.5) { q * part } else { q }
+}
+/// Which month or day of the week a name is, long or short: "Aug", "August" and "Sept".
+pub fn calendar_place(t: str) -> Option<f64> { let k = natural_rank(t)?; if k < 28.0 { .Some(k) } else { .None } }
+priv fn turn_of(names: [str], t: str) -> f64 { for k in 0..names.len() { if names[k] == lower(t) { return k.to_f64() }; if calendar_place(t) is .Some(p) { if calendar_place(names[k]) is .Some(q) { if p == q { return k.to_f64() } } } }; -1.0 }

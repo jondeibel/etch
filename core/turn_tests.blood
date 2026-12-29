@@ -1,0 +1,101 @@
+/// Bars made of parts: what order the parts have, where their numbers and notes stand, and the figures beside each of them.
+namespace core
+
+/// Hours for one chair. A step that wasn't done has no row, and the shops didn't leave out the same ones.
+priv const CHAIRS: str = "shop,year,step,hours\nHill,2024,Saws,3.1\nHill,2024,Glues,1.2\nHill,2024,Sands,4\nHill,2024,Paints,2.2\nHill,2025,Saws,2\nHill,2025,Planes,0.5\nHill,2025,Glues,1.1\nHill,2025,Paints,2.4\nMill,2024,Saws,5.2\nMill,2024,Planes,2.6\nMill,2024,Sands,6.1\nMill,2024,Paints,3\nMill,2024,Packs,0.7\nMill,2025,Saws,4.4\nMill,2025,Sands,3.8\nMill,2025,Paints,2.8\nMill,2025,Packs,0.6\n"
+priv const BY_STEP: str = "bar y=year x=hours color=step each=shop down label=hours"
+priv const TIMED: str = "job,step,start,end\nNow,Cuts,0,1.2\nNow,Sews,1.2,6\nNow,Irons,6,8\nThen,Cuts,0,1.1\nThen,Sews,1.1,4\nThen,Irons,4,9\n"
+
+/// The names in the key, as they follow each other.
+priv fn key_order(scene: str) -> str {
+    let a = std.text.find(scene, "\"legend\":[") ?? scene.len()
+    if a == scene.len() { return "" }
+    let rest = scene[a..scene.len()]
+    let part = rest[0..std.text.find(rest, "]") ?? rest.len()].clone()
+    let list = part.split("\"t\":\"")
+    std.text.join([list[k][0..std.text.find(list[k], "\"") ?? 0].clone() for k in 1..list.len()], " ")
+}
+
+test "the parts of a bar keep the order of the data, also where a bar leaves some out" {
+    assert parts_after([0, 0, 1, 1, 1], [0, 2, 0, 1, 2], 3) == .Some([0, 1, 2])
+    // Two bars that disagree have no order, and neither have bars of one part.
+    assert parts_after([0, 0, 1, 1], [0, 1, 1, 0], 2).is_none()
+    assert parts_after([0, 1, 2], [0, 1, 2], 3).is_none()
+    // Round in a circle is no order either.
+    assert parts_after([0, 0, 1, 1, 2, 2], [0, 1, 1, 2, 2, 0], 3).is_none()
+    assert key_order(reply(CHAIRS, BY_STEP).views[0].scene) == "Saws Planes Glues Sands Paints Packs"
+    // A filter changes neither the order nor the colours.
+    let some = reply(CHAIRS, "$BY_STEP where step!=Glues").views[0].scene
+    assert key_order(some) == "Saws Planes Sands Paints Packs"
+}
+
+test "bars that each have their own order go by how often a part occurs, as before" {
+    let t = "day,who,n\nMon,Ann,3\nMon,Bo,2\nTue,Bo,4\nTue,Ann,1\nWed,Bo,5\n"
+    assert key_order(reply(t, "bar x=day y=n color=who").views[0].scene) == "Bo Ann"
+}
+
+test "colours picked by name leave the order alone, and no other part looks like one of them" {
+    let s = reply(CHAIRS, "$BY_STEP Sands=#f4722b Saws=#b9c0ca Paints=#2f7de1").views[0].scene
+    assert key_order(s) == "Saws Planes Glues Sands Paints Packs"
+    // Planes would have been the usual orange.
+    assert s.contains("{\"c\":\"#f4722b\",\"t\":\"Sands\"}") && !s.contains("\"c\":\"s2\"") && !s.contains("\"c\":\"s1\"")
+}
+
+test "ink is a colour in a list of colours too" {
+    let a = reply(CHAIRS, "style colors=#b9c0ca,#2f7de1,#1b4f9c,#f4722b,ink,#f9b48c\n$BY_STEP")
+    assert a.check.starts_with("OK") && a.views[0].scene.contains("\"ink\"")
+    assert !reply(CHAIRS, "style colors=#b9c0ca,nonsense\n$BY_STEP").check.starts_with("OK")
+}
+
+test "a number stands in its part when it fits, and over it when it doesn't" {
+    let s = reply(CHAIRS, BY_STEP).views[0].scene
+    for t in ["0.5", "0.6", "0.7", "1.1", "1.2"] { assert s.contains("\"t\":\"$t\"") }
+    assert s.contains("\"t\":\"1.1\",\"s\":\"inside\"") && !s.contains("\"t\":\"0.5\",\"s\":\"inside\"")
+    // A label left blank is blank, and says no number of its own.
+    let none = reply(CHAIRS, "bar y=year x=hours color=step each=shop down label=if(hours>5,hours,\"\")").views[0].scene
+    assert none.contains("\"t\":\"5.2\"") && !none.contains("\"t\":\"4.4\"")
+}
+
+test "parts from a start to an end are no running total" {
+    let s = reply(TIMED, "bar y=job x=start..end color=step").views[0].scene
+    assert key_order(s) == "Cuts Sews Irons"
+    assert !s.contains("\"c\":\"bad\"") && !s.contains("\"c\":\"good\"")
+    // One bar in every row, each from where the last one ended, is one.
+    let rows = "step,low,high\nStart,0,5\nMore,5,8\nLess,8,6\nEnd,6,9\n"
+    assert reply(rows, "bar x=step y=low..high sort=none").views[0].scene.contains("\"c\":\"s8\"")
+}
+
+test "how many names a small picture has is said only of a long list" {
+    let few = "team,who,n\nRed,Ann,1\nRed,Bo,2\nBlue,Cy,3\nBlue,Di,4\n"
+    assert !reply(few, "bar y=who x=n each=team down").views[0].scene.contains("\"t\":\"2\",\"s\":\"quiet\"")
+    let many = "team,who,n\nRed,Ann,1\nRed,Bo,2\nRed,Ed,2\nRed,Flo,3\nRed,Gus,4\nRed,Hal,5\nBlue,Cy,3\nBlue,Di,4\n"
+    assert reply(many, "bar y=who x=n each=team down").views[0].scene.contains("\"t\":\"6\",\"s\":\"quiet\"")
+}
+
+test "a column beside small pictures has a figure for every name in each of them" {
+    let a = reply(CHAIRS, "$BY_STEP\ncolumn \"{sum(hours)} h\" \"Total\"")
+    let s = a.views[0].scene
+    for t in ["10.5 h", "6.0 h", "17.6 h", "11.6 h"] { assert s.contains("\"t\":\"$t\"") }
+    assert times_in(s, "\"t\":\"2024\"") == 2 && times_in(s, "\"t\":\"2025\"") == 2
+    assert a.check.contains("Hill, 2024 10.5 h") && a.check.contains("Mill, 2025 11.6 h")
+    // Small pictures without names of their own have one figure each.
+    let one = reply(CHAIRS, "line x=year y=sum(hours) each=shop down\ncolumn \"{sum(hours)} h\" \"Total\"").views[0].scene
+    assert one.contains("\"t\":\"16.5 h\"") && one.contains("\"t\":\"29.2 h\"")
+}
+
+test "a row makes room for words about its parts, on a phone as well" {
+    let spec = "$BY_STEP\nnote blue \"Sanding\" \"2.3 hours less\" where shop=Mill and year=2025 and step=Sands"
+    let plain = reply(CHAIRS, BY_STEP).views[0]
+    let told = reply(CHAIRS, spec).views[0]
+    assert told.scene.contains("\"under\":1") && high_of(told.scene) > high_of(plain.scene) + 30.0
+    assert on_phone(CHAIRS, spec).views[0].scene.contains("\"as\":[\"mark\"],\"flat\":1,\"under\":1")
+    // Behind the last part there is room already.
+    let last = reply(CHAIRS, "$BY_STEP\nnote blue \"Paint\" where shop=Hill and year=2025 and step=Paints").views[0].scene
+    assert !last.contains("\"under\":1") && high_of(last) == high_of(plain.scene)
+}
+priv fn high_of(scene: str) -> f64 {
+    let a = std.text.find(scene, "\"h\":") ?? scene.len()
+    if a == scene.len() { return 0.0 }
+    let rest = scene[a + 4..scene.len()]
+    std.num.parse_f64(rest[0..std.text.find(rest, ",") ?? 0]) ?? 0.0
+}

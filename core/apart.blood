@@ -1,0 +1,80 @@
+/// Grey lines that have no names at their ends say who they are where they stand apart from the rest.
+namespace core
+
+/// How many lines at most get a name that way. More would be a wall of words.
+priv const FEW_NAMED: u64 = 4
+
+/// The name of a grey line goes above or below it at the spot where the next line is furthest away. A line that never leaves the others has none.
+priv fn name_apart(ws: [Drawn], p: Panel, mut o: Out) {
+    for w in ws {
+        if w.r.mark != .Line || w.r.smooth || w.r.behind || w.r.averaged || w.r.steps || w.r.hush || w.r.sorted || w.runs < 3 || w.runs > 40 || w.r.color.is_none() || p.x.kind == .Nothing || p.y.kind != .Amount { continue }
+        let names = run_names(w)
+        let lines: Vec<Vec<(f64, f64)>> = [[] for _ in 0..w.runs]
+        let grey: Vec<bool> = Vec.filled(w.runs, false)
+        for i in mine(w, p) {
+            let (x, y) = (p.x.pos(w.x[i]), p.y.pos(w.y[i]))
+            if !std.f64.is_finite(x + y) { continue }
+            let k = w.run[i].to_u64()
+            lines[k].push((x, y))
+            if hue(w, i) == "other" { grey[k] = true }
+        }
+        for l in mut lines { l.sort_by({ a, b => order(a.0, b.0) }) }
+        let flat: Vec<f64> = []
+        for q in ws { if q.r.mark == .Rule { for v in q.y { let y = p.y.pos(v); if std.f64.is_finite(y) { flat.push(y) } } } }
+        let found: Vec<(f64, u64, place.Rect)> = []
+        for k in 0..w.runs {
+            if !grey[k] || names[k] == "" || lines[k].len() < 3 { continue }
+            let wide = width_of(names[k], "note")
+            let best: Option<(f64, place.Rect)> = .None
+            for q in lines[k] {
+                // Straight above or below, and where the line is steep beside it.
+                let sides: Vec<(f64, f64)> = [(0.0, -12.0), (0.0, 12.0), (1.0, -9.0), (-1.0, -9.0)]
+                for t in sides {
+                    let at = place.Rect { x: q.0 + t.0 * (wide / 2.0 + 9.0) - wide / 2.0 - 2.0, y: q.1 + t.1 - 7.0, w: wide + 4.0, h: 14.0 }
+                    if at.x < p.box.x + 2.0 || at.x + at.w > p.box.x + p.box.w - 2.0 || at.y < p.box.y || at.y + at.h > p.box.y + p.box.h - 2.0 { continue }
+                    if flat.any({ y => y > at.y - 3.0 && y < at.y + at.h + 3.0 }) { continue }
+                    let free = std.f64.INFINITY
+                    for j in 0..w.runs { if lines[j].len() == 0 { continue }; let gap = room_to(lines[j], at, j == k); if gap < 4.0 { free = 0.0; break }; if j != k { if line_at(lines[j], q.0) is .Some(y) { free = std.f64.min(free, std.f64.abs(y - q.1)) } } }
+                    if free < 14.0 || free == std.f64.INFINITY { continue }
+                    if t.0 != 0.0 { free -= 12.0 }
+                    if if best is .Some(b) { free > b.0 + 1.0 } else { true } { best = .Some((free, at)) }
+                }
+            }
+            if best is .Some(b) { found.push((b.0, k, b.1)) }
+        }
+        found.sort_by({ a, b => order(b.0, a.0) })
+        let put: Vec<place.Rect> = []
+        for f in found {
+            if put.len() == FEW_NAMED { break }
+            let at = f.2
+            if put.any({ q => q.x < at.x + at.w + 8.0 && at.x < q.x + q.w + 8.0 && q.y < at.y + at.h + 4.0 && at.y < q.y + q.h + 4.0 }) { continue }
+            put.push(at)
+            o.text(at.x + at.w / 2.0, at.y + at.h / 2.0, names[f.1], "middle", "note", "line/${w.r.set}/${names[f.1]}/", "")
+            o.solid.push(at)
+        }
+    }
+}
+
+/// How far a line stays from the words over the stretch they cover. Of the line they name, `own`, only what runs into them counts.
+priv fn room_to(l: [(f64, f64)], at: place.Rect, own: bool) -> f64 {
+    let far = std.f64.INFINITY
+    for i in 0..41 {
+        let x = at.x - 4.0 + (at.w + 8.0) * i.to_f64() / 40.0
+        let .Some(y) = line_at(l, x) else { continue }
+        let gap = if y < at.y { at.y - y } else if y > at.y + at.h { y - at.y - at.h } else { 0.0 }
+        if own { if gap < 1.0 { return 0.0 }; continue }
+        // Words on another line would name that one as well.
+        let within = y > at.y - 4.0 && y < at.y + at.h + 4.0
+        if within { return 0.0 }
+        far = std.f64.min(far, gap)
+    }
+    far
+}
+priv fn line_at(l: [(f64, f64)], x: f64) -> Option<f64> {
+    for i in 1..l.len() {
+        let (a, b) = (l[i - 1], l[i])
+        if x < a.0 || x > b.0 { continue }
+        return .Some(if b.0 > a.0 { a.1 + (b.1 - a.1) * (x - a.0) / (b.0 - a.0) } else { b.1 })
+    }
+    .None
+}

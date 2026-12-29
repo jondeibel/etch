@@ -1,0 +1,413 @@
+/// What notes, labels, titles and shades say against the data itself, over many pictures. A wrong figure is the worst thing Etch can do.
+namespace core
+
+/// One thing on the page: its kind, name, colour, words and box.
+priv struct SeenItem { priv kind: str, priv id: str, priv c: str, priv t: str, priv x: f64, priv y: f64, priv w: f64, priv h: f64, priv o: f64, priv d: str }
+priv fn word_after(p: str, key: str) -> str { let q = p.split(key); if q.len() < 2 { "" } else { q[1].split("\"")[0].clone() } }
+priv fn seen_in(scene: str) -> Vec<SeenItem> {
+    let out: Vec<SeenItem> = []
+    let all = scene.split("\"items\":[")
+    if all.len() < 2 { return out }
+    for p in all[1].split("],\"tips\":")[0].split("{\"k\":\"") {
+        if p.len() < 5 { continue }
+        out.push(SeenItem { kind: p.split("\"")[0].clone(), id: word_after(p, "\"id\":\""), c: word_after(p, "\"c\":\""), t: word_after(p, "\"t\":\""), x: number_after(p, "\"x\":"), y: number_after(p, "\"y\":"), w: number_after(p, "\"w\":"), h: number_after(p, "\"h\":"), o: number_after(p, "\"o\":"), d: word_after(p, "\"d\":\"") })
+    }
+    out
+}
+priv fn note_ids(scene: str) -> Vec<str> { let p = scene.split("\"ids\":["); if p.len() < 2 { return [] }; let out: Vec<str> = [q.replace("\"", "") for q in p[1].split("]")[0].split("\",\"")]; out.sort(); out }
+priv fn note_box(scene: str) -> Vec<f64> { let p = scene.split("\"in\":[["); if p.len() < 2 { return [] }; [std.num.parse_f64(q) ?? std.f64.NAN for q in p[1].split("]")[0].split(",")] }
+
+/// The sum of the last column over the rows that hold all of these words.
+priv fn summed(text: str, has: [str]) -> f64 {
+    let sum: f64 = 0.0
+    for l in text.lines() { let cells = l.split(","); if has.all({ h => cells.contains(h) }) { sum += std.num.parse_f64(cells[cells.len() - 1]) ?? 0.0 } }
+    sum
+}
+priv fn with_commas(x: f64) -> str { let n = std.f64.round(x).to_u64(); if n < 1000 { "$n" } else { let r = n % 1000; "${n / 1000},${if r < 10 { "00" } else if r < 100 { "0" } else { "" }}$r" } }
+
+/// Boats let out on a lake for each hour of three days.
+priv fn boats() -> str {
+    let t = "hour,pier,boats\n"
+    for h in 8u64..20 { for k in 0u64..3 { t.push("$h,${["East", "Mole", "West"][k]},${140 + h * 47 + k * 31 + (h * k) % 7}\n") } }
+    t
+}
+priv fn floods() -> str {
+    let t = "year,river,cm\n"
+    for y in 2014u64..2024 { for k in 0u64..3 { t.push("$y,${["Ouse", "Tees", "Wear"][k]},${300 + (y - 2000) * 13 + k * 41 + (y * (k + 2)) % 9}\n") } }
+    t
+}
+/// Forty days over the end of a month.
+priv fn eggs() -> str {
+    let t = "day,barn,eggs\n"
+    for i in 0u64..40 { for k in 0u64..2 { let (m, d) = if i < 30 { (4u64, i + 1) } else { (5u64, i - 29) }; t.push("2025-0$m-${if d < 10 { "0" } else { "" }}$d,${["Low", "Top"][k]},${11 + (i * 5 + k * 3) % 8}\n") } }
+    t
+}
+
+/// Bars and cells lie wholly in the section or wholly out of it, and the ones in it are those the note tells of.
+priv fn section_fault(text: str, spec: str, span: str) -> str {
+    let a = reply(text, "$spec\nnote red \"Here\" $span")
+    if !a.ok { return "$spec | $span: refused, ${a.check}" }
+    let (s, flat) = (a.views[0].scene.clone(), span.starts_with("y"))
+    let b = note_box(s)
+    if b.len() != 4 { return "$spec | $span: no section" }
+    let (lo, hi) = if flat { (b[1], b[3]) } else { (b[0], b[2]) }
+    let held: Vec<str> = []
+    for q in seen_in(s) {
+        if q.kind != "rect" || q.id == "" { continue }
+        let (p, z) = if flat { (q.y, q.y + q.h) } else { (q.x, q.x + q.w) }
+        if p < lo - 1.6 && z > lo + 1.6 || p < hi - 1.6 && z > hi + 1.6 { return "$spec | $span: the edge at $lo or $hi cuts ${q.id}, $p to $z" }
+        if (p + z) / 2.0 > lo && (p + z) / 2.0 < hi { held.push(q.id.clone()) }
+    }
+    held.sort()
+    held.dedup()
+    let told = note_ids(s)
+    if held.len() == 0 || std.text.join(held, " ") != std.text.join(told, " ") { return "$spec | $span: shaded ${std.text.join(held, " ")}, told ${std.text.join(told, " ")}" }
+    ""
+}
+
+test "the section of one day begins and ends with the bar of that day" {
+    let t = "day,eggs\n2025-04-07,6\n2025-04-08,9\n2025-04-09,8\n"
+    assert section_fault(t, "bar x=day y=eggs", "x=2025-04-08") == ""
+    assert noted(t, "bar x=day y=eggs\nnote \"n\" x=2025-04-08").contains("Apr 8, 2025: 9")
+}
+
+test "what a section shades is what its note tells, for bars and cells on every kind of axis" {
+    let (days, hours, years) = (eggs(), boats(), floods())
+    let months = "month,v\n2025-08-01,5\n2025-09-01,7\n2025-10-01,4\n2025-11-01,9\n2025-12-01,6\n"
+    let wrong: Vec<str> = []
+    for q in [("bar x=day y=sum(eggs)", "x=2025-04-08"), ("bar x=day y=sum(eggs)", "x=2025-04-28..2025-05-02"), ("bar x=day y=sum(eggs)", "x=2025-05"), ("bar x=day y=sum(eggs) color=barn", "x=2025-04-08..2025-04-10"), ("bar x=week(day) y=sum(eggs)", "x=2025-04-09"), ("cell x=day y=barn color=eggs", "x=2025-04-08"), ("cell y=day x=barn color=eggs", "y=2025-04-08"), ("cell y=day x=barn color=eggs", "y=2025-04-08..2025-04-10")] { let f = section_fault(days, q.0, q.1); if f != "" { wrong.push(f) } }
+    for q in [("bar x=month y=v", "x=2025-10"), ("bar x=month y=v", "x=2025-09..2025-10"), ("bar y=month x=v", "y=2025-09..2025-10"), ("bar x=month y=v", "x=2025")] { let f = section_fault(months, q.0, q.1); if f != "" { wrong.push(f) } }
+    for q in [("bar x=hour y=sum(boats)", "x=15"), ("bar x=hour y=sum(boats)", "x=9..12"), ("cell x=hour y=pier color=boats", "x=15"), ("cell y=hour x=pier color=boats", "y=9..12")] { let f = section_fault(hours, q.0, q.1); if f != "" { wrong.push(f) } }
+    for q in [("bar x=year y=sum(cm)", "x=2019"), ("bar y=year x=sum(cm)", "y=2018..2020"), ("cell x=year y=river color=cm", "x=2019"), ("cell x=year y=river color=cm", "x=2018..2020")] { let f = section_fault(years, q.0, q.1); if f != "" { wrong.push(f) } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a section between two names holds the names that stand between them" {
+    assert section_fault("k,v\nplum,3\nfig,9\nquince,5\nsloe,7\n", "bar y=k x=v", "y=fig..quince") == ""
+    let s = scene_for("year,v\n2021,4\n2022,6\n2023,9\n2024,7\n", "bar y=year x=v\nnote \"n\" y=2022..2023")
+    assert note_ids(s).len() == 2
+}
+
+test "a stretch between two days takes in the bars of both" {
+    let items = seen_in(scene_for("day,eggs\n2025-04-07,6\n2025-04-08,9\n2025-04-09,8\n2025-04-10,8\n", "bar x=day y=eggs\nrule x=2025-04-08..2025-04-09"))
+    let shade = [q.clone() for q in items if q.kind == "rect" && q.o == 0.09]
+    let bars = [q.clone() for q in items if q.kind == "rect" && q.id != ""]
+    assert shade.len() == 1 && bars.len() == 4
+    assert shade[0].x <= bars[1].x + 0.6 && shade[0].x > bars[0].x + bars[0].w - 0.6 && shade[0].x + shade[0].w >= bars[2].x + bars[2].w - 0.6 && shade[0].x + shade[0].w < bars[3].x + 0.6
+}
+
+test "cells on the days down the side lie at their own day" {
+    let items = seen_in(scene_for(eggs(), "cell y=day x=barn color=sum(eggs)"))
+    let first = std.f64.INFINITY
+    for q in items { if q.kind == "rect" && q.id != "" { first = std.f64.min(first, q.y) } }
+    let tick = [q.clone() for q in items if q.kind == "text" && q.t == "Apr 7"]
+    let own = [q.clone() for q in items if q.kind == "rect" && q.id.contains("Apr 7, ")]
+    assert first >= 0.0 && tick.len() == 1 && own.len() == 2 && own[0].y + own[0].h > tick[0].y - 6.0 && own[0].y < tick[0].y + 6.0
+}
+
+test "a note on a cell tells the cell's own amount, also where the columns are numbers" {
+    assert noted(boats(), "cell x=hour y=pier color=sum(boats)\nnote \"Busy\" where pier=Mole and hour=15").contains("Mole: ${with_commas(summed(boats(), ["Mole", "15"]))}")
+}
+
+test "the figure in a note is the one in the data for every mark and both directions" {
+    let wrong: Vec<str> = []
+    for q in [("Mole", "15"), ("West", "9")] {
+        let want = with_commas(summed(boats(), [q.0.clone(), q.1.clone()]))
+        for spec in ["cell x=hour y=pier color=boats", "cell y=hour x=pier color=boats", "dot x=hour y=pier color=boats", "dot x=hour y=pier size=boats", "cell x=hour y=pier label=boats", "bar x=hour y=boats color=pier", "bar y=hour x=boats color=pier group", "line x=hour y=boats color=pier", "cell x=hour y=pier color=avg(boats)"] {
+            let told = noted(boats(), "$spec\nnote \"n\" where pier=${q.0} and hour=${q.1}")
+            if !told.contains(want) { wrong.push("$spec: wants $want, $told") }
+        }
+    }
+    let year = with_commas(summed(floods(), ["2019"]))
+    let cell = with_commas(summed(floods(), ["2019", "Tees"]))
+    for spec in ["bar x=year y=sum(cm)", "bar y=year x=sum(cm)", "line x=year y=sum(cm)", "dot x=year y=sum(cm)", "dot y=year x=sum(cm)", "area x=year y=sum(cm)"] { let told = noted(floods(), "$spec\nnote \"n\" where year=2019"); if !told.contains(year) { wrong.push("$spec: wants $year, $told") } }
+    for spec in ["cell x=year y=river color=cm", "cell y=year x=river color=cm", "dot x=year y=river color=cm", "line x=year y=cm color=river"] { let told = noted(floods(), "$spec\nnote \"n\" where year=2019 and river=Tees"); if !told.contains(cell) { wrong.push("$spec: wants $cell, $told") } }
+    let egg = with_commas(summed(eggs(), ["2025-04-08", "Top"]))
+    for spec in ["cell x=day y=barn color=eggs", "cell y=day x=barn color=eggs", "dot x=day y=barn size=eggs", "bar x=day y=eggs color=barn"] { let told = noted(eggs(), "$spec\nnote \"n\" where day=2025-04-08 and barn=Top"); if !told.contains(": $egg") { wrong.push("$spec: wants $egg, $told") } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+/// How far a written figure is from the true one, in steps of its own last digit.
+priv fn off_by(t: str, x: f64) -> f64 {
+    let bare = t.replace("%", "").replace(",", "")
+    let parts = bare.split(".")
+    let step: f64 = 1.0
+    if parts.len() > 1 { for _ in 0..parts[1].len() { step /= 10.0 } }
+    std.f64.abs((std.num.parse_f64(bare) ?? 1e9) - x) / step
+}
+
+test "a share under a title says the same as the title" {
+    let t = "moor,sheep\nAsk,1047\nBole,873\nCrag,639\nDun,327\nEsk,114\n"
+    let a = reply(t, "bar y=moor x=share(sum(sheep))")
+    assert a.ok && a.check.contains("34.9%") && a.views[0].scene.contains("\"t\":\"34.9%\"") && !a.views[0].scene.contains("35.0%")
+}
+
+test "every figure beside a bar or in a cell is the true one, rounded once" {
+    let t = "moor,flock,sheep\nAsk,a,1047\nBole,a,873\nCrag,a,639\nDun,a,327\nEsk,a,114\nAsk,b,96\nBole,b,412\nCrag,b,205\nDun,b,33\nEsk,b,61\n"
+    let whole = summed(t, [])
+    let wrong: Vec<str> = []
+    for q in [("bar y=moor x=share(sum(sheep))", 100.0 / whole), ("bar x=moor y=share(sum(sheep))", 100.0 / whole), ("bar y=moor x=sum(sheep)/7", 1.0 / 7.0), ("bar y=moor x=sum(sheep)/700", 1.0 / 700.0), ("bar y=moor x=avg(sheep)", 0.5)] {
+        for i in seen_in(scene_for(t, q.0)) { if i.kind == "text" && i.id != "" && is_number(i.t.replace("%", "").replace(",", "")) {
+            let moor = i.id.split("/")
+            let x = summed(t, [moor[moor.len() - 1].clone()]) * q.1
+            if off_by(i.t, x) > 0.5001 { wrong.push("${q.0}: ${i.t} for ${i.id}, which is $x") }
+        } }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+/// Every thing that is drawn more than once has one colour in all of its marks.
+priv fn colour_fault(text: str, spec: str) -> str {
+    let a = reply(text, spec)
+    if !a.ok { return "$spec: refused, ${a.check}" }
+    let first: Map<str, str> = Map.new()
+    let twice: u64 = 0
+    for q in seen_in(a.views[0].scene) {
+        if q.id == "" || q.c == "" || q.kind == "text" { continue }
+        if first.get_cloned_str(q.id) is .Some(c) { twice += 1; if c != q.c { return "$spec: ${q.id} is $c and ${q.c}" } } else { first.insert(q.id.clone(), q.c.clone()) }
+    }
+    if twice == 0 { "$spec: nothing is drawn twice" } else { "" }
+}
+
+test "the same name has one colour in every mark, whatever the names are" {
+    let marks = ["rule y=kind x=lo..hi color=kind\ndot y=kind x=mid color=kind", "dot y=kind x=mid color=kind\nrule y=kind x=lo..hi color=kind", "rule x=kind y=lo..hi color=kind\ndot x=kind y=mid color=kind", "bar y=kind x=mid color=kind\nrule y=kind x=lo..hi color=kind", "bar y=kind x=lo..hi color=kind\ndot y=kind x=mid color=kind", "dot y=kind x=lo color=kind\ndot y=kind x=hi color=kind"]
+    let wrong: Vec<str> = []
+    for names in [["old", "new"], ["before", "after"], ["2023", "2024"], ["ash", "elm"]] {
+        let t = "kind,lo,mid,hi\n${names[0]},3.1,3.3,3.5\n${names[1]},3.7,3.9,4.1\n"
+        for m in marks { let f = colour_fault(t, m); if f != "" { wrong.push("${names[0]}: $f") } }
+    }
+    for m in ["line x=year y=cm color=river\ndot x=year y=cm color=river", "\"Tees leads\"\ndot x=year y=cm color=river\nline x=year y=cm color=river"] {
+        // A line has a name of its own, so what is compared is how many colours there are.
+        let seen: Set<str> = Set.new()
+        for q in seen_in(scene_for(floods(), m)) { if q.id != "" && q.c != "" && q.kind != "text" { seen.insert(q.c.clone()) } }
+        if seen.len() > 3 { wrong.push("$m: ${seen.len()} colours for 3 rivers") }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+/// The words that lie on a level or upright line of the data.
+priv fn struck(text: str, spec: str) -> str {
+    let a = reply(text, spec)
+    if !a.ok { return "$spec: refused, ${a.check}" }
+    let all = seen_in(a.views[0].scene)
+    let words: u64 = 0
+    for q in all {
+        if q.kind != "text" || q.id == "" { continue }
+        words += 1
+        let wide = width_of(q.t, "label")
+        for l in all {
+            if l.kind != "path" || l.id == "" && l.c != "axis" || !l.d.starts_with("M") || !l.d.contains("L") { continue }
+            let bare = l.d.replace("M", "").replace("L", " ")
+            let e: Vec<f64> = [std.num.parse_f64(n) ?? std.f64.NAN for n in bare.split(" ")]
+            if e.len() != 4 { continue }
+            // Whichever side the words are set from, none of their middle may be on the line.
+            for x0 in (if a.views[0].scene.contains("\"y\":${px(q.y)},\"t\":\"${q.t}\",\"s\":\"label\",\"a\":\"middle\"") { [q.x - wide / 2.0] } else if a.views[0].scene.contains("\"y\":${px(q.y)},\"t\":\"${q.t}\",\"s\":\"label\",\"a\":\"end\"") { [q.x - wide] } else { [q.x] }) {
+                if std.f64.max(e[0], e[2]) > x0 - 2.0 && std.f64.min(e[0], e[2]) < x0 + wide + 2.0 && std.f64.max(e[1], e[3]) > q.y - 9.0 && std.f64.min(e[1], e[3]) < q.y + 1.0 { return "$spec: ${q.t} is struck through" }
+            }
+        }
+    }
+    if words == 0 { "$spec: no words" } else { "" }
+}
+
+test "no label stands on the line of a range, where 3.9 would read as -3.9" {
+    let t = "crew,lo,mid,hi,part,v\nAda,10,14,21,one,12\nAda,10,14,21,two,19\nBo,13,17,23,one,15\nBo,13,17,23,two,21\nCy,16,20,25,one,18\nCy,16,20,25,two,23\n"
+    let wrong: Vec<str> = []
+    for w in ["rule y=crew x=lo..hi\ndot y=crew x=mid label=mid where part=one", "dot y=crew x=mid label=mid where part=one\nrule y=crew x=lo..hi", "rule y=crew x=lo..hi\ndot y=crew x=lo label=lo where part=one", "rule y=crew x=lo..hi\ndot y=crew x=hi label=hi where part=one", "rule x=crew y=lo..hi\ndot x=crew y=mid label=mid where part=one", "arrow y=crew x=lo..hi\ndot y=crew x=mid label=mid where part=one", "rule y=crew x=lo..hi\ntext y=crew x=mid label=mid where part=one", "dot y=crew x=v color=part label=v", "bar y=crew x=mid label=mid where part=one\nrule y=crew x=lo..hi", "bar x=crew y=mid label=mid where part=one\nrule x=crew y=lo..hi"] { let f = struck(t, w); if f != "" { wrong.push(f) } }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "the parts of a ring of shares are of all, not of the shares" {
+    let a = reply("moor,sheep\nAsk,1047\nBole,873\nCrag,639\nDun,327\nEsk,114\n", "bar y=moor x=share(sum(sheep))")
+    assert a.views.any({ v => v.way == "Ring" || v.name == "Ring" })
+    for v in a.views { assert !v.scene.contains("500%") && !v.scene.contains("\"t\":\"100%\"") }
+}
+
+test "a section over the hours of a day leaves the bars as they stand" {
+    let t = "at,kwh\n"
+    for d in 1u64..3 { for h in 0u64..24 { t.push("2025-04-0$d ${if h < 10 { "0" } else { "" }}$h:00,${1 + (h * 5) % 7}\n") } }
+    for more in ["", "\nnote \"Early\" x=0..6"] {
+        let b = [q.clone() for q in seen_in(scene_for(t, "bar x=hour(at) y=avg(kwh)$more")) if q.kind == "rect" && q.id != ""]
+        assert b.len() == 24 && b[0].x < b[1].x && std.f64.abs(b[0].y + b[0].h - b[1].y - b[1].h) < 0.5
+    }
+    // The lines keep what is written at their ends.
+    let u = "at,who,kwh\n"
+    for h in 0u64..24 { let q = if h < 10 { "0$h" } else { "$h" }; u.push("2025-04-01 $q:00,One,${2 + h / 3}\n2025-04-01 $q:00,Two,${31 + h / 2}\n") }
+    let two = "line x=hour(at) y=avg(kwh) color=who"
+    assert scene_for(u, two).contains("→")
+    assert scene_for(u, "$two\nnote \"Early\" x=0..6").contains("→")
+}
+
+test "every median that the reply names is drawn, however close the dots lie" {
+    let t = "crew,sec\n"
+    for k in 0u64..4 { for i in 0u64..9 { t.push("${["Ada", "Bo", "Cy", "Di"][k]},${if k == 3 { 1 + i * 11 } else { 20 + k * 24 }}.${(i * 7) % 10}\n") } }
+    let d = try { data.read(t, "crews")? } catch { _ => data.Data { sets: [], notes: [] } }
+    for wide in [720.0f64, 340.0] {
+        let a = draw(d, "dot y=crew x=sec", wide)
+        assert a.ok && a.check.contains("Median of each row, drawn as a line: ")
+        let named = a.check.split("drawn as a line: ")[1].split("\n")[0].split("; ").len()
+        let lines = [q.clone() for q in seen_in(a.views[0].scene) if q.kind == "path" && q.c == "ink" && q.d.contains("V")]
+        assert named == 4 && lines.len() == 4
+    }
+}
+
+test "the names over narrow panels stand on two lines instead of being cut" {
+    let t = "tool,Seconds,`Boxes packed by hand`,`Boxes sent back`\nA,5,439,23\nB,19,1875,46\n".replace("`", "")
+    let d = try { data.read(t, "tools")? } catch { _ => data.Data { sets: [], notes: [] } }
+    let spec = "bar y=tool x=Seconds,`Boxes packed by hand`,`Boxes sent back` each=field free across"
+    let s = draw(d, spec, 350.0).views[0].scene.clone()
+    let said = [q.t.clone() for q in seen_in(s) if q.kind == "text"]
+    assert said.contains("Seconds") && !said.any({ q => q.ends_with("…") })
+    for w in ["Boxes", "packed", "hand", "sent", "back"] { assert said.any({ q => q.contains(w) }) }
+    assert draw(d, spec, 720.0).views[0].scene.contains("\"t\":\"Boxes packed by hand\"")
+}
+
+/// The places along an axis, counted from its beginning, whose marks are red, whose marks the note tells of, and which its section shades.
+priv fn places_marked(text: str, spec: str, count: u64) -> (str, str, str) {
+    let a = reply(text, spec)
+    if !a.ok || a.views.len() == 0 { return (a.check, "", "") }
+    let (s, flat) = (a.views[0].scene.clone(), spec.starts_with("bar y="))
+    let all: Vec<SeenItem> = [q.clone() for q in seen_in(s) if q.id != "" && (q.kind == "rect" || q.kind == "dot")]
+    let mids: Vec<f64> = [std.f64.round(if q.kind == "dot" { q.x } else if flat { q.y + q.h / 2.0 } else { q.x + q.w / 2.0 }) for q in all]
+    let spots: Vec<f64> = []
+    let (least, most) = range_of(mids)
+    let near = std.f64.max((most - least) / count.to_f64() / 2.0, 4.0)
+    for m in mids { if !spots.any({ p => std.f64.abs(p - m) < near }) { spots.push(m) } }
+    spots.sort_by({ p, q => order(p, q) })
+    if spots.len() != count { return ("${spots.len()} places", "", "") }
+    // Numbers run up the side, names and dates run down it.
+    let up = flat && is_number(text.split("\n")[1].split(",")[0]) && !spec.contains("cell") && all[0].y > all[all.len() - 1].y
+    let told = note_ids(s)
+    let b = note_box(s)
+    let (red, said, shade): (Set<u64>, Set<u64>, Set<u64>) = (Set.new(), Set.new(), Set.new())
+    for i in 0..all.len() {
+        let k: u64 = 0
+        for j in 0..spots.len() { if std.f64.abs(spots[j] - mids[i]) < near { k = if up { spots.len() - 1 - j } else { j } } }
+        if all[i].c == "#dc3c3d" { red.insert(k) }
+        if told.contains(all[i].id) { said.insert(k) }
+        if b.len() == 4 { let (lo, hi) = if flat { (b[1], b[3]) } else { (b[0], b[2]) }; if mids[i] > lo - 1.0 && mids[i] < hi + 1.0 { shade.insert(k) } }
+    }
+    (listed_places(red, count), listed_places(said, count), listed_places(shade, count))
+}
+priv fn listed_places(s: Set<u64>, count: u64) -> str { let out: Vec<str> = ["$k" for k in 0..count if s.contains(k)]; std.text.join(out, " ") }
+
+/// Seven places of an axis, two kinds at each.
+priv fn sevens(at: [str]) -> str {
+    let t = "k,kind,v\n"
+    for i in 0u64..at.len() { t.push("${at[i]},top,${5 + (i * 3) % 4}\n${at[i]},low,${5 + (i * 3 + 1) % 4}\n") }
+    t
+}
+priv fn sevens_of(what: str) -> Vec<str> {
+    match what {
+        "days" => ["2026-04-27", "2026-04-28", "2026-04-29", "2026-04-30", "2026-05-01", "2026-05-02", "2026-05-03"]
+        "weeks" => ["2026-04-06", "2026-04-13", "2026-04-20", "2026-04-27", "2026-05-04", "2026-05-11", "2026-05-18"]
+        "months" => ["2026-08", "2026-09", "2026-10", "2026-11", "2026-12", "2027-01", "2027-02"]
+        "hours" => ["10", "11", "12", "13", "14", "15", "16"]
+        "tens" => ["10", "20", "30", "40", "50", "60", "70"]
+        "years" => ["2018", "2019", "2020", "2021", "2022", "2023", "2024"]
+        _ => ["oak", "elm", "ash", "fir", "yew", "box", "bay"]
+    }
+}
+
+test "a note colours, tells and shades the same marks, wherever on the axis it stands" {
+    let wrong: Vec<str> = []
+    for what in ["days", "weeks", "months", "hours", "years", "tens", "names"] {
+        let at = sevens_of(what)
+        let text = sevens(at)
+        let k = match what { "weeks" => "week(k)", "tens" => "bin(k,10)", _ => "k" }
+        let sort = if what == "names" { " sort=i" } else { "" }
+        for m in ["bar x=$k y=sum(v)$sort", "bar y=$k x=sum(v)$sort", "bar x=$k y=sum(v) color=kind$sort", "bar y=$k x=sum(v) color=kind$sort", "cell x=$k y=kind color=sum(v)$sort", "dot x=$k y=v$sort", "dot x=$k y=v color=kind$sort", "bar x=$k y=sum(v)$sort\nline x=$k y=max(v)"] {
+            if what == "names" && m.contains("line") || what == "tens" && (m.starts_with("dot") || m.contains("line")) { continue }
+            for q in [(0u64, 0u64), (3, 3), (6, 6), (0, 1), (2, 4), (5, 6)] {
+                let side = if m.starts_with("bar y=") { "y" } else { "x" }
+                // Bins from 20 to 40 end where the one from 40 on begins.
+                let last = if what == "tens" && q.0 < q.1 { q.1 - 1 } else { q.1 }
+                let want = std.text.join(Vec.from_fn(last + 1 - q.0, { i => "${q.0 + i}" }), " ")
+                let span = if q.0 == q.1 { "$side=${at[q.0]}" } else { "$side=${at[q.0]}..${at[q.1]}" }
+                let got = places_marked(text, "$m\nnote red \"Here\" $span", 7)
+                if got.0 != "" && got.0 != want || got.1 != want || got.2 != want { wrong.push("$what: $m | $span: wants $want, red ${got.0}, told ${got.1}, shaded ${got.2}") }
+                if what == "tens" || what == "names" && q.0 != q.1 { continue }
+                let test_of = if q.0 == q.1 { "$k=${at[q.0]}" } else { "$k>=${at[q.0]} and $k<=${at[q.1]}" }
+                let by = places_marked(text, "$m\nnote red \"Here\" where $test_of", 7)
+                if by.0 != "" && by.0 != want || by.1 != want { wrong.push("$what: $m | where $test_of: wants $want, red ${by.0}, told ${by.1}") }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "bars turn the colour of the stretch they lie in and not of the one that ends where they begin" {
+    for what in ["days", "weeks", "months", "years", "tens"] {
+        let at = sevens_of(what)
+        let k = if what == "weeks" { "week(k)" } else if what == "tens" { "bin(k,10)" } else { "k" }
+        let want = if what == "tens" { "1 2" } else { "1 2 3" }
+        assert places_marked(sevens(at), "bar x=$k y=sum(v)\nnote red \"Here\" x=${at[1]}..${at[3]}", 7).0 == want
+        assert places_marked(sevens(at), "bar x=$k y=sum(v)\nnote \"Before\" x=${at[0]}..${at[0]}\nnote red \"Here\" x=${at[1]}..${at[3]}", 7).0 == want
+    }
+}
+
+test "bars under another picture take the colour of its stretch, each at its own day" {
+    for m in ["line", "bar"] {
+        let t = "k,eggs,hens\n"
+        for d in sevens_of("days") { t.push("$d,${5 + t.len() % 4},${20 + t.len() % 7}\n") }
+        let a = reply(t, "$m x=k y=eggs\nnote red \"Here\" x=2026-04-29..2026-05-01\npart\nbar x=k y=hens")
+        assert a.ok && a.check.contains("on one axis")
+        let bars = [q.clone() for q in seen_in(a.views[0].scene) if q.kind == "rect" && q.id != ""]
+        let foot: f64 = 0.0
+        for q in bars { foot = std.f64.max(foot, q.y + q.h) }
+        let low = [q.c.clone() for q in bars if std.f64.abs(q.y + q.h - foot) < 1.0]
+        assert low.len() == 7 && std.text.join([if c == "#dc3c3d" { "r" } else { "-" } for c in low], "") == "--rrr--"
+    }
+}
+
+test "the red part of a line runs from the first to the last place that its note names" {
+    for q in [("2026-04-27", "2026-04-29", 0u64, 2u64), ("2026-04-29", "2026-05-01", 2, 4), ("2026-05-02", "2026-05-03", 5, 6)] {
+        let s = scene_for(sevens(sevens_of("days")), "line x=k y=sum(v)\nnote red \"Here\" x=${q.0}..${q.1}")
+        let parts = [i.d.clone() for i in seen_in(s) if i.kind == "path" && i.c == "#dc3c3d"]
+        assert parts.len() == 1
+        let xs: Vec<f64> = [std.num.parse_f64(p.trim().split(" ")[0]) ?? std.f64.NAN for p in parts[0].replace("M", "L").split("L") if p.trim() != ""]
+        assert xs.len() == q.3 - q.2 + 1
+        // The seven days share the width evenly.
+        let step = xs[1] - xs[0]
+        let whole = [i.d.clone() for i in seen_in(s) if i.kind == "path" && i.id != "" && i.c != "#dc3c3d"]
+        let first = std.num.parse_f64(whole[0].replace("M", "").split(" ")[0]) ?? std.f64.NAN
+        assert std.f64.abs(xs[0] - first - step * q.2.to_f64()) < 1.0
+    }
+}
+
+test "a stretch between two bars of any length takes in both" {
+    let wrong: Vec<str> = []
+    for what in ["days", "weeks", "months", "years", "hours"] {
+        let at = sevens_of(what)
+        let k = if what == "weeks" { "week(k)" } else { "k" }
+        for m in ["bar x=$k y=sum(v)", "bar x=$k y=sum(v) color=kind", "cell x=$k y=kind color=sum(v)", "bar y=$k x=sum(v)"] {
+            for q in [(0u64, 1u64), (2, 4), (5, 6)] {
+                let flat = m.starts_with("bar y=")
+                let all = seen_in(scene_for(sevens(at), "$m\nrule ${if flat { "y" } else { "x" }}=${at[q.0]}..${at[q.1]}"))
+                let shade = [i.clone() for i in all if i.kind == "rect" && i.o == 0.09]
+                if shade.len() != 1 { wrong.push("$what: $m: ${shade.len()} stretches"); continue }
+                let (lo, hi) = if flat { (shade[0].y, shade[0].y + shade[0].h) } else { (shade[0].x, shade[0].x + shade[0].w) }
+                let (held, cut): (Set<u64>, u64) = (Set.new(), 0)
+                for i in all { if i.kind == "rect" && i.id != "" {
+                    let (p, z) = if flat { (i.y, i.y + i.h) } else { (i.x, i.x + i.w) }
+                    if (p + z) / 2.0 > lo && (p + z) / 2.0 < hi { held.insert(std.f64.round(p).to_u64()) }
+                    if p < lo - 1.6 && z > lo + 1.6 || p < hi - 1.6 && z > hi + 1.6 { cut += 1 }
+                } }
+                if held.len() != q.1 - q.0 + 1 || cut > 0 { wrong.push("$what: $m: ${at[q.0]}..${at[q.1]} shades ${held.len()}, cuts $cut") }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+    // The middle of a month is that moment and not the month.
+    let one = seen_in(scene_for(sevens(sevens_of("months")), "bar x=k y=sum(v)\nrule x=2026-09-15..2026-10-15"))
+    let bars = [i.clone() for i in one if i.kind == "rect" && i.id != ""]
+    let shade = [i.clone() for i in one if i.kind == "rect" && i.o == 0.09]
+    assert shade.len() == 1 && shade[0].x > bars[1].x + 4.0 && shade[0].x + shade[0].w < bars[2].x + bars[2].w - 4.0
+}
+
+test "the page knows where each bar begins and ends, so that a part of them is kept whole" {
+    let s = scene_for(sevens(sevens_of("months")), "bar x=k y=sum(v)")
+    let (oct, nov, march) = (ms_of(2026, 10, 1), ms_of(2026, 11, 1), ms_of(2027, 3, 1))
+    assert s.contains("\"ones\":[") && s.contains("[$oct,$nov]") && s.contains(",$march]]")
+    assert scene_for(sevens(sevens_of("tens")), "bar x=bin(k,10) y=sum(v)").contains("\"ones\":[[10.0,20.0],[20.0,30.0]")
+    assert !scene_for(sevens(sevens_of("days")), "line x=k y=sum(v)").contains("\"ones\"")
+}

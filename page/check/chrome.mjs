@@ -24,7 +24,7 @@ export async function browser() {
   }
   const send = (method, params = {}, sessionId) => new Promise((done, fail) => { waiting.set(++id, { done, fail }); ws.send(JSON.stringify({ id, method, params, sessionId })) })
 
-  async function tab(file, { width = 728, height = 900, dark = false, calm = false, touch = false, scale = 1 } = {}) {
+  async function tab(file, { width = 760, height = 900, dark = false, calm = false, touch = false, scale = 1 } = {}) {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
     const S = (m, p) => send(m, p, sessionId), errors = []
@@ -55,11 +55,32 @@ export async function browser() {
         while (Date.now() < end) { if (await t.eval(code)) return; await t.wait(20) }
         throw new Error('Never happened: ' + what)
       },
+      /** What `get` gives once `good` likes it. A slow computer fades a tooltip in long after the page has put it there, so a wait of a fixed length isn't enough. */
+      async soon(get, good, what, ms = 4000) {
+        const end = Date.now() + ms
+        for (;;) { const v = await get(); if (good(v)) return v; if (Date.now() > end) throw new Error(`${what}: ${JSON.stringify(v)}`); await t.wait(20) }
+      },
       move: (x, y) => S('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
-      async click(x, y) {
+      async click(x, y, held = 0) {
         await t.move(x, y)
         await S('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+        if (held) await t.wait(held)
         await S('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+      },
+      /** A real click on the `i`th match: the mouse goes there, presses and lets go as slowly as a hand does, so whatever covers it, moves it or takes its focus counts. `t.within` runs code in the frame it is in. */
+      async hit(what, i = 0) {
+        const inside = t.within || t.eval
+        const look = () => inside(`(()=>{const e=document.querySelectorAll(${JSON.stringify(what)})[${i}];if(!e)return [0,0,'missing'];e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,h=document.elementFromPoint(x,y);return [x,y,h&&(e===h||e.contains(h))?'':'covered by '+(h?h.className||h.tagName:'nothing')]})()`)
+        const [x, y] = await t.soon(look, r => !r[2], `Can't click ${what}`)
+        const [l, u] = t.within ? await t.eval(`(()=>{const r=document.querySelector('iframe').getBoundingClientRect();return [r.left,r.top]})()`) : [0, 0]
+        await t.click(x + l, y + u, 120)
+      },
+      /** Pulls the mouse from one place to another with the button down. */
+      async drag([x0, y0], [x1, y1]) {
+        const M = (type, x, y, more = {}) => S('Input.dispatchMouseEvent', { type, x, y, button: 'left', ...more })
+        await t.move(x0, y0); await M('mousePressed', x0, y0, { clickCount: 1 })
+        for (let k = 1; k <= 6; k++) await M('mouseMoved', x0 + (x1 - x0) * k / 6, y0 + (y1 - y0) * k / 6, { buttons: 1 })
+        await M('mouseReleased', x1, y1, { clickCount: 1 }); await t.wait(80)
       },
       async press(key, code = key, extra = {}) {
         const vk = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Escape: 27, Tab: 9 }[key]

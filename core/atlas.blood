@@ -48,7 +48,7 @@ priv fn find_places(d: data.Data, r: Ready, all: [geo.Shape]) -> (Vec<Option<u64
     let score: u64 = 0
     // Its own name first, then any other column that names places, such as a country code.
     let tries: Vec<Vec<str>> = [Vec.from_fn(r.n, { i => name_of(d, r, i) })]
-    if r.single { for c in d.sets[r.set].cols { if c.kind == .Text { tries.push(Vec.from_fn(r.n, { i => cell(c, r.row[i].to_u64()) })) } } }
+    if r.single { for c in d.sets[r.set].cols { if c.kind == .Text { tries.push(Vec.from_fn(r.n, { i => true_cell(c, r.row[i].to_u64()) })) } } }
     for names in tries {
         let keys: Vec<str> = [loose(t) for t in names]
         let hit: Vec<Option<u64>> = [world.lookup(k) for k in keys]
@@ -90,7 +90,7 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
         if lon1 - lon0 < 80.0 { way = .Flat; for h in hits_at { if h is .Some(k) { let q = all[k].outline(); if q.len() > 0 { frame.push(q[0].clone()) } } } }
     }
     if frame.len() == 0 { for i in back { for ring in all[i].outline() { if (spans(ring) > 2.0 || way != .World) && (way != .Flat || ring.all({ q => q.x < 179.0 })) { frame.push(ring.clone()) } } } }
-    let (lens, h) = geo.fit(way, frame, place.Rect { x: at.x, y: at.y + 2.0, w: at.w, h: 0.0 }, if at.h > 0.0 { at.h } else { 520.0 })
+    let (lens, h) = geo.fit(way, frame, place.Rect { x: at.x, y: at.y + 2.0, w: at.w, h: 0.0 }, if at.h > 0.0 { at.h } else { 520.0 * o.tall })
     let box = place.Rect { x: at.x, y: at.y, w: at.w, h: h + 4.0 }
     let grain = if way == .World { 1.0 } else { 0.5 }
     let ground = ""
@@ -151,6 +151,7 @@ pub fn map_places(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: pl
         let t = if width_of(name, "note") + 6.0 < wide { name } else { short_name }
         if width_of(t, "note") + 4.0 < wide { o.text(spot.x, spot.y, t, "middle", "note", id, hue(w, i)) }
     }
+    if !mini { let who = named_by(w.r); if who != "" { o.cuts.push("{$who,\"box\":[${px(box.x)},${px(box.y)},${px(box.x + box.w)},${px(box.y + box.h)}]}") } }
     if joins.len() > 0 {
         let spots: Vec<place.Rect> = Vec.from_fn(w.r.n, { i => if o.spots.get_cloned_str(w.r.ids[i]) is .Some(b) { b } else { place.Rect { x: -99.0, y: -99.0, w: 0.0, h: 0.0 } } })
         let good: Vec<Join> = [j.clone() for j in joins if spots[j.a].w > 0.0 && spots[j.b].w > 0.0]

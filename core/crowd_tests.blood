@@ -1,0 +1,89 @@
+/// Many lines in a few colours, and what stands on either side of a change.
+namespace core
+
+/// Plants of two soils, each a little apart, of which some stop earlier.
+priv fn plants(each: u64) -> str {
+    let t = "day,plant,soil,height\n"
+    for k in 0..each * 2 { for d in 0..20 - k % 3 { t.push("$d,P$k,${if k < each { "Clay" } else { "Sand" }},${d * (if k < each { 2 } else { 4 }) + k % each}\n") } }
+    t
+}
+
+test "many lines of two colours step back behind one average each" {
+    let a = reply(plants(6), "line x=day y=height by=plant color=soil")
+    let s = a.views[0].scene.clone()
+    assert a.ok && a.check.contains("Clay (6 lines) 2.5 → 37") && a.check.contains("Sand (6 lines)")
+    assert s.contains("Thick lines are averages.") && s.contains("\"sw\":3.5") && s.contains("\"t\":\"Clay\"") && !s.contains("\"t\":\"P3\"")
+}
+
+test "a few lines, or lines with a colour each, keep their names" {
+    let s = scene_for(plants(2), "line x=day y=height by=plant color=soil")
+    assert s.contains("\"t\":\"P3") && !s.contains("Thick lines")
+    assert !scene_for(plants(6), "line x=day y=height color=plant").contains("Thick lines")
+}
+
+test "an average stops where the first of its lines does" {
+    // Each line climbs by one a day, and the longest would lift the average at the end if it went on alone.
+    let t = "x,n,c,y\n"
+    for k in 0..4 { for d in 0..10 + k { t.push("$d,A$k,One,$d\n$d,B$k,Two,${d + 20}\n") } }
+    assert reply(t, "line x=x y=y by=n color=c").check.contains("One (4 lines) 0 → 9; Two (4 lines) 20 → 29")
+}
+
+/// Forty readings around one level and forty around another, at each of a few places.
+priv fn sides(places: [str], up: f64) -> str {
+    let t = "at,place,v\n"
+    for p in places { for i in 0..80 { t.push("$i,$p,${30.0 + (i % 5).to_f64() + (if i >= 40 { up } else { 0.0 })}\n") } }
+    t
+}
+
+test "before and after say their averages and the difference" {
+    let a = reply(sides(["Here"], 6.4), "dot x=at y=v color=if(at<40,\"Before\",\"After\")")
+    let s = a.views[0].scene.clone()
+    assert a.ok && s.contains("\"t\":\"Before: 32.0\"") && s.contains("\"t\":\"After: 38.4\"") && s.contains("\"t\":\"up 6.4\"")
+    // The names stand on the lines, so no key repeats them and no trend runs through both.
+    assert !s.contains("\"legend\":[[") && !a.check.contains("a trend runs")
+}
+
+test "small pictures say the difference beside their names" {
+    let s = scene_for(sides(["Here", "There"], -6.4), "dot x=at y=v each=place color=if(at<40,\"Before\",\"After\")")
+    assert s.contains("32.0 → 25.6, down 6.4")
+}
+
+test "many readings in a few rows get the height and a scale" {
+    let few = scene_for(sides(["Here", "There"], 6.4), "dot x=at y=v each=place\ncolumn \"{count()}\" \"Readings\"")
+    assert few.contains("\"t\":\"35\"")
+}
+
+test "a note at one place along many readings brings up before and after" {
+    assert reply(sides(["Here"], 6.4), "dot x=at y=v\nnote \"New valve\" x=40").check.contains("<..,\"Before\",\"After\")")
+    assert !reply(sides(["Here"], 6.4), "dot x=at y=v color=if(at<40,\"Before\",\"After\")\nnote \"New valve\" x=40").check.contains("<..")
+}
+
+test "averages have the figures it takes to tell them apart" {
+    let y = Vals { nums: [], kind: .Num, levels: [], title: "Mph" }
+    assert levels_said(y, [34.81, 36.72]) == ["34.8", "36.7"] && levels_said(y, [331.2, 752.4]) == ["331", "752"] && levels_said(y, [31.98, 38.4]) == ["32.0", "38.4"] && levels_said(y, [119.0, 123.1]) == ["119", "123"]
+}
+
+test "the key of before and after starts with before, whatever order the colours were given in" {
+    let s = scene_for(sides(["Here", "There"], 6.4), "dot x=at y=v each=place color=if(at<40,\"Before\",\"After\") After=blue Before=grey")
+    assert (s.find("\"Before\"") ?? 999999) < (s.find("\"After\"") ?? 0)
+}
+
+test "small pictures with many lines each have their average, and a limit is named once" {
+    let t = "at,run,place,v\n"
+    for q in 0u64..3 { for r in 0u64..5 { for i in 0u64..6 { t.push("$i,${q * 5 + r},${["Hall", "Yard", "Loft"][q]},${q * 20 + r + i * 3}\n") } } }
+    let a = reply(t, "line x=at y=v by=run each=place Yard=red\nrule y=50 \"Full\"")
+    let s = a.views[0].scene
+    assert a.ok && a.check.contains("their average as a thick line in each panel. The averages reach: Hall 17; Yard 37; Loft 57")
+    assert times_in(s, "\"t\":\"Full\"") == 1 && times_in(s, "\"sw\":2.6") == 3
+    // The one that has a colour stands out and the others are grey.
+    assert !s.contains("\"c\":\"s1\"") && s.contains("\"c\":\"other\"")
+}
+
+test "over columns side by side each average goes to the last one, and its name has room there" {
+    let t = "id,kind,a,b,c\n"
+    for i in 0u64..24 { t.push("k$i,${["Oak", "Red cedar", "Ash"][i % 3]},${i % 7},${i % 5 + 1},${if i < 9 { "" } else { "${i % 4 + 2}" }}\n") }
+    let s = reply(t, "line x=field y=norm(a),norm(b),norm(c) by=id color=kind").views[0].scene.clone()
+    let ends: Vec<f64> = []
+    for w in ["Oak", "Red cedar", "Ash"] { let p = s.split("\"t\":\"$w\""); assert p.len() > 1; let x = p[0].split("\"x\":"); ends.push(std.num.parse_f64(x[x.len() - 1].split(",")[0]) ?? 0.0) }
+    assert ends[0] == ends[1] && ends[1] == ends[2] && ends[0] + width_of("Red cedar", "strong") <= 720.0
+}

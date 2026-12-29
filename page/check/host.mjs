@@ -66,6 +66,9 @@ async function open(name, html, args, { theme = 'light', width = 728 } = {}) {
     if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description)
     return r.result.value
   }
+  t.within = t.inside
+  /** Waits until nothing moves any more, since a click on a moving picture does nothing. */
+  t.rest = () => t.soon(() => t.inside(`!document.querySelector('.stage[aria-busy]')`), v => v, 'the picture comes to rest')
   t.clean = () => ok(!t.errors.length, t.errors.join('\n'))
   return t
 }
@@ -97,9 +100,10 @@ await check('the page draws under the page policy, greets the host and fits its 
 })
 await check('an edited spec is redrawn by the server, a failure is said', async () => {
   const t = await open('edit', page, { data: A, spec: 'bar x=n y=name' })
-  await t.inside(`document.querySelector('.more button').click()`)
+  await t.hit('.more button')
   ok(await t.inside(`document.querySelector('.go').disabled`), 'nothing to run yet')
-  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=name';a.dispatchEvent(new Event('input'));document.querySelector('.go').click()})()`)
+  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=name';a.dispatchEvent(new Event('input'))})()`)
+  await t.hit('.go')
   await t.serve()
   ok(t.calls[0].name === 'redraw' && t.calls[0].arguments.spec === 'dot x=n y=name' && t.calls[0].arguments.data === A, JSON.stringify(t.calls))
   ok(await t.inside(`document.querySelector('textarea').value`) === 'dot x=n y=name', 'keeps the new spec')
@@ -113,7 +117,8 @@ await check('an edited spec is redrawn by the server, a failure is said', async 
   await t.serve()
   ok(t.calls[1].arguments.spec === 'dot x=n y=name size=n', 'Ctrl+Enter: ' + JSON.stringify(t.calls[1]))
   ok(await t.inside(`document.activeElement.tagName+document.activeElement.selectionStart`) === 'TEXTAREA' + 'dot x=n y=name size=n'.length, 'the caret stays')
-  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='area';a.dispatchEvent(new Event('input'));document.querySelector('.go').click()})()`)
+  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='area';a.dispatchEvent(new Event('input'))})()`)
+  await t.hit('.go')
   await t.until('queue.length>0')
   await t.eval(`(()=>{const m=queue.shift();post({id:m.id,result:{isError:true,content:[{type:'text',text:'No file there.'}]}})})()`)
   await t.wait(100)
@@ -177,13 +182,46 @@ await check('long inline data is asked for by its tag', async () => {
   const html = await read(), t = await open('long', html, { data: long, spec: 'bar x=n y=count()' })
   await t.wait(100)
   ok(await t.eval('queue.length') === 0, 'knows its own')
-  await t.inside(`document.querySelector('.more button').click()`)
-  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=count()';a.dispatchEvent(new Event('input'));document.querySelector('.go').click()})()`)
+  await t.hit('.more button')
+  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=count()';a.dispatchEvent(new Event('input'))})()`)
+  await t.hit('.go')
   await t.serve()
   ok(t.calls[0].arguments.data.startsWith('#') && !/^No /.test(await t.inside(`document.querySelector('.said').textContent`)), 'redrawn from the tag')
   t.clean()
 })
 writeFileSync(at('out/host/c.csv'), 'name,n,m,kind\n' + Array.from({ length: 20 }, (_, i) => `t${i},${i},${i * i},${i % 2 ? 'odd' : 'even'}\n`).join(''))
+await check('a drawing with data in its shapes: pointed at, walked with the keys, picked and kept', async () => {
+  const D = at('out/host/beds.csv'), spec = `<svg viewBox="0 0 440 140"><g fill="#eee" stroke="#567" stroke-width="2"><rect id="A" x="10" y="10" width="90" height="110"/><rect id="B" x="115" y="10" width="90" height="110"/><path id="C" fill-rule="evenodd" d="M220 10H320V120H220ZM250 40V90H290V40Z"/><rect id="D" x="335" y="10" width="90" height="110"/></g></svg>\nbeds at=bed color=moisture label=crop`
+  writeFileSync(D, 'bed,moisture,crop\nA,31,Kale\nB,48,Peas\nC,22,Mint\n')
+  await draw(D, spec)
+  const t = await open('beds', await read(), { data: D, spec })
+  await t.wait(200)
+  const spot = (id, x, y) => t.inside(`(()=>{const r=document.querySelector('.main [id$="-${id}"]').getBoundingClientRect();return [r.left+r.width*${x},r.top+r.height*${y}]})()`)
+  const tip = () => t.inside(`(document.querySelector('.tip.on')||{}).innerText||''`)
+  await t.move(...await spot('B', .4, .2))
+  await t.soon(tip, s => /^B/.test(s) && /48/.test(s), 'the tip of B')
+  ok(await t.inside(`document.querySelector('.over').childElementCount`) > 0, 'B lights up')
+  await t.move(...await spot('C', .5, .5)); await t.wait(250)
+  ok(!/^C/.test(await tip()), 'the hole of C is not C: ' + await tip())
+  await t.move(...await spot('D', .5, .5))
+  await t.soon(tip, s => /No data/.test(s), 'D has no data')
+  await t.shot(at('out/shots/host-beds.png'))
+  await t.click(...await spot('D', .5, .5)); await t.press('Escape'); await t.move(2, 690)
+  await t.inside(`document.querySelector('.stage').focus()`)
+  const walked = []
+  for (let k = 0; k < 4; k++) { await t.press('ArrowRight'); walked.push((await t.soon(tip, s => s && s[0] !== walked[k - 1], 'the arrow keys show a tip'))[0]) }
+  ok(walked.join('') === 'ABCD', 'the arrow keys go from shape to shape: ' + walked)
+  // Dragged over the first two, they are kept and the others say that they are left out.
+  await t.drag(await spot('A', .3, .3), await spot('B', .6, .7))
+  await t.hit('.tip button.only')
+  await t.serve()
+  ok(/`bed`="A","B"/i.test(t.calls[0].arguments.only), JSON.stringify(t.calls))
+  await t.soon(() => t.inside(`document.querySelectorAll('.cut').length`), n => n === 1, 'narrowed'); await t.rest()
+  await t.move(...await spot('C', .1, .5))
+  await t.soon(tip, s => /Not included/.test(s), 'C says that it is left out')
+  await t.shot(at('out/shots/host-beds-kept.png'))
+  t.clean()
+})
 await check('keep only what was dragged over: the drawing is narrowed, and widened again', async () => {
   const C = at('out/host/c.csv'), spec = 'dot x=n y=m color=kind'
   await draw(C, spec)
@@ -191,27 +229,61 @@ await check('keep only what was dragged over: the drawing is narrowed, and widen
   const dots = () => t.inside(`document.querySelectorAll('.main circle, .main .shape').length`)
   const before = await dots()
   const [l, u, w, h] = await t.inside(`(()=>{const r=document.querySelector('.stage').getBoundingClientRect();return [r.left,r.top,r.width,r.height]})()`)
-  const M = (type, x, y, more = {}) => t.send('Input.dispatchMouseEvent', { type, x, y, ...more })
   const [x0, y0, x1, y1] = [l + w * 0.5, u + 4, l + w - 2, u + h - 60]
-  await M('mouseMoved', x0, y0); await M('mousePressed', x0, y0, { button: 'left', clickCount: 1 })
-  for (let k = 1; k <= 5; k++) await M('mouseMoved', x0 + (x1 - x0) * k / 5, y0 + (y1 - y0) * k / 5, { button: 'left', buttons: 1 })
-  await M('mouseReleased', x1, y1, { button: 'left', clickCount: 1 }); await t.wait(80)
+  await t.drag([x0, y0], [x1, y1])
   await t.shot(at('out/shots/host-drag.png'))
-  await t.inside(`document.querySelector('.tip button.only').click()`)
+  await t.hit('.tip button.only')
   await t.serve()
   ok(/`N`>=[\d.]+ and `N`<=[\d.]+/i.test(t.calls[0].arguments.only), JSON.stringify(t.calls))
-  await t.wait(500)
-  const after = await dots()
-  ok(after > 0 && after < before, `${before} dots, then ${after}`)
+  await t.soon(dots, n => n > 0 && n < before, `fewer than ${before} dots`); await t.rest()
   await t.shot(at('out/shots/host-kept.png'))
-  await t.inside(`document.querySelector('.cut').click()`)
-  await t.serve(); await t.wait(500)
-  ok(!t.calls[1].arguments.only && await dots() === before, 'all of it again')
+  await t.hit('.cut')
+  await t.serve()
+  ok(!t.calls[1].arguments.only, 'nothing is left out')
+  await t.soon(dots, n => n === before, 'all of it again'); await t.rest()
   // One colour from the legend can be kept too.
-  await t.inside(`document.querySelector('.legend button').click()`)
-  await t.inside(`document.querySelector('.cuts button.only').click()`)
-  await t.serve(); await t.wait(500)
-  ok(/`kind`="(odd|even)"/i.test(t.calls[2].arguments.only) && await dots() < before, JSON.stringify(t.calls[2]))
+  await t.hit('.legend button')
+  await t.hit('.cuts button.only')
+  await t.serve()
+  ok(/`kind`="(odd|even)"/i.test(t.calls[2].arguments.only), JSON.stringify(t.calls[2]))
+  await t.soon(dots, n => n > 0 && n < before, 'only one colour')
+  t.clean()
+})
+await check('a part can be kept where the axes are worked out, and on a map', async () => {
+  const D = at('out/host/d.csv')
+  writeFileSync(D, 'day,place,n\n' + Array.from({ length: 24 }, (_, i) => `${2024 + (i >> 1) % 2}-${String(i % 12 + 1).padStart(2, '0')}-0${1 + (i >> 3)},${['France', 'Spain', 'Italy', 'Brazil', 'Peru', 'Chad'][i % 6]},${i}\n`).join(''))
+  for (const [spec, a, b, wants] of [
+    ['cell x=month(day) y=place color=sum(n)', [0.3, 0.2], [0.5, 0.5], /^month\(`day`\)="\w+","\w+".* and `place`="\w+/],
+    ['bar x=month(day) y=sum(n)', [0.3, 0.5], [0.5, 0.95], /^month\(`day`\)="\w+","\w+"/],
+    ['cell map color=sum(n) label=place', [0.42, 0.1], [0.56, 0.35], /^`place`="\w+/],
+  ]) {
+    await draw(D, spec)
+    const t = await open('part', await read(), { data: D, spec })
+    await t.wait(200)
+    const [l, u, w, h] = await t.inside(`(()=>{const r=document.querySelector('.stage').getBoundingClientRect();return [r.left,r.top,r.width,r.height]})()`)
+    await t.drag([l + w * a[0], u + h * a[1]], [l + w * b[0], u + h * b[1]])
+    await t.hit('.tip button.only')
+    await t.serve()
+    ok(wants.test(t.calls[0].arguments.only), spec + ' -> ' + JSON.stringify(t.calls))
+    await t.until(`!!f.clientHeight`)
+    await t.soon(() => t.inside(`document.querySelectorAll('.cut').length`), n => n === 1, 'narrowed: ' + spec)
+    t.clean()
+  }
+})
+await check('bars that are kept are whole, wherever in them the drag begins and ends', async () => {
+  const D = at('out/host/e.csv')
+  writeFileSync(D, 'day,n\n' + Array.from({ length: 12 }, (_, i) => `2024-${String(i % 12 + 1).padStart(2, '0')}-01,${i % 5 + 3}\n`).join(''))
+  const spec = 'bar x=day y=n'
+  await draw(D, spec)
+  const t = await open('whole', await read(), { data: D, spec }), bars = () => t.inside(`[...document.querySelectorAll('.main path,.main rect')].map(e=>e.getBoundingClientRect()).filter(r=>r.height>20&&r.width>8&&r.width<90).map(r=>[r.left,r.top,r.width,r.height]).sort((a,b)=>a[0]-b[0])`)
+  await t.wait(200)
+  const all = await bars(), foot = Math.max(...all.map(b => b[1] + b[3]))
+  ok(all.length === 12, 'twelve bars: ' + all.length)
+  await t.drag([all[2][0] + all[2][2] * 0.6, foot - 60], [all[5][0] + all[5][2] * 0.4, foot - 5])
+  await t.hit('.tip button.only')
+  await t.serve()
+  ok(t.calls[0].arguments.only === '`day`>=2024-03-01 and `day`<2024-07-01', JSON.stringify(t.calls[0].arguments.only))
+  await t.soon(async () => (await bars()).length, n => n === 4, 'the four that were held')
   t.clean()
 })
 await check('the theme changes live and the frame follows the width', async () => {

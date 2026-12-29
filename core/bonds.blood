@@ -1,0 +1,243 @@
+/// Neighbours on a page that share an axis on any side: those above and below each other with the same x, and those beside each other with the same y.
+/// The axis is written once, both run over the same stretch of it, and a neighbour that only counts is a low edge.
+namespace core
+
+/// Where the plot of a part came to stand, and its axes, noted while it is drawn.
+pub struct Rim { pub id: u64, pub fit_x: bool, pub fit_y: bool, pub box: place.Rect, pub left: f64, pub right: f64, pub pads: (f64, f64, f64, f64), pub x: Axis, pub y: Axis, pub named: bool = false,
+    /// The same two as they lie on the page.
+    pub on_x: Axis, pub on_y: Axis,
+    /// What stands along an axis of amounts written as names, when nothing on it is longer than a point: 8, 9, 10. So it can stand on an axis of names as well.
+    pub names_x: Vec<str> = [], pub names_y: Vec<str> = [] }
+/// What a part takes over from its neighbours. `bare_x` and `bare_y`: another one has written that axis.
+pub struct Bond {
+    pub x: Option<Axis> = .None, pub left: f64 = 0.0, pub right: f64 = 0.0, pub in_l: f64 = 0.0, pub in_r: f64 = 0.0, pub bare_x: bool = false,
+    /// The part whose plot this one stands level with.
+    pub level: Option<u64> = .None, pub y: Option<Axis> = .None, pub bare_y: bool = false,
+    /// How high it is when it is an edge over or under a picture; at a side it is as high as that. Its bars grow away from the picture.
+    pub edge: bool = false, pub low: f64 = 0.0, pub away: bool = false }
+
+/// How high an edge is against its picture, and how much of the row one at a side takes.
+priv const EDGE_HIGH: f64 = 0.22
+priv const EDGE_WIDE: f64 = 0.18
+/// How high a line or bars are that go along with a larger picture over or under them.
+priv const COMPANION: f64 = 0.45
+/// The least width of an edge.
+priv const LEAST_EDGE: f64 = 56.0
+/// Between two that share an axis.
+priv const CLOSE_BY: f64 = 6.0
+
+/// What an axis is about, whatever it was cut into: `bin(v)` lies on the scale of `v`, and `month(date)` on that of `date`.
+priv fn bare_expr(e: Expr) -> str {
+    if e is .Call { f, args } { if args.len() > 0 && one_of(f, ["bin", "month", "week", "date", "quarter"]) { return bare_expr(args[0]) } }
+    lower(expr_name(e))
+}
+/// What runs along one side of a picture, when that is one thing in all its layers.
+priv fn along_name(c: Cast, side_x: bool) -> str {
+    if c.step || c.told || c.art.is_some() || c.rows.len() > 0 || c.columns.len() > 0 { return "" }
+    let out = ""
+    for l in c.layers {
+        if l.mark == .Path || l.mark == .Arrow || l.polar || l.bare || l.own != "" || l.kids.len() > 0 || l.has(.Each) || l.has(.Z) || l.has(.Play) || !(l.place == .Free || l.place == .Swarm) { return "" }
+        let .Some(q) = l.chan(if side_x { .X } else { .Y }) else { if l.mark == .Rule || l.mark == .Text { continue }; return "" }
+        if l.mark == .Rule || l.mark == .Text { continue }
+        if q.vals.len() != 1 { return "" }
+        let name = bare_expr(q.vals[0])
+        if out != "" && out != name { return "" }
+        out = name
+    }
+    out
+}
+priv fn same_along(a: Cast, b: Cast, side_x: bool) -> bool {
+    if a.seat.free || b.seat.free { return false }
+    let t = along_name(a, side_x)
+    t != "" && t == along_name(b, side_x)
+}
+/// Whether all that a picture measures on this side is how many there are or what they add up to.
+priv fn tallies_only(c: Cast, side_x: bool) -> bool {
+    let any = false
+    for l in c.layers {
+        if l.mark == .Rule || l.mark == .Text { continue }
+        let .Some(q) = l.chan(if side_x { .X } else { .Y }) else { return false }
+        if l.mark != .Bar && l.mark != .Area && l.mark != .Line || !q.vals.all({ e => if e is .Call { f, args } { one_of(f, ["count", "sum"]) } else { false } }) { return false }
+        any = true
+    }
+    any
+}
+/// Whether it has one value for each place along x, as lines and bars do, and so says as much when it is low.
+priv fn value_each(c: Cast) -> bool { c.layers.any({ l => l.mark != .Rule && l.mark != .Text }) && c.layers.all({ l => l.mark == .Line || l.mark == .Bar || l.mark == .Area || l.mark == .Rule || l.mark == .Text }) }
+/// An edge says how many there are of what the picture beside it shows one by one.
+priv fn is_count_edge(c: Cast, main: Cast, side_x: bool) -> bool { tallies_only(c, side_x) && !tallies_only(main, side_x) }
+
+/// How far from the picture that leads a row its neighbours share its y: the first column that does and the one after the last.
+priv fn level_with(c: Cast, r: PageRow) -> (u64, u64) {
+    let main = cast_of(c, r.lead)
+    let (a, z) = (r.main, r.main + 1)
+    while a > 0 && same_along(main, cast_of(c, r.cols[a - 1].cells[0]), false) { a -= 1 }
+    while z < r.cols.len() && same_along(main, cast_of(c, r.cols[z].cells[0]), false) { z += 1 }
+    (a, z)
+}
+/// Finds the columns that are edges, and says of a row that it has to be measured first when anything in it shares an axis.
+priv fn mark_edges(c: Cast, mut r: PageRow) {
+    if r.steps { return }
+    let main = cast_of(c, r.lead)
+    let (a, z) = level_with(c, r)
+    if z - a > 1 { r.asked = true }
+    for k in a..z { if k != r.main && r.cols[k].cells.len() == 1 && is_count_edge(cast_of(c, r.cols[k].cells[0]), main, true) { r.cols[k].edge = true; if r.cols[k].wide == 0.0 { r.cols[k].wide = EDGE_WIDE } } }
+    for q in r.cols { for k in 1..q.cells.len() { if same_along(cast_of(c, q.cells[k - 1]), cast_of(c, q.cells[k]), true) { r.asked = true } } }
+}
+/// The pictures of a column that share the x of one of them, from the first to the one after the last.
+priv fn stacked_with(c: Cast, q: PageCol, at: u64) -> (u64, u64) {
+    let (a, z) = (at, at + 1)
+    while a > 0 && same_along(cast_of(c, q.cells[a - 1]), cast_of(c, q.cells[a]), true) { a -= 1 }
+    while z < q.cells.len() && same_along(cast_of(c, q.cells[z - 1]), cast_of(c, q.cells[z]), true) { z += 1 }
+    (a, z)
+}
+
+priv fn rim_of(all: [Rim], id: u64) -> Option<Rim> {
+    let out: Option<Rim> = .None
+    // One that came out as several pictures has no plot of its own.
+    for q in all { if q.id == id { if out.is_some() { return .None }; out = .Some(q.clone()) } }
+    out
+}
+/// The axis that several share: over all of what they show, with the names of the one that leads. Nothing where they have too little in common.
+/// `all` has each axis with what stands on it written as names.
+priv fn bond_axis(all: [(Axis, Vec<str>)]) -> Option<Axis> {
+    let out = all[0].0.clone()
+    // Hours are names under a grid of cells and amounts under a line, and each cell has to keep its place.
+    if out.kind != .Band { for a in all { if a.0.kind == .Band { out = a.0.clone(); break } } }
+    for a in all {
+        if a.0.own.len() > 0 || a.0.kind == .Nothing || a.0.log != out.log { return .None }
+        if out.kind == .Band {
+            let names: Vec<str> = if a.0.kind == .Band { a.0.levels.clone() } else { a.1.clone() }
+            let known = names.count({ t => out.levels.contains(t) })
+            if known == 0 || known < names.len() || known.to_f64() < 0.7 * out.levels.len().to_f64() { return .None }
+            continue
+        }
+        if a.0.kind != out.kind { return .None }
+        let both = std.f64.min(a.0.hi, all[0].0.hi) - std.f64.max(a.0.lo, all[0].0.lo)
+        if !(both >= 0.7 * std.f64.max(a.0.hi - a.0.lo, all[0].0.hi - all[0].0.lo)) { return .None }
+        out.lo = std.f64.min(out.lo, a.0.lo)
+        out.hi = std.f64.max(out.hi, a.0.hi)
+    }
+    out.dates = []
+    out.half = 0.0
+    .Some(out)
+}
+/// What stands on an axis of amounts as names, or nothing when some of it has a length.
+priv fn named_spots(ws: [Drawn], ax: Axis, side_x: bool) -> Vec<str> {
+    if ax.kind != .Amount && ax.kind != .Time { return [] }
+    let out: Vec<str> = []
+    for w in ws {
+        if (if side_x { w.r.x2.is_some() } else { w.r.y2.is_some() }) { return [] }
+        let .Some(v) = w.r.on(side_x) else { continue }
+        if v.step > 0.0 { return [] }
+        for t in as_levels(v).levels { if !out.contains(t) { out.push(t.clone()) }; if out.len() > 200 { return [] } }
+    }
+    out
+}
+/// A part as it is drawn when it is an edge: its colours lie on each other, since how many there are in all is what it is for.
+priv fn as_edge(c: Cast) -> Cast {
+    let q = c.clone()
+    for l in mut q.layers { if l.mark == .Bar && l.pile == .Auto && l.has(.Color) { l.pile = .Stack } }
+    q
+}
+
+/// Who shares what in a row, from how its parts came out when each was drawn alone.
+priv fn bonds_in(c: Cast, r: PageRow, rims: [Rim]) -> Map<u64, Bond> {
+    let out: Map<u64, Bond> = Map.new()
+    for k in 0..r.cols.len() {
+        let q = r.cols[k]
+        let i: u64 = 0
+        while i < q.cells.len() {
+            let (_, z) = stacked_with(c, q, i)
+            let a = i
+            let lead = if q.cells.slice(a, z).any({ t => t == r.lead }) { r.lead } else { q.cells[a] }
+            i = z
+            if z - a < 2 { continue }
+            let .Some(first) = rim_of(rims, lead) else { continue }
+            let own: Vec<Rim> = [first]
+            for id in q.cells.slice(a, z) { if id != lead { if rim_of(rims, id) is .Some(m) { own.push(m) } } }
+            if own.len() != z - a || !own.all({ m => m.fit_x }) { continue }
+            let .Some(ax) = bond_axis([(m.x.clone(), m.names_x.clone()) for m in own]) else { continue }
+            let b = Bond { x: .Some(ax) }
+            for m in own { b.left = std.f64.max(b.left, m.left); b.right = std.f64.max(b.right, m.right); b.in_l = std.f64.max(b.in_l, m.pads.0); b.in_r = std.f64.max(b.in_r, m.pads.1) }
+            for n in a..z {
+                let one = b.clone()
+                one.bare_x = n + 1 < z
+                let part = cast_of(c, q.cells[n])
+                if q.cells[n] == lead {} else if is_count_edge(part, cast_of(c, lead), false) { one.edge = true; one.low = std.f64.max(own[0].box.h * EDGE_HIGH, 40.0) } else if value_each(part) {
+                    // What goes with a picture is lower than that.
+                    for m in own { if m.id == q.cells[n] { one.low = std.f64.min(m.box.h, std.f64.max(own[0].box.h * COMPANION, 60.0)) } }
+                }
+                out.insert(q.cells[n], one)
+            }
+        }
+    }
+    let (a, z) = level_with(c, r)
+    if z - a < 2 { return out }
+    let .Some(main) = rim_of(rims, r.lead) else { return out }
+    if !main.fit_y { return out }
+    // From the picture outwards as far as they go together.
+    let own: Vec<(u64, u64)> = [(r.main, r.lead)]
+    let axes: Vec<(Axis, Vec<str>)> = [(main.y.clone(), main.names_y.clone())]
+    for side in [0u64, 1] {
+        for n in 1..r.cols.len() {
+            let k = if side == 0 { if n > r.main { break }; r.main - n } else { r.main + n }
+            if k < a || k >= z { break }
+            let id = r.cols[k].cells[0]
+            let .Some(m) = rim_of(rims, id) else { break }
+            let more = axes.clone()
+            more.push((m.y.clone(), m.names_y.clone()))
+            if !m.fit_y || bond_axis(more).is_none() || parts_in_order(c, id) { break }
+            axes = move more
+            own.push((k, id))
+        }
+    }
+    if own.len() < 2 { return out }
+    let .Some(ax) = bond_axis(axes) else { return out }
+    // The names stand at the left of the first that is no edge.
+    let owner = r.cols.len()
+    for q in own { if q.0 < owner && !r.cols[q.0].edge { owner = q.0 } }
+    for q in own {
+        let b = out.get_cloned(q.1) ?? Bond {}
+        b.y = .Some(ax.clone())
+        b.bare_y = q.0 != owner
+        if q.1 != r.lead { b.level = .Some(r.lead); b.edge = r.cols[q.0].edge; b.away = b.edge && q.0 < r.main }
+        out.insert(q.1, b)
+    }
+    out
+}
+/// Whether its names were asked for in an order of their own.
+priv fn parts_in_order(c: Cast, id: u64) -> bool { cast_of(c, id).layers.any({ l => l.has(.Sort) }) }
+
+/// Takes over an axis, with its names where they stand on that.
+priv fn take_axis(mut f: Frame, mut ws: Vec<Drawn>, like: Axis, side_x: bool) {
+    if like.kind == .Band {
+        for w in mut ws {
+            if side_x { if w.r.x.is_some() { w.x = onto(like, w.r.x) }; if w.r.x2.is_some() { w.x2 = onto(like, w.r.x2) } } else { if w.r.y.is_some() { w.y = onto(like, w.r.y) }; if w.r.y2.is_some() { w.y2 = onto(like, w.r.y2) } }
+        }
+    }
+    if side_x { f.x = like.clone() } else { f.y = like.clone() }
+}
+/// The one number an edge has: the last round one of its scale, so that it can be told how many a bar stands for.
+priv fn edge_scale(p: Panel, low: bool, mut o: Out) {
+    let ax = if low { p.y.clone() } else { p.x.clone() }
+    if ax.kind != .Amount { return }
+    let top: Option<Tick> = .None
+    for apart in [30.0f64, 15.0, 8.0] { if top.is_none() { for t in ax.ticks(apart) { if t.at > 0.0 && t.at <= ax.hi * 1.0001 { top = .Some(Tick { at: t.at, text: t.text.clone() }) } } } }
+    let .Some(t) = top else { return }
+    let at = ax.pos(t.at)
+    if low { o.text(p.box.x - 8.0, at, t.text, "end", "tick", "", ""); o.path("M${px(p.box.x)} ${px(at)}H${px(p.box.x + p.box.w)}", Look { c: "grid", sw: 1.0 }) } else { o.text(at, p.box.y + p.box.h + 12.0, t.text, "middle", "tick", "", ""); o.path("M${px(at)} ${px(p.box.y)}V${px(p.box.y + p.box.h)}", Look { c: "grid", sw: 1.0 }) }
+}
+/// Whether a part of a row is an edge of the picture that leads it, or of the first in its own column.
+priv fn edge_in(c: Cast, r: PageRow, id: u64) -> bool {
+    for k in 0..r.cols.len() {
+        let q = r.cols[k]
+        for i in 0..q.cells.len() { if q.cells[i] == id && id != r.lead {
+            if q.edge { return true }
+            let (a, z) = stacked_with(c, q, i)
+            let lead = if q.cells.slice(a, z).any({ t => t == r.lead }) { r.lead } else { q.cells[a] }
+            return lead != id && is_count_edge(cast_of(c, id), cast_of(c, lead), false)
+        } }
+    }
+    false
+}

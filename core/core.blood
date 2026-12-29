@@ -9,7 +9,8 @@ pub struct View { pub name: str, pub spec: str, pub scene: str, pub made: bool, 
 pub struct Step { pub say: str, pub at: str, pub scene: str }
 /// `check` is the text the agent reads. `ok` is false when the picture would mislead or a line couldn't be used; `views` still holds what could be drawn.
 /// `phone` says what a narrow page shows in another way than a wide one.
-pub struct Answer { pub ok: bool, pub check: str, pub views: Vec<View>, pub phone: str = "" }
+/// `open` names the columns that a page to send shows, and `left` those that the hover cards of this page do without because it will be sent on.
+pub struct Answer { pub ok: bool, pub check: str, pub views: Vec<View>, pub phone: str = "", pub left: Vec<str> = [], pub open: Vec<str> = [] }
 
 /// Draws ready layers together: placed ones first with their arrows, then everything on shared axes.
 pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
@@ -29,6 +30,7 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
     let used: f64 = 0.0
     if placed.len() == 0 && flat.len() == 0 && round.len() == 0 && arrows.len() > 0 {
         placed.push(ends_layer(d, arrows, mut s))
+        since_before(d, mut placed[0], mut pal)
         if placed[0].place != .Map { add(mut s.guess, "drew the ends of the links as boxes") }
     }
     let first = true
@@ -50,7 +52,11 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
         if whole.is_some() { let nodes = o.nodes.clone(); draw_figures(d, g, of, nodes, mut o, mut s, mut pal) }
         first = false
     }
-    if flat.len() == 1 && placed.len() == 0 && arrows.len() == 0 && round.len() == 0 && !mini && is_log(flat[0]) { return log_list(d, flat[0], at, mut o, mut s, mut pal) }
+    // What is indented under a mark on axes goes inside it once it has its place.
+    let holders: Vec<Ready> = []
+    for r in mut flat { if layers.any({ l => l.at == r.at && l.kids.len() > 0 }) { r.holds = r.mark == .Box; holders.push(r.clone()) } }
+    for g in [round.view_of(), wind_up.view_of(), arrows.view_of()] { for r in g { if layers.any({ l => l.at == r.at && l.kids.len() > 0 }) { holders.push(r.clone()) } } }
+    if holders.len() == 0 && flat.len() == 1 && placed.len() == 0 && arrows.len() == 0 && round.len() == 0 && !mini && is_log(flat[0]) { return log_list(d, flat[0], at, mut o, mut s, mut pal) }
     if flat.len() > 0 {
         if placed.len() == 0 { for a in arrows { flat.push(a.clone()) } }
         if used > 0.0 { used += 18.0 }
@@ -86,6 +92,7 @@ pub fn compose(d: data.Data, move rs: Vec<Ready>, layers: [Layer], at: place.Rec
         if used > 0.0 { used += 18.0 }
         used += polar_plot(d, move round, place.Rect { x: at.x, y: at.y + used, w: at.w, h: at.h }, mini, mut o, mut s, mut pal)
     }
+    hold_kids(d, holders, layers, mut o, mut s, mut pal)
     used
 }
 
@@ -104,7 +111,7 @@ pub fn unlike(a: Vals, b: Vals) -> bool {
     if a.base != "" && (a.base == b.base || a.base == b.title) || b.base == a.title { return false }
     let (p, q) = (unit_word(a.title), unit_word(b.title))
     if p != "" && q != "" && p != q { return true }
-    if (a.unit == .Percent && b.unit == .Dollar) || (a.unit == .Dollar && b.unit == .Percent) { return true }
+    if a.unit == .Percent && is_money(b.unit) || is_money(a.unit) && b.unit == .Percent { return true }
     let hi = std.f64.max(std.f64.abs(range_of(a.nums).0), std.f64.abs(range_of(a.nums).1))
     let lo = std.f64.max(std.f64.abs(range_of(b.nums).0), std.f64.abs(range_of(b.nums).1))
     if hi < lo { let t = hi; hi = lo; lo = t }
@@ -259,7 +266,14 @@ priv fn lead_of(d: data.Data, rs: [Ready]) -> u64 {
 }
 
 /// One picture to draw. `rows` limits a layer to some rows; `own_words` lets the main finding stand under the title.
-priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [], priv told: bool = false, priv hints: Vec<str> = [] }
+priv struct Cast { priv title: str, priv sub: str, priv own_words: bool, priv layers: Vec<Layer>, priv rows: Vec<Option<Vec<u32>>>, priv notes: Vec<Layer> = [], priv told: bool = false, priv hints: Vec<str> = [],
+    /// Large figures over it, small print under it, and the other pictures of its page.
+    /// `clocked` are the columns that `play=` goes by.
+    priv clocked: Vec<str> = [], priv stats: Vec<Layer> = [], priv columns: Vec<Layer> = [], priv foot: str = "", priv beside: bool = false, priv step: bool = false, priv tint: str = "", priv gives: str = "", priv more: Vec<Cast> = [], priv art: Option<Art> = .None,
+    /// The same drawing at each moment, and the picture whose drawing it goes on with.
+    priv reel: Option<Reel> = .None, priv upon: str = "",
+    /// Where it stands on the page.
+    priv seat: Seat = Seat {} }
 
 /// Links often start or end at something the list of boxes leaves out, such as "Internet". A few such names get a box of their own.
 priv fn with_strays(d: data.Data, layers: [Layer]) -> Option<(data.Data, Vec<str>)> {
@@ -428,12 +442,21 @@ priv fn section_of(d: data.Data, l: Layer, k: u64, set: u64, near: Option<u64>) 
 priv fn is_fraction(v: Vals) -> bool { v.kind == .Num && v.unit == .Plain && !v.counted && v.nums.all({ x => std.f64.is_nan(x) || std.f64.abs(x) <= 1.5 }) }
 priv fn times_100(v: Vals, title: str) -> Vals { Vals { nums: [x * 100.0 for x in v.nums], unit: .Percent, title: if v.title == "" { "" } else { title.clone() }, adds: false, ..v.clone() } }
 
-priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<str>) -> Drew {
-    let s = Said.new()
-    s.keeps_rows = c.notes.len() > 0
-    if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
-    let o = Out.new(w)
-    o.live = pal.style.live
+/// What came of drawing one part: how tall it is, its titles, and what to tell of it.
+priv struct Drawing { priv h: f64, priv title: str, priv top: str, priv over: str, priv shown: Vec<str>, priv clocked: bool }
+
+/// Draws one picture inside `at`, whose height is left to the picture. `alone` is false when others share the page.
+priv fn laid(d: data.Data, c: Cast, at: place.Rect, alone: bool, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
+    let was = o.tall
+    o.tall = was * times_high(c)
+    for l in c.layers { for t in l.taken { add(mut s.guess, "line ${l.at}: $t") } }
+    let out = if d.sealed { let v = veiled(d, c); pal.opened(v); pal.tie_rows(mut v, c); laid_whole(v, c, at, alone, mut o, mut s, mut pal) } else { laid_whole(d, c, at, alone, mut o, mut s, mut pal) }
+    o.tall = was
+    out
+}
+priv fn laid_whole(d: data.Data, c: Cast, at: place.Rect, alone: bool, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
+    if c.art is .Some(a) { return draw_art(d, a, c, at, alone, mut o, mut s, mut pal) }
+    let w = at.w
     // How a column in this picture was read, when some of its cells didn't fit in.
     let used: Vec<str> = []
     for l in c.layers { for k in l.chans { for v in k.vals { names_in(v, mut used) }; if k.to is .Some(t) { names_in(t, mut used) } }; if l.filter is .Some(f) { names_in(f, mut used) } }
@@ -443,16 +466,26 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     for i in 0..c.layers.len() {
         let l = if i > 0 { over_dots(c.layers[0], c.layers[i]) } else { c.layers[i].clone() }
         let within: Option<view [u32]> = if i < c.rows.len() { if c.rows[i] is .Some(q) { .Some(q.view_of()) } else { .None } } else { .None }
+        // What is written before the data still has to wait for it to know its places.
+        let beside: Vec<Ready> = if !only_marks(l.mark) || l.rail || l.place != .Free { [] } else { [q.clone() for q in rs] }
+        if only_marks(l.mark) && !l.rail && l.place == .Free && !rs.any({ q => !only_marks(q.mark) }) && l.chans.any({ q => (q.key == .X || q.key == .Y) && q.vals.len() == 1 && is_written(d, l.set ?? near ?? 0, q.vals[0]) }) {
+            for m in i + 1..c.layers.len() { if !only_marks(c.layers[m].mark) {
+                let quiet = Said.new()
+                try { beside.push(ready(d, c.layers[m], near, if m < c.rows.len() { if c.rows[m] is .Some(q) { .Some(q.view_of()) } else { .None } } else { .None }, mut quiet)?) } catch { _ => {} }
+            } }
+        }
         try {
+            if beside.len() > 0 { l = placed(d, l, l.set ?? near ?? 0, beside)? }
             let r = ready(d, l, near, within, mut s)?
             if r.mark != .Arrow && near.is_none() { near = .Some(r.set) }
             if r.n == 0 { if within.is_none() { add(mut s.wrong, "line ${l.at}: nothing to draw, `${d.sets[r.set].name}` has no rows") } } else { if lone_points(r) { add(mut s.look, "line ${l.at}: each line has a single point, so there is nothing to see; add `label=` or drop the averages to get one point per row") }; rs.push(move r) }
-        } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
+        } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: ${if why.contains(" has no `") { place_wanted(d, l, l.set ?? near ?? 0, beside) ?? why } else { why }}") } }
     }
+    seat_all(mut rs, mut s)
     let main_n = rs.len()
     if main_n > 0 { for k in 0..c.notes.len() {
         if c.notes[k].span.len() == 0 { continue }
-        try { for h in c.notes[k].span { let side = h.key == .X; if !rs.slice(0, main_n).any({ r => r.on(side).is_some() }) { fail Fault.Say { text: "`${if side { "x" } else { "y" }}=` on a `note` marks a section along an axis, and this picture has none there; pick what it is about with `where …`" } } }; let q = section_of(d, c.notes[k], k, rs[0].set, near)?; on_axis(rs[0], q)?; rs.push(move q) } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${c.notes[k].at}: $why") } }
+        try { for h in c.notes[k].span { let side = h.key == .X; if !rs.slice(0, main_n).any({ r => r.on(side).is_some() }) { fail Fault.Say { text: "`${if side { "x" } else { "y" }}=` on a `note` marks a section along an axis, and this picture has none there; pick what it is about with `where …`" } } }; note_stands(d, c.notes[k], near ?? 0, rs.slice(0, main_n))?; let q = section_of(d, by_name(c.notes[k], rs[0]), k, rs[0].set, near)?; if panel_of(c.notes[k], rs) is .Some(e) { q.each = .Some(e) }; on_axis(rs[0], q)?; lay_edges(mut q, c.notes[k].span, rs.slice(0, main_n)); rs.push(move q) } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${c.notes[k].at}: $why") } }
     } }
     // One row per message, drawn as the participants, would stand once for every message.
     if rs.len() > 1 && rs[0].rail && rs[0].mark != .Arrow {
@@ -471,7 +504,7 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let rail = rs.any({ r => r.rail })
     let held = false
     for r in rs { if r.mark == .Box || r.mark == .Dot { for q in rs { if held_ties(d, r, q, mut s) { held = true } } } }
-    if !rail && !held && c.rows.len() == 0 { for r in mut rs { mark_loops(d, mut r, mut s) } }
+    if !rail && !held && c.rows.len() == 0 { let free = !rs.any({ r => r.color.is_some() }); for r in mut rs { mark_loops(d, mut r, free, mut s) } }
     // A path through time makes no claim about how its two sides move together.
     let path = rs.any({ r => r.sorted && r.mark == .Line })
     for r in rs { if rail && r.mark == .Arrow { steps(d, r, mut s) } }
@@ -480,8 +513,8 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let lined = rs.any({ r => r.mark == .Line && !r.smooth })
     // What contours say comes before what the dots under them say.
     let risen = rs.any({ r => r.mark == .Level })
-    let alone = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
-    for r in rs { if !r.echo && !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if is_profile(d, r) { profile_facts(d, r, mut s) } else { if alone && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } }; if risen { s.first = was } } }
+    let bare = rs.all({ r => r.smooth || r.mark == .Rule || r.mark == .Text })
+    for r in rs { if !r.echo && !((rail || held) && r.mark == .Arrow) && !((path || (lined && r.n < 30)) && r.mark == .Dot) { let was = s.first.clone(); if is_profile(d, r) { profile_facts(d, r, mut s) } else { if bare && r.smooth { facts(d, Ready { smooth: false, ..r.clone() }, mut s) } else { facts(d, r, mut s) } }; if risen { s.first = was } } }
     // Who is ahead of whom says more than which single value is highest.
     for r in rs { if r.found.len() > 0 && !r.echo { s.head = r.top.clone(); s.first = r.found[0].clone() } }
     if c.rows.len() == 0 && !rs.any({ r => is_profile(d, r) }) { for r in rs { if !r.echo { all_numbers(r, mut s) } } }
@@ -500,28 +533,63 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     let clocked = rs.any({ r => [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Time || k.title == "Hour" || k.title == "Day of the week" } else { false } }) })
     for r in rs { say_size(r, pal.hold.is_some(), mut o) }
     let first: Option<Teach> = .None
-    if w >= 320.0 { for l in c.layers { if l.teach is .Some(t) { if rs.len() > 0 { first = .Some(t.clone()) }; break } } }
+    if w >= 320.0 && at.y == 0.0 { for l in c.layers { if l.teach is .Some(t) { if rs.len() > 0 { first = .Some(t.clone()) }; break } } }
     let head = if first is .Some(t) { key_room(t, w) } else { 0.0 }
+    // Several charts on one page each say what they show and in what unit.
+    let called: Vec<Layer> = [l.clone() for l in c.layers if l.name != ""]
+    if called.len() == 1 { let (name, unit) = if o.pre == "" { (called[0].name.clone(), called[0].unit.clone()) } else { unsaid_name(called[0].name, called[0].unit, c) }; head += chart_head(name, unit, at.x, at.y + head, w, mut o) } else if called.len() > 1 { for r in mut rs { for l in called { if l.at == r.at { r.head = l.name.clone() } } } }
     let up = heights_of(rs, mut s)
     o.lifting = up is .Some(_)
     o.moving = c.layers.any({ l => l.moving && l.mark == .Arrow && !l.has(.Lap) || l.kids.any({ k => k.moving && k.mark == .Arrow && !k.has(.Lap) }) })
     set_going(rs, mut o, mut s)
+    // The steps of a story share one picture; there a note dims what it is not about.
+    // Cells and shares fill the plot, which leaves no room for words in it.
+    let full = rs.len() > 0 && (rs[0].mark == .Cell && !(lies_under(rs[0]) && rs.len() > 1) || rs[0].mark == .Bar && rs[0].color.is_some() && (rs[0].pile == .Fill || [rs[0].x.clone(), rs[0].y.clone()].any({ v => if v is .Some(q) { q.kind == .Num && lower(q.title).starts_with("share of") } else { false } })))
+    o.zoned = !full && !c.told && c.rows.len() == 0 && !o.live && !o.lifting && c.notes.len() <= 6 && !rs.any({ r => r.table || is_profile(d, r) })
+    o.stand = o.zoned && w >= 400.0
+    if !c.told && c.rows.len() == 0 && pal.stages.len() == 0 && c.columns.len() == 0 { stacks_to_rows(mut rs, mut s) }
     read_notes(d, c.notes, rs, c.rows.len() > 0, mut o, mut s)
-    let h = compose(d, move rs, c.layers, place.Rect { x: 0.0, y: head, w, h: 0.0 }, false, mut o, mut s, mut pal)
+    o.above = if called.len() == 1 { "${c.title} ${c.sub} ${called[0].name} ${called[0].unit}" } else if c.sub != "" && !c.told { "${c.title} ${c.sub}" } else { "" }
+    if !c.told { o.shade_told = tells_shade("${c.title} ${c.sub} ${c.foot}") }
+    same_names(mut rs)
+    if !c.told && c.rows.len() == 0 && pal.style.colors.len() == 0 { pointed(mut rs, c.title, o.asked, mut o.tones, mut s, pal.stages.len() > 0, pal.style.names) }
+    if !c.told && c.rows.len() == 0 && pal.stages.len() == 0 { below_zero(mut rs) }
+    if !c.told && c.rows.len() == 0 && pal.stages.len() == 0 { split_there(rs, mut s) }
+    if !c.told && c.rows.len() == 0 && pal.stages.len() == 0 { picked_first(mut rs, pal.style.names) }
+    for r in mut rs { since_before(d, mut r, mut pal) }
+    if !c.told && c.rows.len() == 0 && rs.len() > 0 { o.columns = read_columns(d, c.columns, c.layers, rs, mut s); o.meant = if o.columns.len() > 0 { rows_meant(rs, c.title, s.hits) } else { [] } }
+    let h = compose(d, move rs, c.layers, place.Rect { x: at.x, y: at.y + head, w, h: 0.0 }, false, mut o, mut s, mut pal)
+    if o.columns.len() > 0 { o.columns = []; add(mut s.wrong, "line ${c.columns[0].at}: a `column` stands beside rows, and this picture has none; draw it with names down the side, `y=NAME`, with `each=NAME`, or as lines with `color=NAME`") }
     if first is .Some(t) { draw_teach(d, t, w, mut o, mut pal) }
-    for n in o.notes { if n.spans.len() == 0 && n.line < c.notes.len() && c.notes[n.line].span.len() > 0 && c.rows.len() == 0 && s.wrong.len() == 0 { add(mut s.wrong, "line ${c.notes[n.line].at}: `${if c.notes[n.line].span[0].key == .X { "x" } else { "y" }}=` on a `note` marks a section along an axis, and this picture has none there; pick what it is about with `where …`") } }
-    let h = h + o.write_small(head + h)
+    for n in o.notes { if n.pre == o.pre && n.spans.len() == 0 && !n.keyed && !n.gone && n.line < c.notes.len() && c.notes[n.line].span.len() > 0 && c.rows.len() == 0 && s.wrong.len() == 0 { add(mut s.wrong, "line ${c.notes[n.line].at}: `${if c.notes[n.line].span[0].key == .X { "x" } else { "y" }}=` on a `note` marks a section along an axis, and this picture has none there; pick what it is about with `where …`") } }
+    let h = h + o.write_small(at.y + head + h)
     s.phone = o.numbered.clone()
-    o.h = head + h + 4.0
-    o.style = pal.style.json()
-    alike_tints(pal.style, o.legend, mut s)
-    let page = place.Rect { x: 0.0, y: -2.0, w: o.w, h: o.h + 4.0 }
+    let page = place.Rect { x: at.x, y: at.y - 2.0, w, h: head + h + 8.0 }
     o.settle(page)
+    let tall = head + h + 4.0
     if up is .Some(z) {
+        if !alone { add(mut s.wrong, "a picture with heights (`z=`) fills a page of its own; leave `part`, `stat` and `foot` out, or put it under `---`") }
         let held: f64 = if pal.hold is .Some(k) { k.tall } else { -std.f64.INFINITY }
-        o.h = lay_down(mut o, z, w, mut held)
+        tall = lay_down(mut o, z, w, mut held)
         if pal.hold is .Some(k) { let q = k.clone(); q.tall = held; pal.hold = .Some(move q) }
+        o.lifting = false
     }
+    Drawing { h: tall, title, top, over, shown, clocked }
+}
+
+priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<str>) -> Drew {
+    let s = Said.new()
+    s.keeps_rows = c.notes.len() > 0
+    if strays.len() > 0 { add(mut s.guess, "added ${if strays.len() == 1 { "a box" } else { "boxes" }} for ${std.text.join(strays, ", ")}, which only the links name") }
+    let o = Out.new(w)
+    o.live = pal.style.live
+    o.style = pal.style.json()
+    let main = lay_page(d, c, w, mut o, mut s, mut pal)
+    let (title, top, over, shown) = (main.title.clone(), main.top.clone(), main.over.clone(), main.shown.clone())
+    o.h = main.h
+    for t in o.left { if !pal.left.contains(t) { pal.left.push(t.clone()) } }
+    if says_its_key(c, o.legend) { o.legend = [] }
+    alike_tints(pal.style, o.legend, mut s)
     if o.hidden > 0 {
         let few: Vec<str> = [cut(t, 90.0, "label") for t in o.lost.slice(0, std.num.min(o.lost.len(), 3))]
         let which = if few.len() == 0 { "" } else { ": ${std.text.join(few, ", ")}${if o.hidden > few.len() { ", …" } else { "" }}" }
@@ -536,10 +604,10 @@ priv fn sheet_of(d: data.Data, c: Cast, w: f64, mut pal: Palette, strays: Vec<st
     s.facts.reverse()
     if over != "" { s.facts.push(over) }
     if shown.len() > 0 { s.facts.push("drew ${std.text.join(shown, "; ")}") }
-    if clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }
+    if main.clocked { for n in d.notes { if n.contains("shown in UTC") { add(mut s.look, "${lower(n[0..1])}${n[1..n.len() - 1]}") } } }
     s.facts.reverse()
     if top != "" { sub = title.clone() }
-    let scene = o.json(if top != "" { top.clone() } else { title.clone() }, sub)
+    let scene = o.json(if top != "" { top.clone() } else { title.clone() }, sub, stressed(sub, pal.style.bold, o.hues))
     let notes = if o.notes.len() > 0 { o.notes_json() } else { "[]" }
     o.notes = []
     Drew { scene, notes, sub: sub.clone(), plain: if c.told { o.json(title, "") } else { "" }, said: s, title }
@@ -551,6 +619,7 @@ priv struct Film { priv steps: Vec<Step>, priv plain: Vec<str> = [], priv check:
 priv fn tell_all(mut check: str, s: Said) {
     for f in s.notes { check.push("$f\n") }
     for f in s.facts { check.push("$f\n") }
+    for f in s.after { check.push("$f\n") }
     if s.guess.len() > 0 { check.push("Guessed: ${std.text.join(s.guess, "; ")}.\n") }
     if s.look.len() > 0 { check.push("Look: ${std.text.join(s.look, "; ")}.\n") }
 }
@@ -559,7 +628,13 @@ priv fn tell_all(mut check: str, s: Said) {
 priv fn look_over(d: data.Data, c: Cast, clock: [Moment], w: f64, mut pal: Palette) {
     let base = Cast { layers: stopped(d, c.layers), title: "", sub: "", own_words: false, rows: [] }
     if clock.len() < 2 { let _ = sheet(d, base, w, mut pal); return }
-    for m in clock { base.rows = m.rows.clone(); let _ = sheet(d, base, w, mut pal) }
+    for i in 0..clock.len() { at_moment(mut base, c, clock, i); let _ = sheet(d, base, w, mut pal) }
+}
+/// The moments a picture runs through: those of its lines, or those of its drawing.
+priv fn clock_of(d: data.Data, c: Cast) -> Vec<Moment> fails { Fault } { if c.reel is .Some(r) { r.clock.clone() } else { moments(d, c.layers)? } }
+priv fn at_moment(mut base: Cast, c: Cast, clock: [Moment], i: u64) {
+    base.rows = clock[i].rows.clone()
+    if c.reel is .Some(r) { base.art = .Some(r.arts[i].clone()); base.notes = r.notes[i].clone() }
 }
 priv fn settled(mut pal: Palette) { if pal.hold is .Some(h) { let q = h.clone(); q.looking = false; pal.hold = .Some(move q) } }
 
@@ -572,8 +647,10 @@ priv fn said_so(facts: [str]) -> str {
 
 /// Draws one step; a layer with `play=` makes it run through every moment.
 priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film: Film) {
-    let clock = try { moments(d, c.layers)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
-    let base = Cast { layers: stopped(d, c.layers), title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone(), told: c.told, hints: c.hints.clone() }
+    let clock = try { clock_of(d, c)? } catch { Fault.Say { text: why } => { film.wrong.push(why); [] } }
+    let clocked: Vec<str> = []
+    for l in c.layers { if l.chan(.Play) is .Some(q) { for e in q.vals { names_in(e, mut clocked) } } }
+    let base = Cast { layers: stopped(d, c.layers), clocked, title: c.title.clone(), sub: c.sub.clone(), own_words: c.own_words, rows: [], notes: c.notes.clone(), told: c.told, hints: c.hints.clone(), stats: c.stats.clone(), columns: c.columns.clone(), foot: c.foot.clone(), more: c.more.clone(), art: c.art.clone(), upon: c.upon.clone() }
     if clock.len() < 2 {
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
@@ -605,7 +682,7 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
     let told: Vec<str> = []
     film.check.push("Plays ${clock.len()} moments, ${clock[0].at} to ${clock[clock.len() - 1].at}, on the same scales.\n")
     for i in 0..clock.len() {
-        base.rows = clock[i].rows.clone()
+        at_moment(mut base, c, clock, i)
         let r = sheet(d, base, w, mut pal)
         if film.title == "" { film.title = r.title.clone() }
         if i == 0 || i == clock.len() - 1 {
@@ -617,7 +694,7 @@ priv fn shoot(d: data.Data, c: Cast, k: u64, w: f64, mut pal: Palette, mut film:
         if film.phone == "" { film.phone = r.said.phone.clone() }
         film.steps.push(Step { say: if c.sub != "" || clock[i].say == "" { c.sub.clone() } else { opened(clock[i].say) }, at: clock[i].at.clone(), scene: r.scene.clone() })
     }
-    for t in told { film.check.push("$t\n") }
+    for t in told { film.check.push("${if t.starts_with("Figures: ") { "Figures at ${clock[clock.len() - 1].at}: ${t[9..t.len()]}" } else { t.clone() }}\n") }
     if own { pal.hold = .None }
 }
 
@@ -628,6 +705,7 @@ priv fn shows(d: data.Data, r: Ready) -> str {
     let name = soft(pretty(unnumbered(d.sets[r.set].name)))
     if r.shape is .Some(q) { if q.flow { return "the currents through ${commas("${r.n}")} spots of $name" } }
     if r.mark == .Level { return "contours through ${commas("${r.n}")} ${if r.n == 1 { "row" } else { "rows" }} of $name" }
+    if r.table { return "a table with a row for each ${soft(if r.y is .Some(y) { y.title.clone() } else { "" })} of $name" }
     let marks = match r.mark { .Dot => "dots", .Bar => "bars", .Line => "lines", .Area => "areas", .Box => "boxes", .Cell => "cells", .Arrow => "arrows", .Text => "labels", .Rule => "rules", .Path => "shapes", .Level => "contours" }
     let n = if r.mark == .Line || r.mark == .Area { let m: u64 = 0; for k in series_of(r, true) { m = std.num.max(m, k.to_u64() + 1) }; m } else { if r.mark == .Dot || r.mark == .Bar { [1u64 for i in 0..r.n if has_spot(r.x, i) && has_spot(r.y, i)].len() } else { if r.mark == .Arrow { r.n - blank_ends(d, r) } else { r.n } } }
     let rows: u64 = 0
@@ -750,7 +828,7 @@ pub fn draw(d: data.Data, given: str, w: f64, only: str = "") -> Answer {
         if d.brief != "" { check.push(d.brief) }
         for n in d.notes { check.push("Note: $n\n") }
         if ideas.len() > 0 { check.push("Shown as a start:\n${std.text.join(ideas, "\n---\n")}\n") }
-        return Answer { ok: true, check, views: a.views }
+        return Answer { ok: true, check, views: a.views, left: a.left, open: a.open }
     }
     let a = draw_spec(d, spec, w, only)
     // Whoever guessed a name has not seen the data, and shouldn't have to ask for it.
@@ -1043,7 +1121,7 @@ priv fn heights_of(rs: [Ready], mut s: Said) -> Option<Heights> {
 priv fn say_size(r: Ready, held: bool, mut o: Out) {
     if r.z is .Some(z) { if (if r.color is .Some(c) { c.title != z.title } else { true }) { say_ends(z, "tall", held, mut o) } }
     let .Some(z) = r.size else { return }
-    let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm) || r.shape.is_some() && for_nodes(r.place)
+    let round = r.mark == .Dot && (r.place == .Free || r.place == .Map || r.place == .Web || r.place == .Swarm) || r.shape.is_some() && for_nodes(r.place) || (if r.shape is .Some(q) { q.print.len() > 0 } else { false })
     let rides = r.moving && r.lap.is_some() && r.mark != .Arrow
     // The dot that goes along a line in the colours of the same measure needs no second key.
     if rides && r.mark == .Line { if r.color is .Some(c) { if c.title == z.title { return } } }
@@ -1071,13 +1149,16 @@ priv fn taught(mut d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
     out
 }
 
-priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
+priv fn draw_spec(given: data.Data, whole: str, w: f64, only: str) -> Answer {
+    let (spec, arts) = take_art(whole)
     let wrong: Vec<str> = []
     let made: Vec<str> = []
     let lines: Vec<str> = [l.clone() for l in own_named(given, spec, [s.name.clone() for s in given.sets]).replace(";; ", "\n").replace(";;", "\n").lines()]
     let (d, kept) = with_sets(given, mut lines, mut wrong, mut made)
+    with_own_drawings(mut lines, arts)
     let sets: Vec<str> = [s.name.clone() for s in d.sets]
     let sheets = parse(std.text.join(lines, "\n"), sets, all_names(d), mut wrong, odd_values(d, spec), kept)
+    read_arts(mut d, mut sheets, arts, lines, filter_of(only), mut wrong)
     for i in 0..sheets.len() {
         if sheets[i].shared.len() > 0 {
             sheets[i].layers = with_shared(d, sheets[i].layers, sheets[i].shared)
@@ -1110,22 +1191,44 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         if turned[i].len() > 0 && turned[i][0].name == "" { let told = turned[i][0].layers[0].found.clone(); if told.len() > 0 && !told[0].contains(", most of all ") { sheets[i].layers[0].found = told; sheets[i].layers[0].top = turned[i][0].layers[0].top.clone() } }
         for k in 0..sheets[i].shots.len() { sheets[i].shots[k].layers = all_against(mut d, sheets[i].shots[k].layers, mut wrong) }
     }
+    let worded = say_titles(d, mut sheets, mut wrong)
     let pal = Palette { known: Map.new() }
     let views: Vec<View> = []
     let check = if made.len() > 0 { "Made ${std.text.join(made, ". Made ")}.\n" } else { "" }
+    if worded.len() > 0 { check.push("The words say: ${std.text.join(worded, " | ")}\n") }
     let phone = ""
     let k: u64 = 0
-    for sh in sheets {
+    for one in 0..sheets.len() {
+        if sheets[one].part { continue }
+        let sh = sheets[one].clone()
         k += 1
         let film = Film { steps: [], check: "", title: "", wrong: [] }
         let seen = sh.clone()
         let told: Vec<str> = []
+        let asks: Vec<str> = []
         if sh.shots.len() == 0 { let e = edited(d, sh.layers); seen.layers = e.layers.clone(); told = e.told.clone() }
-        if turned[k - 1].len() == 2 && turned[k - 1][0].layers[0].mark == .Bar && turned[k - 1][1].layers[0].mark != .Bar { told.push("the distances are bars, so it shows where they cross over; `thick=2` draws a line") }
+        if turned[one].len() == 2 && turned[one][0].layers[0].mark == .Bar && turned[one][1].layers[0].mark != .Bar { told.push("the distances are bars, so it shows where they cross over; `thick=2` draws a line") }
+        // The parts that share its page, and the lines that made them.
+        let (more_parts, j): (Vec<Cast>, u64) = ([], one + 1)
+        while j < sheets.len() && sheets[j].part {
+            let q = sheets[j]
+            let e = edited(d, q.layers)
+            for t in e.told { told.push(t.clone()) }
+            more_parts.push(Cast { title: q.title.clone(), sub: q.sub.clone(), own_words: false, layers: e.layers.clone(), rows: [], notes: q.notes.clone(), stats: q.stats.clone(), columns: q.columns.clone(), foot: q.foot.clone(), beside: q.beside, step: q.step, tint: q.tint.clone(), gives: q.gives.clone(), art: q.drawing.clone(), upon: if q.goes_on is .Some(k) { sheets[k].place.clone() } else { "" }, seat: q.seat.clone() })
+            if q.asks != "" { asks.push(q.asks.clone()) }
+            sh.text.push(q.text)
+            j += 1
+        }
+        // Small print at the very end is about the whole page, not about the last picture on it.
+        if more_parts.len() > 0 && sh.foot == "" && more_parts.count({ q => q.foot != "" }) == 1 && more_parts.all({ q => !q.step }) { let last = more_parts.len() - 1; sh.foot = std.mem.replace(mut more_parts[last].foot, "") }
+        let paged = more_parts.len() > 0 || sh.stats.len() > 0 || sh.columns.len() > 0 || sh.foot != "" || sheets.len() > 1 && sh.title != "" && sh.layers.len() == 0 && sh.shots.len() == 0 && sh.art == ""
         let parts = same_bins(d, shown_parts(seen))
+        if parts.len() == 0 && paged { parts.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: false, layers: [], rows: [] }, fresh: true, free: [] }) }
+        if parts.len() > 0 { parts[0].cast.stats = sh.stats.clone(); parts[0].cast.columns = sh.columns.clone(); parts[0].cast.foot = sh.foot.clone(); parts[0].cast.more = insets_last(more_parts, pictured(parts[0].cast), mut wrong) }
         if parts.len() == 1 { parts[0].cast.hints = move told }
         pal.story = parts.len() > 1
-        pal.style = sh.style.clone()
+        // A later part of the page may have given names their colours.
+        pal.style = if paged && j > one + 1 { sheets[j - 1].style.clone() } else { sh.style.clone() }
         let i: u64 = 0
         while i < parts.len() {
             // Steps that change one picture share its scales; a fresh picture starts its own.
@@ -1133,7 +1236,7 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
             while e < parts.len() && !parts[e].fresh { e += 1 }
             if e - i > 1 {
                 pal.hold = .Some(Hold.new())
-                for k in i..e { loosen(mut pal, parts[k].free); let clock = try { moments(d, parts[k].cast.layers)? } catch { Fault.Say { .. } => [] }; look_over(d, parts[k].cast, clock, w, mut pal) }
+                for k in i..e { loosen(mut pal, parts[k].free); let clock = try { clock_of(d, parts[k].cast)? } catch { Fault.Say { .. } => [] }; look_over(d, parts[k].cast, clock, w, mut pal) }
                 settled(mut pal)
             }
             for k in i..e { loosen(mut pal, parts[k].free); shoot(d, parts[k].cast, film.steps.len(), w, mut pal, mut film) }
@@ -1144,12 +1247,13 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         for t in film.wrong { if !wrong.contains(t) { wrong.push(t.clone()) } }
         if film.steps.len() == 0 { continue }
         let name = if sh.name != "" { sh.name.clone() } else { if film.title != "" { film.title.clone() } else { "View $k" } }
-        if sheets.len() > 1 { check.push("[$name]\n") }
+        if sheets.count({ q => !q.part }) > 1 { check.push("[$name]\n") }
         check.push(film.check)
+        if asks.len() > 0 { check.push("Look: ${std.text.join(asks, "; ")}.\n") }
         if phone == "" { phone = film.phone.clone() }
         let first = film.steps[0].scene.clone()
-        let calm = film.steps.len() == 1 && film.wrong.len() == 0 && first.len() < (if sh.layers.any({ l => l.has(.Z) }) { MOST_SCENE / 3 } else { MOST_SCENE })
-        let others = if calm { with_gap(ways(d, sh.layers), turned[k - 1], sh.layers) } else { [] }
+        let calm = film.steps.len() == 1 && !paged && film.wrong.len() == 0 && first.len() < (if sh.layers.any({ l => l.has(.Z) }) { MOST_SCENE / 3 } else { MOST_SCENE })
+        let others = if calm { with_gap(ways(d, sh.layers), turned[one], sh.layers) } else { [] }
         let more: Vec<View> = []
         for i in 1..others.len() {
             let alt = Film { steps: [], check: "", title: "", wrong: [] }
@@ -1161,8 +1265,32 @@ priv fn draw_spec(given: data.Data, spec: str, w: f64, only: str) -> Answer {
         for v in more { views.push(v.clone()) }
     }
     let ok = wrong.len() == 0
+    if ok && views.len() > 0 { let lost = uncalled(sheets, pal.met); if lost.len() > 0 { check.push("Look: nothing in the picture is called ${std.text.join(["`$t`" for t in lost], " or ")}, so ${if lost.len() == 1 { "its colour isn't" } else { "their colours aren't" }} used\n") } }
+    if ok && views.len() > 0 && pal.coloured && !pal.shaded && sheets.any({ q => q.style.ramp.len() > 0 || q.style.poles.len() > 0 }) { check.push("Look: `ramp=` and `poles=` colour amounts, and here names are coloured, so they aren't used; `colors=red,teal` gives names theirs\n") }
+    if ok && views.len() > 0 { let dim = too_dark(sheets); if dim.len() > 0 { check.push("Note: on a dark page ${std.text.join(dim, " and ")} ${if dim.len() == 1 { "is" } else { "are" }} drawn lighter, to be seen at all\n") } }
     let head = if ok { "OK\n" } else { "WRONG\n${std.text.join(wrong, "\n")}\n" }
-    Answer { ok, check: "$head$check", views, phone }
+    Answer { ok, check: without_bold("$head$check"), views, phone, left: pal.left.clone(), open: pal.open.clone() }
+}
+
+/// Colours that were asked for and would sink into a dark page, where the page makes them lighter.
+priv fn too_dark(sheets: [Sheet]) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in sheets {
+        if q.style.paper.len() > 0 { continue }
+        let all: Vec<str> = q.style.colors.clone()
+        for n in q.style.names { all.push(n.1.clone()) }
+        for l in q.layers { if !l.bare && l.mark != .Text { all.push(l.wear.tint.clone()) } }
+        for s in q.shots { for l in s.layers { if !l.bare && l.mark != .Text { all.push(l.wear.tint.clone()) } } }
+        for c in all { if c.len() == 7 && c.starts_with("#") && bright(c) < 0.08 && !out.contains(c) { out.push(c.clone()) } }
+    }
+    out
+}
+
+/// Names that were given a colour while nothing in the picture is called that.
+priv fn uncalled(sheets: [Sheet], met: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for q in sheets { for n in q.style.names { if !met.any({ t => t == lower(n.0) }) && !out.any({ t => lower(t) == lower(n.0) }) { out.push(n.0.clone()) } } }
+    out
 }
 
 /// One part of a view: a picture with its caption. A fresh one doesn't share scales with the one before it.
@@ -1206,6 +1334,7 @@ priv fn shown_parts(sh: Sheet) -> Vec<Part> {
     if sh.layers.len() > 0 && !(still && sh.sub == "" && sh.shots.len() > 0 && !sh.shots[0].fresh && sh.shots[0].caption != "" && sh.shots[0].change.is_none() && sh.shots[0].layers.len() == 0 && sh.shots[0].notes.len() == 0 && sh.notes.len() == 0) {
         out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: sh.sub == "" && (sh.title == "" || sh.shots.len() > 0), layers: sh.layers.clone(), rows: [], notes: sh.notes.clone(), told: sh.shots.len() > 0 }, fresh: true, free: [] })
     }
+    if sh.drawing.is_some() { out.push(Part { cast: Cast { title: sh.title.clone(), sub: sh.sub.clone(), own_words: false, layers: [], rows: [], notes: sh.notes.clone(), art: sh.drawing.clone(), reel: sh.reel.clone() }, fresh: true, free: [] }) }
     let scripts = steps_of(sh)
     let base = sh.layers.clone()
     for i in 0..scripts.len() {
@@ -1223,4 +1352,44 @@ priv fn shown_parts(sh: Sheet) -> Vec<Part> {
         out.push(Part { cast: Cast { title: sh.title.clone(), sub: cap.clone(), own_words: cap == "", layers: scripts[i].clone(), rows: [], notes: shot.notes.clone(), told: true }, fresh: fresh || out.len() == 0, free })
     }
     out
+}
+/// `x=8..11` where the axis has the names of the months.
+priv fn month_told(e: Expr) -> Expr { if e is .Num(x) { if x >= 1.0 && x <= 12.0 && std.f64.floor(x) == x { return Expr.Name(month_name(x.to_i64())) } }; e.clone() }
+priv fn hour_told(e: Expr, v: Vals) -> Expr {
+    if e is .Num(q) { return Expr.Num(on_clock(v, q)) }
+    // `x=6:40..7:40`
+    if e is .Quote(s) { if data.clock_of(s) is .Some(t) { return Expr.Num(t) } }
+    e.clone()
+}
+priv fn row_told(v: Vals, e: Expr) -> Expr { if level_at(v, e) is .Some(k) { Expr.Quote(v.levels[k].clone()) } else { e.clone() } }
+/// What stands for a time on an axis of dates: "2026-10-14 09:00" in quotes, and 2026 for all of that year.
+priv fn as_moment(e: Expr) -> Expr {
+    match e {
+        .Quote(s) => if data.whole(s) is .Some(w) { Expr.When(w.0, w.1) } else { if data.moment(s) is .Some(x) { Expr.When(x, x) } else { e.clone() } }
+        .Num(n) => if n >= 1000.0 && n < 3000.0 && n == std.f64.floor(n) { Expr.When(ms_of(n.to_i64(), 1, 1), ms_of(n.to_i64() + 1, 1, 1)) } else { e.clone() }
+        _ => e.clone()
+    }
+}
+priv fn by_name(l: Layer, main: Ready) -> Layer { Layer { span: [named_span(c, main) for c in l.span], ..l.clone() } }
+priv fn named_span(given: Chan, main: Ready) -> Chan {
+    let ends = both_ends(given)
+    let c = Chan { key: given.key, vals: if given.vals.len() == 1 { [ends[0].clone()] } else { given.vals.clone() }, to: if ends.len() > 1 { .Some(ends[1].clone()) } else { .None }, down: given.down }
+    let .Some(v) = main.on(c.key == .X) else { return c.clone() }
+    // `x=19..21` where the axis has the hours of a clock.
+    if parts_of(v.unit) > 0 && v.kind == .Num {
+        return Chan { key: c.key, vals: [hour_told(e, v) for e in c.vals], to: if c.to is .Some(t) { .Some(hour_told(t, v)) } else { .None }, down: c.down }
+    }
+    if v.kind == .Time {
+        return Chan { key: c.key, vals: [as_moment(e) for e in c.vals], to: if c.to is .Some(t) { .Some(as_moment(t)) } else { .None }, down: c.down }
+    }
+    // 2023 as the name of a row, and not 2,023.
+    if v.kind == .Text && (level_at(v, c.vals[0]).is_some() || (if c.to is .Some(t) { level_at(v, t).is_some() } else { false })) {
+        return Chan { key: c.key, vals: [row_told(v, e) for e in c.vals], to: if c.to is .Some(t) { .Some(row_told(v, t)) } else { .None }, down: c.down }
+    }
+    // October 2026 is Oct among months, and May 2023 is 2023 among years.
+    if (v.kind == .Text || only_years(v)) && as_placed(v, c.vals[0]).is_some() && (if c.to is .Some(t) { as_placed(v, t).is_some() } else { true }) {
+        return Chan { key: c.key, vals: [as_placed(v, e) ?? e.clone() for e in c.vals], to: if c.to is .Some(t) { .Some(as_placed(v, t) ?? t.clone()) } else { .None }, down: c.down }
+    }
+    if v.kind != .Text || !v.levels.any({ t => t == month_name(8) || t == month_name(1) || t == month_name(4) }) || v.levels.any({ t => is_number(t) }) { return c.clone() }
+    Chan { key: c.key, vals: [month_told(e) for e in c.vals], to: if c.to is .Some(t) { .Some(month_told(t)) } else { .None }, down: c.down }
 }

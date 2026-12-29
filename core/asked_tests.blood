@@ -1,0 +1,109 @@
+/// What was asked for is what is drawn, and what can't be is said.
+namespace core
+
+priv const FARMS: str = "farm,crop,day,tons,goal\nHill,Oats,2025-03-03,4,5\nHill,Rye,2025-03-04,6,5\nDale,Oats,2025-04-03,3,4\nDale,Rye,2025-04-04,9,8\nMoor,Oats,2025-05-05,2,3\nMoor,Rye,2025-05-06,8,6\n"
+priv fn scene_of(text: str, spec: str) -> str { let a = reply(text, spec); if a.ok && a.views.len() > 0 { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+priv fn farms(spec: str) -> str { scene_of(FARMS, spec) }
+priv fn said_to(spec: str) -> str { reply(FARMS, spec).check.clone() }
+
+test "colours for the shades can stand on the line itself" {
+    let s = farms("cell x=crop y=farm color=sum(tons) ramp=#fff3e0,#d9480f")
+    assert s.contains("#d9480f") && !s.contains("\"title\":\"#d9480f\"")
+    assert farms("cell x=crop y=farm color=sum(tons)\nstyle ramp=#fff3e0,#d9480f").contains("#d9480f")
+    assert farms("bar y=farm x=sum(tons) colors=#884422").contains("#884422")
+    assert said_to("bar y=farm x=sum(tons) ramp=white,red").starts_with("WRONG")
+}
+
+test "a colour without a key is no title, and a name gets its colour on the line" {
+    assert said_to("bar y=farm x=sum(tons) #d9480f").contains("color=#d9480f")
+    assert farms("bar y=farm x=sum(tons) color=crop Rye=#112233").contains("#112233")
+    assert said_to("bar y=farm x=sum(tons) Rye=red").contains("color=COLUMN Rye=red")
+    assert said_to("bar y=farm x=sum(tons) color=crop Barley=red").contains("nothing in the picture is called `Barley`")
+    assert said_to("bar y=farm x=sum(tons) color=crop fill=red").starts_with("WRONG")
+    // With a colour there already, a name that looks like `color` is a name.
+    assert farms("bar y=farm x=sum(tons) color=if(crop=Oats,Solo,Colon) Solo=#112233 Colon=#445566").contains("#112233")
+}
+
+test "shares that float over each other are told, and ones that end where the next begins aren't" {
+    let t = "area,part,pct\nA,x,40\nA,y,60\nB,x,30\nB,y,70\nC,x,55\nC,y,45\n"
+    let loose = reply(t, "set p = area part lo=cum(pct)-pct hi=cum(pct)\np bar x=area y=lo..hi color=part").check.clone()
+    let tight = reply(t, "set p = area part lo=cum(pct)-pct hi=cum(pct) by=area\np bar x=area y=lo..hi color=part").check.clone()
+    assert loose.starts_with("OK") && tight.starts_with("OK")
+    assert loose.contains("run from 0% to 300% and don't lie end to end") && !tight.contains("end to end")
+}
+
+test "a colour that was asked for is the colour of the mark" {
+    assert farms("bar y=farm x=sum(tons) color=#eef4ea\nrule y=farm x=avg(goal) color=#cc2222").contains("#cc2222")
+    assert farms("bar y=farm x=sum(tons) color=#eef4ea\ndot y=farm x=avg(goal) color=#cc2222").contains("\"c\":\"#cc2222\"")
+    // A thickness is that of the bar.
+    let (thin, thick) = (farms("bar y=farm x=sum(tons) thick=8"), farms("bar y=farm x=sum(tons) thick=30"))
+    assert thin.contains("\"h\":8") && thick.contains("\"h\":30")
+}
+
+test "a line on a day stands in the middle of that day's bar" {
+    let s = farms("bar x=day y=tons where crop=Oats\nrule x=day y=goal..tons where crop=Oats")
+    let bars: Vec<f64> = []
+    let rules: Vec<f64> = []
+    for q in s.split("{\"k\":") {
+        if !q.contains("\"id\":\"") { continue }
+        if q.starts_with("\"rect\"") { bars.push((std.num.parse_f64(q.split("\"x\":")[1].split(",")[0]) ?? 0.0) + (std.num.parse_f64(q.split("\"w\":")[1].split(",")[0]) ?? 0.0) / 2.0) }
+        if q.starts_with("\"path\"") { rules.push(std.num.parse_f64(q.split("\"d\":\"M")[1].split(" ")[0]) ?? 0.0) }
+    }
+    assert bars.len() == 3 && rules.len() == 3
+    for i in 0..3 { assert std.f64.abs(bars[i] - rules[i]) < 0.2 }
+}
+
+test "a part of a picture is kept by the formula behind its axis" {
+    let s = farms("cell x=month(day) y=farm color=sum(tons)")
+    assert s.contains("\"cuts\":[") && s.contains("\"as\":\"month(`day`)\"")
+    // An average is no test that a row could pass.
+    assert !farms("dot x=avg(tons) y=avg(goal) by=farm").contains("\"as\":\"avg")
+}
+
+test "figures are those of the moment while a picture plays" {
+    let t = "year,town,people\n2001,A,10\n2001,B,20\n2002,A,30\n2002,B,40\n2003,A,50\n2003,B,60\n"
+    let a = reply(t, "bar y=town x=people play=year\nstat \"{sum(people)}\" \"People\"\nstat \"{sum(people)}\" \"At first\" where year=2001")
+    assert a.check.contains("Figures at 2003: People 110; At first 30.")
+    let steps = a.views[0].steps
+    assert steps.len() == 3 && steps[0].scene.contains("\"t\":\"30\"") && steps[1].scene.contains("\"t\":\"70\"") && steps[2].scene.contains("\"t\":\"110\"")
+    // A figure over another table can't follow, which is said.
+    assert reply(t, "set all = town people=sum(people)\nbar y=town x=people play=year\nall stat \"{sum(people)}\" \"People\"").check.contains("stands still while the picture plays")
+}
+
+test "words between two stars are bold wherever words stand" {
+    let a = reply(FARMS, "bar y=farm x=sum(tons)\ntext y=farm x=sum(tons)+1 \"All of **{farm}** here\"\nstat \"{sum(tons)}\" \"**All** tons\"\nfoot \"Weighed by **hand**.\"\nnote \"The **best** farm\" where farm=Dale")
+    let s = a.views[0].scene
+    assert a.check.starts_with("OK") && !s.contains("**") && !a.check.contains("**") && a.check.contains("The best farm")
+    assert s.contains("[[\"Weighed by \",0],[\"hand\",1],[\".\",0]]") && s.contains("[\"All\",1]")
+    assert farms("bar y=farm x=sum(tons)\nfoot \"2**3 is 8\"").contains("2**3 is 8")
+    // Bold words are wider, and the marks around them take no room.
+    assert place.text_w(with_bold("**Dale**"), 12.0, false) == place.text_w("Dale", 12.0, true)
+}
+
+test "several columns against several others have no one finding" {
+    let a = reply(FARMS, "dot x=tons,goal y=goal,tons")
+    assert a.check.starts_with("OK") && !a.check.contains(" rises as ") && !a.views[0].scene.contains("against\"")
+}
+
+test "links that the title isn't about are still seen" {
+    let t = "{\"stops\":[{\"id\":\"a\",\"row\":\"North\",\"at\":1},{\"id\":\"b\",\"row\":\"South\",\"at\":2},{\"id\":\"c\",\"row\":\"South\",\"at\":3},{\"id\":\"d\",\"row\":\"West\",\"at\":4}],\"ways\":[{\"from\":\"a\",\"to\":\"b\"},{\"from\":\"b\",\"to\":\"c\"},{\"from\":\"c\",\"to\":\"d\"}]}"
+    let s = scene_of(t, "\"North starts it\"\nstops dot x=at y=row color=row\nways arrow")
+    assert s.contains("\"o\":0.35") && !s.contains("\"o\":0.08")
+}
+
+test "a loop and an arrow back each have their words" {
+    let t = "{\"steps\":[{\"name\":\"Draft\"},{\"name\":\"Review\"},{\"name\":\"Live\"}],\"moves\":[{\"from\":\"Draft\",\"to\":\"Review\",\"on\":\"send\"},{\"from\":\"Review\",\"to\":\"Draft\",\"on\":\"back\"},{\"from\":\"Review\",\"to\":\"Review\",\"on\":\"ask again\"},{\"from\":\"Review\",\"to\":\"Live\",\"on\":\"publish\"}]}"
+    for way in ["across", "down"] {
+        let a = reply(t, "steps box layers $way label=name\nmoves arrow label=on")
+        assert a.check.starts_with("OK") && !a.check.contains("hidden")
+        for w in ["send", "back", "ask again", "publish"] { assert a.views[0].scene.contains("\"t\":\"$w\"") }
+    }
+}
+
+test "no part of a page stands alone beside a hole" {
+    let part = "bar y=farm x=sum(tons)"
+    let other = "bar y=crop x=sum(tons)"
+    let s = farms("\"Three farms\"\n$part\npart \"One\"\n$part\npart beside \"Two\"\n$other\npart beside \"Three\"\n$part")
+    let x = s.split("\"t\":\"Three\"")[0].split("\"x\":")
+    assert s.contains("\"t\":\"Three\"") && x[x.len() - 1].starts_with("0,")
+}

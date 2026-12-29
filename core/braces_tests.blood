@@ -1,0 +1,80 @@
+/// Values in braces inside a drawing.
+namespace core
+
+priv const KILNS: str = "kiln,heat,limit,colour,note,load\nnorth,900,1200,#c8372d,ready,40%\nsouth,650,1200,#2f7ed8,<b>wait</b>,65%"
+priv fn kilns(body: str) -> str { let a = reply(KILNS, "<svg viewBox='0 0 100 60'>$body</svg>"); if a.ok && a.views.len() > 0 { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+priv fn kilns_told(body: str) -> str { reply(KILNS, "<svg viewBox='0 0 100 60'>$body</svg>").check.clone() }
+
+test "a formula in a tag gives it a bare number, and one in a text reads as people write" {
+    let s = kilns("<rect width='{sum(heat)/100}' height='{max(heat)*1000}' x='{share(limit)*10}'/><path d='M0 0L{avg(heat):.1f} 9' transform='rotate({last(heat)*180/limit-90} 5 5)' fill='{first(colour)}'/><text x='5' y='50'>{sum(heat)*1000:,} in all, {limit} at most</text>")
+    assert s.contains("\"width\":\"15.5\"") && s.contains("\"height\":\"900000\"") && s.contains("\"x\":\"10\"")
+    assert s.contains("M0 0L775 9") && s.contains("rotate(7.5 5 5)") && s.contains("\"fill\":\"#c8372d\"")
+    assert s.contains("1,550,000 in all, 1,200 at most")
+}
+
+test "a formula may have quotes and a less-than sign, and its text may be a colour" {
+    assert kilns("<rect width='9' height='9' fill=\"{if(min(heat)<700,'#2f7ed8','#c8372d')}\"/>").contains("\"fill\":\"#2f7ed8\"")
+    assert kilns("<rect width='9' height='9' style=\"fill:{if(min(heat)>700,'teal','orange')};stroke-width:{count()}\" stroke='red'/>").contains("\"stroke-width\":\"2\"")
+}
+
+test "one value is needed where one value stands" {
+    let t = kilns_told("<rect width='{heat}' height='9'/>")
+    assert t.starts_with("WRONG") && t.contains("2 rows") && t.contains("`{avg(heat)}`")
+    assert kilns_told("<rect width='9' height='9'/><text x='3' y='9'>{kiln}</text>").contains("`{first(kiln)}`")
+    // All rows say the same.
+    assert kilns("<rect width='{limit/100}' height='9'/>").contains("\"width\":\"12\"")
+}
+
+test "what is no formula stays in a text and is refused in a tag" {
+    let s = kilns("<rect width='9' height='9'/><text x='3' y='9'>if (a) { return b } else {}</text><text x='3' y='29'>{ user.name } {1+2}</text>")
+    assert s.contains("if (a) { return b } else {}") && s.contains("{ user.name } {1+2}")
+    assert kilns_told("<rect width='{user.name}' height='9'/>").contains("no table has")
+    assert kilns_told("<rect width='{max(heat' height='9'/>").starts_with("WRONG")
+    // One letter off is the column, and is told.
+    assert kilns_told("<rect width='{max(haet)/100}' height='9'/>").contains("`haet` in the drawing is `heat`")
+    assert kilns_told("<rect width='9' height='9'/><text x='3' y='9'>{haet}</text>").contains("the column is `heat`")
+}
+
+test "a value is never a tag, a name or an address" {
+    let s = kilns("<rect id='{first(kiln)}' width='9' height='9' filter='{first(note)} url(http://x.y)'/><text x='3' y='9'>{last(note)}</text>")
+    assert s.contains("\\u003cb>wait\\u003c/b>") && !s.contains("x.y") && s.contains("\"id\":\"{first(kiln)}\"")
+    assert kilns_told("<rect width='9' height='9' mask='URL(//x.y#a)'/>").contains("<rect mask=…>")
+    for v in ["url(#a)", "url( '#a' )", "blur(2px)", "0 0 5 5", "red;blue"] { assert !calls_out(v) }
+    for v in ["url(http://x)", "blur(1px) url(//x)", "URL(x.svg#a)", "u\\72l(x)", "#a;http://x", "image-set('x' 1x)", "//x.y/z", "data:image/svg+xml,"] { assert calls_out(v) }
+}
+
+test "a style sheet keeps its braces" {
+    let s = kilns("<style>.a { fill: teal } .b { stroke: {heat} }</style><rect class='a' width='{count()}' height='9'/>")
+    assert !s.starts_with("refused") && s.contains("\"width\":\"2\"")
+}
+
+test "a shape whose value is empty is left out and told" {
+    let a = reply("who,far\nada,3\nbo,", "where who=bo\n<svg viewBox='0 0 9 9'><rect width='5' height='5'/><rect width='{max(far)}' height='5'/></svg>")
+    assert a.ok && a.check.contains("no value in the data") && a.check.contains("1 shape")
+}
+
+test "the words over a drawing and its notes know the data, and filters count" {
+    let a = reply(KILNS, "where kiln=south\n\"{max(heat)} degrees\"\n<svg viewBox='0 0 100 60'><rect id='k' width='{heat/10}' height='30'/></svg>\nnote \"{heat} now\" where id=k")
+    assert a.ok && a.check.contains("650 degrees") && a.views[0].scene.contains("\"width\":\"65\"") && a.views[0].scene.contains("650 now")
+}
+
+test "names of `def` can stand in a drawing" {
+    let a = reply(KILNS, "def part = max(heat)/max(limit)\ndef wide = 40\n<svg viewBox='0 0 100 60'><rect width='{part*wide}' height='{wide}'/><text x='4' y='9'>{part*100:.0f}%</text></svg>")
+    assert a.ok && a.views[0].scene.contains("\"width\":\"30\"") && a.views[0].scene.contains("\"height\":\"40\"") && a.views[0].scene.contains("75%")
+}
+
+test "a line as long as an amount ends where the amount does" {
+    assert kilns("<path d='M0 9L90 9' stroke='teal' stroke-width='9' pathLength='100' stroke-dasharray='{max(heat)/12} 100'/>").contains("\"stroke-linecap\":\"butt\"")
+    assert !kilns("<g stroke-linecap='round'><path d='M0 9L90 9' stroke='teal' stroke-width='9' stroke-dasharray='{max(heat)/12} 100'/></g>").contains("butt")
+}
+
+test "decimals that a format asks for are written, zeros too, so numbers in a row line up" {
+    let d = "tap,flow,part\nleft,5,0.5\nright,5.26,0.655"
+    let a = reply(d, "<svg viewBox='0 0 100 60'><rect width='100' height='60' fill='#eee'/><text x='5' y='20'>{first(flow):.1f} l and {max(flow):.1f} l</text><text x='5' y='40'>{first(part):.1%} open, {sum(flow):.0f} in all, {first(flow)*20:.1f}% full</text></svg>")
+    assert a.ok && a.views[0].scene.contains("5.0 l and 5.3 l") && a.views[0].scene.contains("50.0% open, 10 in all, 100.0% full")
+    let b = reply(d, "\"{first(flow):.2f} on the left\"\nstat \"{first(flow):.1f}\" \"Left\"\nbar x=tap y=flow label=\"{flow:.2f} l\"\nnote \"{flow:.1f}\" \"{part:.1%}\" where tap=left")
+    for t in ["5.00 on the left", "\"5.00 l\"", "\"5.26 l\"", "50.0%"] { assert b.views[0].scene.contains(t) || b.check.contains(t) }
+    assert b.check.contains("Left 5.0") && b.check.contains("\"5.0\"")
+    // Nobody asked here, so no zeros stand behind the point.
+    assert reply(d, "bar x=tap y=flow label=round(flow,1)").views[0].scene.contains("\"5\"")
+}

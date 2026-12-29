@@ -1,0 +1,102 @@
+/// Room for what is written about the parts of a bar. Parts stand side by side with nothing free between them, so a row makes room of its own.
+namespace core
+
+/// Whether the rows of a layer are cut into parts, stacked or one after the other in time.
+priv fn in_parts(w: Drawn) -> bool {
+    if w.r.mark != .Bar || w.up || w.apart || w.y.len() != w.r.n || w.x2.len() != w.r.n || w.x.len() != w.r.n { return false }
+    let seen: Set<Pair> = Set.new()
+    for i in 0..w.r.n {
+        if std.f64.is_nan(w.y[i]) || std.f64.is_nan(w.x[i]) || w.x[i] == w.x2[i] { continue }
+        if !seen.insert(Pair { a: w.y[i].to_bits(), b: panel_no(w.r, i) }) { return true }
+    }
+    false
+}
+priv fn panel_no(r: Ready, i: u64) -> u64 { if r.each is .Some(e) { if e.nums[i] >= 0.0 { return e.nums[i].to_u64() } }; 0 }
+
+/// Whether a number that was asked for is wider than the part it belongs to, and so has to stand over it.
+priv fn over_parts(w: Drawn, x: Axis, wide: f64) -> bool {
+    let .Some(l) = w.r.label else { return false }
+    if w.r.n > 200 || !(x.hi > x.lo) || !in_parts(w) { return false }
+    let said = bar_figures(w, [i for i in 0..w.r.n])
+    for i in 0..w.r.n {
+        let t = if l.kind == .Num { said[i].clone() } else { label_at(l, i) }
+        let long = std.f64.abs(w.x[i] - w.x2[i]) / (x.hi - x.lo) * wide - 1.0
+        let room = width_of(t, "inside")
+        // Between a start and an end a long name finds its own place; a short figure is a number like the others.
+        if t != "" && long > 0.0 && room + IN_PART > long && (w.piled || room <= 40.0) { return true }
+    }
+    false
+}
+
+/// The notes about parts of a row, each at the row it needs room under, one list for every panel. The page puts the words there.
+priv fn notes_under(ws: [Drawn], x: Axis, panels: u64, page: f64, wide: f64, mut o: Out) -> Vec<Vec<Aside>> {
+    let out: Vec<Vec<Aside>> = Vec.from_fn(panels, { _ => Vec.new<Aside>() })
+    let mids: Vec<(u64, u64, f64)> = []
+    if !(x.hi > x.lo) { return out }
+    for w in ws {
+        if w.r.about.is_some() || !in_parts(w) { continue }
+        for k in 0..o.notes.len() {
+            let n = o.notes[k]
+            if n.pre != o.pre || n.gone || n.t == "" || n.zone || n.goal.ids.len() > 0 || n.on.ids.len() == 0 || !n.drawn.all({ t => t == "mark" }) || n.t.len() + n.near.len() > 130 { continue }
+            let at: Vec<u64> = [i for i in 0..w.r.n if n.on.has.contains(w.r.ids[i]) && w.y[i] >= 0.0]
+            if at.len() == 0 { continue }
+            let p = panel_no(w.r, at[at.len() - 1])
+            // Of several rows the lowest one, where the words touch no other.
+            let row: f64 = 0.0
+            for i in at { if panel_no(w.r, i) == p { row = std.f64.max(row, w.y[i]) } }
+            let (lo, hi, far) = (std.f64.INFINITY, 0.0f64, 0.0f64)
+            for i in 0..w.r.n {
+                if w.y[i] != row || panel_no(w.r, i) != p || std.f64.is_nan(w.x[i]) { continue }
+                let (a, z) = (std.f64.min(w.x[i], w.x2[i]), std.f64.max(w.x[i], w.x2[i]))
+                far = std.f64.max(far, z)
+                if at.contains(i) { lo = std.f64.min(lo, a); hi = std.f64.max(hi, z) }
+            }
+            let room = std.f64.min(page * 0.46, 220.0)
+            let head = place.wrap(n.t, room, 12.0, true, 3)
+            let more = if n.drawn.len() == 0 { n.near.clone() } else { n.say.clone() }
+            let say: Vec<str> = if more == "" { [] } else { place.wrap(more, room, 12.0, false, 5) }
+            if head.len() + say.len() > 6 { continue }
+            let long: f64 = 0.0
+            for t in head { long = std.f64.max(long, width_of(t, "strong")) }
+            for t in say { long = std.f64.max(long, width_of(t, "label")) }
+            // Behind the last part of a row there may be room already.
+            if hi >= far && (x.hi - far) / (x.hi - x.lo) * wide > long + 24.0 { if n.drawn.len() == 0 { stand_near(mut o, k) }; continue }
+            let mine = Aside { at: row.to_u64(), note: k, head, say, tint: "", one: false, also: [k], air: 6.0 }
+            let mid = ((lo + hi) / 2.0 - x.lo) / (x.hi - x.lo) * wide
+            // Words far enough apart share the same room.
+            let shared = false
+            if !mids.any({ m => m.0 == p && m.1 == mine.at && std.f64.abs(m.2 - mid) < 230.0 }) {
+                for q in 0..out[p].len() { if !shared && out[p][q].at == mine.at { shared = true; let both = out[p][q].also.clone(); both.push(k); if aside_high(mine) > aside_high(out[p][q]) { out[p][q] = mine.clone() }; out[p][q].also = both } }
+            }
+            if !shared { out[p].push(mine.clone()) }
+            mids.push((p, mine.at, mid))
+        }
+    }
+    out
+}
+
+/// Where a small picture lists names of its own, a figure beside them is about one name in one picture. Such a row is called by both, on two lines.
+priv fn rows_in_panels(r: Ready) -> bool {
+    let (.Some(e), .Some(y)) = (r.each.clone(), r.y.clone()) else { return false }
+    !one_of_marks(r.mark) && r.about.is_none() && e.levels.len() > 1 && is_name(y) && y.levels.len() > 1 && !names_in_groups(r)
+}
+priv fn row_called(panel: str, name: str) -> str { "$panel\n$name" }
+priv fn row_name(t: str) -> str { let l = t.split("\n"); l[l.len() - 1].clone() }
+
+/// The rows behind a figure, sorted by what `e` is in each of them.
+priv fn told_by_name(d: data.Data, t: Told, e: Expr) -> Vec<Told> fails { Fault } {
+    let v = as_levels(eval(d, Scope { set: t.set, items: Items { fld: Vec.filled(t.rows.len(), 0), row: t.rows.clone() }, fields: [] }, meant(d, t.set, e)?, .None, still())?)
+    let out: Vec<Told> = []
+    let at: Map<str, u64> = Map.new()
+    for i in 0..t.rows.len() {
+        if std.f64.is_nan(v.nums[i]) { continue }
+        let name = say_at(v, i)
+        let k = at.ensure(name.clone(), 0)
+        if k == out.len() { out.push(Told { of: row_called(t.of, name), finds: [], set: t.set, rows: [] }) }
+        out[k].rows.push(t.rows[i])
+    }
+    out
+}
+
+/// Words that would have stood apart from the picture get a place in it.
+priv fn stand_near(mut o: Out, k: u64) { o.notes[k].drawn = ["mark"]; o.notes[k].say = o.notes[k].near.clone() }

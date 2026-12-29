@@ -10,8 +10,13 @@ pub fn name_of(d: data.Data, r: Ready, i: u64) -> str {
         let s = d.sets[r.set]
         let k = name_col(s)
         if k < s.cols.len() { let t = cell(s.cols[k], r.row[i].to_u64()); if t != "" { return t } }
+        if k < s.cols.len() && s.cols[k].hid { return named_by_place(r, i) }
         return "${s.name} ${r.row[i] + 1}"
     }
+    named_by_place(r, i)
+}
+/// What to call an item by where it stands and what it is coloured by.
+priv fn named_by_place(r: Ready, i: u64) -> str {
     if r.by is .Some(b) { return say_at(b, i) }
     if r.ins.len() > 0 { let v = r.ins[r.ins.len() - 1]; return if std.f64.is_nan(v.nums[i]) { "Not given" } else { v.levels[v.nums[i].to_u64()].clone() } }
     if r.color is .Some(c) { return say_at(c, i) }
@@ -47,9 +52,9 @@ priv fn parents_among(d: data.Data, set: u64, rows: [u32]) -> Option<Vec<u64>> {
         return .Some(Vec.from_fn(n, { i => at_row.get_cloned(all[rows[i].to_u64()].to_u32()) ?? i }))
     }
     let at: Map<str, u64> = Map.new()
-    for i in 0..n { let t = cell(s.cols[key], rows[i].to_u64()); if at.get_cloned_str(t).is_none() { at.insert(t, i) } }
+    for i in 0..n { let t = true_cell(s.cols[key], rows[i].to_u64()); if at.get_cloned_str(t).is_none() { at.insert(t, i) } }
     let out: Vec<u64> = Vec.from_fn(n, { i =>
-        let t = cell(s.cols[col], rows[i].to_u64())
+        let t = true_cell(s.cols[col], rows[i].to_u64())
         if t == "" { i } else { at.get_cloned_str(t) ?? (if t.contains(".") { at.get_cloned_str(t[0..(t.find(".") ?? 0)]) ?? i } else { i }) }
     })
     .Some(calm(move out))
@@ -98,7 +103,7 @@ priv fn joins_for(d: data.Data, r: Ready, arrows: [Ready]) -> Vec<Join> {
     for i in 0..r.n {
         at.ensure(r.ids[i].clone(), i)
         at.ensure("name/${name_of(d, r, i)}", i)
-        if r.single { let s = d.sets[r.set]; let k = name_col(s); if k < s.cols.len() { at.ensure("name/${cell(s.cols[k], r.row[i].to_u64())}", i) } }
+        if r.single { let s = d.sets[r.set]; let k = name_col(s); if k < s.cols.len() { at.ensure("name/${true_cell(s.cols[k], r.row[i].to_u64())}", i) } }
     }
     let where_: Map<str, u64> = Map.new()
     for k in 0..at.len() { where_.insert(at.keys_view()[k].clone(), at.values_view()[k]) }
@@ -127,8 +132,8 @@ pub fn place_layer(d: data.Data, r: Ready, kids: [Layer], arrows: [Ready], at: p
         how = if work.rail { .Free } else { if joins.len() > 0 { if work.mark == .Dot { Place.Web } else { Place.Layers } } else { if work.size.is_some() && work.mark != .Dot { Place.Pack } else { Place.Grid } } }
         if how == .Pack || how == .Layers || how == .Web { add(mut s.guess, "placed with `${match how { .Pack => "pack", .Layers => "layers", _ => "web" }}`") }
     }
-    if how == .Map && work.color.is_none() && work.mark != .Dot && work.size is .Some(z) { work.color = .Some(z.clone()) }
-    if work.color.is_none() && (how == .Pack || how == .Ring) && work.ins.len() > 0 && work.ins[0].levels.len() > 1 && work.mark != .Text {
+    if how == .Map && work.color.is_none() && work.wear.tint == "" && work.mark != .Dot && work.size is .Some(z) { work.color = .Some(z.clone()) }
+    if work.color.is_none() && work.wear.tint == "" && (how == .Pack || how == .Ring) && work.ins.len() > 0 && work.ins[0].levels.len() > 1 && work.mark != .Text {
         work.color = .Some(work.ins[0].clone())
         if work.ins[0].levels.len() > 1 { add(mut s.guess, "coloured by ${if work.ins[0].title == "" { "the outermost group" } else { soft(work.ins[0].title) }}") }
     }
@@ -197,8 +202,8 @@ priv fn rows_inside(d: data.Data, r: Ready, i: u64, kid: u64) -> Vec<u32> {
         let w = squash(col.name)
         let p = squash(parent.name)
         if !(w == p || "${w}s" == p || w == "${p}name" || w == "${p}id" || find_col(parent, col.name).is_some()) { continue }
-        let key = if find_col(parent, col.name) is .Some(k) { cell(parent.cols[k], r.row[i].to_u64()) } else { name.clone() }
-        let hit = [k.to_u32() for k in 0..s.rows if col.texts[k] == key]
+        let key = if find_col(parent, col.name) is .Some(k) { true_cell(parent.cols[k], r.row[i].to_u64()) } else { name.clone() }
+        let hit = [k.to_u32() for k in 0..s.rows if true_cell(col, k) == key]
         if hit.len() > 0 { return hit }
     }
     []
@@ -227,7 +232,7 @@ priv fn fill_boxes(d: data.Data, r: Ready, kids: [Layer], boxes: [place.Rect], m
         let quiet = Out.new(100.0)
         let hush = Said.new()
         let w = if boxes.len() > 0 { boxes[0].w } else { 100.0 }
-        shared = .Some(draws(d, everyone.clone(), std.f64.max(w, 900.0), mut quiet, mut hush, mut pal).1)
+        shared = .Some(draws(d, everyone.clone(), std.f64.max(w, SHARED_WIDE), mut quiet, mut hush, mut pal).1)
     }
     for i in 0..r.n {
         let b = boxes[i]
@@ -260,7 +265,7 @@ priv fn sizes_of(r: Ready, mut s: Said) -> Vec<f64> {
 }
 
 priv fn pack(d: data.Data, w: Drawn, kids: [Layer], at: place.Rect, mini: bool, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
-    let h = if at.h > 0.0 { at.h } else { if w.r.figure { std.f64.clamp(at.w * 0.8, 300.0, 520.0) } else { std.f64.clamp(at.w * 0.62, 300.0, 460.0) } }
+    let h = if at.h > 0.0 { at.h } else { if w.r.figure { std.f64.clamp(at.w * 0.8, 300.0, 520.0) * o.tall } else { std.f64.clamp(at.w * 0.62, 300.0, 460.0) * o.tall } }
     let size = sizes_of(w.r, mut s)
     // Shapes without `size=` are as large among themselves as their formulas make them.
     if w.r.size.is_none() { if w.r.shape is .Some(q) { size = [v * v for v in reaches(q, w.r.n)] } }
@@ -554,7 +559,7 @@ priv fn flow(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Joi
     for i in 0..n {
         let b = boxes[i]
         let tip = o.tell(d, w.r, i)
-        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { near_hue(w, joins, i) } else { "card" }
+        let c = if own_colours(w) { near_hue(w, joins, i) } else { card_hue(w, i) }
         if dots {
             o.dot(b.x + 7.0, b.y + 7.0, 6.0, Look { c: if c == "card" { "s1" } else { c }, id: w.r.ids[i].clone(), tip })
             o.offer(b, "rdul", names[i], "label", w.r.ids[i], 100.0)
@@ -863,6 +868,9 @@ priv fn near_hue(w: Drawn, joins: [Join], i: u64) -> str {
     hue(w, i)
 }
 
+/// A plain box, or one that the page speaks of.
+priv fn card_hue(w: Drawn, i: u64) -> str { if w.r.glow.len() > i && w.r.glow[i] != "" { w.r.glow[i].clone() } else { "card" } }
+
 /// The colour of a link that touches the thing in focus; "" for the other links, and nothing when no thing is in focus.
 priv fn lit(nodes: Ready, j: Join, inks: Option<Paint>) -> Option<str> {
     if nodes.focus.len() == 0 { return .None }
@@ -903,6 +911,8 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
         let toned = false
         if a.color.is_none() && a.wear.tint == "" { if lay is .Some(q) { if q.from.len() > j.a { c = q.from[j.a].clone(); toned = true } } }
         if band > 0.0 { sw = band }
+        // A link that is new in this step.
+        if a.glow.len() > j.item && a.glow[j.item] != "" { c = a.glow[j.item].clone(); toned = false; if band == 0.0 { sw = std.f64.max(sw, 2.2) } }
         if lit(nodes, j, inks) is .Some(t) { if t == "" { faint = true } else { if a.color.is_none() { c = t } } }
         let tip = o.link_tip(d, a, j, nodes)
         let id = a.ids[j.item].clone()
@@ -932,15 +942,27 @@ priv fn draw_links(d: data.Data, arrows: [Ready], joins: [Join], paths: [str], b
                 }
                 found.push((touched(z.0, runs, k, if q.wide.len() > 0 { q.wide.clone() } else { [] }) * 12.0 - 1.0, z.0))
             } } }
+            // What goes back to where it came from says so past its bend, not across it.
+            if j.a == j.b { for r in off_loop(if k < runs.len() { runs[k].clone() } else { points(paths[k]) }, boxes, j.a, tw) { found.push((touched(r, runs, k, []) * 12.0 + found.len().to_f64() * 0.1, r)) } }
             for f in tries {
                 let q = part_way(paths[k], f)
                 if !std.f64.is_finite(q.x + q.y) { continue }
                 for side in [0.0f64, 1.0, -1.0] {
                     let r = place.Rect { x: q.x - tw / 2.0 + side * (tw / 2.0 + 5.0), y: q.y - 7.5, w: tw, h: 15.0 }
-                    let cost = found.len().to_f64()
+                    let cost = found.len().to_f64() + (if j.a == j.b { 14.0 } else { 0.0 })
                     for z in zones { for edge in [z.y, z.y + z.h] { if edge > r.y - 1.0 && edge < r.y + r.h + 1.0 { cost += 8.0 } } }
                     for m in 0..runs.len() { if m != k { let over: f64 = 0.0; for z in runs[m] { if z.x > r.x - 3.0 && z.x < r.x + r.w + 3.0 && z.y > r.y && z.y < r.y + r.h { over = 1.0 } }; cost += over * 12.0 } }
                     found.push((cost, r))
+                }
+                // Over and under a level line there is room too, as with two arrows that go there and back.
+                let (u, v) = (part_way(paths[k], std.f64.max(f - 0.03, 0.0)), part_way(paths[k], std.f64.min(f + 0.03, 1.0)))
+                if std.f64.abs(v.y - u.y) * 4.0 < std.f64.abs(v.x - u.x) {
+                    for side in [-1.0f64, 1.0] {
+                        let r = place.Rect { x: q.x - tw / 2.0, y: q.y - 7.5 + side * 12.0, w: tw, h: 15.0 }
+                        let cost = found.len().to_f64() + 6.0 + touched(r, runs, k, []) * 12.0
+                        for z in zones { for edge in [z.y, z.y + z.h] { if edge > r.y - 1.0 && edge < r.y + r.h + 1.0 { cost += 8.0 } } }
+                        found.push((cost, r))
+                    }
                 }
             }
             found.sort_by({ a, b => order(a.0, b.0) })
@@ -967,6 +989,21 @@ priv fn beside(path: str, across: bool, sw: f64, head: f64, meet: bool, tw: f64)
     let right = std.f64.abs(off) < 3.0 || (off > 0.0) != meet
     let y = if (z.y > a.y) == meet { p.y + (if meet { 4.0 } else { head }) } else { p.y - (if meet { 4.0 } else { head }) - 15.0 }
     .Some((place.Rect { x: if right { p.x + half + 5.0 } else { p.x - half - 5.0 - tw }, y, w: tw, h: 15.0 }, place.Pt { x: p.x, y: y + 7.5 }))
+}
+
+/// Where the words of a loop fit: at its bend, past what it goes around, or beside it.
+priv fn off_loop(ps: [place.Pt], boxes: [place.Rect], at: u64, tw: f64) -> Vec<place.Rect> {
+    if ps.len() < 2 || at >= boxes.len() { return [] }
+    let b = boxes[at]
+    let (x0, x1, y0, y1): (f64, f64, f64, f64) = (ps[0].x, ps[0].x, ps[0].y, ps[0].y)
+    for p in ps { x0 = std.f64.min(x0, p.x); x1 = std.f64.max(x1, p.x); y0 = std.f64.min(y0, p.y); y1 = std.f64.max(y1, p.y) }
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    let under = place.Rect { x: mx - tw / 2.0, y: y1 + 3.0, w: tw, h: 15.0 }
+    let over = place.Rect { x: mx - tw / 2.0, y: y0 - 18.0, w: tw, h: 15.0 }
+    let right = place.Rect { x: x1 + 6.0, y: my - 7.5, w: tw, h: 15.0 }
+    let left = place.Rect { x: x0 - 6.0 - tw, y: my - 7.5, w: tw, h: 15.0 }
+    // Beside it close to the box as well, where lines that pass below haven't come near yet.
+    if y1 > b.y + b.h + 4.0 { [right, left, place.Rect { y: b.y + b.h + 2.0, ..right }, place.Rect { y: b.y + b.h + 2.0, ..left }, under] } else { if y0 < b.y - 4.0 { [right, left, place.Rect { y: b.y - 17.0, ..right }, place.Rect { y: b.y - 17.0, ..left }, over] } else { if x1 > b.x + b.w { [right, over, under] } else { [left, over, under] } } }
 }
 
 /// How many other links run through a place.
@@ -1002,7 +1039,7 @@ pub fn blank_ends(d: data.Data, a: Ready) -> u64 {
     if a.from.is_some() || a.to.is_some() { return 0 }
     let .Some(k) = d.sets[a.set].link else { return 0 }
     let n: u64 = 0
-    for i in 0..a.n { let r = a.row[i].to_u64(); if cell(d.sets[a.set].cols[k.from], r) == "" || cell(d.sets[a.set].cols[k.to], r) == "" { n += 1 } }
+    for i in 0..a.n { let r = a.row[i].to_u64(); if true_cell(d.sets[a.set].cols[k.from], r) == "" || true_cell(d.sets[a.set].cols[k.to], r) == "" { n += 1 } }
     n
 }
 
@@ -1055,7 +1092,7 @@ priv fn flame(d: data.Data, w: Drawn, parent: [u64], z: Vals, at: place.Rect, mu
         next[i] = x
         if total[i] < least { continue }
         let b = place.Rect { x, y: at.y + depth[i].to_f64() * (tall + 2.0), w: std.f64.max(wide - 1.5, 0.6), h: tall }
-        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "s1" }
+        let c = if own_colours(w) { hue(w, i) } else { "s1" }
         let id = w.r.ids[i].clone()
         let name = name_of(d, w.r, i).replace("\n", " ")
         let amount = if timed { data.percent_text(total[i] / all * 100.0) } else { brief(z, total[i]) }
@@ -1084,7 +1121,7 @@ priv fn frame_tip(d: data.Data, r: Ready, i: u64, total: f64, all: f64) -> Vec<(
     let set = d.sets[r.set]
     let row = r.row[i].to_u64()
     let out: Vec<(str, str)> = [("Total", "${spent(d, r, total)}, ${data.percent_text(total / all * 100.0)}")]
-    if find_col(set, "own") is .Some(c) { let x = set.cols[c].nums[row]; out.push(("Its own", if x > 0.0 { "${spent(d, r, x)}, ${data.percent_text(x / all * 100.0)}" } else { "none" })) }
+    if find_col(set, "own") is .Some(c) { let x = if set.cols[c].hid { set.cols[c].true_nums[row] } else { set.cols[c].nums[row] }; out.push(("Its own", if x > 0.0 { "${spent(d, r, x)}, ${data.percent_text(x / all * 100.0)}" } else { "none" })) }
     for name in ["module", "file"] { if find_col(set, name) is .Some(c) { let t = cell(set.cols[c], row); if t != "" { out.push((pretty(name), t)) } } }
     out
 }
@@ -1100,7 +1137,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
         if parent_key(d, w.r.set) is .Some(q) { let t = d.sets[w.r.set]; if q.1 < t.cols.len() {
             let seen: Set<str> = Set.new()
             let again: u64 = 0
-            for i in 0..n { if !seen.insert(cell(t.cols[q.1], w.r.row[i].to_u64())) { again += 1 } }
+            for i in 0..n { if !seen.insert(true_cell(t.cols[q.1], w.r.row[i].to_u64())) { again += 1 } }
             if again * 3 > n { add(mut s.wrong, "line ${w.r.at}: `${t.cols[q.1].name}` repeats, so there are several trees in one; show one at a time with ${if data.retold(t, q.0) is .Some(z) { "`play=${t.cols[z.0].name}` or `where ${t.cols[z.0].name}=…`" } else { "`where`" }}") }
         } }
     }
@@ -1168,7 +1205,7 @@ priv fn tree(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.R
     }
     for i in 0..n {
         let b = moved(laid.boxes[i], dx, at.y)
-        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { if boxed { "card" } else { if has_kid[i] { "s1" } else { "other" } } }
+        let c = if own_colours(w) { hue(w, i) } else { if boxed { card_hue(w, i) } else { if has_kid[i] { "s1" } else { "other" } } }
         let tip = o.tell(d, w.r, i)
         if boxed {
             o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
@@ -1188,8 +1225,8 @@ priv fn sides_of(d: data.Data, r: Ready, arrows: [Ready], joins: [Join], parent:
     let n = parent.len()
     let out: Vec<f64> = Vec.filled(n, 0.0)
     if joins.len() > 0 {
-        for j in joins { let q = arrows[j.from]; if side_col(d.sets[q.set]) is .Some(c) { if q.row.len() > j.item { out[j.b] = side_word(cell(d.sets[q.set].cols[c], q.row[j.item].to_u64())) } } }
-    } else { if side_col(d.sets[r.set]) is .Some(c) { for i in 0..n { out[i] = side_word(cell(d.sets[r.set].cols[c], r.row[i].to_u64())) } } }
+        for j in joins { let q = arrows[j.from]; if side_col(d.sets[q.set]) is .Some(c) { if q.row.len() > j.item { out[j.b] = side_word(true_cell(d.sets[q.set].cols[c], q.row[j.item].to_u64())) } } }
+    } else { if side_col(d.sets[r.set]) is .Some(c) { for i in 0..n { out[i] = side_word(true_cell(d.sets[r.set].cols[c], r.row[i].to_u64())) } } }
     if out.any({ x => x != 0.0 }) { return out }
     if n < 3 || n > 60 { return [] }
     let v: Vec<f64> = [std.num.parse_f64(t) ?? std.f64.NAN for t in names]
@@ -1210,7 +1247,7 @@ priv fn sides_of(d: data.Data, r: Ready, arrows: [Ready], joins: [Join], parent:
 priv fn side_word(t: str) -> f64 { match lower(t) { "left" => -1.0, "l" => -1.0, "right" => 1.0, "r" => 1.0, _ => 0.0 } }
 
 priv fn side_col(s: data.Set) -> Option<u64> {
-    for i in 0..s.cols.len() { if s.cols[i].kind == .Text && s.cols[i].texts.any({ t => side_word(t) != 0.0 }) && s.cols[i].texts.all({ t => t == "" || side_word(t) != 0.0 || lower(t) == "root" }) { return .Some(i) } }
+    for i in 0..s.cols.len() { let own = if s.cols[i].hid { s.cols[i].true_texts.view_of() } else { s.cols[i].texts.view_of() }; if s.cols[i].kind == .Text && own.any({ t => side_word(t) != 0.0 }) && own.all({ t => t == "" || side_word(t) != 0.0 || lower(t) == "root" }) { return .Some(i) } }
     .None
 }
 
@@ -1243,7 +1280,7 @@ priv fn two_sided(sizes: [place.Pt], parent: [u64], sides: [f64], across: f64, a
 
 priv fn web(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
     let n = w.r.n
-    let h = if at.h > 0.0 { at.h } else { std.f64.clamp(at.w * 0.7, 300.0, 520.0) }
+    let h = if at.h > 0.0 { at.h } else { std.f64.clamp(at.w * 0.7, 300.0, 520.0) * o.tall }
     let deg: Vec<f64> = Vec.filled(n, 0.0)
     for j in joins { deg[j.a] += 1.0; deg[j.b] += 1.0 }
     let base = std.f64.clamp(std.f64.sqrt(at.w * h / std.f64.max(n.to_f64(), 1.0)) * 0.11, 3.0, 8.0)
@@ -1341,7 +1378,7 @@ priv fn straight_links(d: data.Data, arrows: [Ready], joins: [Join], pts: [place
 /// Things around a circle, links across it.
 priv fn wheel(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
     let n = w.r.n
-    let side = std.f64.min(at.w, if at.h > 0.0 { at.h } else { 560.0 })
+    let side = std.f64.min(at.w, if at.h > 0.0 { at.h } else { 560.0 * o.tall })
     let idx: Vec<u64> = Vec.from_fn(n, { i => i })
     let near = place.gather(n, [place.Edge { a: j.a, b: j.b } for j in joins], Vec.filled<f64>(joins.len(), 1.0))
     let rank: Vec<f64> = Vec.filled(n, 0.0)
@@ -1428,7 +1465,7 @@ priv fn tiles(d: data.Data, w: Drawn, kids: [Layer], arrows: [Ready], joins: [Jo
     for i in 0..n {
         let b = boxes[i]
         let tip = o.tell(d, w.r, i)
-        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { if w.r.mark == .Dot { "s1" } else { "card" } }
+        let c = if own_colours(w) { hue(w, i) } else { if w.r.mark == .Dot { "s1" } else { card_hue(w, i) } }
         keep_spot(mut o, w.r, i, b)
         if w.r.mark == .Dot { o.dot(b.x + 8.0, b.y + 8.0, 7.0, Look { c, id: w.r.ids[i].clone(), tip }); inner.push(b); continue }
         if lists.len() > i { if lists[i] is .Some(q) {
@@ -1582,7 +1619,7 @@ priv fn rails(d: data.Data, w: Drawn, arrows: [Ready], joins: [Join], page: plac
     }
     for i in 0..n {
         let b = place.Rect { x: xs[col[i]] - cards[i].size.x / 2.0, y: at.y, w: cards[i].size.x, h: tall }
-        let c = if w.r.color.is_some() || w.r.focus.len() > 0 { hue(w, i) } else { "card" }
+        let c = if own_colours(w) { hue(w, i) } else { card_hue(w, i) }
         let tip = o.tell(d, w.r, i)
         o.rect(b, Look { c: c.clone(), id: w.r.ids[i].clone(), tip, r: 7.0 })
         let m = cards[i].lines.len()

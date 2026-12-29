@@ -1,0 +1,600 @@
+/// Words and figures in columns beside the rows of a chart, as in a table whose cells can be drawn.
+/// A `column` is to every row what a `stat` is to the page: a figure, its name, and a word about it.
+namespace core
+
+pub struct RowCell { pub row: str, pub big: str, pub small: str, pub tint: str, pub v: f64 = std.f64.NAN,
+    /// Every number its words work out, in their order.
+    pub vs: Vec<f64> = [] }
+/// `best` is 1 when the lowest is shaded and 2 when the highest is; `bar` is how long the longest bar is that its figures are drawn with, 0 for none.
+/// `note` is the softer line that every cell shares, which stands once under the heading.
+pub struct Column { pub head: str, pub under: bool, pub cells: Vec<RowCell>, pub best: u64 = 0, pub bar: f64 = 0.0, pub note: str = "" }
+
+/// Rows of a page that is narrower than this have what doesn't fit beside them in a line below.
+priv const ROW_LINE: f64 = 16.0
+priv const BETWEEN: f64 = 20.0
+
+/// The line of the spec that says what the rows are, and the column their names come from: panels one below the other, or names down the side.
+/// Lines without either have their ends as rows, by their colour.
+priv fn rows_from(layers: [Layer], rs: [Ready]) -> Option<(u64, Expr)> {
+    let inside = rs.any({ r => names_in_groups(r) })
+    for key in if inside { [Key.Y, Key.Each, Key.Color, Key.By] } else { [Key.Each, Key.Y, Key.Color, Key.By] } {
+        for k in 0..layers.len() {
+            if one_of_marks(layers[k].mark) || (key == .Color || key == .By) && layers[k].mark != .Line && layers[k].mark != .Area { continue }
+            if key == .Y && !rs.any({ r => r.at == layers[k].at && (if r.y is .Some(v) { v.kind != .Num } else { false }) }) { continue }
+            if layers[k].chan(key) is .Some(c) { if c.vals.len() == 1 && c.to.is_none() { return .Some((k, c.vals[0].clone())) } }
+        }
+    }
+    .None
+}
+priv fn one_of_marks(m: Mark) -> bool { m == .Rule || m == .Text || m == .Arrow }
+
+/// What stands beside each row, worked out from the rows of data behind it. Lines with the same heading fill the same column.
+priv fn read_columns(d: data.Data, given: [Layer], layers: [Layer], rs: [Ready], mut s: Said) -> Vec<Column> {
+    let out: Vec<Column> = []
+    let asked = given.to_vec()
+    if asked.len() == 0 && rs.any({ r => r.table }) { if rows_from(layers, rs) is .Some(q) { asked = own_columns(d, layers[q.0], q.1) } }
+    if asked.len() == 0 { return out }
+    let .Some((k, by)) = rows_from(layers, rs) else { add(mut s.wrong, "line ${asked[0].at}: a `column` stands beside rows, and this picture has none; draw it with names down the side, `y=NAME`, with `each=NAME`, or as lines with `color=NAME`"); return out }
+    let main = layers[k].clone()
+    let within: Option<Expr> = .None
+    if rs.any({ r => rows_in_panels(r) }) { for l in layers { if within.is_none() && !one_of_marks(l.mark) && l.chan(.Each).is_some() { if l.chan(.Y) is .Some(c) { if c.vals.len() == 1 && c.to.is_none() { within = .Some(c.vals[0].clone()) } } } } }
+    for l in asked {
+        try {
+            let set = l.set ?? set_for(d, main, .None)
+            let one = l.clone()
+            one.chans = [Chan { key: .By, vals: [by.clone()], to: .None, down: false }]
+            if l.set.is_none() && strangers(d, set, one) { for q in 0..d.sets.len() { if d.sets[q].name != KEY_SET && !strangers(d, q, one) { set = q; break } } }
+            // It counts what the picture shows, unless it says itself what to count.
+            if one.filter.is_none() && set == set_for(d, main, .None) { one.filter = main.filter.clone() }
+            let quiet = Said.new()
+            let told = found_there(d, one, [], set, mut quiet)?
+            if within is .Some(e) { let all: Vec<Told> = []; for t in told { for q in told_by_name(d, t, e)? { all.push(q.clone()) } }; told = all }
+            if told.len() == 0 || told.all({ t => t.rows.len() == 0 }) { fail Fault.Say { text: "this `column` is about nothing: no row of `${d.sets[set].name}` passes its `where`${if one.filter is .Some(f) { unmet(d, set, f) } else { "" }}" } }
+            let head = if l.more.len() > 0 { told_words(d, l.more[0], told[0], [])? } else { "" }
+            let at = out.len()
+            for q in 0..out.len() { if out[q].head == head && out[q].under == (l.col == 2) { at = q } }
+            if at == out.len() { out.push(Column { head: head.clone(), under: l.col == 2, cells: [], best: l.best, bar: if l.barred && l.col != 2 { IN_BAR } else { 0.0 } }) }
+            for t in told {
+                if t.rows.len() == 0 { continue }
+                let cell = RowCell { row: t.of.clone(), big: told_words(d, l.words, t, [])?, small: if l.more.len() > 1 { told_words(d, l.more[1], t, [])? } else { "" }, tint: l.wear.tint.clone(), vs: amounts_said(d, l.words, t)? }
+                if cell.vs.len() > 0 { cell.v = cell.vs[0] }
+                out[at].cells.retain({ c => c.row != cell.row })
+                out[at].cells.push(move cell)
+            }
+        } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
+    }
+    // What is the same in every row tells them apart as little as nothing at all.
+    if given.len() == 0 { out.retain({ c => c.cells.len() < 2 || c.cells.any({ q => q.big != c.cells[0].big }) }) }
+    // What stands under every figure alike is said once, with the heading, and the rows keep their room for what tells them apart.
+    for k in 0..out.len() {
+        let under = if out[k].cells.len() > 1 && !out[k].under && out[k].head != "" { out[k].cells[0].small.clone() } else { "" }
+        if under == "" || !out[k].cells.all({ q => q.small == under }) { continue }
+        out[k].cells = [RowCell { small: "", ..q.clone() } for q in out[k].cells]
+        out[k].note = under
+    }
+    // "16.9 gifts per 100 clicks" is no percentage of anything.
+    for k in 0..out.len() { if lower("${out[k].head} ${out[k].note}").contains("per 100") { out[k].cells = [RowCell { big: if q.big.ends_with("%") { q.big[0..q.big.len() - 1].clone() } else { q.big.clone() }, ..q.clone() } for q in out[k].cells] } }
+    for c in out { if c.cells.len() > 0 {
+        let few: Vec<str> = ["${q.row.replace("\n", ", ")} ${q.big}${if q.small == "" { "" } else { " (${q.small})" }}" for q in c.cells.slice(0, std.num.min(c.cells.len(), 12))]
+        s.notes.push("Column${if c.head == "" { "" } else { " ${c.head}" }}${if c.note == "" { "" } else { " (${c.note})" }}: ${std.text.join(few, "; ")}${if c.cells.len() > few.len() { "; …" } else { "" }}${best_said(c)}.")
+    } }
+    // As many decimals down a column, so that the figures compare at a glance.
+    for k in 0..out.len() {
+        let now = out[k].cells.clone()
+        if alike_all_along(now) is .Some(big) { out[k].cells = [RowCell { big: big[i].clone(), ..now[i].clone() } for i in 0..now.len()]; continue }
+        let coin = shared_coin(now)
+        let lead: Vec<str> = [{ let bare = q.big[coin.len()..q.big.len()].clone(); lead_word(bare) } for q in now]
+        if !lead.all({ t => plain_number(t) }) { continue }
+        let most: u64 = 0
+        for t in lead { most = std.num.max(most, decimals_of(t)) }
+        let sizes: Vec<f64> = [std.f64.abs(amount_in(t)) for t in lead]
+        let (_, far) = range_of(sizes)
+        // Beside thousands nobody reads the pence, and beside tens nobody reads hundredths, unless two would look the same without.
+        if coin != "" && most > 0 { most = if far >= 1000.0 { 0 } else { 2 } } else if most > 1 && far >= 10.0 { most = std.num.min(most, std.num.max(shared_depth(sizes), 1)) }
+        if most == 0 { out[k].cells = [RowCell { big: "$coin${to_places(lead[i], 0)}${now[i].big[coin.len() + lead[i].len()..now[i].big.len()]}", ..now[i].clone() } for i in 0..now.len()]; continue }
+        if most == 0 || most > 3 { continue }
+        // A small one with three decimals does not make 11.25 into 11.250.
+        if most == 3 && lead.any({ t => t.contains(".") && decimals_of(t) < 3 }) { most = 2 }
+        out[k].cells = [RowCell { big: "$coin${if decimals_of(lead[i]) < most { said_deeper(lead[i], now[i].v, most) } else { depth_of(to_places(lead[i], most), most) }}${now[i].big[coin.len() + lead[i].len()..now[i].big.len()]}", ..now[i].clone() } for i in 0..now.len()]
+    }
+    out
+}
+/// Where the numbers of a text are, from their first digit to the end of their last.
+priv fn number_spans(t: str) -> Vec<(u64, u64)> {
+    let b = std.bytes.of_str(t)
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if !digit_at(b, i) { i += 1; continue }
+        let from = i
+        while digit_at(b, i) || i + 1 < b.len() && (b[i] == 46 || b[i] == 44) && digit_at(b, i + 1) { i += 1 }
+        out.push((from, i))
+    }
+    out
+}
+/// The words between those numbers, with a 0 for each number.
+priv fn around_numbers(t: str, spots: [(u64, u64)]) -> str {
+    let (out, from): (str, u64) = ("", 0)
+    for q in spots { out.push(t[from..q.0]); out.push("0"); from = q.1 }
+    out.push(t[from..t.len()])
+    out
+}
+priv fn digit_at(b: [u8], k: u64) -> bool { k < b.len() && b[k] >= 48 && b[k] <= 57 }
+/// Cells of several numbers each, such as "28.1 → 41.9", with as many decimals at the same place in every one of them.
+/// None where the words between the numbers differ, or where they are a date or a time.
+priv fn alike_all_along(cells: [RowCell]) -> Option<Vec<str>> {
+    if cells.len() == 0 { return .None }
+    let spots: Vec<Vec<(u64, u64)>> = [number_spans(q.big) for q in cells]
+    let n = spots[0].len()
+    if n < 2 || spots.any({ l => l.len() != n }) { return .None }
+    let form = around_numbers(cells[0].big, spots[0])
+    if ["0:0", "0-0", "0/0"].any({ t => form.contains(t) }) { return .None }
+    for k in 1..cells.len() { if around_numbers(cells[k].big, spots[k]) != form { return .None } }
+    let deep: Vec<u64> = [{ let most: u64 = 0; for k in 0..cells.len() { most = std.num.max(most, decimals_of(cells[k].big[spots[k][j].0..spots[k][j].1])) }; most } for j in 0..n]
+    // From one to the other is one measure.
+    if form.contains("→") || form.contains(" to ") { let most: u64 = 0; for d in deep { most = std.num.max(most, d) }; deep = Vec.filled(n, most) }
+    if deep.all({ d => d == 0 }) || deep.any({ d => d > 3 }) { return .None }
+    .Some([{
+        let (t, from): (str, u64) = ("", 0)
+        for j in 0..n { let q = spots[k][j]; t.push(cells[k].big[from..q.0]); t.push(said_deeper(cells[k].big[q.0..q.1].clone(), if cells[k].vs.len() == n { cells[k].vs[j] } else { std.f64.NAN }, deep[j])); from = q.1 }
+        t.push(cells[k].big[from..cells[k].big.len()])
+        move t
+    } for k in 0..cells.len()])
+}
+/// The lines over a column, each with its style: the heading, and under it in grey what holds for all of its figures.
+priv fn head_lines(c: Column, room: f64) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(t.clone(), if c.note == "" { "quiet" } else { "label" }) for t in place.wrap(c.head, room, 12.0, false, 3)]
+    if c.note != "" { for t in place.wrap(c.note, std.f64.max(room - 20.0, 76.0), 12.0, false, 2) { out.push((t.clone(), "quiet")) } }
+    out
+}
+/// The sign that every figure of a column starts with, such as £.
+priv fn shared_coin(cells: [RowCell]) -> str { for c in ["$$", "£", "€"] { if cells.len() > 0 && cells.all({ q => q.big.starts_with(c) }) { return c.clone() } }; "" }
+priv fn lead_word(t: str) -> str { if (try std.text.find(t, " ")) is .Ok(k) { t[0..k].clone() } else { t.clone() } }
+
+/// The rows the page is about: those the title names, and those a note or `focus=` points at. When that is most of them, none is.
+priv fn rows_meant(rs: [Ready], title: str, hits: [Hit]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for k in 0..rs.len() {
+        let r = rs[k]
+        if r.about.is_some() || one_of_marks(r.mark) { continue }
+        let v = if r.each is .Some(e) && !names_in_groups(r) { e.clone() } else { if r.y is .Some(y) { if y.kind == .Num { continue }; y.clone() } else { continue } }
+        if v.nums.len() != r.n || v.levels.len() < 3 { continue }
+        for t in v.levels { if speaks_of(title, t) && !out.any({ q => q.0 == t }) { out.push((t.clone(), "s1")) } }
+        for i in 0..r.n { if r.focus.len() == r.n && r.glow.len() == r.n && r.focus[i] == 1.0 && r.each.is_none() && r.glow[i] != "" && !std.f64.is_nan(v.nums[i]) { put_row(mut out, say_at(v, i), r.glow[i]) } }
+        for h in hits {
+            if h.r != k || h.at.len() == 0 { continue }
+            let on: Vec<str> = []
+            for i in h.at { if !std.f64.is_nan(v.nums[i]) { let t = say_at(v, i); if !on.contains(t) { on.push(t) } } }
+            if on.len() == 1 && !one_among(r, v, h.at) { put_row(mut out, on[0], if h.tint == "" { "s1" } else { h.tint }) }
+        }
+        // Too many to stand out: the title may name one only to compare with, a note is about its row.
+        if out.len() * 3 > v.levels.len() { let noted: Vec<(str, str)> = []; for h in hits { if h.r != k || one_among(r, v, h.at) { continue }; for i in h.at { if !std.f64.is_nan(v.nums[i]) { put_row(mut noted, say_at(v, i), if h.tint == "" { "s1" } else { h.tint }) } } }; return if noted.len() * 3 > v.levels.len() { [] } else { noted } }
+        break
+    }
+    out
+}
+/// Whether a note is about one or two dots of a row that has more of them, and so not about the row.
+priv fn one_among(r: Ready, v: Vals, at: [u64]) -> bool {
+    if r.mark != .Dot || at.len() == 0 { return false }
+    let row = v.nums[at[0]]
+    v.nums.count({ q => q == row }) > at.len() * 2
+}
+priv fn put_row(mut out: Vec<(str, str)>, row: str, tone: str) { for q in mut out { if q.0 == row { q.1 = tone.clone(); return } }; out.push((row.clone(), tone.clone())) }
+
+/// Whether a column is read as numbers, which stand flush right.
+priv fn flush_right(c: Column) -> bool { c.cells.len() > 0 && c.cells.all({ q => q.big == "" || starts_as_number(q.big) }) }
+priv fn starts_as_number(t: str) -> bool { let b = std.bytes.of_str(t); let i: u64 = 0; while i < b.len() && i < 6 && !(b[i] >= 48 && b[i] <= 57) { if b[i] >= 65 && b[i] <= 122 || b[i] == 32 { return false }; i += 1 }; i < b.len() && i < 6 }
+
+/// The longest bar in a column beside its figure. Where room is short the figures stand alone.
+priv const IN_BAR: f64 = 92.0
+priv fn bar_room(c: Column, tight: bool) -> f64 { if c.bar > 0.0 && !tight { c.bar + 7.0 } else { 0.0 } }
+
+priv fn wide_of(c: Column, tight: bool = false, most: f64 = 190.0) -> f64 {
+    let w: f64 = 0.0
+    for t in head_lines(c, 96.0) { w = std.f64.max(w, width_of(t.0, t.1)) }
+    let figures = flush_right(c)
+    for q in c.cells {
+        // Words can go on to the next line, down to their longest one.
+        let big = width_of(q.big, "strong")
+        if tight && !figures { let one: f64 = 130.0; for t in q.big.split(" ") { one = std.f64.max(one, width_of(t, "strong")) }; big = std.f64.min(big, one) }
+        w = std.f64.max(w, std.f64.max(big, std.f64.min(width_of(q.small, "quiet"), if tight { 96.0 } else { 150.0 })))
+    }
+    std.f64.min(w, most) + bar_room(c, tight)
+}
+
+/// Whether a column stands beside the rows, and not under their names or as words below them.
+priv fn in_column(q: Side, c: Column) -> bool { !c.under && (!q.folded || q.part && flush_right(c)) }
+
+/// The lines the words of a cell take. A figure keeps to one.
+priv fn big_lines(q: Side, c: Column, t: RowCell) -> Vec<str> {
+    let room = wide_of(c, q.tight, q.most) + 2.0
+    if t.small != "" || flush_right(c) { [cut(t.big, room, "strong")] } else { place.wrap(t.big, room, size_of("strong"), true, 3) }
+}
+
+/// How a picture with columns shares its width: the room for the names and what stands under them, for the columns, and the line each row needs below it when they don't fit.
+/// `tone` has the colour of each row, `shift` the room its swatch takes before the name, and `soft` bars beside a chart that has bars of its own.
+priv struct Side { priv tone: Vec<(str, str, bool)> = [], priv shift: f64 = 0.0, priv soft: bool = false, priv part: bool = false, priv gap: f64 = BETWEEN, priv most: f64 = 190.0, priv all: Vec<Column> = [], priv lit: Vec<(str, str)> = [], priv left: f64 = 0.0, priv right: f64 = 0.0, priv folded: bool = false, priv high: f64 = 0.0, priv head: f64 = 0.0, priv below: f64 = 0.0, priv tight: bool = false }
+
+priv fn side_of(all: Vec<Column>, lit: Vec<(str, str)>, names: [str], w: f64, table: bool, tone: Vec<(str, str, bool)>) -> Side {
+    let all = all.clone()
+    let q = Side { all: all.clone(), lit: lit.clone(), most: if table { 280.0 } else { 190.0 }, soft: !table }
+    if table && [1u64 for t in names if worn_by(tone, t).is_some()].len() > 1 { q.shift = 21.0 }
+    q.tone = tone.clone()
+    // The row the page is about has the colour of its own mark.
+    for t in mut q.lit { if t.1 == "s1" { if worn_by(tone, t.0) is .Some(z) { if !greyish(z.0) { t.1 = z.0.clone() } } } }
+    if all.len() == 0 { return q }
+    for t in names { q.left = std.f64.max(q.left, width_of(row_name(t), "strong")) }
+    for c in all { if c.under { for t in c.cells { q.left = std.f64.max(q.left, width_of(t.big, "quiet")) } } else { q.right += wide_of(c, false, q.most) + BETWEEN } }
+    q.left = std.f64.min(q.left + q.shift, w * (if table { 0.4 } else { 0.3 })) + 14.0
+    let folds = false
+    // Bars are still compared in a short plot, and a number under its heading is found sooner than one in a line of words.
+    let wide = !table && w >= 560.0
+    // Narrower columns with their words on two lines come before giving the columns up.
+    if q.right > (if table { w - q.left } else if wide { std.f64.max(w * 0.5, w - q.left - 200.0) } else { w * 0.5 }) { q.tight = true; q.right = taken(all, true, q.most) }
+    let firm = if table { w - q.left } else if wide { std.f64.max(w * 0.6, w - q.left - 140.0) } else { w * 0.6 }
+    if wide && q.right > firm {
+        // The last column of words goes under the names, which costs the plot nothing.
+        if words_last(all) is .Some(k) {
+            let long: f64 = 0.0
+            for t in all[k].cells { long = std.f64.max(long, width_of(t.big, "quiet")) }
+            let moved = all.clone()
+            moved[k].under = true
+            let left = std.f64.max(q.left, long + 14.0)
+            if long <= w * 0.3 && taken(moved, true, q.most) <= std.f64.max(w * 0.6, w - left - 140.0) { q.left = left; q.right = taken(moved, true, q.most); q.all = moved.clone(); all = moved; firm = w }
+        }
+    }
+    if q.right > firm {
+        q.folded = true
+        // Figures are compared down a column, so they stay in theirs when those fit, and the words go under the row.
+        let figures: f64 = 0.0
+        for c in all { if !c.under && flush_right(c) { figures += wide_of(c, true, q.most) + 14.0 } }
+        if table && figures > w - q.left && names.all({ t => fold_two(t, w - figures - 12.0, "strong").all({ line => width_of(line, "strong") <= w - figures - 12.0 }) }) { q.left = w - figures; folds = true }
+        q.part = figures > 0.0 && figures <= (if table { w - q.left + 0.5 } else if wide { firm } else { w * 0.3 })
+        q.right = if q.part { figures } else { 0.0 }
+        if q.part { q.gap = 14.0 }
+        let most: u64 = if q.part { 0 } else { 1 }
+        for t in names { most = std.num.max(most, folded_words(q, t, w).len()) }
+        q.below = most.to_f64() * ROW_LINE
+    }
+    if table && all.len() > 0 && all[all.len() - 1].best > 0 { q.right += 9.0 }
+    // With room to spare the bars in a table are longer, and its columns stand further apart.
+    if table && !q.tight { let n = [1u64 for c in q.all if c.bar > 0.0].len().to_f64(); if n > 0.0 { let more = std.f64.clamp((w - q.left - q.right) / n, 0.0, 120.0); for c in mut q.all { if c.bar > 0.0 { c.bar += more; q.right += more } } } }
+    let count = [1u64 for c in all if in_column(q, c)].len().to_f64()
+    if table && (!q.folded || q.part) && count > 0.0 { let more = std.f64.clamp((w - q.left - q.right) / count, 0.0, 28.0); q.gap += more; q.right += more * count }
+    let two = folds || all.any({ c => c.under || in_column(q, c) && c.cells.any({ t => t.small != "" || big_lines(q, c, t).len() == 2 }) })
+    let three = all.any({ c => in_column(q, c) && c.cells.any({ t => big_lines(q, c, t).len() > 2 || place.wrap(t.small, wide_of(c, q.tight, q.most) + 2.0, 12.0, false, 2).len() > 1 }) })
+    q.high = (if three { 54.0 } else if two { 40.0 } else { 27.0 }) + q.below
+    if !q.folded || q.part { for c in all { if in_column(q, c) && c.head != "" { q.head = std.f64.max(q.head, head_lines(c, std.f64.max(wide_of(c, q.tight, q.most), 96.0)).len().to_f64() * 14.0 + 6.0) } } }
+    q
+}
+
+/// The bands behind the rows the page is about and the thin lines between rows, which go under everything else.
+priv fn row_bands(q: Side, rows: [(str, f64, f64)], x: f64, w: f64, mut o: Out) {
+    for k in 0..rows.len() {
+        let r = rows[k]
+        let tone = row_tone(q, r.0)
+        if tone != "" { o.rect(place.Rect { x: x - 6.0, y: r.1, w: w + 12.0, h: r.2 }, Look { c: tone.clone(), o: 0.1, r: 5.0 }) }
+        if k > 0 && tone == "" && row_tone(q, rows[k - 1].0) == "" { o.rect(place.Rect { x, y: r.1 - 0.5, w, h: 1.0 }, Look { c: "grid" }) }
+    }
+}
+priv fn row_tone(q: Side, row: str) -> str { for t in q.lit { if t.0 == row { return t.1.clone() } }; "" }
+
+/// Names, what stands under them, and the columns. `top` is where the headings end.
+priv fn write_rows(q: Side, rows: [(str, f64, f64)], x: f64, w: f64, top: f64, measure: str, plot_x: f64, mut o: Out) {
+    if measure != "" && q.head > 0.0 { o.text(plot_x, top - 11.0, cut(measure, std.f64.max(w - q.right - (plot_x - x), 40.0), "quiet"), "start", "quiet", "", "") }
+    let left = x + w - q.right
+    for c in q.all {
+        if !in_column(q, c) { continue }
+        let wide = wide_of(c, q.tight, q.most)
+        left += q.gap
+        let flush = flush_right(c)
+        let bars = c.bar > 0.0 && !q.tight
+        let (at, side) = if flush && !bars { (left + wide, "end") } else { (left, "start") }
+        let won = winners(c)
+        let (low, high) = range_of([std.f64.max(k.v, 0.0) for k in c.cells if !std.f64.is_nan(k.v)])
+        let heads = head_lines(c, std.f64.max(wide, 96.0))
+        for k in 0..heads.len() { o.text(at, top - 11.0 - (heads.len() - 1 - k).to_f64() * 14.0, heads[k].0, side, heads[k].1, "", "") }
+        for r in rows {
+            for n in 0..c.cells.len() {
+                let t = c.cells[n]
+                if t.row != r.0 { continue }
+                let mid = r.1 + (r.2 - q.below) / 2.0
+                let own = worn_by(q.tone, r.0)
+                let tone = if t.tint != "" { t.tint.clone() } else if own is .Some(z) { z.0.clone() } else if row_tone(q, r.0) != "" { row_tone(q, r.0) } else if q.shift > 0.0 || q.lit.len() > 0 && bars { "past" } else { "s1" }
+                let small = place.wrap(t.small, wide + 2.0, 12.0, false, 2)
+                let big = big_lines(q, c, t)
+                if won[n] { let tall = std.f64.min(r.2 - q.below - 6.0, if small.len() > 0 || big.len() > 1 { 42.0 } else { 26.0 }); o.rect(place.Rect { x: left - 9.0, y: mid - tall / 2.0, w: wide + 18.0, h: tall }, Look { c: tone.clone(), o: if greyish(tone) { 0.24 } else { 0.17 }, r: 5.0 }) }
+                let along = if bars && high > 0.0 && t.v > 0.0 { std.f64.max(t.v / high * c.bar, 2.0) } else { 0.0 }
+                if along > 0.0 { o.rect(place.Rect { x: left, y: mid - 6.5, w: along, h: 13.0 }, Look { c: tone.clone(), o: if q.soft { 0.55 } else { 1.0 }, r: 3.0 }) }
+                let at = if bars { left + along + (if along > 0.0 { 7.0 } else { 0.0 }) } else { at }
+                o.ink = t.tint.clone()
+                for k in 0..big.len() { o.text(at, (if small.len() == 0 { mid } else { mid - 7.5 * small.len().to_f64() }) + 15.5 * (k.to_f64() - (big.len() - 1).to_f64() / 2.0), big[k], side, if t.tint != "" || won[n] || small.len() > 0 || row_tone(q, r.0) != "" { "strong" } else { "label" }, "", "") }
+                o.ink = ""
+                for q in 0..small.len() { o.text(at, mid - 7.5 * small.len().to_f64() + 15.5 * (q + 1).to_f64(), small[q], side, "quiet", "", "") }
+            }
+        }
+        left += wide
+    }
+    for r in rows {
+        let (under, tint): (Vec<str>, str) = ([], "")
+        for c in q.all { if c.under { for t in c.cells { if t.row == r.0 { tint = t.tint.clone(); under.push("${t.big}${if t.small == "" { "" } else { " ${t.small}" }}") } } } }
+        let below = q.below
+        let mid = r.1 + (r.2 - below) / 2.0
+        let room = q.left - 12.0 - q.shift
+        if q.shift > 0.0 { if worn_by(q.tone, r.0) is .Some(z) { if z.1 { o.rect(place.Rect { x, y: mid - 2.0, w: 13.0, h: 4.0 }, Look { c: z.0.clone(), r: 2.0 }) } else { o.rect(place.Rect { x: x + 1.0, y: mid - 5.5, w: 11.0, h: 11.0 }, Look { c: z.0.clone(), r: 3.0 }) } } }
+        let x = x + q.shift
+        let name = if row_name(r.0) == "" { "Not given" } else { row_name(r.0) }
+        let two: Vec<str> = if under.len() == 0 && r.2 - below >= 32.0 { fold_two(name, room, "strong") } else { [name.clone()] }
+        if two.len() == 2 { o.text(x, mid - 7.0, two[0], "start", "strong", "", ""); o.text(x, mid + 7.5, two[1], "start", "strong", "", "") } else { o.text(x, if under.len() > 0 { mid - 7.5 } else { mid }, cut(name, room + 2.0, "strong"), "start", "strong", "", "") }
+        if under.len() > 0 { o.ink = tint; o.text(x, mid + 8.0, cut(std.text.join(under, "  "), room + 2.0, "quiet"), "start", "quiet", "", ""); o.ink = "" }
+        if q.folded {
+            let lines = folded_words(q, r.0, w)
+            for k in 0..lines.len() { o.text(x, r.1 + r.2 - below + 5.0 + k.to_f64() * ROW_LINE, lines[k], "start", "quiet", "", "") }
+        }
+    }
+}
+/// What stood in columns, as lines under a row that has no room for them.
+priv fn folded_words(q: Side, row: str, w: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    // A line breaks between two things said and not inside one, unless one alone is too long.
+    for c in q.all { if !c.under && !in_column(q, c) { for t in c.cells { if t.row == row {
+        let bit = "${if c.head == "" { "" } else if flush_right(c) { "${c.head} " } else { "${c.head}: " }}${t.big}${if t.small == "" { "" } else { ", ${t.small}" }}${if c.note == "" { "" } else { " ${c.note}" }}"
+        let both = if line == "" { bit.clone() } else { "$line  ·  $bit" }
+        if width_of(both, "quiet") <= w { line = both; continue }
+        if line != "" { out.push(line.clone()) }
+        let long = place.wrap(bit, w, 12.0, false, 3)
+        for k in 0..long.len() { if k + 1 < long.len() { out.push(long[k].clone()) } else { line = long[k].clone() } }
+    } } } }
+    if line != "" { out.push(line) }
+    out.truncate(4)
+    out
+}
+/// A plain figure with at most so many decimals, unless nothing would be left of it.
+priv fn depth_of(t: str, most: u64) -> str {
+    if decimals_of(t) <= most || t.contains(",") || t.contains("$") || t.contains("%") { return t.clone() }
+    let v = to_depth(std.num.parse_f64(t) ?? 0.0, most)
+    if v == 0.0 { t.clone() } else { "$v" }
+}
+
+/// Whether every name down the side belongs to one group only, so that the rows are the names and `each=` puts them under headings.
+priv fn names_in_groups(r: Ready) -> bool {
+    let (.Some(e), .Some(y)) = (r.each.clone(), r.y.clone()) else { return false }
+    if y.kind == .Num || y.kind == .Time || y.levels.len() < 2 || e.levels.len() < 2 { return false }
+    let of: Vec<f64> = Vec.filled(y.levels.len(), -1.0)
+    for i in 0..r.n {
+        if !(y.nums[i] >= 0.0) || !(e.nums[i] >= 0.0) { continue }
+        let k = y.nums[i].to_u64()
+        if of[k] >= 0.0 && of[k] != e.nums[i] { return false }
+        of[k] = e.nums[i]
+    }
+    true
+}
+/// The colour a group was given by name, unless that is grey.
+priv fn group_tone(ws: [Drawn], p: u64) -> str {
+    for w in ws {
+        let (.Some(e), .Some(c)) = (w.r.each.clone(), w.r.color.clone()) else { continue }
+        if e.title != c.title || c.kind == .Num { continue }
+        for i in 0..w.r.n { if e.nums[i] == p.to_f64() { let t = hue(w, i); return if greyish(t) { "" } else { t } } }
+    }
+    ""
+}
+/// Whether a colour is there to step back: the grey of the rest, or any grey written out.
+priv fn greyish(t: str) -> bool {
+    if !t.starts_with("#") { return one_of(t, ["other", "past", "base", ""]) }
+    let (r, g, b) = (hex_pair(t, 1), hex_pair(t, 3), hex_pair(t, 5))
+    std.f64.max(r, std.f64.max(g, b)) - std.f64.min(r, std.f64.min(g, b)) < 0.08
+}
+/// Of groups in grey and groups in a colour, those with the colour are what the picture is about, and come first.
+priv fn picked_first(mut rs: Vec<Ready>, named: [(str, str)]) {
+    for r in mut rs {
+        let (.Some(e), .Some(c)) = (r.each.clone(), r.color.clone()) else { continue }
+        if e.title != c.title || e.ordered || e.kind == .Num || e.levels.len() < 2 { continue }
+        let given = r.tones.clone()
+        for q in named { given.push((q.0.clone(), q.1.clone())) }
+        let pale: Vec<bool> = [given.any({ t => lower(t.0) == lower(l) && greyish(t.1) }) for l in e.levels]
+        if !pale.any({ q => q }) || pale.all({ q => q }) { continue }
+        let order: Vec<u64> = []
+        // Whoever gave the colours named the most pressing group first.
+        for t in given { for k in 0..pale.len() { if !pale[k] && !order.contains(k) && lower(t.0) == lower(e.levels[k]) { order.push(k) } } }
+        for one in [false, true] { for k in 0..pale.len() { if pale[k] == one && !order.contains(k) { order.push(k) } } }
+        let to: Vec<f64> = Vec.filled(order.len(), 0.0)
+        for k in 0..order.len() { to[order[k]] = k.to_f64() }
+        r.each = .Some(Vals { levels: [e.levels[k].clone() for k in order], nums: [if v >= 0.0 { to[v.to_u64()] } else { v } for v in e.nums], ..e.clone() })
+    }
+}
+
+/// What a note says about one row, written under that row, which gets as much taller as the words need.
+/// With `spot`, the value of the one dot in the row that the words are about: they stand under that dot, with a line to it.
+priv struct Aside { priv at: u64, priv note: u64, priv head: Vec<str>, priv say: Vec<str>, priv tint: str, priv one: bool, priv spot: Option<f64> = Option.None,
+    /// Every note whose words share this room.
+    priv also: Vec<u64> = [],
+    /// Air under the words, where numbers may follow.
+    priv air: f64 = 0.0 }
+priv const ASIDE: f64 = 15.5
+
+/// The notes that are each about one of the rows and draw nothing of their own.
+priv fn asides_in(ws: [Drawn], names: u64, room: f64, x: Axis, wide: f64, o: Out) -> Vec<Aside> {
+    let out: Vec<Aside> = []
+    for k in 0..o.notes.len() {
+        let n = o.notes[k]
+        if n.pre != o.pre || n.gone || n.t == "" || n.zone || n.goal.ids.len() > 0 || n.on.ids.len() == 0 || !n.drawn.all({ t => t == "mark" }) { continue }
+        let row: Option<u64> = .None
+        let several = false
+        let spot: Option<f64> = .None
+        for w in ws {
+            if w.r.about.is_some() || w.r.y.is_none() || w.y.len() != w.r.n { continue }
+            let at: Vec<u64> = []
+            for i in 0..w.r.n { if n.on.has.contains(w.r.ids[i]) && w.y[i] >= 0.0 { at.push(i); let q = w.y[i].to_u64(); if row is .Some(p) { if p != q { several = true } } else { row = .Some(q) } } }
+            // Words about one dot among others stand at that dot.
+            if w.r.y is .Some(v) { if v.nums.len() == w.r.n && one_among(w.r, v, at) { spot = alone_there(w, at, x, wide); if spot.is_none() { several = true } } }
+        }
+        let .Some(at) = row else { continue }
+        if several || at >= names { continue }
+        if spot.is_some() { out.push(Aside { at, note: k, head: place.wrap(n.t, std.f64.min(room, 420.0), 12.0, true, 3), say: if n.say == "" { [] } else { place.wrap(n.say, std.f64.min(room, 420.0), 12.0, false, 5) }, tint: n.c.clone(), one: false, spot }); continue }
+        let one = width_of(n.t, "strong") + (if n.say == "" { 0.0 } else { 10.0 + width_of(n.say, "quiet") }) <= room
+        out.push(Aside { at, note: k, head: if one { [n.t.clone()] } else { place.wrap(n.t, room, 12.0, true, 3) }, say: if n.say == "" { [] } else if one { [n.say.clone()] } else { place.wrap(n.say, room, 12.0, false, 5) }, tint: n.c.clone(), one })
+    }
+    out
+}
+/// The value of the one dot that is meant, when no other of its row is near enough to be taken for it.
+priv fn alone_there(w: Drawn, at: [u64], x: Axis, wide: f64) -> Option<f64> {
+    if at.len() != 1 || w.r.each.is_some() || x.kind != .Amount && x.kind != .Time || w.x.len() != w.r.n { return .None }
+    let i = at[0]
+    let ax = x.clone()
+    ax.set(0.0, wide)
+    let here = ax.pos(w.x[i])
+    if !std.f64.is_finite(here) { return .None }
+    for k in 0..w.r.n { if k != i && w.y[k] == w.y[i] && std.f64.abs(ax.pos(w.x[k]) - here) < 12.0 { return .None } }
+    .Some(w.x[i])
+}
+priv fn aside_high(a: Aside) -> f64 { (if a.one { 1 } else { a.head.len() + a.say.len() }).to_f64() * ASIDE + 6.0 + a.air }
+
+/// The axis with more room after the names that have words under them. `high` is how tall one row is.
+priv fn roomy(ax: Axis, all: [Aside], high: f64) -> Axis {
+    let q = ax.clone()
+    let slots: Vec<f64> = if ax.own.len() > 0 { ax.own.clone() } else { [k.to_f64() for k in 0..ax.levels.len()] }
+    q.own = slots.clone()
+    q.long = ax.slots()
+    for a in all {
+        if a.at >= slots.len() || std.f64.is_nan(slots[a.at]) { continue }
+        let more = aside_high(a) / high
+        q.long += more
+        for k in 0..slots.len() { if slots[k] > slots[a.at] { q.own[k] += more } }
+    }
+    q
+}
+/// Where the rows of a list are: name, top and height of the row itself, and how far it goes with the words under it.
+priv fn rows_on(ax: Axis, names: [str], top: f64, high: f64, all: [Aside]) -> Vec<(str, f64, f64, f64)> {
+    let out: Vec<(str, f64, f64, f64)> = []
+    let ks: Vec<u64> = [k for k in 0..names.len() if ax.own.len() == 0 || !std.f64.is_nan(ax.own[k])]
+    ks.sort_by({ a, b => order(if ax.own.len() == 0 { a.to_f64() } else { ax.own[a] }, if ax.own.len() == 0 { b.to_f64() } else { ax.own[b] }) })
+    for k in ks {
+        let more: f64 = 0.0
+        for a in all { if a.at == k { more += aside_high(a) } }
+        out.push((names[k].clone(), top + (if ax.own.len() == 0 { k.to_f64() } else { ax.own[k] }) * high, high, high + more))
+    }
+    out
+}
+/// Writes the words, and takes their notes off the page.
+priv fn write_asides(all: [Aside], names: [str], rows: [(str, f64, f64, f64)], left: f64, right: f64, ax: Axis, below: f64, mut o: Out) {
+    for a in all {
+        for r in rows {
+            if r.0 != names[a.at] { continue }
+            let y = r.1 + r.2 + ASIDE / 2.0 - 3.0
+            for b in all { if b.at == a.at && b.note < a.note { y += aside_high(b) } }
+            let x = left
+            if a.spot is .Some(v) {
+                let wide: f64 = 0.0
+                for t in a.head { wide = std.f64.max(wide, width_of(t, "strong")) }
+                for t in a.say { wide = std.f64.max(wide, width_of(t, "quiet")) }
+                let dot = ax.pos(v)
+                x = std.f64.max(left, std.f64.min(dot - 5.0, right - wide))
+                // Between the row and these words stand the folded ones, which no line should cross.
+                if below <= 0.0 {
+                    o.path("M${px(dot)} ${px(r.1 + r.2 / 2.0 + 6.0)}V${px(y - 9.0)}", Look { c: if a.tint == "" { "axis" } else { a.tint.clone() }, sw: 1.25 })
+                }
+            }
+            o.ink = if a.tint == "" { "s1" } else { a.tint.clone() }
+            for t in a.head { o.text(x, y, t, "start", "strong", "", ""); if !a.one { y += ASIDE } }
+            o.ink = ""
+            for t in a.say { o.text(if a.one { x + width_of(a.head[0], "strong") + 10.0 } else { x }, y, t, "start", "quiet", "", ""); y += ASIDE }
+        }
+        o.notes[a.note].gone = true
+    }
+}
+
+/// The numbers that the words of a cell work out; the first is compared with the others.
+priv fn amounts_said(d: data.Data, words: [Expr], t: Told) -> Vec<f64> fails { Fault } {
+    let out: Vec<f64> = []
+    for w in words { if w is .Quote(_) { continue }; out.push(if (try amount_of(d, w, t, [])) is .Ok(v) { v } else { std.f64.NAN }) }
+    out
+}
+/// `t` with `k` decimals, taken from the number `v` that it rounds. When it says something else no digits are made up.
+priv fn said_deeper(t: str, v: f64, k: u64) -> str {
+    let d = decimals_of(t)
+    if d >= k || with_decimals(t, k) == t { return t.clone() }
+    let said = std.f64.abs(amount_in(t))
+    for q in [std.f64.abs(v), std.f64.abs(v) * 100.0] {
+        if !std.f64.is_finite(q) || std.f64.abs(to_depth(q, d) - said) > 1e-9 * std.f64.max(1.0, said) { continue }
+        return "${if t.starts_with("-") { "-" } else { "" }}${if t.contains("$$") { "$$" } else { "" }}${if t.contains(",") { commas(fixed(q, k)) } else { fixed(q, k) }}${if t.ends_with("%") { "%" } else { "" }}"
+    }
+    t.clone()
+}
+/// The cells that win their column: the lowest or the highest, unless they are all alike.
+priv fn winners(c: Column) -> Vec<bool> {
+    let vs: Vec<f64> = [q.v for q in c.cells if !std.f64.is_nan(q.v)]
+    if c.best == 0 || vs.len() < 2 { return Vec.filled(c.cells.len(), false) }
+    let (lo, hi) = range_of(vs)
+    if lo == hi { return Vec.filled(c.cells.len(), false) }
+    // What reads the same is as good.
+    let top = if c.best == 1 { lo } else { hi }
+    let said = ""
+    for q in c.cells { if q.v == top { said = q.big.clone(); break } }
+    [q.v == top || q.big == said for q in c.cells]
+}
+priv fn best_said(c: Column) -> str {
+    let on = winners(c)
+    let who: Vec<str> = [c.cells[k].row.clone() for k in 0..on.len() if on[k]]
+    if who.len() == 0 { "" } else { "; ${if c.best == 1 { "lowest" } else { "highest" }}, shaded: ${std.text.join(who, " and ")}" }
+}
+/// What the shading in the columns of a picture says.
+/// What the shading in the columns means. A column that folded into words has none.
+priv fn shaded_says(side: Side) -> str {
+    let (low, high) = (false, false)
+    for c in side.all { if in_column(side, c) && winners(c).any({ q => q }) { if c.best == 1 { low = true } else { high = true } } }
+    if low && high { "Shaded: best" } else if low { "Shaded: lowest" } else if high { "Shaded: highest" } else { "" }
+}
+/// The colour of each row's own mark in the picture, for what stands beside it.
+priv fn tones_by_row(ws: [Drawn], names: [str], rowed: bool) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    for w in ws {
+        if w.r.about.is_some() || one_of_marks(w.r.mark) || out.len() > 0 { continue }
+        let v = if rowed { w.r.each.clone() } else { w.r.y.clone() }
+        let .Some(q) = v else { continue }
+        for k in 0..names.len() {
+            let own: Vec<str> = []
+            for i in 0..w.r.n { if !std.f64.is_nan(q.nums[i]) && say_at(q, i) == names[k] { let t = hue(w, i); if !own.contains(t) { own.push(t) } } }
+            // A row with a bar in each of two colours has no colour of its own.
+            if own.len() == 0 || own.count({ t => !greyish(t) }) > 1 { continue }
+            out.push((names[k].clone(), if own.len() == 1 { own[0].clone() } else { "past" }, w.r.mark == .Line))
+        }
+    }
+    out
+}
+priv fn worn_by(all: [(str, str, bool)], name: str) -> Option<(str, bool)> { for t in all { if lower(t.0) == lower(name) { return .Some((t.1.clone(), t.2)) } }; .None }
+/// Whether everything by this name is grey because the picture is about others.
+priv fn out_of_focus(r: Ready, name: str) -> bool {
+    let .Some(c) = r.color else { return false }
+    if r.focus.len() != r.n || c.nums.len() != r.n { return false }
+    let some = false
+    for i in 0..r.n { if !std.f64.is_nan(c.nums[i]) && say_at(c, i) == name { if r.focus[i] == 1.0 { return false }; some = true } }
+    some
+}
+/// Whether the words around a picture say what the shading in it means.
+priv fn tells_shade(words: str) -> bool { lower(words).contains("shaded") || lower(words).contains("shading") }
+/// The columns without one that only repeats the number each bar already carries.
+priv fn unlike_bars(all: Vec<Column>, w: Drawn, names: [str], mut s: Said) -> Vec<Column> {
+    if w.up || w.runs > 1 && w.apart { return all.clone() }
+    let (.Some(x), .Some(y)) = (w.r.x.clone(), w.r.y.clone()) else { return all.clone() }
+    let out: Vec<Column> = []
+    for c in all {
+        let same = !c.under && c.best == 0 && c.bar == 0.0 && c.cells.len() == names.len()
+        for t in c.cells {
+            let bar = 0.0
+            for i in 0..w.r.n { if say_at(y, i) == t.row && !std.f64.is_nan(x.nums[i]) { bar += x.nums[i] } }
+            if std.f64.is_nan(t.v) || std.f64.abs(t.v - bar) > std.f64.abs(bar) * 1e-9 { same = false }
+        }
+        if same { add(mut s.guess, "left out the column ${c.head}, which the bars say already") } else { out.push(c.clone()) }
+    }
+    out
+}
+/// The last column that holds words alone, when nothing stands under the names yet.
+priv fn words_last(all: [Column]) -> Option<u64> {
+    if all.any({ c => c.under }) { return .None }
+    let at: Option<u64> = .None
+    for k in 0..all.len() { if !flush_right(all[k]) && all[k].best == 0 && all[k].bar == 0.0 && all[k].cells.all({ t => t.small == "" }) { at = .Some(k) } }
+    at
+}
+/// The room all the columns beside the rows need together.
+priv fn taken(all: [Column], tight: bool, most: f64) -> f64 { let sum: f64 = 0.0; for c in all { if !c.under { sum += wide_of(c, tight, most) + BETWEEN } }; sum }

@@ -1,0 +1,255 @@
+/// `{formula}` inside an `<svg>`: in its texts and in what its tags say. It is worked out on the tree, after the tags are read, so that a value can never become a tag
+/// and still goes through everything that what someone wrote there goes through.
+namespace core
+
+/// The rows that braces see: those of a shape that stands for data, or else those of the whole table.
+priv struct Seen { priv set: u64, priv rows: Vec<u32>, priv own: bool = false }
+/// What the braces of a drawing are worked out with, and what is to be told about them.
+priv struct Braces { priv main: Layer, priv pieces: Vec<Piece>, priv odd: Vec<str>, priv at: str, priv wrong: Vec<str> = [], priv look: Vec<str> = [], priv guess: Vec<str> = [], priv known: Vec<Seen> = [] }
+
+/// A line that shows nothing and stands for the first table, as the filters of the whole picture leave it.
+priv fn first_table(d: data.Data, shared: [Layer], only: Option<Expr>) -> Layer {
+    let l = with_shared(d, [Layer { at: 0, depth: 0, chans: [], kids: [] }], shared)[0].clone()
+    if only is .Some(f) { l = narrowed(d, [l], f)[0].clone() }
+    l
+}
+
+/// The rows of a table that the picture is about.
+priv fn Braces.rows_of(mut b: Braces, d: data.Data, set: u64) -> Seen {
+    for q in b.known { if q.set == set { return q.clone() } }
+    let probe = Layer { at: b.main.at, depth: 0, chans: [], kids: [], filter: b.main.filter.clone() }
+    if strangers(d, set, probe) { probe.filter = .None }
+    let quiet = Said.new()
+    let told = try { found_there(d, probe, [], set, mut quiet)? } catch { Fault.Say { .. } => [] }
+    let one = Seen { set, rows: if told.len() > 0 { told[0].rows.clone() } else { [] } }
+    b.known.push(one.clone())
+    one
+}
+
+priv fn all_reached(d: data.Data, set: u64, names: [str]) -> bool { names.all({ n => reach(d, set, n).is_some() || lower(n) == "count" }) }
+/// Which rows a formula means: those of the shape around it when it has the columns, then the first table, then any other.
+priv fn Braces.seen_by(mut b: Braces, d: data.Data, names: [str], own: Option<Seen>) -> Option<Seen> {
+    if own is .Some(q) { if all_reached(d, q.set, names) { return .Some(q.clone()) } }
+    let usual = set_for(d, b.main, .None)
+    if all_reached(d, usual, names) { return .Some(b.rows_of(d, usual)) }
+    for k in 0..d.sets.len() { if d.sets[k].name != KEY_SET && all_reached(d, k, names) { return .Some(b.rows_of(d, k)) } }
+    .None
+}
+/// The one column that a name nobody knows was meant to be.
+priv fn close_name(d: data.Data, name: str) -> Option<str> {
+    let all = all_names(d)
+    let one: Option<str> = .None
+    for n in all { if squash(n) == squash(name) { return .Some(n.clone()) } }
+    for n in all { if (std.text.damerau_levenshtein(lower(n), lower(name), 2) ?? 9) * 4 <= name.len() { if one.is_some() { return .None }; one = .Some(n.clone()) } }
+    if one.is_some() { one } else { near_col(all, name) }
+}
+priv fn recalled(e: Expr, was: str, now: str) -> Expr {
+    match e {
+        .Name(s) => if lower(s) == lower(was) { Expr.Name(now.clone()) } else { e.clone() }
+        .Call { f, args } => .Call { f: f.clone(), args: [recalled(a, was, now) for a in args] }
+        .Two { op, a, b } => .Two { op, a: Box.new(recalled(a.view(), was, now)), b: Box.new(recalled(b.view(), was, now)) }
+        .Not(a) => .Not(Box.new(recalled(a.view(), was, now)))
+        _ => e.clone()
+    }
+}
+
+/// A number the way a tag takes it, without commas or a unit.
+priv fn bare_number(x: f64) -> str {
+    let r = std.f64.round(x * 10000.0)
+    if std.f64.abs(r) > 9e17 { return "$x" }
+    let a = std.f64.abs(r).to_u64()
+    let sign = if r < 0.0 { "-" } else { "" }
+    let small = a % 10000
+    if small == 0 { return "$sign${a / 10000}" }
+    let t = "${small + 10000}"
+    let end = t.len()
+    while t.byte(end - 1) == 48 { end -= 1 }
+    "$sign${a / 10000}.${t[1..end]}"
+}
+
+/// What came of one pair of braces.
+priv enum Came { Left, Nothing, Word(str), Said(Expr, Seen) }
+
+/// Works out what stands between two braces. In a tag nothing but a formula can be meant. In a text it may be about code, and then it stays as it is.
+priv fn Braces.one(mut b: Braces, d: data.Data, inner: str, tag: bool, own: Option<Seen>) -> Came {
+    let said = inner.trim().clone()
+    let whole = if b.pieces.len() > 0 { try { words_out("{$said}", b.pieces)? } catch { Fault.Say { .. } => "{$said}" } } else { "{$said}" }
+    if !whole.starts_with("{") { return .Word(whole) }
+    let text = whole[1..whole.len() - 1].trim().clone()
+    let e = try { in_braces(text, b.odd)? } catch { Fault.Say { text: why } => { if tag { b.bad(said, "can't be read: $why") }; return .Left } }
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    if text == said && !tag && names.len() == 0 && !has_agg(e) { return .Left }
+    let seen = b.seen_by(d, names, own)
+    if seen.is_none() {
+        for n in names {
+            if d.sets.any({ q => find_col(q, n).is_some() }) { continue }
+            let .Some(q) = close_name(d, n) else { continue }
+            if !tag { add(mut b.look, "`{$said}` ${b.at} stays as it is written, since there is no `$n`; the column is `$q`"); return .Left }
+            add(mut b.guess, "`$n` ${b.at} is `$q`")
+            e = recalled(e, n, q)
+        }
+        names = []
+        names_in(e, mut names)
+        seen = b.seen_by(d, names, own)
+    }
+    // `litres/max(litres)` in one shape is against the largest of all of them.
+    if own is .Some(q) { if beside_totals(d, q.set, e) { let all = b.rows_of(d, q.set); e = totals_filled(d, e, Told { of: "", finds: [], set: all.set, rows: all.rows.clone() }) } }
+    let .Some(at) = seen else {
+        if tag { let lost: Vec<str> = [n.clone() for n in names if !d.sets.any({ q => find_col(q, n).is_some() })]; b.bad(said, if lost.len() > 0 { "goes by `${lost[0]}`, which no table has; it has ${std.text.join(["`$n`" for n in all_names(d).slice(0, std.num.min(all_names(d).len(), 8))], ", ")}" } else { "goes by columns of different tables" }) }
+        return .Left
+    }
+    let t = Told { of: "", finds: [], set: at.set, rows: at.rows.clone() }
+    let v = try { valued(d, shares_out(d, e, t, [])?, t, [])? } catch { Fault.Say { text: why } => { if tag || has_agg(e) { b.bad(said, "can't be worked out: $why") }; return .Left } }
+    let first: Option<f64> = .None
+    for x in v.nums {
+        if std.f64.is_nan(x) { continue }
+        if first is .Some(f) { if f != x {
+            let who = if at.own { "the shape it is in" } else { "`${set_name(d, at.set)}`" }
+            b.bad(said, "is not one value, since $who has ${at.rows.len()} rows; write `{${if v.kind == .Num { "avg" } else { "first" }}($text)}`${if at.own { "" } else { ", or put it inside a shape that a line names with `at=`" }}")
+            return .Left
+        } } else { first = .Some(x) }
+    }
+    if first is .Some(x) { if std.f64.is_finite(x) { return .Said(e, at) } }
+    .Nothing
+}
+priv fn Braces.bad(mut b: Braces, said: str, why: str) { add(mut b.wrong, "`{$said}` ${b.at} $why") }
+
+/// The words between tags with their formulas worked out, written as a title writes them.
+priv fn Braces.text(mut b: Braces, d: data.Data, raw: str, own: Option<Seen>) -> str {
+    if !raw.contains("{") { return raw.clone() }
+    let words: Vec<Expr> = []
+    let on: Option<Seen> = .None
+    let rest = raw.clone()
+    while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
+        let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { break }
+        if a > 0 { words.push(.Quote(rest[0..a].clone())) }
+        let inner = rest[a + 1..z].clone()
+        rest = rest[z + 1..rest.len()].clone()
+        match if inner.trim() == "" || inner.contains("{") { Came.Left } else { b.one(d, inner, false, own) } {
+            .Left => { words.push(.Quote("{$inner}")) }
+            .Nothing => {}
+            .Word(t) => { words.push(.Quote(t)) }
+            .Said(e, at) => {
+                let same = if on is .Some(q) { q.set == at.set && q.own == at.own } else { on = .Some(at.clone()); true }
+                let t = Told { of: "", finds: [], set: at.set, rows: at.rows.clone() }
+                words.push(if same { e } else { Expr.Quote(try { told_words(d, [e], t, [])? } catch { Fault.Say { .. } => "" }) })
+            }
+        }
+    }
+    if rest != "" { words.push(.Quote(rest)) }
+    let .Some(at) = on else { return std.text.join([if w is .Quote(t) { t.clone() } else { "" } for w in words], "") }
+    let lead = if raw.starts_with(" ") { " " } else { "" }
+    try { "$lead${told_words(d, words, Told { of: "", finds: [], set: at.set, rows: at.rows.clone() }, [])?}" } catch { Fault.Say { text: why } => { add(mut b.wrong, "\"${raw.trim()}\" ${b.at}: $why"); raw.clone() } }
+}
+/// What a tag says with its formulas worked out, or nothing when one of them has no value.
+priv fn Braces.tag(mut b: Braces, d: data.Data, raw: str, own: Option<Seen>) -> Option<str> {
+    let out = ""
+    let rest = raw.clone()
+    while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
+        out.push(rest[0..a])
+        let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { b.bad(rest[a + 1..rest.len()], "is never closed"); break }
+        let inner = rest[a + 1..z].clone()
+        rest = rest[z + 1..rest.len()].clone()
+        match b.one(d, inner, true, own) {
+            .Left => {}
+            .Nothing => { return .None }
+            .Word(t) => { out.push(t) }
+            .Said(e, at) => {
+                let t = Told { of: "", finds: [], set: at.set, rows: at.rows.clone() }
+                let v = try { valued(d, shares_out(d, e, t, [])?, t, [])? } catch { Fault.Say { .. } => return .None }
+                for i in 0..v.nums.len() { if !std.f64.is_nan(v.nums[i]) { out.push(if v.kind == .Num { bare_number(v.nums[i]) } else { say_at(v, i) }); break } }
+            }
+        }
+    }
+    out.push(rest)
+    .Some(out)
+}
+
+/// The tree of a drawing with its braces worked out. `own` finds the rows of a shape by its name.
+priv fn leaf_filled(mut b: Braces, d: data.Data, n: Leaf, given: Option<Seen>, owns: [(str, Seen)], capped: bool = false) -> Option<Leaf> {
+    let kind = lower(n.tag)
+    if kind == "style" || kind == "script" { return .Some(n.clone()) }
+    let own = given.clone()
+    let id = n.get("id")
+    if id != "" { for q in owns { if q.0 == id { own = .Some(q.1.clone()) } } }
+    let at: Vec<(str, str)> = []
+    for q in n.at {
+        if !q.1.contains("{") || one_of(q.0, ["id", "href", "xlink:href"]) { at.push(q.clone()); continue }
+        let .Some(said) = b.tag(d, q.1, own) else {
+            add(mut b.look, "`${q.0}=` of a `<${n.tag}>` ${b.at} has no value in the data, so that shape is left out")
+            return .None
+        }
+        at.push((q.0.clone(), said))
+    }
+    // A line as long as an amount ends where the amount does, and not half its width later.
+    let ends = capped || n.get("stroke-linecap") != "" || n.get("style").contains("linecap")
+    if !ends && n.at.any({ q => one_of(q.0, ["stroke-dasharray", "stroke-dashoffset", "d", "x2", "y2", "points"]) && q.1.contains("{") }) { at.push(("stroke-linecap", "butt")) }
+    let kids: Vec<Leaf> = []
+    for k in n.kids { if leaf_filled(mut b, d, k, own, owns, ends) is .Some(q) { kids.push(q) } }
+    .Some(Leaf { tag: n.tag.clone(), at, kids, text: if n.text.contains("{") { b.text(d, n.text, own) } else { n.text.clone() } })
+}
+/// The names around a shape and its own, from the outermost on.
+priv fn names_over(n: Leaf, want: str, mut path: Vec<str>) -> bool {
+    let id = n.get("id")
+    if id != "" { path.push(id.clone()) }
+    if id != "" && lower(id) == lower(want) { return true }
+    for k in n.kids { if names_over(k, want, mut path) { return true } }
+    if id != "" { path.truncate(path.len() - 1) }
+    false
+}
+/// The words of a note on a drawing, which has no marks that a formula could be about: they are about the rows its `where` or `top` picks, or else those of the shape it points at, or of one that this is a part of.
+priv fn note_filled(mut b: Braces, d: data.Data, mut l: Layer, tree: Leaf, owns: [(str, Seen)]) {
+    let own: Option<Seen> = .None
+    let of = named_shape(l)
+    let picks = l.about.is_some() || l.tops.len() > 0
+    if picks { own = b.picked(d, l); if own.is_none() { return } } else if of != "" {
+        let path: Vec<str> = []
+        if names_over(tree, of, mut path) { for id in path { for q in owns { if q.0 == id { own = .Some(q.1.clone()) } } } }
+    }
+    let words: Vec<Expr> = l.words.clone()
+    for q in l.more { for e in q { words.push(e.clone()) } }
+    b.tell_ranges(d, l.at, words, own, picks)
+    l.words = b.settled(d, l.words, own)
+    for k in 0..l.more.len() { l.more[k] = b.settled(d, l.more[k], own) }
+}
+/// The rows that a note asks for, among those the picture is about. One that names others all the same gets them.
+priv fn Braces.picked(mut b: Braces, d: data.Data, l: Layer) -> Option<Seen> {
+    let words: Vec<Expr> = l.words.clone()
+    for q in l.more { for e in q { words.push(e.clone()) } }
+    let probe = Layer { at: l.at, depth: 0, chans: [], kids: [], words, filter: l.about.clone(), tops: l.tops.clone() }
+    let usual = set_for(d, b.main, .None)
+    let set = l.set ?? usual
+    if strangers(d, set, probe) { for k in 0..d.sets.len() { if set == (l.set ?? usual) && d.sets[k].name != KEY_SET && !strangers(d, k, probe) { set = k } } }
+    let ways: Vec<Option<Expr>> = [l.about.clone()]
+    if b.main.filter is .Some(f) { if !strangers(d, set, Layer { at: 0, depth: 0, chans: [], kids: [], filter: .Some(f.clone()) }) { ways = [.Some(if l.about is .Some(g) { Expr.Two { op: .And, a: Box.new(f.clone()), b: Box.new(g.clone()) } } else { f.clone() }), l.about.clone()] } }
+    let why = ""
+    for f in ways {
+        let q = Layer { at: l.at, depth: 0, chans: [], kids: [], filter: f.clone(), tops: l.tops.clone() }
+        let quiet = Said.new()
+        let told = try { found_there(d, q, [], set, mut quiet)? } catch { Fault.Say { text } => { why = text.clone(); [] } }
+        if told.len() > 0 && told[0].rows.len() > 0 { return .Some(Seen { set, rows: told[0].rows.clone(), own: true }) }
+    }
+    if why == "" { why = "this `note` is about nothing: no row of `${set_name(d, set)}` passes its `where`" }
+    add(mut b.wrong, "line ${l.at}: $why")
+    .None
+}
+/// A figure that differs from row to row is written as a range. That is told, since the words may have meant one of them.
+priv fn Braces.tell_ranges(mut b: Braces, d: data.Data, line: u64, words: [Expr], own: Option<Seen>, picks: bool) {
+    for e in words {
+        if e is .Quote(_) || has_agg(e) { continue }
+        let names: Vec<str> = []
+        names_in(e, mut names)
+        let .Some(at) = b.seen_by(d, names, own) else { continue }
+        let v = try { valued(d, e, Told { of: "", finds: [], set: at.set, rows: at.rows.clone() }, [])? } catch { Fault.Say { .. } => continue }
+        if distinct(v) < 2 { continue }
+        add(mut b.look, "the note on line $line says ${if v.kind == .Num { "a range" } else { "several names" }} for `{${formula(e, 0)}}`, since it is about ${at.rows.len()} rows of `${set_name(d, at.set)}`; ${if picks { "a narrower `where`" } else { "`where …` on it" }} picks one")
+    }
+}
+priv fn Braces.settled(mut b: Braces, d: data.Data, words: [Expr], own: Option<Seen>) -> Vec<Expr> {
+    if words.all({ e => e is .Quote(_) }) { return words.to_vec() }
+    let names: Vec<str> = []
+    for e in words { names_in(e, mut names) }
+    let .Some(at) = b.seen_by(d, names, own) else { return words.to_vec() }
+    try { [Expr.Quote(told_words(d, words, Told { of: "", finds: [], set: at.set, rows: at.rows.clone() }, [])?)] } catch { Fault.Say { text: why } => { add(mut b.wrong, "a note ${b.at}: $why"); words.to_vec() } }
+}

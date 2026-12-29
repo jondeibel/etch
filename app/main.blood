@@ -4,6 +4,8 @@ namespace app
 priv const USAGE: str = r#"etch DATA "SPEC" -o page.html   draw it, print the check, write the page
 etch DATA                       say what the data holds
 etch guide                      the whole language, with examples
+etch guide code                 what to draw for questions about a codebase
+etch guide drawing              how to draw a thing by hand, in SVG
 etch mcp                        serve agents over stdin and stdout
 etch update                     get the newest version
 etch --version                  say which version this is
@@ -42,12 +44,14 @@ pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys
             i += 1
             continue
         }
+        if a == "--rows" { std.sys.Stdio.eprintln("--rows isn't there yet."); return 2 }
         if a.len() > 1 && a.starts_with("-") && words.len() == 0 { std.sys.Stdio.eprintln("There is no option $a.\n\n$USAGE"); return 2 }
         words.push(a)
     }
     if words.len() == 0 || words.len() > 2 { std.sys.Stdio.eprintln(USAGE); return 2 }
     if words.len() == 1 && words[0] == "mcp" { serve(home, root)?; return 0 }
     if words.len() == 1 && words[0] == "guide" { std.sys.Stdio.write_out("$GUIDE\n")?; return 0 }
+    if words.len() == 2 && words[0] == "guide" && (words[1] == "code" || words[1] == "drawing") { std.sys.Stdio.write_out("${if words[1] == "code" { CODE } else { DRAWING }}\n")?; return 0 }
     let desk = Desk.new()
     let spec = if words.len() > 1 { words[1].clone() } else { "" }
     // Text from stdin is data whatever it looks like; a line break at the end says so.
@@ -55,9 +59,28 @@ pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys
     let at = try { desk.draw(from, spec)? } catch { NoData { why } => { std.sys.Stdio.eprintln(why); return 1 } }
     let d = desk.drawn[at]
     let bad = d.check.starts_with("WRONG")
-    if page != "" && !bad { std.sys.write_text(page, page_of(d.payload))? }
+    let said = ""
+    if page != "" && !bad {
+        let q = try { desk.kept(at)? } catch { NoData { why } => { std.sys.Stdio.eprintln(why); return 1 } }
+        try { std.sys.write_text(page, q.page)? } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln(unwritten(page, kind)); return 1 } }
+        said = q.said
+    }
     std.sys.Stdio.write_out(d.check)?
     if !d.check.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
+    if said != "" { std.sys.Stdio.write_out("$said\n")? }
     if page != "" && bad { std.sys.Stdio.write_out("No page was written.\n")? }
     if bad { 1 } else { 0 }
+}
+
+/// Why a page couldn't be written, and what to do about it.
+priv fn unwritten(page: str, kind: std.sys.IoKind) -> str needs { std.sys.Fs } {
+    let to = page.replace("\\", "/")
+    let cut_at: u64 = 0
+    for i in 0..to.len() { if to.byte(i) == 47 { cut_at = i } }
+    let folder = page[0..cut_at].clone()
+    let is_folder = try { std.sys.Fs.stat(page)?.kind == .Dir } catch { _ => false }
+    if is_folder { return "No page was written: $page is a folder. Give -o a file in it, such as ${if to.ends_with("/") { page.clone() } else { "$page/" }}page.html." }
+    let there = folder == "" || (std.sys.Fs.exists(folder) catch { _ => false })
+    if !there { return "No page was written: there is no folder $folder. Make it first, or give -o a file in a folder that is there." }
+    "No page was written: couldn't write $page (${kind.message()}). Close whatever has it open, or give -o another name."
 }

@@ -105,50 +105,115 @@ priv fn fresh_spec(spec: str) -> Option<str> {
     .Some(rest[from..rest.len()].clone())
 }
 
+/// Whether the first line is this word and nothing else. A table may be called `new` too, and then its mark stands behind it.
+priv fn alone(spec: str, word: str) -> bool { std.text.lower(spec.trim().replace(";;", "\n").split("\n")[0].trim()) == word }
+
 /// One finished answer: the drawing's place in `drawn`, and the text for the agent.
 pub struct Answered { pub at: u64, pub text: str }
 
-/// Draws `spec`, or changes the picture that `arg` names. The answer ends with the picture's name.
-pub fn Desk.ask(mut d: Desk, arg: str, spec: str) -> Answered needs { std.sys.Fs } fails { NoData } {
+/// The pictures that `#k3f9, C:/more.csv` or `#k3f9, #m2p7` names, and the data of all of it as one list. Without a picture's name in a list there are none.
+pub fn Desk.joined(d: Desk, arg: str) -> (Vec<(str, Asked)>, str) needs { std.sys.Fs } fails { NoData } {
+    let named: Vec<(str, Asked)> = []
+    if arg.len() > 4000 || !arg.contains("#") { return (named, "") }
+    let parts: Vec<str> = [p.trim().clone() for p in arg.replace("\n", ",").split(",") if p.trim() != ""]
+    if parts.len() < 2 || !parts.any({ p => picture_named(p).is_some() }) || !parts.all({ p => picture_named(p).is_some() || is_absolute(p) || is_file_name(p) }) { return (named, "") }
+    let files: Vec<str> = []
+    for p in parts {
+        let own: Vec<str> = []
+        if picture_named(p) is .Some(id) {
+            let .Some(was) = d.recall(id) else { fail NoData { why: "Etch doesn't have the picture #$id any more. Send its data and the whole spec again." } }
+            own = files_of(was.data)
+            if own.len() == 0 { own = [was.data.clone()] }
+            if !own.all({ f => is_absolute(f) }) { fail NoData { why: "WRONG\n#$id was drawn from text, and only files can be put together. Send all of the data as one text, or save it to a file and pass both files." } }
+            named.push((id, was))
+        } else { own = [d.placed(p)?.0.clone()] }
+        for f in own { if !files.contains(f) { files.push(f.clone()) } }
+    }
+    (named, std.text.join(files, ", "))
+}
+
+/// What a call is about: the data and the whole spec, the lines that changed, the files it found by name, and the picture it started from.
+pub struct Wanted { pub now: Asked, pub said: str, pub found: Vec<str>, pub id: Option<str> }
+
+/// Reads `arg`, which may be data, a picture's name, or a list with a picture's name in it: that picture with more data.
+pub fn Desk.wanted(mut d: Desk, arg: str, spec: str) -> Wanted needs { std.sys.Fs } fails { NoData } {
+    let (named, all) = d.joined(arg)?
+    if named.len() == 1 {
+        let (now, said) = d.meant("#${named[0].0}", spec, .Some(Asked { data: all, spec: named[0].1.spec.clone() }))?
+        return Wanted { now, said, found: [], id: .Some(named[0].0.clone()) }
+    }
+    if named.len() > 1 {
+        if spec.trim() == "" { fail NoData { why: "WRONG\nThe data of these pictures can be put together, the pictures can't. Send the whole spec of a new one. These are theirs:\n${std.text.join(["#${q.0}:\n${q.1.spec.trim()}" for q in named], "\n")}" } }
+        return Wanted { now: Asked { data: all, spec: spec.clone() }, said: "", found: [], id: .None }
+    }
     let (data, found) = d.placed(arg)?
     let (now, said) = d.meant(data, spec)?
-    let fresh = picture_named(arg).is_none()
+    Wanted { now, said, found, id: picture_named(data) }
+}
+
+/// What is wrong and what the data holds, without the numbers of what could be drawn.
+priv fn mistake_in(check: str) -> str {
+    let out: Vec<str> = []
+    let skip = false
+    for l in check.trim_end().split("\n") { if l.starts_with("drew ") { skip = true }; if l.starts_with("The data:") { skip = false }; if !skip { out.push(l.clone()) } }
+    std.text.join(out, "\n")
+}
+
+/// Draws `spec`, or changes the picture that `arg` names. The answer ends with the picture's name.
+pub fn Desk.ask(mut d: Desk, arg: str, spec: str) -> Answered needs { std.sys.Fs } fails { NoData } {
+    let want = d.wanted(arg, spec)?
+    let (now, said, found) = (want.now.clone(), want.said.clone(), want.found.clone())
+    let fresh = want.id.is_none()
     let at = d.draw(now.data, now.spec, "", fresh)?
+    // A change with a mistake in it changes nothing. Only what never was a whole picture is worked on under a new name.
+    if want.id is .Some(id) {
+        if d.drawn[at].check.starts_with("WRONG") && fresh_spec(spec).is_none() {
+            let why = mistake_in(d.drawn[at].check)
+            if d.recall(id) is .Some(was) { let k = d.draw(was.data, was.spec)?; if !d.drawn[k].check.starts_with("WRONG") { fail NoData { why: "$why\nNothing was changed: #$id is as it was." } } }
+            at = d.draw(now.data, now.spec, "", fresh)?
+        }
+    }
     now.data = d.drawn[at].data.clone()
     now.spec = d.drawn[at].spec.clone()
     let text = d.drawn[at].check.trim_end().clone()
-    if fresh { text.push(d.small_file(now.data)?) }
-    if text.starts_with("OK") && !d.linked { text.push("\nThe person sees these numbers in the picture. Say what they mean in a sentence or two, with no table or list of them.") }
+    if fresh { text.push(d.small_file(now.data, d.drawn[at].quiet || spec.trim() == "")?) }
+    let quiet = d.drawn[at].quiet
+    if quiet { text = text.replace("Shown as a start:", "To start with:"); text.push("\nThe person sees nothing yet. Now draw it: data=#NAME adds to these lines, and `new` starts over.") }
+    if text.starts_with("OK") && !d.linked && !quiet { text.push("\nThe person sees these numbers in the picture. Say what they mean in a sentence or two, with no table or list of them.") }
     if found.len() > 0 { text.push("\nFile: ${std.text.join(found, ", ")}") }
     if said != "" { text.push("\nChanged:\n${said.trim_end()}") }
     let id = d.remember(now)
-    if d.linked && text.starts_with("OK") { text.push(d.link_to(id, d.drawn[at].payload)) }
-    text.push("\nPicture #$id")
+    if d.linked && text.starts_with("OK") && !quiet { let q = d.kept(at)?; if q.said != "" { text.push("\n${q.said}") }; text.push(d.link_to(id, q.page)) }
+    text = text.replace("#NAME", "#$id")
+    text.push(if quiet { "\nName #$id" } else { "\nPicture #$id" })
     Answered { at, text }
 }
 
 /// The picture as a page of its own, for an app that shows only text.
 priv const MOST_PAGES: u64 = 100
-priv fn Desk.link_to(d: Desk, id: str, payload: str) -> str needs { std.sys.Fs } {
-    let there = if d.home == "" { false } else { try { d.save("$id.html", page_of(payload))?; true } catch { _ => false } }
+priv fn Desk.link_to(d: Desk, id: str, page: str) -> str needs { std.sys.Fs } {
+    let there = if d.home == "" { false } else { try { d.save("$id.html", page)?; true } catch { _ => false } }
     if !there { return "\nThis app can't show the picture, and it couldn't be saved either, so tell the person what it says." }
     let _ = try d.tidy(".html", MOST_PAGES)
     let path = "${d.home}/$id.html".replace("%", "%25").replace(" ", "%20")
     "\nThis app can't show pictures, so the person hasn't seen it yet. Give them this link to open it, and say in a sentence or two what it shows: file://${if path.starts_with("/") { "" } else { "/" }}$path"
 }
 
-/// A small file goes along whole, so nobody has to open it for what the picture leaves out.
+/// A small file goes along whole, so nobody has to open it for what the picture leaves out. Of a larger one the first rows go along when only its facts were asked for (`peek`).
 priv const SMALL: u64 = 1_200
-priv fn Desk.small_file(mut d: Desk, arg: str) -> str needs { std.sys.Fs } fails { NoData } {
+priv fn Desk.small_file(mut d: Desk, arg: str, peek: bool) -> str needs { std.sys.Fs } fails { NoData } {
     let k = d.find(arg)?
     if d.sources[k].tag.starts_with("#") || is_text(d.sources[k].tag) { return "" }
     let rows = data.every_row(d.sources[k].data, SMALL)
+    if rows == "" && peek { rows = data.first_rows(d.sources[k].data, 3) }
     if rows == "" { "" } else { "\n${rows.trim_end()}" }
 }
 
 /// What state the data behind a picture is in, and when it last changed.
 pub fn Desk.state(mut d: Desk, arg: str, spec: str) -> (str, i64) needs { std.sys.Fs } fails { NoData } {
-    let now = Asked { data: d.placed(arg)?.0.clone(), spec: spec.clone() }
+    let (named, all) = d.joined(arg)?
+    let now = Asked { data: if named.len() > 0 { all } else { d.placed(arg)?.0.clone() }, spec: spec.clone() }
+    if named.len() == 1 { now.spec = "${named[0].1.spec}\n$spec" }
     if picture_named(arg) is .Some(id) { if d.recall(id) is .Some(was) { now = Asked { data: was.data.clone(), spec: "${was.spec}\n$spec" } } }
     d.live = core.asks_live(now.spec)
     let at = d.find(now.data)?
@@ -156,13 +221,19 @@ pub fn Desk.state(mut d: Desk, arg: str, spec: str) -> (str, i64) needs { std.sy
 }
 
 /// The data and the whole spec behind a picture's name and what should change in it, with the lines that did.
-pub fn Desk.meant(mut d: Desk, arg: str, spec: str) -> (Asked, str) needs { std.sys.Fs } fails { NoData } {
-    let now = Asked { data: arg.clone(), spec: spec.clone() }
+pub fn Desk.meant(mut d: Desk, arg: str, spec: str, over: Option<Asked> = .None) -> (Asked, str) needs { std.sys.Fs } fails { NoData } {
+    // `facts` in front of a change asks for the numbers of the changed picture.
+    if facts_of(spec) is .Some(rest) { if picture_named(arg).is_some() { let (q, said) = d.meant(arg, rest, over)?; q.spec = "facts\n${q.spec}"; return (q, said) } }
+    // `new` in front of a whole picture for a file changes nothing: there is no earlier one to add to.
+    let whole = if picture_named(arg).is_none() && alone(spec, "new") { fresh_spec(spec) ?? spec.clone() } else { spec.clone() }
+    let now = Asked { data: data_or_words(arg, whole), spec: whole }
     let said = ""
     if picture_named(arg) is .Some(id) {
-        let .Some(was) = d.recall(id) else { fail NoData { why: "Etch doesn't have the picture #$id any more. Send the data and the whole spec again." } }
+        let .Some(was) = (if over.is_some() { over } else { d.recall(id) }) else { fail NoData { why: "Etch doesn't have the picture #$id any more. Send the data and the whole spec again." } }
         now.data = was.data.clone()
         if fresh_spec(spec) is .Some(s) { now.spec = s } else {
+            let word = std.text.lower(spec.trim())
+            if word == "undo" || word == "back" || word == "revert" || word == "restore" { fail NoData { why: "WRONG\nThere is no `$word`, since every earlier picture is still there under its own name: `data=#NAME` shows it again, and with a spec changes it.\nNothing was changed: #$id is as it was." } }
             if spec.trim() == "" { now.spec = was.spec.clone() } else {
                 let at = d.find(was.data)?
                 let from = core.changed_from(d.sources[at].data, was.spec, spec)

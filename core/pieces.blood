@@ -55,6 +55,7 @@ priv fn spaced_names(lines: [str], odd: [str], values: [str]) -> Vec<str> {
 /// Also gives back the text of the definitions.
 priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str], mut wrong: Vec<str>) -> (Vec<Piece>, str) {
     let raw: Vec<(u64, str, str, Vec<(u64, str)>)> = []
+    let drawings: Vec<Piece> = []
     let kept = ""
     let i: u64 = 0
     while i < lines.len() {
@@ -69,6 +70,7 @@ priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str],
         let name = line[4..std.num.max(e, 4)].trim().clone()
         let body: str = if e < line.len() { line[e + 1..line.len()].trim().clone() } else { "" }
         let parts: Vec<(u64, str)> = []
+        if holds_svg(body) { try { drawings.push(drawn_piece(at, name, body, odd, values)?) } catch { Fault.Say { text: why } => { wrong.push("line $at: $why") } }; continue }
         if e == line.len() { wrong.push("line $at: a piece is written `def name(a,b=2) = …`, and then used by its name"); continue }
         if body.starts_with("{") {
             // Several layers stand between braces, on one line or on many.
@@ -94,6 +96,7 @@ priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str],
             }
         } }
         if parts.len() == 0 { wrong.push("line $at: `def $name =` has nothing after it"); continue }
+        if parts.any({ q => q.1.contains("<svg") }) { wrong.push("line $at: an `<svg>` in a definition stands alone: `def lamp = <svg …>…</svg>`, and `lamp` can then be used in other definitions"); continue }
         // How far lines are indented counts from the first.
         if body != "" && parts.len() > 1 { let next = parts[1].0; for q in parts[1..parts.len()] { next = std.num.min(next, q.0) }; parts[0] = (next, parts[0].1.clone()) }
         let least = parts[0].0
@@ -101,7 +104,7 @@ priv fn take_pieces(mut lines: Vec<str>, odd: [str], values: [str], sets: [str],
         parts = [(q.0 - least, q.1.clone()) for q in parts]
         raw.push((at, name, "", parts))
     }
-    let out: Vec<Piece> = []
+    let out: Vec<Piece> = drawings
     for r in raw { try { let p = read_piece(r.0, r.1, r.3, odd, values)?; out.push(move p) } catch { Fault.Say { text: why } => { wrong.push("line ${r.0}: $why") } } }
     // Whether a piece draws can hang on the pieces it's made of.
     for p in ready_shapes("${std.text.join(lines, "\n")}\n$kept", out) { out.push(p.clone()) }
@@ -135,6 +138,7 @@ priv fn read_piece(at: u64, head: str, parts: [(u64, str)], odd: [str], values: 
     let lines: Vec<PieceLine> = []
     for q in parts { lines.push(PieceLine { depth: q.0, toks: lex(q.1, odd, values)? }) }
     let drawn = lines.len() > 1 || !all_value(lines[0].toks)
+    if drawn && one_of(name, ["slide", "choose"]) { fail .Say { text: "`$name` is kept for something else, so give your piece another name" } }
     Piece { name, args, lines, drawn, at, called, odd: odd.to_vec() }
 }
 
@@ -399,9 +403,12 @@ priv fn written_out(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Piec
             // The words behind a piece are the title, which a rule or a text would take for its own.
             let first: u64 = 0
             for n in 0..p.lines.len() { if !p.lines[n].toks.any({ t => t.t == .Word && one_of(lower(t.s), ["rule", "text"]) }) { first = n; break } }
+            // A figure made of several outlines has its name once, on the last of them, unless the name says where it goes.
+            let outlines = p.lines.all({ q => q.toks.any({ t => t.t == .Word && (one_of(lower(t.s), ["path", "shape"]) || pieces.any({ o => o.drawn && o.name == lower(t.s) })) }) })
             for n in 0..p.lines.len() {
+                let rest = if outlines && n + 1 < p.lines.len() && !rest.any({ t => t.t == .Word && one_of(lower(t.s), ["grid", "map", "web", "pack", "ring"]) }) { without_name(rest)? } else { rest.clone() }
                 let line = toks[0..i].to_vec()
-                for t in without_keys(with_given(p, p.lines[n].toks, got), rest)? { line.push(t.clone()) }
+                for t in without_keys(said_out(with_given(p, p.lines[n].toks, got), pieces)?, rest)? { line.push(t.clone()) }
                 // A title belongs to the picture and not to each of its layers.
                 for k in 0..rest.len() { if n != first && rest[k].t == .Quote && (k == 0 || rest[k - 1].t != .Sym || rest[k - 1].s == ")") { continue }; line.push(rest[k].clone()) }
                 for q in written_out(line, pieces, deep)? { out.push(PieceLine { depth: q.depth + p.lines[n].depth, toks: q.toks.clone() }) }
@@ -410,6 +417,19 @@ priv fn written_out(toks: Vec<Tok>, pieces: [Piece], busy: Vec<str>) -> Vec<Piec
         }
     }
     [PieceLine { depth: 0, toks: with_values(toks, pieces, busy)? }]
+}
+
+/// The words of a line without its `label=`.
+priv fn without_name(toks: [Tok]) -> Vec<Tok> fails { Fault } {
+    for i in 0..toks.len() {
+        if !at_key(toks, i) || key_of(lower(toks[i].s)) != .Some(Key.Label) { continue }
+        let f = Feed { toks: stand_ins(toks), i: i + 2 }
+        let _ = chan(mut f, .Label)?
+        let out = toks[0..i].to_vec()
+        for t in toks[f.i..toks.len()] { out.push(t.clone()) }
+        return out
+    }
+    toks.to_vec()
 }
 
 /// `"{k}: {margin}"` with the named values in it written out: `("{k}: "+margin)`. Columns stay in their braces.
@@ -481,4 +501,46 @@ priv fn unquoted(toks: [Tok], pieces: [Piece]) -> Vec<Tok> {
         let named = k >= 2 && t.t == .Quote && t.s.contains(" ") && toks[k - 1].s == "=" && one_of(lower(toks[k - 2].s), ["x", "y", "size", "color", "by", "each", "sort"]) && pieces.any({ p => !p.drawn && p.name == lower(t.s) })
         if named { Tok { t: .Word, ..t.clone() } } else { t.clone() }
     })
+}
+
+/// A line whose own words, such as a title, a note or small print, have the names of `def` between their braces written out.
+priv fn said_out(toks: [Tok], pieces: [Piece]) -> Vec<Tok> fails { Fault } {
+    let out: Vec<Tok> = toks.to_vec()
+    if pieces.len() == 0 { return out }
+    for i in 0..out.len() {
+        if out[i].t != .Quote || !out[i].s.contains("{") || i > 0 && toks[i - 1].t == .Sym && toks[i - 1].s != ")" && toks[i - 1].s != "]" { continue }
+        out[i].s = words_out(out[i].s, pieces)?
+    }
+    out
+}
+/// `"At {rate}%"` is "At 7%" after `def rate = 7`, and `{sum(cost)}` has the formula that `cost` stands for.
+priv fn words_out(text: str, pieces: [Piece]) -> str fails { Fault } {
+    let out = ""
+    let rest = text.clone()
+    while std.text.find_byte_from(rest, 0, { c => c == 123 }) is .Some(a) {
+        let .Some(z) = std.text.find_byte_from(rest, a, { c => c == 125 }) else { break }
+        let whole = rest[a + 1..z].trim().clone()
+        // How many digits to write, as in `{rate:.1f}`, stays behind it.
+        let bare = if as_format(whole) is .Some(q) { q.0 } else { whole.clone() }
+        out.push(rest[0..a])
+        rest = rest[z + 1..rest.len()].clone()
+        let toks = try { lex(bare, pieces[0].odd, [])? } catch { Fault.Say { .. } => [] }
+        let one = pieces.any({ p => !p.drawn && p.name == lower(bare) })
+        if one { toks = [Tok { t: .Word, s: bare.clone(), n: 0.0, at: 0 }] }
+        if !toks.any({ t => t.t == .Word && pieces.any({ p => !p.drawn && p.name == lower(t.s) }) }) { out.push("{$whole}"); continue }
+        if one && bare.len() == whole.len() { if said_as(bare, pieces) is .Some(v) { out.push(v); continue } }
+        if as_typed(with_values(toks, pieces, [])?) is .Some(v) { out.push("{$v${whole[bare.len()..whole.len()]}}") } else { out.push("{$whole}") }
+    }
+    out.push(rest)
+    out
+}
+/// What a name says when it stands for one number or a few words.
+priv fn said_as(name: str, pieces: [Piece]) -> Option<str> {
+    for p in pieces {
+        if p.drawn || p.name != lower(name) || p.args.len() > 0 { continue }
+        let v = p.lines[0].toks
+        if v.len() == 1 && (v[0].t == .Num || v[0].t == .Quote) { return .Some(v[0].s.clone()) }
+        if v.len() == 2 && v[0].s == "-" && v[1].t == .Num { return .Some("-${v[1].s}") }
+    }
+    .None
 }

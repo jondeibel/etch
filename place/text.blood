@@ -3,7 +3,9 @@ namespace place
 /// Width in px of text in the page font `system-ui, "Segoe UI", Roboto, sans-serif`: the widest it comes out on Windows, macOS or Android. `bold` is weight 600.
 pub fn text_w(t: str, size: f64, bold: bool) -> f64 {
     let w = Widths { a: 0, b: 0, c: 0, joined: false }
-    for ch in t.chars() { w.add(ch, bold) }
+    let strong = bold
+    // Two characters that take no room stand around words in bold.
+    for ch in t.chars() { if ch == 0x91 { strong = true } else { if ch == 0x92 { strong = bold } else { w.add(ch, strong) } } }
     w.most() * em(size)
 }
 
@@ -104,10 +106,47 @@ pub fn wrap(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
     out
 }
 
+/// As `wrap`, in lines about as long as each other, so that no word is left over on the last one.
+pub fn wrap_even(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
+    let out = wrap(t, w, size, bold, lines)
+    if out.len() < 2 || out[out.len() - 1].ends_with("…") { return out }
+    let least: f64 = w * 0.45
+    for q in t.split(" ") { least = std.f64.max(least, text_w(q, size, bold) + 1.0) }
+    let (lo, hi) = (least, w)
+    for _ in 0u64..7 {
+        if hi <= lo { break }
+        let mid = (lo + hi) / 2.0
+        let next = wrap(t, mid, size, bold, out.len() + 1)
+        if next.len() <= out.len() { hi = mid; out = next } else { lo = mid }
+    }
+    out
+}
+
+/// As full as it goes, but no last line of a word or two: the lines above give up some of their width for that.
+pub fn wrap_full(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
+    let out = wrap(t, w, size, bold, lines)
+    if out.len() < 2 || out[out.len() - 1].ends_with("…") || text_w(out[out.len() - 1], size, bold) >= w * 0.25 { return out }
+    for k in 1u64..12 {
+        let next = wrap(t, w * (1.0 - k.to_f64() * 0.03), size, bold, lines)
+        if next.len() != out.len() { break }
+        if text_w(next[next.len() - 1], size, bold) >= w * 0.25 { return next }
+    }
+    out
+}
+
+/// A measure stays with its number: "60 °C", "3 m".
+priv fn starts_unit(t: str, i: u64) -> bool {
+    let e = i
+    while e < t.len() && t.byte(e) != 0x20 && t.byte(e) != 0x2e && t.byte(e) != 0x2c && t.byte(e) != 0x29 { e += 1 }
+    let unit = t[i..e]
+    ["m", "cm", "mm", "km", "g", "mg", "kg", "t", "s", "ms", "µs", "ns", "h", "min", "°C", "°F", "K", "W", "kW", "MW", "V", "A", "Hz", "kHz", "MHz", "GHz", "B", "KB", "kB", "MB", "GB", "TB", "%", "l", "ml", "px", "°"].any({ q => q == unit })
+}
+
 /// A line may end before byte i: at a space, or beside a sign that joins words.
 priv fn may_break(t: str, i: u64) -> bool {
     let a = t.byte(i - 1)
-    if a == 0x20 || (i < t.len() && t.byte(i) == 0x20) { return true }
+    if a == 0x20 { return !(i > 1 && t.byte(i - 2) >= 0x30 && t.byte(i - 2) <= 0x39 && starts_unit(t, i)) }
+    if i < t.len() && t.byte(i) == 0x20 { return !(a >= 0x30 && a <= 0x39 && starts_unit(t, i + 1)) }
     if i < 2 || i + 1 >= t.len() { return false }
     let b = t.byte(i)
     // Digits stay together: 3.14, 2020-03.

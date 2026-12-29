@@ -1,0 +1,237 @@
+/// What stands at the end of a line: its name in its own colour, and under it where it started and where it came to.
+namespace core
+
+/// `beside` is the one figure that stands on the line of the name, in a column with those of the others.
+pub struct EndWords { pub name: Vec<str>, pub under: Vec<str>, pub beside: str = "" }
+priv const END_WIDE: f64 = 132.0
+priv const END_LINE: f64 = 14.5
+
+/// The words for each line of a picture with a few of them. None where they would not fit, or where another way of naming goes first.
+priv fn end_words(w: Drawn, names: [str], columns: [Column], live: bool, tall: f64, up: Axis) -> Option<Vec<EndWords>> {
+    if live || w.r.mark != .Line || w.r.smooth && w.runs < 2 || w.r.sorted || w.r.behind || w.r.each.is_some() || w.runs < 2 && !alone_named(w) ||w.x.len() < w.r.n || w.y.len() < w.r.n { return .None }
+    let .Some(y) = w.r.y else { return .None }
+    if y.kind != .Num || w.runs > 6 && columns.len() == 0 || names.any({ t => t == "" }) { return .None }
+    let (first, last): (Vec<u64>, Vec<u64>) = (Vec.filled(w.runs, w.r.n), Vec.filled(w.runs, w.r.n))
+    for i in 0..w.r.n {
+        if std.f64.is_nan(w.y[i]) || std.f64.is_nan(w.x[i]) { continue }
+        let k = w.run[i].to_u64()
+        if first[k] == w.r.n || w.x[i] < w.x[first[k]] { first[k] = i }
+        if last[k] == w.r.n || w.x[i] >= w.x[last[k]] { last[k] = i }
+    }
+    if last.any({ i => i == w.r.n }) { return .None }
+    // Values from different days side by side would be compared, and shouldn't be.
+    let level = last.all({ i => w.x[i] == w.x[last[0]] })
+    let start = first.all({ i => w.x[i] == w.x[first[0]] })
+    let same_start = first.all({ i => w.y[i] == w.y[first[0]] })
+    // Two figures are enough to compare by, unless that makes two of them the same.
+    let ends: Vec<f64> = []
+    for i in last { ends.push(y.nums[i]) }
+    if start && !same_start { for i in first { ends.push(y.nums[i]) } }
+    let deep = shared_depth(ends)
+    let nows: Vec<str> = [say(y, to_depth(y.nums[i], deep)) for i in last]
+    let thens: Vec<str> = [say(y, to_depth(y.nums[i], deep)) for i in first]
+    let most: u64 = 0
+    for t in nows { most = std.num.max(most, decimals_of(t)) }
+    if start && !same_start { for t in thens { most = std.num.max(most, decimals_of(t)) } }
+    let out: Vec<EndWords> = []
+    let waves = swinging(w)
+    for k in 0..w.runs {
+        let under: Vec<str> = []
+        for c in columns { for q in c.cells { if q.row == names[k] { under.push("${q.big}${if c.head != "" && columns.len() > 1 { " ${soft(c.head)}" } else { "" }}"); if q.small != "" { under.push(q.small.clone()) } } } }
+        if under.len() == 0 && columns.len() == 0 && level && !waves && !w.r.smooth && w.r.label.is_none() {
+            let (a, b) = (to_most(y, y.nums[first[k]], thens[k], most), to_most(y, y.nums[last[k]], nows[k], most))
+            under.push(if start && !same_start && a != b { "$a → $b" } else { b })
+        }
+        out.push(EndWords { name: place.wrap(names[k], END_WIDE, 12.0, true, 2), under })
+    }
+    let need: f64 = 0.0
+    for q in out { need += high_end(q) }
+    // Two lines each push the blocks far from the ends of lines that end close together. The name and the last value on one line stay near.
+    if out.all({ q => q.name.len() == 1 && q.under.len() == 1 && width_of(q.name[0], "strong") + width_of(q.under[0], "strong") <= 150.0 }) && (need > tall || pushed_far([w.y[i] for i in last], out, tall, up)) {
+        for k in 0..out.len() { out[k].beside = if columns.len() > 0 { out[k].under[0].clone() } else { to_most(y, y.nums[last[k]], nows[k], most) }; out[k].under = [] }
+        need = 0.0
+        for q in out { need += high_end(q) }
+    }
+    if need > tall { return .None }
+    .Some(out)
+}
+/// Whether any of the blocks would have to move by more than its own height from where its line ends.
+priv fn pushed_far(ends: [f64], all: [EndWords], tall: f64, up: Axis) -> bool {
+    let ax = up.clone()
+    ax.set(tall, 0.0)
+    let at: Vec<f64> = [ax.pos(v) for v in ends]
+    let put = place.spread(at, [high_end(q) for q in all], 2.0, -8.0, tall + 10.0)
+    for j in 0..at.len() { if std.f64.abs(put[j] - at[j]) > high_end(all[j]) { return true } }
+    false
+}
+priv fn high_end(q: EndWords) -> f64 { (q.name.len() + q.under.len()).to_f64() * END_LINE + 3.0 }
+priv fn wide_end(q: EndWords) -> f64 {
+    let w: f64 = 0.0
+    for t in q.name { w = std.f64.max(w, width_of(t, "strong") + (if q.beside == "" { 0.0 } else { width_of(q.beside, "strong") + 9.0 })) }
+    for t in q.under { w = std.f64.max(w, width_of(t, "strong")) }
+    std.f64.min(w, 160.0)
+}
+
+/// Writes them from the top of each block down, with a thin line to where its own line ends when it had to move.
+priv fn write_ends(w: Drawn, p: Panel, all: [EndWords], names: [str], columns: [Column], mut o: Out) {
+    let last: Vec<u64> = Vec.filled(w.runs, w.r.n)
+    for i in mine(w, p) { if std.f64.is_nan(w.y[i]) || std.f64.is_nan(w.x[i]) { continue }; let k = w.run[i].to_u64(); if last[k] == w.r.n || w.x[i] >= w.x[last[k]] { last[k] = i } }
+    let ks: Vec<u64> = [k for k in 0..w.runs if last[k] < w.r.n]
+    let far = if p.x.kind == .Band { p.x.pos((p.x.levels.len() - 1).to_f64()) } else { p.box.x + p.box.w }
+    let wide: f64 = 0.0
+    for q in all { wide = std.f64.max(wide, wide_end(q)) }
+    // Each block has the middle of its name at the end of its line.
+    let shift: Vec<f64> = [high_end(all[k]) / 2.0 - all[k].name.len().to_f64() * END_LINE / 2.0 for k in ks]
+    let at: Vec<f64> = [p.y.pos(w.y[last[k]]) for k in ks]
+    let put = place.spread([at[j] + shift[j] for j in 0..ks.len()], [high_end(all[k]) for k in ks], 2.0, p.box.y - 8.0, p.box.y + p.box.h + 10.0)
+    for j in 0..ks.len() {
+        let k = ks[j]
+        let i = last[k]
+        let c = hue(w, i)
+        let x = p.x.pos(w.x[i])
+        let id = "line/${w.r.set}/${names[k]}/"
+        let y = put[j] - shift[j]
+        if x < far - 3.0 || std.f64.abs(y - at[j]) > 4.0 { o.path("M${px(x + 4.0)} ${px(at[j])}L${px(far + 7.0)} ${px(y)}", Look { c: "axis", sw: 1.0 }) }
+        o.dot(x, at[j], 3.5, Look { c: c.clone(), id: id.clone() })
+        let quiet = c == "other"
+        let top = put[j] - high_end(all[k]) / 2.0 + END_LINE / 2.0 + 1.5
+        o.solid.push(place.Rect { x: far + 10.0, y: top - 7.0, w: wide_end(all[k]), h: high_end(all[k]) })
+        if !quiet && c != "past" { o.ink = c.clone() }
+        for t in all[k].name { o.text(far + 11.0, top, t, "start", "strong", id, ""); top += END_LINE }
+        if all[k].beside != "" { o.text(far + 11.0 + wide, top - END_LINE, all[k].beside, "end", "strong", "", "") }
+        o.ink = ""
+        for q in 0..all[k].under.len() { o.text(far + 11.0, top, all[k].under[q], "start", if q == 0 && !quiet { "strong" } else { "quiet" }, "", ""); top += END_LINE }
+    }
+}
+
+/// How many decimals a few figures side by side need so that each has two digits that count.
+pub fn shared_depth(xs: [f64]) -> u64 {
+    let least = std.f64.INFINITY
+    for x in xs { if x != 0.0 && std.f64.is_finite(x) { least = std.f64.min(least, std.f64.abs(x)) } }
+    if !std.f64.is_finite(least) || xs.all({ x => x == std.f64.floor(x) }) { return 0 }
+    let k: u64 = if least >= 10.0 { 0 } else if least >= 1.0 { 1 } else if least >= 0.1 { 2 } else if least >= 0.01 { 3 } else { 4 }
+    // 6.0 and 6.4 may differ where 6 and 6 don't.
+    for _ in 0u64..2 {
+        let seen: Vec<f64> = []
+        let twice = false
+        for x in xs { let r = to_depth(x, k); for i in 0..seen.len() { if to_depth(seen[i], k) == r && seen[i] != x { twice = true } }; seen.push(x) }
+        if !twice { break }
+        // Two that nearly tie don't give all of them a fourth digit, unless every one looks the same.
+        let far: f64 = 0.0
+        for x in xs { far = std.f64.max(far, std.f64.abs(x)) }
+        if far * std.f64.pow(10.0, (k + 1).to_f64()) >= 1000.0 && seen.any({ x => to_depth(x, k) != to_depth(seen[0], k) }) { break }
+        k += 1
+    }
+    k
+}
+pub fn to_depth(x: f64, k: u64) -> f64 { let m = std.f64.pow(10.0, k.to_f64()); std.f64.round(x * m) / m }
+
+/// The words of figures that are compared with each other, all with as many digits as telling them apart takes and no more:
+/// 0.859, 1.26 and 1.55 as 0.86, 1.26 and 1.55, and 91.89 beside 48.27 as 92 and 48. Words like 1.2K or "3 h" stay.
+pub fn same_digits(ts: [str]) -> Vec<str> {
+    let vals: Vec<f64> = []
+    let most: u64 = 0
+    for t in ts { if plain_number(t) { vals.push(amount_in(t)); most = std.num.max(most, decimals_of(t)) } }
+    if most == 0 { return [t.clone() for t in ts] }
+    let far: f64 = 0.0
+    for x in vals { far = std.f64.max(far, std.f64.abs(x)) }
+    if ts.any({ t => t.contains("$") }) && far < 100.0 { return [with_decimals(t, 2) for t in ts] }
+    // 643 and 48.2 in one picture are 643 and 48: past a hundred nobody compares what stands behind the point.
+    let deep = if far >= 100.0 { 0 } else { std.num.min(std.num.min(shared_depth(vals), most), if far >= 10.0 { 1 } else if far >= 1.0 { 2 } else { 9 }) }
+    [if !plain_number(t) || far >= 100.0 && std.f64.abs(amount_in(t)) < 10.0 { t.clone() } else { with_decimals(to_places(t, deep), deep) } for t in ts]
+}
+/// Those words for the numbers `xs`. A digit that was rounded away comes back from the number itself: 34.9% stays 34.9% beside 3.9% and doesn't become 35.0%.
+pub fn even_said(v: Vals, xs: [f64], ts: [str]) -> Vec<str> {
+    let even = same_digits(ts)
+    [if even[i] == ts[i] { even[i].clone() } else { with_places(v, xs[i], even[i], decimals_of(even[i])) } for i in 0..ts.len]
+}
+/// `x` with as many decimals as others beside it have, where `t` says it with fewer.
+priv fn to_most(v: Vals, x: f64, t: str, most: u64) -> str { if with_decimals(t, most) == t { t.clone() } else { with_places(v, x, t, most) } }
+priv fn with_places(v: Vals, x: f64, t: str, k: u64) -> str {
+    if !plain_number(t) || !std.f64.is_finite(x) { return t.clone() }
+    say(Vals { unit: v.unit, signed: v.signed, flip: v.flip, deep: k.to_i64(), ..numbers([], v.title) }, x)
+}
+priv fn amount_in(t: str) -> f64 { std.num.parse_f64(std.text.from_utf8_lossy([b for b in std.bytes.of_str(t) if b != 36 && b != 44 && b != 37])) ?? 0.0 }
+
+/// $1,234.56 as $1,235, and 99.95% as it is, since it isn't all of it.
+pub fn to_places(t: str, k: u64) -> str {
+    if decimals_of(t) <= k { return t.clone() }
+    let given = amount_in(t)
+    let x = to_depth(given, k)
+    if x == 0.0 && given != 0.0 || t.ends_with("%") && std.f64.abs(x) == 100.0 { return t.clone() }
+    let bare = "${std.f64.abs(x)}"
+    let dot = if (try std.text.find(bare, ".")) is .Ok(i) { i } else { bare.len() }
+    let out = ""
+    for i in 0..dot { if i > 0 && (dot - i) % 3 == 0 && t.contains(",") { out.push(",") }; out.push(bare[i..i + 1]) }
+    "${if x < 0.0 { "-" } else { "" }}${if t.contains("$") { "$" } else { "" }}$out${if k == 0 { "" } else { bare[dot..bare.len()].clone() }}${if t.ends_with("%") { "%" } else { "" }}"
+}
+
+/// Where the name of a line goes that is a layer by itself, beside those of the other such lines in the panel.
+priv fn lone_spot(ws: [Drawn], p: Panel, at: u64) -> Option<f64> {
+    let whose: Vec<u64> = []
+    let ys: Vec<f64> = []
+    for w in ws {
+        if w.r.mark != .Line || w.r.hush || !called(w) { continue }
+        let end: Option<u64> = .None
+        for i in mine(w, p) { if std.f64.is_finite(w.x[i]) && std.f64.is_finite(w.y[i]) { if end is .Some(j) { if w.x[i] > w.x[j] { end = .Some(i) } } else { end = .Some(i) } } }
+        if end is .Some(i) { if p.x.pos(w.x[i]) >= p.box.x + p.box.w * 0.88 { whose.push(w.r.at); ys.push(p.y.pos(w.y[i])) } }
+    }
+    if whose.len() < 2 || !whose.contains(at) { return .None }
+    let put = place.spread(ys, Vec.filled<f64>(ys.len(), 14.0), 1.0, p.box.y - 4.0, p.box.y + p.box.h + 4.0)
+    .Some(put[view_index_of(whose, at)])
+}
+priv fn view_index_of(l: [u64], x: u64) -> u64 { for i in 0..l.len() { if l[i] == x { return i } }; 0 }
+
+/// What stands beside the end of each stacked band: its name, and what it came from and came to, or what a `column` says of it.
+/// Nothing where there are too many for a block of words each, or where a figure would say something the band doesn't show.
+priv fn band_words(w: Drawn, ends: [End], columns: [Column]) -> Vec<EndWords> {
+    let .Some(y) = w.r.y else { return [] }
+    if ends.len() > 6 || y.kind != .Num || w.r.pile == .Center || w.r.label.is_some() || ends.any({ e => e.name == "" || e.name.ends_with(" others") }) { return [] }
+    let fill = w.r.pile == .Fill
+    let names = run_names(w)
+    let (from, _) = range_of(w.x)
+    let nows: Vec<f64> = [e.hi - e.lo for e in ends]
+    let thens: Vec<f64> = []
+    for e in ends {
+        let was: f64 = 0.0
+        for i in 0..w.r.n { if w.x[i] == from && names[w.run[i].to_u64()] == e.name && !std.f64.is_nan(w.y[i] - w.y2[i]) { was += w.y[i] - w.y2[i] } }
+        thens.push(was)
+    }
+    let part = fill || say(y, 12.0).ends_with("%")
+    let k: f64 = if fill { 100.0 } else { 1.0 }
+    let all: Vec<f64> = [v * k for v in nows]
+    for v in thens { all.push(v * k) }
+    // Parts of a hundred are read as whole ones while each is at least one of them.
+    let deep = if part && all.all({ v => v == 0.0 || v >= 1.0 }) { 0 } else { shared_depth(all) }
+    [{
+        let under: Vec<str> = []
+        for c in columns { for q in c.cells { if q.row == ends[j].name { under.push("${q.big}${if c.head != "" && columns.len() > 1 { " ${soft(c.head)}" } else { "" }}"); if q.small != "" { under.push(q.small.clone()) } } } }
+        if under.len() == 0 { let (a, b) = (band_figure(y, fill, thens[j], deep), band_figure(y, fill, nows[j], deep)); under.push(if a == b { b } else { "$a → $b" }) }
+        EndWords { name: place.wrap(ends[j].name, END_WIDE, 12.0, true, 2), under }
+    } for j in 0..ends.len()]
+}
+priv fn band_figure(y: Vals, fill: bool, v: f64, deep: u64) -> str { if fill { "${fixed(v * 100.0, deep)}%" } else { say(y, to_depth(v, deep)) } }
+priv fn band_room(words: [EndWords]) -> f64 { let q: f64 = 0.0; for b in words { q = std.f64.max(q, wide_end(b)) }; q + 13.0 }
+
+/// Writes them, each with its middle at the middle of its band. False when they are taller than the plot.
+priv fn write_bands(w: Drawn, ends: [End], words: [EndWords], p: Panel, mut o: Out) -> bool {
+    let highs: Vec<f64> = [high_end(q) for q in words]
+    let need: f64 = 0.0
+    for h in highs { need += h }
+    if words.len() == 0 || need > p.box.h + 14.0 { return false }
+    let at: Vec<f64> = [(p.y.pos(e.lo) + p.y.pos(e.hi)) / 2.0 for e in ends]
+    let put = place.spread(at, highs, 2.0, p.box.y - 7.0, p.box.y + p.box.h + 7.0)
+    let far = p.box.x + p.box.w
+    for j in 0..ends.len() {
+        let id = "area/${w.r.set}/${ends[j].name}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
+        if std.f64.abs(put[j] - at[j]) > highs[j] * 0.35 { o.path("M${px(far + 2.0)} ${px(at[j])}L${px(far + 8.0)} ${px(put[j])}", Look { c: "axis", sw: 1.0 }) }
+        let top = put[j] - highs[j] / 2.0 + END_LINE / 2.0 + 1.5
+        o.solid.push(place.Rect { x: far + 9.0, y: top - 7.0, w: wide_end(words[j]), h: highs[j] })
+        let quiet = greyish(ends[j].c)
+        if !quiet { o.ink = ends[j].c.clone() }
+        for t in words[j].name { o.text(far + 11.0, top, t, "start", "strong", id, ""); top += END_LINE }
+        o.ink = ""
+        for q in 0..words[j].under.len() { o.text(far + 11.0, top, words[j].under[q], "start", if q == 0 { "strong" } else { "quiet" }, "", ""); top += END_LINE }
+    }
+    true
+}
