@@ -1,0 +1,87 @@
+namespace app
+
+test "which browser is looked for where, and how one is turned off" {
+    for w in ["off", " OFF ", "no", "none", "0", "false"] { assert is_off(w) }
+    for w in ["", "C:/offline/chrome.exe", "/usr/bin/chromium"] { assert !is_off(w) }
+    let w = browsers_in(.Windows, ["C:/Program Files", "", "C:/Users/a/AppData/Local"], "", "")
+    assert w[0] == "C:/Program Files/Google/Chrome/Application/chrome.exe" && w.contains("C:/Users/a/AppData/Local/Google/Chrome/Application/chrome.exe") && !w.any({ p => p.starts_with("/") })
+    let m = browsers_in(.MacOs, [], "/Users/a", "/bin")
+    assert m[0] == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" && m.contains("/Users/a/Applications/Chromium.app/Contents/MacOS/Chromium")
+    let l = browsers_in(.Linux, [], "/home/a", "/snap/bin:relative:/usr/games")
+    assert l.contains("/usr/bin/google-chrome") && l.contains("/snap/bin/chromium") && !l.any({ p => p.starts_with("relative") })
+}
+
+test "the browser has a profile of its own, stays hidden and finds no network" {
+    let w = ways("C:/temp/etch-browser-1")
+    for a in ["--user-data-dir=C:/temp/etch-browser-1", "--headless=new", "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-extensions", "--disable-sync"] { assert w.any({ x => x == a }) }
+    assert !w.any({ x => x.contains("remote-debugging-port") || x.contains("no-sandbox") || x.contains("\"") })
+}
+
+test "the line under a picture asks for a repair and not for taste" {
+    let one = under_picture(Seen { png: "x", tall: 420 }, false)
+    assert one.contains("send only the lines that put it right") && one.contains("answer now: taste is no reason") && !one.contains("moment") && !one.contains("goes on below")
+    let two = under_picture(Seen { png: "x", tall: 2400, moment: "3 of 4, at 2020" }, true)
+    assert two.starts_with("This is how it looks now. Answer, unless the change broke something.") && two.contains("this is moment 3 of 4, at 2020.") && two.contains("the top 1900 of 2400 pixels") && two.len() < 200
+}
+
+test "a picture goes behind the words, for the agent alone" {
+    let reply = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"OK\"}]}}"
+    let v = std.json.decode<std.json.Value>(pictured(reply, Seen { png: "iVBOR", tall: 300 }, false))?
+    assert text_at(v, "/result/content/0/text") == "OK" && text_at(v, "/result/content/1/type") == "image" && text_at(v, "/result/content/1/data") == "iVBOR" && text_at(v, "/result/content/1/mimeType") == "image/png"
+    assert text_at(v, "/result/content/1/annotations/audience/0") == "assistant" && text_at(v, "/result/content/2/annotations/audience/0") == "assistant" && text_at(v, "/result/content/2/text").starts_with("This is the page")
+    assert pictured("{\"id\":2,\"error\":{}}", Seen { png: "iVBOR", tall: 300 }, false) == "{\"id\":2,\"error\":{}}"
+}
+
+/// Whether a call left a page that the agent should see, and if so, whether it counts as a second look.
+priv fn to_see(mut d: Desk, what: str, spec: str) -> str needs { std.sys.Fs } {
+    d.look = .None
+    let _ = sent(mut d, "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"draw\",\"arguments\":{\"data\":${quoted(what)},\"spec\":${quoted(spec)}}}}")
+    let .Some(l) = d.look.take() else { return "" }
+    if !l.page.starts_with("file:///") { return "no page" }
+    d.looked.push(l.data.clone())
+    if l.again { "again" } else { "first" }
+}
+
+test "only finished pages are looked at, and only for apps that pass pictures on" {
+    provide { std.sys.MemFs } {
+        let start: fn(str, str) -> str = { app, can => "{\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{$can},\"clientInfo\":{\"name\":\"$app\"}}}" }
+        std.sys.write_text("/a.csv", "k,n\na,1\nb,3\n")?
+        let d = Desk.new("/home/etch")
+        let _ = sent(mut d, start("claude-code", ""))
+        assert d.seer && !d.wakes
+        assert to_see(mut d, "/a.csv", "facts\nbar y=k x=n") == "" && d.wakes
+        assert to_see(mut d, "/a.csv", "bar y=k x=nope") == ""
+        assert to_see(mut d, "/a.csv", "") == ""
+        assert to_see(mut d, "/a.csv", "bar y=k x=n") == "first"
+        assert to_see(mut d, "/a.csv", "dot y=k x=n") == "again"
+        // A live one follows its file by itself, so once is enough.
+        std.sys.write_text("/b.csv", "k,n\n1,1\n2,3\n")?
+        assert to_see(mut d, "/b.csv", "live line x=k y=n") == "first" && to_see(mut d, "/b.csv", "live area x=k y=n") == ""
+        // T3 Code shows the page itself, and Claude Code reads the reply there. The words name no file.
+        let t = Desk.new("/home/etch")
+        t.shows = true
+        let _ = sent(mut t, start("claude-code", ""))
+        assert t.seer && !t.linked && to_see(mut t, "/a.csv", "bar y=k x=n") == "first"
+        let said = sent(mut t, "{\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"draw\",\"arguments\":{\"data\":\"/a.csv\",\"spec\":\"line x=k y=n\"}}}")
+        assert text_at(said, "/result/content/0/text").contains("Picture #") && !text_at(said, "/result/content/0/text").contains("file:")
+        for (app, can) in [("some-app", ""), ("claude-code", "\"extensions\":{\"io.modelcontextprotocol/ui\":{}}")] {
+            let e = Desk.new("/home/etch")
+            let _ = sent(mut e, start(app, can))
+            assert !e.seer && to_see(mut e, "/a.csv", "bar y=k x=n") == "" && !e.wakes
+        }
+    }
+}
+
+test "a profile says whose it is and leaves the signs of a person's own alone" {
+    assert made_by("etch-browser-74584-1798568994024-1") == .Some((74584, 1798568994024))
+    for w in ["etch-browser-", "etch-browser-1-2", "etch-browser-a-2-3", "etch-chrome-1-2-3"] { assert made_by(w).is_none() }
+    // The browser files what it notes in the registry under the name of the folder. `Default` is the name of a person's own.
+    assert ways("C:/temp/etch-browser-7-8-9").any({ x => x == "--profile-directory=etch-browser-7-8-9" })
+    assert seconds_in("04:05") == 245 && seconds_in("03:04:05") == 11045 && seconds_in("2-03:04:05") == 183845
+}
+
+test "Edge is never used, since it writes over what a person's own Edge keeps" {
+    for w in [browsers_in(.Windows, ["C:/Program Files (x86)", "C:/Program Files"], "", ""), browsers_in(.MacOs, [], "/Users/a", ""), browsers_in(.Linux, [], "/home/a", "/usr/bin")] { assert w.len() > 3 && !w.any({ p => is_edge(p) }) }
+    for w in ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/x/MSEDGE.EXE", "/usr/bin/microsoft-edge-stable", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"] { assert is_edge(w) }
+    for w in ["C:/Program Files/Google/Chrome/Application/chrome.exe", "/home/msedge/bin/chromium", ""] { assert !is_edge(w) }
+}

@@ -32,6 +32,7 @@ addEventListener('message',e=>{const m=e.data;if(!m||m.jsonrpc!=='2.0')return;
   const t = await b.tab(file, { width, height, dark })
   t.asked = []
   t.in = code => t.eval('f.contentWindow.eval(' + JSON.stringify(code) + ')')
+  t.within = t.in
   t.serve = async () => {
     try { await t.until('calls.length>0', '', 12000) } catch (e) { throw new Error('The page asks for no news, after ' + t.asked.map(a => (a.got && a.got.same ? 'same' : 'news')).join(' ') + '; ' + await t.in('document.querySelector(".live").outerHTML') + ' busy ' + await t.in('!!document.querySelector(".stage[aria-busy]")') + ' ' + t.errors.join()) }
     const m = await t.eval('calls.shift()'), r = await s.ask('tools/call', m.params)

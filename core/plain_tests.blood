@@ -1,0 +1,185 @@
+/// Pictures that say each thing once, where it belongs: notes at their own dot, columns under one heading, names beside the line they are of.
+namespace core
+
+/// Dots in three rows of six. One of them lies far from the others of its row.
+priv fn looms() -> str {
+    let t = "loom,metres,day\n"
+    let a: Vec<u64> = [40, 44, 47, 52, 55, 61]
+    for i in 0..6 { t.push("Oak,${a[i]},${i + 1}\nElm loom,${a[i] - 12},${i + 1}\nAsh,${if i == 5 { 140 } else { a[i] - 20 }},${i + 1}\n") }
+    t
+}
+/// Lines that run through fifteen steps, one for each name and its height.
+priv fn runs_of(all: [(str, f64)]) -> str {
+    let t = "at,who,v\n"
+    for q in all { for i in 0..15 { t.push("$i,${q.0},${fixed(q.1 * (1.0 - std.f64.abs(i.to_f64() - 7.0) / 7.5), 1)}\n") } }
+    t
+}
+
+test "words about one dot of a row stand under that dot, and the row gets the room" {
+    let spec = "dot x=metres y=loom\ncolumn \"{count()}\" \"Days\"\nnote \"A double shift\" \"140 metres on the last day\" where loom=Ash and day=6"
+    let s = reply(looms(), spec).views[0].scene
+    let (words, more, oak, elm, ash) = (text_at(s, "A double shift"), text_at(s, "140 metres on the last day"), text_at(s, "Oak"), text_at(s, "Elm loom"), text_at(s, "Ash"))
+    assert words.1 > ash.1 + 12.0 && more.1 > words.1 && words.0 > 200.0
+    // Nothing is said again over the picture, and the rows that have no words are as high as before.
+    assert !s.contains("\"t\":\"A double shift\",\"say\"")
+    let bare = reply(looms(), "dot x=metres y=loom\ncolumn \"{count()}\" \"Days\"").views[0].scene
+    assert std.f64.abs((elm.1 - oak.1) - (text_at(bare, "Elm loom").1 - text_at(bare, "Oak").1)) < 1.0
+}
+
+test "each row of dots has a line at its median, and the page says so once" {
+    let a = reply(looms(), "dot x=metres y=loom")
+    let s = a.views[0].scene
+    assert times_in(s, MIDDLE_SAID) == 1 && a.check.contains("Median of each row, drawn as a line: ") && a.check.contains("Oak 49.5")
+    // Two dots have no middle worth a line.
+    assert !reply("loom,metres\nOak,4\nOak,9\nAsh,5\nAsh,7\n", "dot x=metres y=loom").views[0].scene.contains(MIDDLE_SAID)
+}
+
+test "second words that are the same all down a column stand under its heading" {
+    let t = "loom,metres,hours\nOak,41,8\nElm loom,52,9\nAsh,33,7\n"
+    let a = reply(t, "bar y=loom x=metres\ncolumn \"{sum(hours)}\" \"Worked\" \"hours a day\"\ncolumn \"{sum(metres)/sum(hours)}\" \"Pace\" \"{sum(hours)} hours\"")
+    let s = a.views[0].scene
+    assert times_in(s, "\"hours a day\"") == 1 && a.check.contains("Column Worked (hours a day): ")
+    // Words that differ stay with their row.
+    assert s.contains("\"8 hours\"") && s.contains("\"9 hours\"") && s.contains("\"7 hours\"")
+}
+
+test "figures at the same place in a column have as many decimals" {
+    let t = "loom,day,metres\nOak,1,27.6\nOak,2,41\nElm loom,1,28.1\nElm loom,2,41.9\nAsh,1,24.5\nAsh,2,35.4\n"
+    let s = reply(t, "bar y=loom x=avg(metres)\ncolumn \"{first(metres)} → {last(metres)}\" \"First → last\"").views[0].scene
+    assert s.contains("27.6 → 41.0") && s.contains("28.1 → 41.9") && !s.contains("→ 41\"")
+}
+
+test "a sign typed before a figure that has it already is not doubled" {
+    let t = "loom,price_gbp\nOak,41\nAsh,52\n"
+    let s = reply(t, "bar y=loom x=price_gbp\ncolumn \"£{sum(price_gbp)}\" \"Price\"").views[0].scene
+    assert !s.contains("££") && s.contains("£41")
+}
+
+test "a note about several lines gives none of them a colour, one that names its line does" {
+    let t = runs_of([("Oak", 60.0), ("Elm", 58.0), ("Ash", 30.0)])
+    let both = "line x=at y=v color=who Ash=red\nnote red \"Ash stays low\" where who=Ash and at=7\nnote \"All stop here\" where who=Elm and at=12"
+    assert !reply(t, "\"T\" \"S\"\n$both").views[0].scene.contains("\"c\":\"s1\"")
+    assert reply(t, "\"T\" \"S\"\n${both.replace("All stop here", "Elm stops here")}").views[0].scene.contains("\"c\":\"s1\"")
+}
+
+test "a title speaks of a name in the plural too" {
+    assert speaks_of("Stories bring in most", "Story") && speaks_of("Two galleries closed", "gallery")
+    assert !speaks_of("The days are long", "Da") && !speaks_of("Many keys", "Ke")
+}
+
+test "bars of a few dates each stand over their own date with their figure on top" {
+    let t = "day,n\n2026-03-05,61\n2026-03-12,68\n2026-03-19,57\n2026-03-26,19\n"
+    let s = reply(t, "bar x=day y=n").views[0].scene
+    for q in ["Mar 5, 2026", "Mar 12", "Mar 19", "Mar 26"] { assert !std.f64.is_nan(text_at(s, q).0) }
+    assert s.contains("\"t\":\"61\"") && s.contains("\"t\":\"19\"")
+    // The date is under the middle of its bar, right under the figure.
+    assert std.f64.abs(text_at(s, "Mar 12").0 - text_at(s, "68").0) < 1.0
+}
+
+test "lines that end close together have one line of words each" {
+    let t = "at,who,v\n"
+    let all: Vec<(str, f64)> = [("Oak", 41.9), ("Elm", 41.0), ("Ash", 40.6), ("Yew", 38.2), ("Fir", 12.0)]
+    for q in all { for i in 0..5 { t.push("${i * 10},${q.0},${fixed(q.1 - (4 - i).to_f64(), 1)}\n") } }
+    let s = reply(t, "line x=at y=v color=who").views[0].scene
+    let (name, figure) = (text_at(s, "Oak"), text_at(s, "41.9"))
+    assert name.1 == figure.1 && figure.0 > name.0 && !s.contains(" → 41.9")
+    // Two that end far apart keep the line of where they came from.
+    let far = reply("at,who,v\n0,Oak,1\n10,Oak,90\n0,Ash,2\n10,Ash,20\n", "line x=at y=v color=who").views[0].scene
+    assert far.contains("1 → 90")
+}
+
+test "a grey line that stands apart says its name there, and one among others doesn't" {
+    let t = "hour,who,v\n"
+    let all: Vec<(str, f64)> = [("Oak", 180.0), ("Elm", 110.0), ("Ash", 111.0), ("Yew", 112.0), ("Fir", 110.5), ("Box", 111.5), ("Bay", 60.0)]
+    for q in all { for i in 0..15 { t.push("2026-03-02 ${two_digits(i + 6)}:00,${q.0},${fixed(q.1 * (1.0 - std.f64.abs(i.to_f64() - 7.0) / 7.5), 1)}\n") } }
+    let s = reply(t, "\"T\" \"S\"\nline x=hour(hour) y=avg(v) color=who Oak=red\nnote red \"Oak is highest\" where who=Oak and hour(hour)=13").views[0].scene
+    assert s.contains("\"t\":\"Bay\"") && !s.contains("\"t\":\"Ash\"") && !s.contains("\"t\":\"Yew\"")
+}
+priv fn two_digits(k: u64) -> str { if k < 10 { "0$k" } else { "$k" } }
+
+test "a part of a page is lower than its answer, and doesn't say its heading twice" {
+    let t = "at,n\n1,5\n2,8\n3,6\n"
+    let s = reply(t, "\"T\" \"S\"\nline x=at y=n \"Metres\"\npart \"More each day\" \"Metres woven each day\"\nline x=at y=n \"Metres woven\" \"each day\"").views[0].scene
+    assert times_in(s, "Metres woven") == 1
+}
+
+test "small print has no last line of one word" {
+    let t = "One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen."
+    let wide = place.text_w(t, 12.0, false)
+    let l = place.wrap_full(t, wide - 6.0, 12.0, false, 4)
+    assert l.len() == 2 && place.text_w(l[1], 12.0, false) > wide * 0.2
+    // Two lines that are both long stay as full as they go.
+    assert place.wrap_full(t, wide * 0.7, 12.0, false, 4) == place.wrap(t, wide * 0.7, 12.0, false, 4)
+}
+
+test "a line of a drawing becomes a wave along itself, and one with a head is no filled shape" {
+    let n = waved(Leaf { tag: "path", at: [("d", "M0 0H200"), ("stroke", "#000"), ("wave", "8"), ("arrow", "1")] })
+    let d = n.get("d")
+    assert d.starts_with("M0 0Q") && d.ends_with("L200 0") && n.get("wave") == "" && n.get("fill") == "none"
+    // Control points lie twice as high as the wave.
+    assert d.contains(" -16 ") && d.contains(" 16 ")
+    // A line that bends keeps its ends, and other tags are left alone.
+    let bent = waved(Leaf { tag: "line", at: [("x1", "10"), ("y1", "20"), ("x2", "10"), ("y2", "120"), ("wave", "5")] })
+    assert bent.tag == "path" && bent.get("d").starts_with("M10 20Q") && bent.get("d").ends_with(" 10 120") && bent.get("x1") == ""
+    assert waved(Leaf { tag: "rect", at: [("width", "9")] }).get("fill") == ""
+}
+
+test "days and months are the same name in full and in short" {
+    assert speaks_of("Too small on Thursday mornings", "Thu") && speaks_of("Mondays are slow", "Mon") && speaks_of("One December order", "Dec")
+    assert !speaks_of("Too small on Thursday mornings", "Tue") && !speaks_of("The monitor is slow", "Mon")
+    assert alike_named("Thursday", "Thu") && alike_named("oak", "Oak") && !alike_named("Mar", "Martha")
+    let t = "at,run,place,v\n"
+    for q in 0u64..3 { for r in 0u64..5 { for i in 0u64..6 { t.push("$i,${q * 5 + r},${["Mon", "Tue", "Wed"][q]},${q * 20 + r + i * 3}\n") } } }
+    let s = reply(t, "line x=at y=v by=run each=place Tuesday=red").views[0].scene
+    assert s.contains("\"c\":\"#dc3c3d\"") && s.contains("\"c\":\"other\"") && !s.contains("\"c\":\"s1\"")
+}
+
+test "a column has no more digits than anyone compares" {
+    let t = "loom,cost_gbp,n,broken\nOak,37021,1000,169\nElm loom,35579.5,1000,215\nAsh,2922.4,12000,259\n"
+    let s = reply(t, "bar y=loom x=cost_gbp\ncolumn \"£{sum(cost_gbp)/8}\" \"Each\"\ncolumn \"{sum(broken)/sum(n)*100}\" \"Broken\" \"per 100 metres\"\ncolumn \"{sum(broken)/13}\" \"A day\"").views[0].scene
+    // Whole pounds beside thousands, one decimal beside tens, and no percent sign on a count per hundred.
+    assert s.contains("\"£365\"") && !s.contains("£4,628.00") && s.contains("\"16.9\"") && s.contains("\"2.2\"") && !s.contains("16.9%") && s.contains("\"13.0\"")
+}
+
+test "what the chart says of its own lines is not said again in small print" {
+    let spec = "dot x=metres y=loom \"Metres\" \"one dot a day, the line is the median\""
+    assert !reply(looms(), "\"T\" \"S\"\n$spec").views[0].scene.contains(MIDDLE_SAID)
+    assert reply(looms(), "\"T\" \"S\"\ndot x=metres y=loom \"Metres\" \"one dot a day\"").views[0].scene.contains(MIDDLE_SAID)
+}
+
+test "a key with one name in it goes when the words over the chart say that name" {
+    let t = "week,loom,metres\n1,Oak,5\n2,Oak,7\n3,Oak,6\n1,Ash,4\n2,Ash,3\n3,Ash,8\n"
+    let bars = "bar x=week y=metres color=loom where loom=Oak"
+    assert !reply(t, "\"Oak keeps its pace\" \"S\"\n$bars").views[0].scene.contains("\"legend\"")
+    assert reply(t, "\"One loom keeps its pace\" \"S\"\n$bars").views[0].scene.contains("\"legend\"")
+    // With two names, or something else drawn beside it, the key has a job.
+    assert reply(t, "\"Oak keeps its pace\" \"S\"\nbar x=week y=metres color=loom").views[0].scene.contains("\"legend\"")
+    assert reply(t, "\"Oak keeps its pace\" \"S\"\n$bars\nline x=week y=avg(metres)").views[0].scene.contains("\"legend\"")
+}
+
+test "small print doesn't speak of shading where the columns became words" {
+    let t = "loom,at,metres,broken\nOak,1,5,2\nOak,2,7,3\nAsh,1,4,9\nAsh,2,3,8\nElm,1,6,5\nElm,2,9,4\n"
+    let spec = "dot x=metres y=loom\ncolumn highest \"{avg(metres)}\" \"Metres in a usual week\"\ncolumn lowest \"{sum(broken)}\" \"Threads that broke\"\ncolumn \"{max(metres)}\" \"Longest piece woven\""
+    assert reply(t, spec).views[0].scene.contains("Shaded: ")
+    assert !on_phone(t, spec).views[0].scene.contains("Shaded: ")
+}
+
+fn greys(t: str, spec: str) -> u64 { times_in(reply(t, spec).views[0].scene, "\"c\":\"other\"") }
+test "names in one pair of quotes are all picked out, unless one thing is called that" {
+    let t = "loom,metres\nOak,5\nAsh,7\nElm,6\n\"Pine, old\",3\n"
+    assert !reply(t, "bar y=loom x=metres focus=\"Oak, Ash\"").check.contains("nothing here is called")
+    assert greys(t, "bar y=loom x=metres focus=\"Oak, Ash\"") == greys(t, "bar y=loom x=metres focus=Oak,Ash")
+    // One thing is called just that.
+    assert !reply(t, "bar y=loom x=metres focus=\"Pine, old\"").check.contains("nothing here is called")
+    assert greys(t, "bar y=loom x=metres focus=\"Pine, old\"") > greys(t, "bar y=loom x=metres focus=\"Oak, Ash\"")
+    assert reply(t, "bar y=loom x=metres focus=\"Yew, Box\"").check.contains("nothing here is called")
+}
+
+test "a currency sign typed before a figure stands there once, in every kind of words" {
+    let t = "loom,price_gbp,cost_usd\nOak,41,3\nOak,51,4\nAsh,52,9\n"
+    let a = reply(t, "\"Oak took £{max(price_gbp)}\" \"Or £ {min(price_gbp)}\"\nbar y=loom x=sum(price_gbp) label=\"£{sum(price_gbp)}\" tip=\"£ {max(price_gbp)}\"\nnote \"£{sum(price_gbp)}\" \"in all\" where loom=Oak")
+    let all = "${a.check}${a.views[0].scene}"
+    assert !all.contains("££") && !all.contains("£ £") && all.contains("£92") && all.contains("£52")
+    assert put_together("Sold for £", "£41") == "Sold for £41" && put_together("£", "-£41") == "-£41"
+    assert put_together("£", "41") == "£41" && put_together("€ ", "£41") == "€ £41"
+}

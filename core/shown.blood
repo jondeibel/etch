@@ -1,0 +1,114 @@
+/// What a page may hold that somebody keeps or sends on: the columns its pictures show and no others.
+/// Such a page is drawn from data in which every other column is blank. Only tests, orders and totals still read what stands there,
+/// so nothing that Etch writes by itself, such as a tip, a name or a title, can bring it along.
+namespace core
+
+/// The same data to draw a page from that will be sent on.
+pub fn to_send(d: data.Data) -> data.Data { let q = d.clone(); q.sealed = true; q }
+
+/// The data as one picture of such a page may see it.
+priv fn veiled(d: data.Data, c: Cast) -> data.Data {
+    let open: Set<(u64, u64)> = Set.new()
+    let near: Option<u64> = .None
+    let boxes: Vec<u64> = []
+    for l in c.layers { if l.mark != .Arrow { boxes.push(set_for(d, l, .None)) } }
+    for l in c.layers { let set = open_in(d, l, near, boxes, mut open); if near.is_none() && l.mark != .Arrow { near = .Some(set) } }
+    if c.art is .Some(a) {
+        for l in a.binds { let _ = open_in(d, l, .None, boxes, mut open) }
+        for q in a.stamps { if q.src is .Some(l) { let _ = open_in(d, l, .Some(q.r.set), boxes, mut open) } }
+    }
+    let out = d.clone()
+    for s in 0..out.sets.len() { for k in 0..out.sets[s].cols.len() {
+        let q = out.sets[s].cols[k]
+        // What Etch counted off or worked out to draw with is no data.
+        if q.run || q.aid || q.hid || open.contains((s, k)) { continue }
+        out.sets[s].cols[k] = data.Col { hid: true, true_nums: q.nums.clone(), true_texts: q.texts.clone(), nums: Vec.filled(q.nums.len(), std.f64.NAN), texts: Vec.filled(q.texts.len(), ""), ..q.clone() }
+    } }
+    out
+}
+
+/// Adds the columns that a line draws as they are, and says which set it draws. A column that is only tested, sorted by or added up isn't shown.
+priv fn open_in(d: data.Data, l: Layer, near: Option<u64>, boxes: [u64], mut open: Set<(u64, u64)>) -> u64 {
+    let set = set_for(d, l, near)
+    for c in l.chans { if c.key != .Sort && c.key != .Focus {
+        for e in c.vals { open_one(d, set, e, mut open) }
+        if c.to is .Some(e) { open_one(d, set, e, mut open) }
+    } }
+    if l.on is .Some(e) { open_one(d, set, e, mut open) }
+    // The names of boxes and of places on a map are part of the picture, whoever picked them.
+    if l.mark != .Arrow && l.mark != .Rule && !l.has(.X) && !l.has(.Y) && !l.has(.Label) && l.place != .Free { if named_there(l) { open.insert((set, name_col(d.sets[set]))) } }
+    if l.mark == .Box && l.place == .Free && !l.has(.X) && !l.has(.Y) && !l.has(.Label) { open.insert((set, name_col(d.sets[set]))) }
+    // A tree shows what each thing hangs under.
+    if l.place == .Tree && !l.has(.Label) { if parent_key(d, set) is .Some(q) { if q.1 == name_col(d.sets[set]) { open.insert((set, q.0)) } } }
+    // The ends of links are drawn where no boxes have a name of their own for them.
+    if l.mark == .Arrow { if d.sets[set].link is .Some(k) { if !(if k.of is .Some(q) { boxes.any({ b => b == q }) } else { false }) { open.insert((set, k.from)); open.insert((set, k.to)) } } }
+    for q in l.kids { let _ = open_in(d, q, .Some(set), boxes, mut open) }
+    set
+}
+priv fn named_there(l: Layer) -> bool { !(l.mark == .Dot && l.place != .Web && l.place != .Tree && l.place != .Map) }
+
+priv fn open_one(d: data.Data, set: u64, e: Expr, mut open: Set<(u64, u64)>) {
+    if e is .Name(n) { if reach(d, set, n) is .Some(r) { let _ = open.insert((r.set, r.col)) } }
+}
+
+/// The columns that the hover card of a mark has in a chat and not in a page to send.
+priv fn left_out(d: data.Data, r: Ready, drawn: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if !r.single { return out }
+    let s = d.sets[r.set]
+    let k = name_col(s)
+    if k < s.cols.len() && s.cols[k].hid && s.cols[k].kind == .Text && !(if r.label is .Some(l) { l.kind != .Num } else { false }) { out.push(s.cols[k].name.clone()) }
+    for c in s.cols {
+        if !c.hid || drawn && only_draws(c.name) || out.contains(c.name) { continue }
+        out.push(c.name.clone())
+    }
+    out
+}
+
+/// The text in a cell, for tests and for finding what belongs together, whether the page shows it or not.
+pub fn true_cell(c: data.Col, i: u64) -> str {
+    if !c.hid { return cell(c, i) }
+    if c.true_texts.len() > i { return c.true_texts[i].clone() }
+    if c.true_nums.len() <= i { return "" }
+    cell(data.Col { hid: false, texts: [], nums: [c.true_nums[i]], true_texts: [], true_nums: [], from: [], ..c.clone() }, 0)
+}
+
+/// Keeps which columns a picture of the page shows.
+pub fn Palette.opened(mut p: Palette, d: data.Data) { for s in d.sets { for q in s.cols { if !q.hid && !p.open.contains(lower(q.name)) { p.open.push(lower(q.name)) } } } }
+
+/// A picture with rows of a set: the line it starts on, the columns it shows and those that place its marks.
+pub struct Tie { pub set: str, pub at: u64, pub open: Vec<str>, pub by: Vec<str>, pub name: str }
+
+/// Two pictures say which of their marks are the same row only where a reader could tell by looking: one of them shows what places the marks of the other.
+/// Otherwise the page would say who earns what and who was born when, and that both are the same person.
+pub fn Palette.tie_rows(mut p: Palette, mut d: data.Data, c: Cast) {
+    let near: Option<u64> = .None
+    let done: Vec<u64> = []
+    let layers: Vec<Layer> = c.layers.clone()
+    if c.art is .Some(a) { for l in a.binds { layers.push(l.clone()) } }
+    for l in layers {
+        let k = set_for(d, l, near)
+        if near.is_none() && l.mark != .Arrow { near = .Some(k) }
+        if done.any({ q => q == k }) { continue }
+        done.push(k)
+        let mine = Tie { set: d.sets[k].name.clone(), at: layers[0].at, open: [lower(q.name) for q in d.sets[k].cols if !q.hid], by: [], name: "" }
+        for q in layers { if set_for(d, q, near) == k { for h in q.chans { if h.key == .X || h.key == .Y {
+            let names: Vec<str> = []
+            for e in h.vals { names_in(e, mut names) }
+            if h.to is .Some(e) { names_in(e, mut names) }
+            for n in names { if find_col(d.sets[k], n) is .Some(j) { let t = lower(d.sets[k].cols[j].name); if !mine.by.contains(t) { mine.by.push(t.clone()) }; if !mine.open.contains(t) { mine.open.push(t) } } }
+        } } } }
+        if mine.by.len() == 0 { mine.by = mine.open.clone() }
+        let had = [t.clone() for t in p.ties if t.set == mine.set]
+        let name: Option<str> = .None
+        for t in had { if name.is_none() && t.at == mine.at { name = .Some(t.name.clone()) } }
+        let known = name.is_some()
+        for t in had { if name.is_none() && had.all({ q => q.name != t.name || seen_as_one(q, mine) }) { name = .Some(t.name.clone()) } }
+        mine.name = name ?? (if had.len() == 0 { "" } else { "*${had.len()}" })
+        d.sets[k].tie = mine.name.clone()
+        if !known { p.ties.push(mine) }
+    }
+}
+priv fn seen_as_one(a: Tie, b: Tie) -> bool { a.by.all({ t => b.open.contains(t) }) || b.by.all({ t => a.open.contains(t) }) }
+/// Data whose figures somebody asks for: one line is then told value by value.
+pub fn close_up(d: data.Data) -> data.Data { let q = d.clone(); q.close = true; q }

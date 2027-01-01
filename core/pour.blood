@@ -1,0 +1,170 @@
+/// How full a shape is, how large and where it stands: `full=`, `size=`, `dx=` and `dy=` on the shapes of a drawing.
+namespace core
+
+// ---- What counts as a share
+
+/// Whether a formula comes to a share by itself, since something in it is divided.
+priv fn divides(e: Expr) -> bool {
+    match e {
+        .Two { op, a, b } => op == .Div || divides(a.view()) || divides(b.view())
+        .Call { f, args } => { for i in 0..args.len() { if (i > 0 || !one_of(f, ["if", "pick"])) && divides(args[i]) { return true } }; false }
+        _ => false
+    }
+}
+/// A number written into the line, such as `.4` or `40%`.
+priv fn typed_in(e: Expr) -> bool { match e { .Num(_) => true, .Call { f, args } => f == "pct" && args.len() == 1 && args[0] is .Num(_), _ => false } }
+
+/// The values as shares of one, or why they can't be. A level that isn't true is worse than none, so no top is guessed.
+priv fn as_shares(e: Expr, v: Vals, mut s: Said) -> Vals fails { Fault } {
+    if v.kind != .Num { fail .Say { text: "`full=` takes a share, and ${soft(v.title)} holds none; write it as `level/capacity`" } }
+    let q = v.clone()
+    if v.unit == .Percent { q.nums = [x / 100.0 for x in v.nums]; return q }
+    let (lo, hi) = range_of(v.nums)
+    if divides(e) { return q }
+    if typed_in(e) {
+        if lo < 0.0 || hi > 1.0 { fail .Say { text: "`full=` is a share, and ${number(hi)} is ${if lo < 0.0 { "less than nothing" } else { "more than all of it" }}; write ${number(hi)}% or ${number(hi / 100.0)}" } }
+        return q
+    }
+    let name = expr_name(e)
+    let own = if e is .Name(_) { name.clone() } else { formula(e, 0) }
+    if lo >= 0.0 && hi <= 1.0 { add(mut s.guess, "$name is read as a share; write $own/CAPACITY if it is an amount"); return q }
+    let ways: Vec<str> = []
+    if hi <= 1.5 { ways.push("$own/1 if it is a share already") }
+    if lo >= 0.0 && hi <= 150.0 && hi > 1.5 { ways.push("$own/100 for percent") }
+    ways.push("$own/CAPACITY")
+    if !has_agg(e) { ways.push("$own/max($own) against the largest") }
+    let said = std.text.join([ways[i].clone() for i in 0..ways.len() - 1], ", ")
+    fail .Say { text: "`full=` is a share, and $name ${if lo == hi { "is ${number(hi)}" } else { "goes from ${number(lo)} to ${number(hi)}" }}. Write ${if said == "" { "" } else { "$said or " }}${ways[ways.len() - 1]}" }
+}
+/// What a share is called: `Litres as a share of capacity`, and no word of what it was divided by when that only made it one.
+priv fn share_named(e: Expr, t: str) -> str {
+    if e is .Call { f, args } { if one_of(f, ["named", "avg", "round"]) && args.len() > 0 { return share_named(args[if f == "named" { args.len() - 1 } else { 0 }], t) } }
+    if e is .Two { op, a: _, b } { if op == .Div {
+        let bits: Vec<str> = [q.clone() for q in t.split(" ÷ ")]
+        if b.view() is .Num(_) && bits.len() == 2 { return bits[0].clone() }
+        if b.view() is .Call { f, args: _ } { if f == "max" && bits.len() == 2 { return "${bits[0]} against the largest" } }
+    } }
+    let bits: Vec<str> = [q.clone() for q in t.split(" per ")]
+    if bits.len() == 2 { "${bits[0]} as a share of ${bits[1]}" } else { t.clone() }
+}
+/// Tells what no picture of a level can show: more than all of it, less than nothing.
+priv fn past_the_brim(names: [str], v: Vals, mut s: Said) {
+    let over = [i for i in 0..v.nums.len() if v.nums[i] > 1.0000001]
+    let under = [i for i in 0..v.nums.len() if v.nums[i] < -0.0000001]
+    let said = [ "${names[i]} is ${brief_share(v.nums[i])} full" for i in 0..v.nums.len()]
+    if over.len() > 0 { add(mut s.look, "${std.text.join([said[i].clone() for i in over[0..std.num.min(over.len(), 6)]], ", ")}${if over.len() > 6 { ", …" } else { "" }}, drawn to the brim${if over.len() > 1 && over.len() == v.nums.count({ x => !std.f64.is_nan(x) }) { "; is it divided by the right amount?" } else { "" }}") }
+    if under.len() > 0 { add(mut s.look, "${std.text.join([said[i].clone() for i in under[0..std.num.min(under.len(), 6)]], ", ")}, drawn empty") }
+}
+priv fn brief_share(x: f64) -> str { let p = x * 100.0; "${commas(fixed(p, if std.f64.abs(p - std.f64.round(p)) < 0.05 { 0 } else { 1 }))}%" }
+
+// ---- The level itself
+
+priv fn mixed_at(a: (f64, f64), b: (f64, f64), t: f64) -> (f64, f64) { (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t) }
+priv fn bend_at(p: [(f64, f64)], t: f64) -> (f64, f64) { let u = 1.0 - t; (p[0].0 * u * u * u + 3.0 * p[1].0 * u * u * t + 3.0 * p[2].0 * u * t * t + p[3].0 * t * t * t, p[0].1 * u * u * u + 3.0 * p[1].1 * u * u * t + 3.0 * p[2].1 * u * t * t + p[3].1 * t * t * t) }
+/// The first part of a bend up to `t`, and the rest of it.
+priv fn bend_split(p: [(f64, f64)], t: f64) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    let (a, b, c) = (mixed_at(p[0], p[1], t), mixed_at(p[1], p[2], t), mixed_at(p[2], p[3], t))
+    let (d, e) = (mixed_at(a, b, t), mixed_at(b, c, t))
+    let m = mixed_at(d, e, t)
+    ([p[0], a, d, m], [m, e, c, p[3]])
+}
+
+/// How far a place lies past `at`.
+priv fn past(q: (f64, f64), at: f64, side: bool, before: bool) -> f64 { let v = (if side { q.0 } else { q.1 }) - at; if before { -v } else { v } }
+/// What of an outline lies past `at`: below it, or to the right of it with `side`; with `before` what lies on the other side. Bends stay bends.
+priv fn cut_off(bends: [Curve], at: f64, side: bool, before: bool) -> Vec<Curve> {
+    let out: Vec<Curve> = []
+    let (from, pen): ((f64, f64), (f64, f64)) = ((0.0, 0.0), (0.0, 0.0))
+    let (begun, last, home): (bool, (f64, f64), (f64, f64)) = (false, (0.0, 0.0), (0.0, 0.0))
+    let all: Vec<Curve> = []
+    // Each ring is closed, as filling it does.
+    for b in bends { if b.k == "M" && all.len() > 0 && all[all.len() - 1].k != "Z" { all.push(Curve { k: "Z" }) }; all.push(b.clone()) }
+    if all.len() > 0 && all[all.len() - 1].k != "Z" { all.push(Curve { k: "Z" }) }
+    for b in all {
+        if b.k == "M" { from = (b.x, b.y); pen = from; begun = false; continue }
+        let to = if b.k == "Z" { from } else { (b.x, b.y) }
+        let curved = b.k == "C"
+        let p: Vec<(f64, f64)> = if curved { [pen, (b.x1, b.y1), (b.x2, b.y2), to] } else { [pen, mixed_at(pen, to, 1.0 / 3.0), mixed_at(pen, to, 2.0 / 3.0), to] }
+        let stops: Vec<f64> = []
+        let steps: u64 = if curved { 24 } else { 1 }
+        for i in 0..steps {
+            let (a, z) = (i.to_f64() / steps.to_f64(), (i + 1).to_f64() / steps.to_f64())
+            let (fa, fz) = (past(bend_at(p, a), at, side, before), past(bend_at(p, z), at, side, before))
+            if (fa > 0.0) == (fz > 0.0) { continue }
+            for _ in 0u64..40 { let m = (a + z) / 2.0; if (past(bend_at(p, m), at, side, before) > 0.0) == (fa > 0.0) { a = m } else { z = m } }
+            stops.push((a + z) / 2.0)
+        }
+        let rest = p.clone()
+        let done: f64 = 0.0
+        stops.push(1.0)
+        for t in stops {
+            let piece = rest.clone()
+            if t < 1.0 { let two = bend_split(rest, (t - done) / (1.0 - done)); piece = two.0.clone(); rest = two.1.clone(); done = t }
+            if past(bend_at(piece, 0.5), at, side, before) <= 0.0 { continue }
+            if !begun { home = piece[0]; out.push(Curve { k: "M", x: piece[0].0, y: piece[0].1 }); begun = true } else if std.f64.hypot(last.0 - piece[0].0, last.1 - piece[0].1) > 1e-6 { out.push(Curve { k: "L", x: piece[0].0, y: piece[0].1 }) }
+            last = piece[3]
+            out.push(if curved { Curve { k: "C", x1: piece[1].0, y1: piece[1].1, x2: piece[2].0, y2: piece[2].1, x: last.0, y: last.1 } } else { Curve { k: "L", x: last.0, y: last.1 } })
+        }
+        pen = to
+        if b.k == "Z" && begun { out.push(Curve { k: "Z", x: home.0, y: home.1 }); begun = false }
+    }
+    out
+}
+/// The part of an outline between two shares of a box, counted from its foot, or from its left side with `across`.
+priv fn poured(bends: [Curve], box: place.Rect, lo: f64, hi: f64, across: bool) -> Vec<Curve> {
+    let (a, b) = (std.f64.clamp(std.f64.min(lo, hi), 0.0, 1.0), std.f64.clamp(std.f64.max(lo, hi), 0.0, 1.0))
+    if b <= a { return [] }
+    let out = bends.to_vec()
+    if across { if b < 1.0 { out = cut_off(out, box.x + box.w * b, true, true) }; if a > 0.0 { out = cut_off(out, box.x + box.w * a, true, false) } } else {
+        if b < 1.0 { out = cut_off(out, box.y + box.h * (1.0 - b), false, false) }
+        if a > 0.0 { out = cut_off(out, box.y + box.h * (1.0 - a), false, true) }
+    }
+    out
+}
+
+/// How high a share of what an outline holds stands in its box: of its area, or with `round` of a body turned around its middle, as a flask or a cone is.
+priv fn level_of(bends: [Curve], box: place.Rect, across: bool, round: bool, share: f64) -> f64 {
+    if !(share > 0.0) || share >= 1.0 { return share }
+    let long = if across { box.w } else { box.h }
+    let lines = points_along(bends, std.f64.max(long / 120.0, 0.2))
+    let n: u64 = 400
+    let held: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..n {
+        let u = (i.to_f64() + 0.5) / n.to_f64()
+        let at = if across { box.x + box.w * u } else { box.y + box.h * (1.0 - u) }
+        let cuts: Vec<f64> = []
+        for l in lines { let j = l.len() - 1; for k in 0..l.len() {
+            let (a, b) = if across { ((l[j].1, l[j].0), (l[k].1, l[k].0)) } else { (l[j], l[k]) }
+            if (a.1 > at) != (b.1 > at) { cuts.push(a.0 + (b.0 - a.0) * (at - a.1) / (b.1 - a.1)) }
+            j = k
+        } }
+        cuts.sort()
+        let wide: f64 = 0.0
+        for k in 0..cuts.len() / 2 { wide += cuts[2 * k + 1] - cuts[2 * k] }
+        sum += if round { wide * wide } else { wide }
+        held.push(sum)
+    }
+    if sum <= 0.0 { return share }
+    for i in 0..n { if held[i] >= share * sum { let was = if i == 0 { 0.0f64 } else { held[i - 1] }; return (i.to_f64() + (share * sum - was) / std.f64.max(held[i] - was, 1e-9)) / n.to_f64() } }
+    share
+}
+
+
+// ---- Turning and moving
+
+/// An outline as a tag says it.
+priv fn tag_path(bends: [Curve]) -> str {
+    let out = ""
+    for b in bends {
+        if b.k == "Z" { out.push("Z"); continue }
+        let at: Vec<f64> = if b.k == "C" { [b.x1, b.y1, b.x2, b.y2, b.x, b.y] } else { [b.x, b.y] }
+        out.push("${b.k}${std.text.join([fixed(x, 3) for x in at], " ")}")
+    }
+    out
+}
+/// Larger or smaller around its middle, then moved, in the numbers of the paper.
+priv fn moved_by(box: place.Rect, k: f64, dx: f64, dy: f64) -> Turn {
+    let (cx, cy) = (box.x + box.w / 2.0, box.y + box.h / 2.0)
+    Turn { a: k, d: k, e: cx - cx * k + dx, f: cy - cy * k + dy }
+}

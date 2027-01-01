@@ -41,14 +41,14 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
     if nums.len() > 1 && lower(s.cols[nums[0]].name) == "x" { nums.swap(0, 1) }
     let named: Option<u64> = .None
     // A title says more than an id, and a name no other row has says more than one that several share.
-    for i in 0..s.cols.len() { if named.is_none() && s.rows > 1 && s.cols[i].kind == .Text && s.cols[i].name != nest && !is_id(s.cols[i].name) && s.cols[i].texts.all({ t => t.len() <= 40 }) && kinds_in(s.cols[i], s.rows + 1) == s.rows { named = .Some(i) } }
+    for i in 0..s.cols.len() { if named.is_none() && s.rows > 1 && s.cols[i].kind == .Text && s.cols[i].name != nest && !is_id(s.cols[i].name) && s.cols[i].texts.all({ t => place.long_as(t) <= 40 }) && kinds_in(s.cols[i], s.rows + 1) == s.rows { named = .Some(i) } }
     for pass in 0u64..2 { for i in 0..s.cols.len() { if named.is_none() && s.cols[i].kind == .Text && s.cols[i].name != nest && (pass == 1 || !is_id(s.cols[i].name)) && kinds_in(s.cols[i], 50) * 2 > std.num.min(s.rows, 80) { named = .Some(i) } } }
     let time: Option<u64> = .None
     for i in 0..s.cols.len() { if time.is_none() && s.cols[i].kind == .Time { time = .Some(i) } }
     for i in 0..s.cols.len() { if time.is_none() && (s.cols[i].kind == .Time || (s.cols[i].kind == .Num && lower(s.cols[i].name) == "year" && kinds_in(s.cols[i], 4) > 3)) { time = .Some(i) } }
     // Weeks, stages or months written out run along like dates, once something splits them into lines.
     let steps: Option<u64> = .None
-    if time.is_none() && named.is_none() && nest == "" { for i in 0..s.cols.len() { if steps.is_none() && follows_on(s.cols[i]) { if few_groups(s, 2, 8, i) is .Some(g) { if kinds_in(s.cols[i], 60) * kinds_in(s.cols[g], 9) <= s.rows * 2 { steps = .Some(i) } } } } }
+    if time.is_none() && named.is_none() && nest == "" { for i in 0..s.cols.len() { if steps.is_none() && follows_on(s.cols[i]) && reading_of(s, i).0 != .Names { if few_groups(s, 2, 8, i) is .Some(g) { if kinds_in(s.cols[i], 60) * kinds_in(s.cols[g], 9) <= s.rows * 2 { steps = .Some(i) } } } } }
     if steps.is_some() { time = steps }
     let group = few_groups(s, 2, 12, steps ?? 9999)
     if named.is_none() && time.is_none() && nest == "" { time = counter(s, group, nums) }
@@ -82,7 +82,13 @@ pub fn first_specs(d: data.Data) -> Vec<str> {
         // Lines need two points each, or there is nothing to join.
         let by = if group is .Some(g) { if kinds_in(s.cols[g], s.rows + 1) * 2 > s.rows { "" } else { " color=${tick(s.cols[g].name)}" } } else { above(d, k) }
         // One reading per date stands as it is; several are averaged.
-        if nums.len() > 0 {
+        // A clear season: the whole run with its trend, and under it what each month adds.
+        let swings = if s.cols[t].kind == .Time { cycles_in(d, k, t, if nums.len() > 0 { .Some(nums[0]) } else { .None }) } else { [] }
+        if swings.len() > 0 {
+            let y = if nums.len() > 0 { tick(s.cols[nums[0]].name) } else { "count()" }
+            let at = tick(s.cols[t].name)
+            out.push("$own${swings[0].whole}\npart\n${own}bar x=${swings[0].step}($at) y=season($y)")
+        } else if nums.len() > 0 {
             let y = tick(s.cols[nums[0]].name)
             // Hundreds of moments make a hedge of spikes, so they are gathered into weeks, months or years.
             if kinds_in(s.cols[t], 260) >= 260 && s.cols[t].kind == .Time && jumpy(s.cols[t], s.cols[nums[0]]) {
@@ -158,6 +164,8 @@ priv fn ever_on(s: data.Set, i: u64, group: Option<u64>) -> bool {
 
 /// A name as it has to be written in a spec: in backticks unless it is one plain word.
 priv fn tick(name: str) -> str {
+    // `plans.target` is the target of the table plans.
+    if std.text.find_byte_from(name, 0, { c => c == 46 }) is .Some(dot) { if dot > 0 && dot + 1 < name.len() && !tick(name[0..dot].clone()).starts_with("`") { return "${name[0..dot]}.${tick(name[dot + 1..name.len()].clone())}" } }
     let b = std.bytes.of_str(name)
     let plain = b.len() > 0 && !(b[0] >= 48 && b[0] <= 57) && b.all({ c => c == 95 || c >= 128 || (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) })
     if plain && !words().contains(lower(name)) { name.clone() } else { "`$name`" }

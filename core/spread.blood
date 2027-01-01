@@ -1,0 +1,84 @@
+/// `box y=town x=rent` with many rows in each town is how other libraries ask for a box plot. Drawn as it stands it is a slab for every row.
+namespace core
+
+/// The text with each such line as the marks a box plot is made of, and what to say about it. Nothing when no line is one.
+pub fn box_plots(d: data.Data, spec: str) -> Option<(str, Vec<str>)> {
+    if !lower(spec).contains("box") { return .None }
+    let apart = art_apart(spec)
+    let bare = apart.bare.clone()
+    let sets: Vec<str> = [s.name.clone() for s in d.sets]
+    let took: Vec<str> = []
+    let lines: Vec<str> = []
+    for l in bare.replace(";; ", "\n").replace(";;", "\n").lines() {
+        if head_word(l.trim(), sets) == "box" { if box_plot(d, l.trim()) is .Some(q) { lines.push(q.0.clone()); took.push(q.1.clone()); continue } }
+        lines.push(l.trim_end().clone())
+    }
+    if took.len() == 0 { return .None }
+    if !lines.any({ l => lower(word_at(l.trim(), 0)) == "foot" }) { lines.push("foot \"Bar: the middle half. Dot: the median. Line: from the 10th to the 90th percentile.\"") }
+    .Some((art_back(std.text.join(lines, "\n"), apart, apart.arts), took))
+}
+
+priv fn box_plot(d: data.Data, line: str) -> Option<(str, str)> {
+    let first = word_at(line, 0)
+    let table = if lower(first) == "box" { "" } else { first.clone() }
+    let from = if table == "" { first.len() } else { let k = skip_blank(line, first.len()); k + word_at(line, k).len() }
+    // Only where the slabs stand is given, and perhaps the colour of the groups. Whoever says more means something else.
+    let open = open_ground(line)
+    let till = line.len()
+    for i in from..line.len() { if till == line.len() && i > 0 && open[i] && blank(line.byte(i - 1)) && lower(word_at(line, i)) == "where" { till = i } }
+    let whole = line[0..till].trim_end().clone()
+    // Words at the end name the values, and stay with the bar.
+    let quote = whole.find("\"") ?? whole.len()
+    let words = whole[quote..whole.len()].trim().clone()
+    if words != "" && (!words.ends_with("\"") || words.len() < 2) { return .None }
+    let head = whole[0..quote].trim_end().clone()
+    let keys = keys_on(head)
+    if !keys.contains("x") || !keys.contains("y") || keys.any({ k => !one_of(k, ["x", "y", "color", "sort"]) }) { return .None }
+    let rest = head[from..head.len()].clone()
+    let said: Vec<str> = [w.clone() for w in rest.split(" ") if w != ""]
+    if said.len() != keys.len() || said.any({ w => !w.contains("=") }) { return .None }
+    let (x, y) = (value_on(head, "x").replace("`", ""), value_on(head, "y").replace("`", ""))
+    for s in d.sets {
+        if table != "" && lower(s.name) != lower(table) { continue }
+        let (cx, cy) = (s.cols.find({ c => lower(c.name) == lower(x) }), s.cols.find({ c => lower(c.name) == lower(y) }))
+        let (Option.Some(a), Option.Some(b)) = (cx, cy) else { continue }
+        let (cat, num, up) = if a.kind == .Text && b.kind == .Num { (a, b, true) } else { if b.kind == .Text && a.kind == .Num { (b, a, false) } else { return .None } }
+        let tint = value_on(head, "color").replace("`", "")
+        if tint != "" && lower(tint) != lower(cat.name) || !spreads(cat.texts, num.nums) { return .None }
+        let (g, v) = if up { (value_on(head, "x"), value_on(head, "y")) } else { (value_on(head, "y"), value_on(head, "x")) }
+        let lead = if table == "" { "" } else { "$table " }
+        let sort = value_on(head, "sort")
+        let more = "${if sort == "" { "" } else { " sort=$sort" }}${if till < line.len() { " ${line[till..line.len()]}" } else { "" }}"
+        let named = if words == "" { "" } else { " $words" }
+        let hue = if tint == "" { "" } else { " color=${value_on(head, "color")}" }
+        let (at, along) = if up { ("x", "y") } else { ("y", "x") }
+        return .Some(("${lead}rule $at=$g $along=p10($v)..p90($v)$more\n${lead}bar $at=$g $along=p25($v)..p75($v)$hue$named$more\n${lead}dot $at=$g $along=median($v)$more",
+            "`$head` is a box plot: a bar over the middle half of each, a dot at the median, a line from the 10th to the 90th percentile; `dot $at=$g $along=$v swarm` shows every row"))
+    }
+    .None
+}
+
+/// Whether each group has many values that lie as they fall. Numbers one after another are places in a row, such as seats.
+priv fn spreads(cat: [str], num: [f64]) -> bool {
+    let groups: Map<str, Vec<f64>> = Map.new()
+    for i in 0..cat.len() { if cat[i] != "" && i < num.len() && std.f64.is_finite(num[i]) { groups.push_entry(cat[i].clone(), num[i]) } }
+    if groups.len() == 0 || groups.len() > 60 { return false }
+    let many: u64 = 0
+    let placed: u64 = 0
+    for l in groups.values_view() {
+        let xs = l.clone()
+        xs.sort_by({ a, b => order(a, b) })
+        if xs.len() >= 5 { many += 1 }
+        let apart = [k for k in 1..xs.len()].all({ k => xs[k] != xs[k - 1] })
+        if apart && xs.all({ q => q == std.f64.floor(q) }) && xs[xs.len() - 1] - xs[0] <= xs.len().to_f64() * 1.3 { placed += 1 }
+    }
+    many * 2 > groups.len() && placed * 2 < groups.len()
+}
+
+/// Boxes that stand at a number in the row of a name, one for each row of the data and without a word on them, say next to nothing.
+priv fn mute_boxes(r: Ready, x: Vals, y: Vals, mut s: Said) {
+    if r.mark != .Box || r.n < 40 || r.size.is_some() || r.x2.is_some() || r.y2.is_some() || (x.kind == .Text) == (y.kind == .Text) { return }
+    let (g, v) = if x.kind == .Text { (x.clone(), y.clone()) } else { (y.clone(), x.clone()) }
+    if v.kind != .Num || !spreads([say_at(g, i) for i in 0..r.n], v.nums) { return }
+    add(mut s.look, "every row is a box of its own here; a box plot is `rule` over p10(V)..p90(V), `bar` over p25(V)..p75(V) and `dot` at median(V)")
+}

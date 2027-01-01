@@ -81,7 +81,7 @@ test "a line is picked by its number, as in the spec that was sent" {
     assert after(base, "-3") == "circle(5) x=0 y=0 color=teal | circle(1) x=1 y=1 color=#222"
     assert after(base, "-2\n3: color=gold") == "circle(5) x=0 y=0 color=teal | circle(1) x=2 y=1 color=gold"
     assert after(base, "line 3: x=3 -color") == "circle(5) x=0 y=0 color=teal | circle(1) x=1 y=1 color=#222 | circle(1) x=3 y=1"
-    assert after(base, "7: x=3") == "NO there is no line 7; the picture has lines 1 to 3"
+    assert after(base, "7: x=3").starts_with("NO there is no line 7; the picture has lines 1 to 3\nIts lines are:\n1: circle(5) x=0 y=0 color=teal\n2: ")
     assert after(base, "-1 -2 -3").starts_with("NO that would leave nothing to draw")
     assert told_after(base, "3: x=3") == "3: circle(1) x=3 y=1 color=#222 | "
     assert told_after(base, "-2") == "1: circle(5) x=0 y=0 color=teal | 2: circle(1) x=2 y=1 color=#222 | "
@@ -159,4 +159,84 @@ test "a title in front of the mark and a set in backticks are seen" {
     assert after(base, "--- costs\nx=max(cost)") == "\"Sales\" bar y=region x=sum(sales) | --- | \"Costs\" bar y=region x=max(cost)"
     assert after(base, "3: \"Costs now\" color=product") == "\"Sales\" bar y=region x=sum(sales) | --- | \"Costs now\" bar y=region x=sum(cost) color=product"
     assert after("`shops` bar y=region x=sum(sales)", "`shops` bar color=product") == "`shops` bar y=region x=sum(sales) color=product"
+}
+
+test "the parts of a page are changed like any other line" {
+    let page = "\"One\" \"two\"\nstat \"{sum(sales)}\" \"Sold\"\nbar y=region x=sum(sales)\npart \"By product\"\nbar y=product x=sum(sales)\nfoot \"Without tax.\""
+    let flat = page.replace("\n", " | ")
+    assert still_draws(page, "\"New\"") && after(page, "\"New\"") == flat.replace("\"One\"", "\"New\"")
+    // What has no number goes to the picture itself, and not into its last part.
+    assert after(page, "+ rule x=5").contains("rule x=5 | part")
+    assert after(page, "where region=EU").contains("region=EU | part \"By product\"") && still_draws(page, "where region=EU")
+    assert after(page, "stat red \"{count()}\" \"Orders\"").contains("stat red \"{count()}\" \"Orders\" | part") && still_draws(page, "stat red \"{count()}\" \"Orders\"")
+    // Right after a change to a line of a part, or behind a line by its number, it goes there.
+    assert after(page, "4: part \"By goods\"\n+ rule x=5").contains("x=sum(sales) | rule x=5 | foot") && after(page, "1: \"New\"\n+ rule x=5").contains("rule x=5 | part")
+    assert after(page, "5+ rule x=5\n5+ rule x=6").contains("x=sum(sales) | rule x=5 | rule x=6 | foot") && after(page, "3+ rule x=5").contains("rule x=5 | part") && still_draws(page, "5+ rule x=5")
+    // Notes sent under numbers that are one off go where their titles stand.
+    let noted = "line x=month y=sum(sales)\nnote \"First\" \"a\" x=1\nnote \"Second\" \"b\" x=2\nfoot \"Without tax.\""
+    assert after(noted, "3: note \"First\" \"c\" x=3\n4: note \"Second\" \"d\" x=4") == "line x=month y=sum(sales) | note \"First\" \"c\" x=3 | note \"Second\" \"d\" x=4 | foot \"Without tax.\""
+    assert after(noted, "3: note \"Third\" \"c\" x=3") == "line x=month y=sum(sales) | note \"First\" \"a\" x=1 | note \"Third\" \"c\" x=3 | foot \"Without tax.\""
+    // A new part comes last, with the line under it.
+    assert after(page, "+ part beside \"More\"\n+ bar y=region x=count()").ends_with("| part beside \"More\" | bar y=region x=count()") && still_draws(page, "+ part beside \"More\"\n+ bar y=region x=count()")
+    assert after("bar y=region x=sum(sales)\nfoot \"a\"", "foot \"b\"") == "bar y=region x=sum(sales) | foot \"b\""
+    assert after(page, "-4 -5").contains("sum(sales) | foot")
+}
+
+test "taking the filter away leaves what another line picks for itself" {
+    let base = "line x=month y=sales color=region where region=EU,US\ndot x=month y=sales where sales=max(sales)"
+    assert after(base, "-where") == "line x=month y=sales color=region | dot x=month y=sales where sales=max(sales)"
+    // What both have goes from both.
+    assert after("line x=month y=sales color=region where region=EU,US\ndot x=month y=sales where region=EU,US and sales=max(sales)", "-where") == "line x=month y=sales color=region | dot x=month y=sales where sales=max(sales)"
+    assert after("bar y=region x=sum(sales)\ndot y=region x=sales where sales>4", "-where") == "bar y=region x=sum(sales) | dot y=region x=sales"
+    assert after("bar y=region x=sum(sales)\ndot y=region x=sales where sales>4\ntext y=region x=sales label=sales where year=2024", "-where").starts_with("NO lines 2 and 3 each have a `where`")
+    assert after("bar y=region x=sum(sales) top 2 region by sum(sales)\ndot y=region x=sales top 1 region by max(sales)", "-top") == "bar y=region x=sum(sales) | dot y=region x=sales top 1 region by max(sales)"
+}
+
+test "several lines in one colour stay several" {
+    assert after("line x=month y=sales color=region", "color=crimson") == "line x=month y=sales color=crimson by=region"
+    assert after("line x=month y=sales color=region\ndot x=month y=sales color=region", "color=navy") == "line x=month y=sales color=navy by=region | dot x=month y=sales color=navy"
+    // Shades along one line, and stacks that add up, become one.
+    assert after("line x=month y=sales color=cost", "color=crimson") == "line x=month y=sales color=crimson"
+    assert after("bar y=region x=sum(sales) color=product", "color=crimson") == "bar y=region x=sum(sales) color=crimson"
+    assert after("line x=month y=sales color=region by=product", "color=crimson") == "line x=month y=sales color=crimson by=product"
+    assert draw(shops(), "line x=year y=sales color=crimson", 720.0, "").check.contains("`by=region` draws a line for each")
+}
+
+test "a change can give a name its colour and the shades theirs" {
+    let base = "bar y=region x=sum(sales) color=product"
+    assert after(base, "Tea=red") == "bar y=region x=sum(sales) color=product Tea=red"
+    assert after("bar y=region x=sum(sales) color=product Tea=red", "Tea=navy") == "bar y=region x=sum(sales) color=product Tea=navy"
+    assert after("cell x=year y=region color=sum(sales)", "ramp=white,#d9480f") == "cell x=year y=region color=sum(sales) ramp=white,#d9480f"
+    assert after("cell x=year y=region color=sum(sales) ramp=white,red", "ramp=white,navy") == "cell x=year y=region color=sum(sales) ramp=white,navy"
+    assert after("cell x=year y=region color=sum(sales) ramp=white,red", "-ramp") == "cell x=year y=region color=sum(sales)"
+    for by in ["Tea=red", "color=year ramp=white,red"] { assert still_draws(base, by) || by != "Tea=red" }
+}
+
+test "words on a changed line name its own chart and leave the title of the page" {
+    let base = "\"Tea holds up\" \"Milk does not\"\nline x=month y=sum(sales) \"Sales\" \"a month\""
+    let c = changed_spec(shops(), base, "line x=month y=sum(sales) thick=2 \"Sales\" \"in crates\"")
+    assert c.wrong == "" && c.text.contains("\"Tea holds up\" \"Milk does not\"") && c.text.contains("thick=2") && c.text.contains("\"in crates\"") && !c.text.contains("a month") && draw(shops(), c.text, 720.0, "").ok
+}
+
+test "a piece of a drawing is changed without sending all of it" {
+    let base = "step \"Down\" \"The rod goes down.\"\n<svg viewBox='0 0 400 200'><path id=\"rod\" d=\"M175 2V136\" stroke='#567' stroke-width='8'/><path d='M0 140H400V200H0Z' fill='#db8'/></svg>\nstep \"Up\" \"It comes back.\"\n<svg viewBox='0 0 400 200'><path d=\"M175 2V90\" stroke='#567' stroke-width='8'/><path d='M0 140H400V200H0Z' fill='#db8'/></svg>"
+    let d = data.read("words\n1", "words")?
+    let c = changed_spec(d, base, "change \"M175 2V136\" to \"M175 40V136\"")
+    assert c.wrong == "" && c.text == base.replace("M175 2V136", "M175 40V136") && c.said == "\"M175 2V136\" is changed.\n"
+    // Any marks will do, several changes go one under the other, and other lines go along.
+    let e = changed_spec(d, base, "change 'd=\"M175 2V136\"' to 'd=\"M175 40V136\" fill=\"none\"'\nchange `V90` to `V80`\n\"A rod\" \"goes up and down\"")
+    assert e.wrong == "" && e.text.contains("d=\"M175 40V136\" fill=\"none\"") && e.text.contains("M175 2V80") && e.text.contains("\"A rod\"") && e.text.contains("step \"Down\"") && draw(d, e.text, 720.0, "").ok
+    assert changed_spec(d, base, "change \"M175 2V\" to \"M175 30V\"").wrong.contains("stands there 2 times")
+    let all = changed_spec(d, base, "change all \"M175 2V\" to \"M175 30V\"")
+    assert all.wrong == "" && all.text.contains("M175 30V136") && all.text.contains("M175 30V90") && all.said.contains("in 2 places")
+    let none = changed_spec(d, base, "change \"M999 0\" to \"M1 0\"")
+    assert none.text == base && none.wrong.contains("isn't in the picture as it was sent")
+    assert changed_spec(shops(), "line x=month y=sum(sales) \"Sales\"", "+ rule y=10").wrong == ""
+}
+
+test "a line may draw from a table that the same change makes" {
+    let base = "\"Shops\"\nbar y=region x=sum(sales) \"By region\"\nfoot \"All\""
+    let by = "1+ set t = region late=sum(sales where year=2025)\n2: t bar y=region x=late \"Late\""
+    assert after(base, by) == "\"Shops\" | set t = region late=sum(sales where year=2025) | t bar y=region x=late \"Late\" | foot \"All\""
+    assert still_draws(base, by)
 }

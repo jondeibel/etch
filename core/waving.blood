@@ -1,0 +1,58 @@
+/// `wave="8"` on a line of a drawing: the same line as a wave of that height, all the way along it, bends and all.
+namespace core
+
+/// How long one wave is for its height when nothing is said.
+priv const WAVE_LONG: f64 = 4.4
+
+/// The tag with its waves worked out. A line with a head keeps a straight end, so that the head points where the line goes.
+priv fn waved(n: Leaf) -> Leaf {
+    let arrow = n.at.any({ q => (q.0 == "marker-end" || q.0 == "arrow") && q.1 != "none" })
+    let has = n.at.any({ q => q.0 == "wave" })
+    if !arrow && !has || !one_of(lower(n.tag), ["path", "line", "polyline"]) { return n.clone() }
+    let out = n.clone()
+    // The inside of a line is no shape.
+    if !n.at.any({ q => q.0 == "fill" }) { out.at.push(("fill", "none")) }
+    if !has { return out }
+    let said = numbers_in(n.get("wave"))
+    let high = if said.len() > 0 && said[0] > 0.0 { said[0] } else { 8.0 }
+    let long = std.f64.max(if said.len() > 1 && said[1] > 0.0 { said[1] } else { high * WAVE_LONG }, 4.0)
+    out.at.retain({ q => q.0 != "wave" })
+    let outline = try { tag_outline(n)? } catch { Fault.Say { .. } => { return out } }
+    let .Some(bends) = outline else { return out }
+    let d = ""
+    for l in points_along(bends, 2.0) { d.push(wave_on(l, high, long, arrow)) }
+    if d == "" { return out }
+    out.tag = "path"
+    out.at.retain({ q => !one_of(q.0, ["d", "x1", "y1", "x2", "y2", "points"]) })
+    out.at.push(("d", d))
+    out
+}
+
+/// A wave along a row of points, in whole half waves, so that it ends on the line.
+priv fn wave_on(l: [(f64, f64)], high: f64, long: f64, headed: bool) -> str {
+    if l.len() < 2 { return "" }
+    let far: Vec<f64> = [0.0]
+    for i in 1..l.len() { far.push(far[i - 1] + std.f64.hypot(l[i].0 - l[i - 1].0, l[i].1 - l[i - 1].1)) }
+    let whole = far[far.len() - 1]
+    let tail = if headed { std.f64.min(high * 1.9, whole * 0.2) } else { 0.0 }
+    let halves = std.num.min(std.num.max(std.f64.round((whole - tail) / (long / 2.0)).to_u64(), 1), 400)
+    let step = (whole - tail) / halves.to_f64()
+    let out = "M${px(l[0].0)} ${px(l[0].1)}"
+    for k in 0..halves {
+        let (mx, my, tx, ty) = spot_along(l, far, (k.to_f64() + 0.5) * step)
+        let (x, y, _, _) = spot_along(l, far, (k + 1).to_f64() * step)
+        let side = if k % 2 == 0 { 2.0 } else { -2.0 }
+        out.push("Q${px(mx + ty * high * side)} ${px(my - tx * high * side)} ${px(x)} ${px(y)}")
+    }
+    if tail > 0.0 { let z = l[l.len() - 1]; out.push("L${px(z.0)} ${px(z.1)}") }
+    out
+}
+/// The point so far along, and which way the line goes there.
+priv fn spot_along(l: [(f64, f64)], far: [f64], s: f64) -> (f64, f64, f64, f64) {
+    let i: u64 = 1
+    while i + 1 < far.len() && far[i] < s { i += 1 }
+    let (a, b) = (l[i - 1], l[i])
+    let d = std.f64.max(far[i] - far[i - 1], 1e-9)
+    let t = std.f64.clamp((s - far[i - 1]) / d, 0.0, 1.0)
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, (b.0 - a.0) / d, (b.1 - a.1) / d)
+}

@@ -1,0 +1,152 @@
+/// The files that a person names: where they go, which of them may be replaced, and how they are written.
+namespace app
+
+/// What Etch writes when it is asked for a file.
+@derive(std.Eq)
+pub enum Sort { Page, Picture }
+priv fn called(s: Sort) -> str { match s { .Page => "page", .Picture => "picture file" } }
+
+/// What the name behind `-o` asks for, or why Etch can't write it.
+pub fn sort_of(file: str) -> (Sort, str) {
+    let name = leaf(file.replace("\\", "/"))
+    let l = name.lower()
+    if l.ends_with(".png") && l.len() > 4 { return (.Picture, "") }
+    if (l.ends_with(".html") && l.len() > 5) || (l.ends_with(".htm") && l.len() > 4) { return (.Page, "") }
+    let stem = name.clone()
+    for i in 1..name.len() { if name.byte(i) == '.' { stem = name[0..i].clone() } }
+    (.Page, "Nothing was written: Etch writes pages, whose names end in .html, and picture files, whose names end in .png. $file is neither. Try $stem.png or $stem.html.")
+}
+
+/// The note in the head of every page of Etch's, and under it a sum over all the rest. Only a page with the right sum is as Etch wrote it: one that somebody worked on has another, and one of an older version has none, so nobody can tell.
+priv const OWN_PAGE: str = "<meta name=\"generator\" content=\"Etch\">"
+priv const OLD_PAGE: str = "<title>Picture</title>\n<style>/* --ink, --soft, --surface, --line and --wash are set by page.js"
+priv const PAGE_SUM: str = "<meta name=\"etch-sum\" content=\""
+/// The page with its sum in it. A page without the note stays as it is.
+pub fn signed_page(page: str) -> str {
+    let at = page.find("$OWN_PAGE\n") ?? page.len()
+    if at > 1500 || at == page.len() { return page.clone() }
+    let next = at + OWN_PAGE.len() + 1
+    "${page[0..next]}$PAGE_SUM${page_sum(page[0..next], page[next..page.len()])}\">\n${page[next..page.len()]}"
+}
+/// Git and some editors write the ends of lines anew, which changes nothing.
+priv fn page_sum(a: str, b: str) -> str { sum_of(std.bytes.of_str(a.replace("\r\n", "\n")), std.bytes.of_str(b.replace("\r\n", "\n"))) }
+/// Whether a page is just as Etch wrote it.
+pub fn is_own_page(b: [u8]) -> bool {
+    let page = std.text.from_utf8_lossy(b.to_vec()).replace("\r\n", "\n")
+    let at = page.find("$OWN_PAGE\n$PAGE_SUM") ?? page.len()
+    if at > 1500 || at == page.len() { return false }
+    let from = at + OWN_PAGE.len() + 1
+    let sum = from + PAGE_SUM.len()
+    let rest = sum + 35
+    if page.len() < rest || !page.is_char_boundary(rest) || !page.is_char_boundary(sum + 32) { return false }
+    page[sum + 32..rest] == "\">\n" && page[sum..sum + 32] == page_sum(page[0..from], page[rest..page.len()])
+}
+/// Whether a file begins as Etch's pages do, whatever became of it.
+priv fn like_a_page(b: [u8]) -> bool {
+    let head = b[0..std.num.min(b.len, 1500)]
+    [OWN_PAGE, OLD_PAGE].any({ s => holds(head, std.bytes.of_str(s)) || holds(head, std.bytes.of_str(s.replace("\n", "\r\n"))) })
+}
+priv fn holds(b: [u8], part: [u8]) -> bool {
+    if b.len < part.len { return false }
+    for i in 0..b.len - part.len + 1 { if b[i..i + part.len] == part { return true } }
+    false
+}
+
+/// Nothing when the file may be written, and else why not.
+/// Whatever can't be shown to be Etch's own stays, so a file that can't be read or looked at stays as well.
+pub fn in_the_way(file: str, sort: Sort = .Picture) -> str needs { std.sys.Fs } {
+    let none = "No ${called(sort)} was written: ${file.replace("\\", "/")}"
+    let link = false
+    match try std.sys.Fs.lstat(file) {
+        .Ok(s) => { link = s.kind == .Symlink }
+        .Err(e) => { return if is_free(e.kind) { "" } else { "$none can't be looked at (${e.kind.message()}), so Etch can't tell whether it would replace something. Give another name." } }
+    }
+    let kind = match try std.sys.Fs.stat(file) {
+        .Ok(s) => s.kind
+        .Err(e) => { return "$none is ${if link { "a link that leads nowhere" } else { "there already and can't be looked at (${e.kind.message()})" }}. Give another name." }
+    }
+    // A folder is told when the file can't be written.
+    if kind == .Dir { return "" }
+    if kind != .File { return "$none is there already and isn't an ordinary file. Give another name." }
+    let had = match try std.sys.Fs.read(file) {
+        .Ok(b) => move b
+        .Err(e) => { return "$none is there already and can't be read (${e.kind.message()}), so Etch can't tell whether it is one of its own. Give another name, or delete it first if it may go." }
+    }
+    if match sort { .Page => is_own_page(had), .Picture => is_signed(had) } { return "" }
+    if sort == .Page && like_a_page(had) { return "$none is there already. It began as a page of Etch's, but it was changed since or comes from an older version. Give another name, or delete it first if it may go." }
+    "$none is there already and isn't ${match sort { .Page => "one of Etch's pages", .Picture => "a picture as Etch wrote it" }}. Give another name, or delete it first if it may go."
+}
+priv fn is_free(k: std.sys.IoKind) -> bool { k is .NotFound || k is .NotDir }
+
+/// Writes a file whole or not at all: into a new one beside it first, which takes its place when it is complete.
+/// Says whether one was there before, and why nothing was written. What stands there is looked at again, since it may have come while the picture was drawn.
+pub fn written(file: str, bytes: [u8], sort: Sort, replace: bool) -> (bool, str) needs { std.sys.Fs } {
+    let taken = if replace { "" } else { in_the_way(file, sort) }
+    if taken != "" { return (false, taken) }
+    let there = std.sys.Fs.exists(file) catch { _ => false }
+    let link = try { std.sys.Fs.lstat(file)?.kind == .Symlink } catch { _ => false }
+    let to = if link { std.sys.Fs.resolve(file) catch { _ => file.clone() } } else { file.clone() }
+    if (try std.sys.Fs.write_atomic(to, bytes)) is .Err(e) { return (there, unwritten(file, e.kind, called(sort))) }
+    (there, "")
+}
+
+/// What a write that was cut off leaves beside its file: `.sales.html.blood-tmp-4711-42`, with the process in it.
+priv const HALF: str = ".blood-tmp-"
+/// The process that wrote a half file, from its name, when it is one of a page or a picture.
+pub fn half_of(name: str) -> Option<u64> {
+    let at = name.find(HALF) ?? 0
+    if at < 2 || !name.starts_with(".") { return .None }
+    let of = name[1..at].lower()
+    if ![".html", ".htm", ".png"].any({ e => of.ends_with(e) }) { return .None }
+    let ps: Vec<str> = [p.clone() for p in name[at + HALF.len()..name.len()].clone().split("-")]
+    if ps.len() != 2 || ps.any({ p => p == "" || !std.bytes.of_str(p).all({ b => b >= 48 && b <= 57 }) }) { return .None }
+    let pid = std.num.parse_u64(ps[0]) catch { _ => return .None }
+    if pid == 0 || pid > 4_294_967_295 { .None } else { .Some(pid) }
+}
+/// Whether what is in a half file can only come from Etch. An empty one holds nothing that anybody could miss.
+pub fn is_own_half(b: [u8]) -> bool { b.len == 0 || like_a_page(b) || begins_signed(b) }
+
+/// Has a process of its own clear up beside a file that was just written, when there is something to clear up.
+pub fn halves_go(file: str) needs { std.sys.Process, std.sys.Fs } {
+    let f = file.replace("\\", "/")
+    let to = "${if is_absolute(f) { "" } else { "./" }}${f[0..f.len() - leaf(f).len()]}"
+    if !(try { std.sys.Fs.list(to)?.any({ e => half_of(e.name).is_some() }) } catch { _ => false }) { return }
+    let me = std.sys.Process.self_path() catch { _ => return }
+    let ask = std.sys.command(me)
+    ask.args = ["keeper", "halves", to]
+    match try std.sys.spawn_io(ask, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) { .Ok(child) => { match child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child: left, error: _ } = e; left.abort() } } }, .Err(_) => {} }
+}
+/// Takes away what an Etch that was ended in the middle of a write left in a folder. Anything that isn't surely Etch's, or whose process may still run, stays.
+pub fn clear_halves(folder: str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Win } {
+    let all = std.sys.Fs.list(folder) catch { _ => return }
+    for e in all {
+        let .Some(pid) = half_of(e.name) else { continue }
+        let path = "$folder${e.name}"
+        let s = std.sys.Fs.lstat(path) catch { _ => continue }
+        if s.kind != .File { continue }
+        let b = std.sys.Fs.read(path) catch { _ => continue }
+        if !is_own_half(b) { continue }
+        if still_runs(pid, (s.modified.ns / 1_000_000).to_u64()) { continue }
+        let _ = try std.sys.Fs.remove(path)
+    }
+}
+
+/// The whole path of a file, as a person can open it: `../a.png` in C:/work/shop is C:/work/a.png.
+pub fn whole_path(file: str, root: str) -> str needs { std.sys.Fs } {
+    let f = file.replace("\\", "/")
+    let home = root.replace("\\", "/")
+    while home.len() > 1 && home.ends_with("/") { home = home[0..home.len() - 1].clone() }
+    if !is_absolute(f) { if home == "" { return f }; f = if home == "/" { "/$f" } else { "$home/$f" } }
+    if !f.split("/").any({ p => p == ".." || p == "." }) { return f }
+    // The system knows where a folder leads that is a link.
+    let name = leaf(f)
+    let folder = f[0..f.len() - name.len()].clone()
+    let real = (std.sys.Fs.resolve(folder) catch { _ => folded(folder) }).replace("\\", "/")
+    if real.starts_with("//?/UNC/") { real = "//${real[8..real.len()]}" } else if real.starts_with("//?/") { real = real[4..real.len()].clone() }
+    if real.ends_with("/") { "$real$name" } else { "$real/$name" }
+}
+priv fn folded(path: str) -> str {
+    let out: Vec<str> = []
+    for p in path.split("/") { if p == "." || (p == "" && out.len() > 0) { continue }; if p == ".." { if out.len() > 1 { let _ = try out.pop() } } else { out.push(p.clone()) } }
+    std.text.join(out, "/")
+}

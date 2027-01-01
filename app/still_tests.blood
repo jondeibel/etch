@@ -1,0 +1,45 @@
+namespace app
+
+test "the size of a picture file is read as people write it, or refused with what would do" {
+    for t in ["1200x630", "1200 × 630", "1200 by 630", "1200x630px", " 1200 X 630 "] { let (w, h, why) = size_in(t); assert w == 1200 && h == 630 && why == "" }
+    assert size_in("1080").0 == 1080 && size_in("1080").1 == 0 && size_in("").0 == 1440
+    assert size_in("big").2.contains("such as 1200x630") && size_in("40x30").2.contains("too small") && size_in("9000x200").2.contains("too large") && size_in("8000x8000").2 != ""
+}
+
+test "a picture file goes where it was asked for, and is always a PNG" {
+    assert file_for("sales", "C:\\work\\shop\\") == ("C:/work/shop/sales.png", "") && file_for("./out/a.PNG", "/home/a") == ("/home/a/out/a.PNG", "")
+    assert file_for("C:\\x\\a.png", "") == ("C:/x/a.png", "") && file_for("/tmp/plots/", "") == ("/tmp/plots/chart.png", "")
+    assert file_for("a.jpg", "/w").1.contains("a.png") && file_for("plan.svg", "/w").1.contains("PNG") && file_for("a", "").1.contains("whole path") && file_for("  ", "/w").1 != ""
+}
+
+test "Etch knows its own picture files, and a file of anybody else is never written over" {
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 4, 176, 0, 0, 2, 118, 8, 6, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+    assert png_size(png) == (1200, 630) && !is_signed(png)
+    let ours = signed(png)
+    assert png_size(ours) == (1200, 630) && is_signed(ours) && signed(png) == ours
+    // One that somebody changed afterwards is theirs.
+    let drawn = ours.clone()
+    drawn[drawn.len() - 5] = 7
+    assert png_size(drawn) == (1200, 630) && !is_signed(drawn) && !is_signed(ours[0..ours.len() - 1])
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.write_text("/w/notes.png", "not a picture at all")?
+        assert in_the_way("/w/notes.png").contains("is there already") && in_the_way("/w/new.png") == ""
+        let d = Desk.new("/home/etch")
+        d.root = "/w"
+        std.sys.write_text("/w/a.csv", "k,n\na,1\nb,3\n")?
+        let said: Vec<str> = []
+        for (file, spec, size) in [("notes.png", "bar y=k x=n", ""), ("new.gif", "bar y=k x=n", ""), ("new.png", "facts", ""), ("new.png", "bar y=k x=n", "12"), ("new.png", "bar y=k x=nope", "")] {
+            let v = sent(mut d, "{\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"save\",\"arguments\":{\"data\":\"/w/a.csv\",\"spec\":\"$spec\",\"file\":\"$file\",\"size\":\"$size\"}}}")
+            said.push(text_at(v, "/result/content/0/text"))
+            // Nothing is left to be written later.
+            assert d.order.is_none() && !d.saving
+        }
+        assert said[0].contains("is there already") && said[1].contains(".png") && said[2].contains("nothing to save") && said[3].contains("too small") && said[4].starts_with("WRONG")
+        let _ = sent(mut d, "{\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"save\",\"arguments\":{\"data\":\"/w/a.csv\",\"spec\":\"bar y=k x=n\",\"file\":\"new.png\",\"size\":\"1200x630\",\"dark\":true}}}")
+        let .Some(o) = d.order.clone() else { assert false; return }
+        assert o.order.file == "/w/new.png" && o.order.wide == 1200 && o.order.high == 630 && o.order.dark
+        // Words such as "the person sees" would be wrong: nobody is shown anything.
+        assert !o.text.contains("The person sees")
+    }
+}

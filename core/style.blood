@@ -6,7 +6,10 @@ namespace core
 pub struct Wear { pub words: Vec<str> = [], pub round: f64 = -1.0, pub thick: f64 = 0.0, pub fade: f64 = 0.0, pub tint: str = "", pub to: str = "" }
 
 /// Colours are `#rrggbb`. Of two papers or inks the second is for dark mode; `names` gives single names their colour.
-pub struct Style { pub colors: Vec<str> = [], pub names: Vec<(str, str)> = [], pub ramp: Vec<str> = [], pub poles: Vec<str> = [], pub paper: Vec<str> = [], pub ink: Vec<str> = [], pub font: str = "", pub title: str = "", pub plain: bool = false, pub live: bool = false, pub wear: Wear }
+pub struct Style {
+    /// The side the small print stands on, as SVG says it.
+    pub foot: str = "",
+    pub colors: Vec<str> = [], pub names: Vec<(str, str)> = [], pub ramp: Vec<str> = [], pub poles: Vec<str> = [], pub paper: Vec<str> = [], pub ink: Vec<str> = [], pub font: str = "", pub title: str = "", pub plain: bool = false, pub bold: Vec<str> = [], pub live: bool = false, pub wear: Wear }
 
 pub fn Style.new() -> Style { Style { wear: Wear {} } }
 
@@ -65,7 +68,8 @@ priv fn colours(toks: [Tok], mut i: u64, key: str) -> Vec<str> fails { Fault } {
     while i < toks.len() {
         if toks[i].t == .Sym && toks[i].s == "," { i += 1; continue }
         if i + 1 < toks.len() && toks[i + 1].t == .Sym && toks[i + 1].s == "=" { break }
-        let .Some(c) = colour_of(toks[i].s) else {
+        // The ink of the page can be one of the colours, too.
+        let .Some(c) = (if one_of(key, ["colors", "colours", "color", "palette"]) { name_tint(toks[i].s) } else { colour_of(toks[i].s) }) else {
             if out.len() > 0 && (toks[i].t != .Sym) && (toks[i - 1].t != .Sym) { break }
             fail .Say { text: "`${toks[i].s}` after `$key=` is no colour; write names or hex, such as `$key=teal,#f4a261`" }
         }
@@ -75,6 +79,15 @@ priv fn colours(toks: [Tok], mut i: u64, key: str) -> Vec<str> fails { Fault } {
     if out.len() == 0 { fail .Say { text: "`$key=` needs a colour, such as `$key=teal` or `$key=#2a9d8f`" } }
     out
 }
+
+/// The same where `ramp=` can also have the name of a ready one.
+priv fn colours_at(toks: [Tok], mut i: u64, key: str) -> Vec<str> fails { Fault } {
+    if key == "ramp" { if known_ramp(lower(toks[i].s)) is .Some(r) { i += 1; return r } }
+    colours(toks, mut i, key)?
+}
+
+/// The colour a name is given: any colour, or `ink`, which is dark on a light page and light on a dark one.
+pub fn name_tint(t: str) -> Option<str> { if one_of(lower(t), ["ink", "text"]) { .Some("ink") } else { colour_of(t) } }
 
 /// Lays one `style …` line over the look so far.
 pub fn read_style(toks: [Tok], mut st: Style) fails { Fault } {
@@ -111,7 +124,7 @@ pub fn read_style(toks: [Tok], mut st: Style) fails { Fault } {
             }
         }
         // Anything else is a name from the data and its colour.
-        if i + 2 < toks.len() { if colour_of(toks[i + 2].s) is .Some(c) { st.names.retain({ q => lower(q.0) != w }); st.names.push((raw, c)); i += 3; continue } }
+        if i + 2 < toks.len() { if name_tint(toks[i + 2].s) is .Some(c) { st.names.retain({ q => lower(q.0) != w }); st.names.push((raw, c)); i += 3; continue } }
         fail .Say { text: "`$raw=` needs a colour, as in `$raw=teal`; the keys are colors ramp poles paper ink font title round thick opacity" }
     }
 }
@@ -132,6 +145,7 @@ pub fn colour_of(t: str) -> Option<str> {
     let s = lower(t)
     if s.starts_with("#") {
         let h = s[1..s.len()].clone()
+        if !h.is_ascii() { return .None }
         // A fourth part says how much shows through, which isn't a matter of colour.
         if h.len() == 4 || h.len() == 8 { h = h[0..h.len() / 4 * 3].clone() }
         if h.len() == 3 { h = "${h[0..1]}${h[0..1]}${h[1..2]}${h[1..2]}${h[2..3]}${h[2..3]}" }
@@ -172,7 +186,8 @@ pub fn Wear.json(w: Wear) -> str {
 /// Gives the names that were handed a colour that colour.
 pub fn Style.tinted(st: Style, mut p: Paint) {
     if p.job != .Which && p.job != .Step { return }
-    for q in st.names { for i in 0..p.names.len() { if i < p.tokens.len() && lower(p.names[i]) == lower(q.0) { p.tokens[i] = q.1.clone() } } }
+    for q in st.names { for i in 0..p.names.len() { if i < p.tokens.len() && alike_named(p.names[i], q.0) { p.tokens[i] = q.1.clone() } } }
+    if st.colors.len() == 0 { make_way(mut p) }
     p.folded = std.num.min(p.folded, p.tokens.count({ t => t == "other" }))
 }
 
@@ -216,7 +231,7 @@ pub fn alike_tints(st: Style, legend: [(str, str)], mut s: Said) {
         if l.0.starts_with("#") { used.push((l.0.clone(), l.1.clone())); continue }
         if !l.0.starts_with("s") { continue }
         let k = std.num.parse_f64(l.0[1..l.0.len()]) ?? 0.0
-        if k >= 1.0 && k.to_u64() <= st.colors.len() { used.push((st.colors[k.to_u64() - 1].clone(), l.1.clone())) }
+        if k >= 1.0 && k.to_u64() <= st.colors.len() && st.colors[k.to_u64() - 1].starts_with("#") { used.push((st.colors[k.to_u64() - 1].clone(), l.1.clone())) }
     }
     for i in 0..used.len() { for j in i + 1..used.len() {
         let (all, some) = seen_apart(used[i].0, used[j].0)
@@ -225,3 +240,22 @@ pub fn alike_tints(st: Style, legend: [(str, str)], mut s: Said) {
         return
     } }
 }
+
+/// The first seven of the usual colours as they are on a light page, in the order they are given out.
+priv const USUAL: [str; 7] = ["#257de0", "#f47230", "#00a088", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2"]
+/// A colour picked by hand can look like the usual one of another name. That name then takes one that is still free.
+priv fn make_way(mut p: Paint) {
+    let picked: Vec<str> = [t.clone() for t in p.tokens if t.starts_with("#")]
+    if picked.len() == 0 || p.job != .Which { return }
+    let near: Vec<bool> = [picked.any({ q => seen_apart(q, u).0 < 11.0 }) for u in USUAL]
+    for i in 0..p.tokens.len() {
+        for k in 0..USUAL.len() {
+            if p.tokens[i] != "s${k + 1}" || !near[k] { continue }
+            for j in 0..USUAL.len() { if !near[j] && !p.tokens.contains("s${j + 1}") { p.tokens[i] = "s${j + 1}"; break } }
+            break
+        }
+    }
+}
+
+/// How bright a colour is, from 0 for black to 1 for white.
+pub fn bright(hex: str) -> f64 { let l = light_of(hex); 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] }

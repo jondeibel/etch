@@ -1,0 +1,68 @@
+/// Boxes that share a place stand side by side in it, so that none hides another.
+namespace core
+
+/// How many boxes the fullest place holds, how many of them fit across, and for each box which one of how many it is.
+priv struct Shelves { priv nth: Vec<u64>, priv of: Vec<u64>, priv most: u64, priv across: u64 }
+
+/// `room` is how wide one place is.
+priv fn shelved(w: Drawn, room: f64) -> Shelves {
+    let n = w.r.n
+    let s = Shelves { nth: Vec.filled(n, 0), of: Vec.filled(n, 1), most: 1, across: 1 }
+    if w.r.mark != .Box || w.r.canvas || is_placed(w.r) { return s }
+    let places: Map<str, u64> = Map.new()
+    let keys: Vec<str> = []
+    let wide: f64 = 0.0
+    for i in 0..n {
+        let k = "${value_in(w.x, i)}/${value_in(w.x2, i)}/${value_in(w.y, i)}/${value_in(w.y2, i)}/${if w.r.each is .Some(e) { value_in(e.nums, i) } else { 0.0 }}"
+        let had = places.get_cloned_str(k) ?? 0
+        s.nth[i] = had
+        places.insert(k.clone(), had + 1)
+        keys.push(k)
+        if w.r.label is .Some(l) { wide = std.f64.max(wide, width_of(label_at(l, i), "label")) }
+    }
+    for i in 0..n { s.of[i] = places.get_cloned_str(keys[i]) ?? 1; s.most = std.num.max(s.most, s.of[i]) }
+    s.across = std.num.clamp(std.f64.max(room / (std.f64.max(wide, 20.0) + 14.0), 1.0).to_u64(), 1, s.most)
+    s
+}
+priv fn value_in(v: [f64], i: u64) -> f64 { if i < v.len() { v[i] } else { 0.0 } }
+
+/// On how many lines the boxes of the fullest place stand.
+priv fn shelf_lines(s: Shelves) -> u64 { (s.most + s.across - 1) / s.across }
+
+/// The part of a place that box `i` gets. All are equally large, and those of a row begin at its left.
+priv fn shelf_at(s: Shelves, i: u64, at: place.Rect, left: bool) -> place.Rect {
+    if s.most < 2 { return at.clone() }
+    let (w, h) = (at.w / s.across.to_f64(), at.h / shelf_lines(s).to_f64())
+    let (line, col) = (s.nth[i] / s.across, s.nth[i] % s.across)
+    let here = std.num.min(s.of[i] - line * s.across, s.across)
+    let lines = (s.of[i] + s.across - 1) / s.across
+    let x = at.x + (if left { 0.0 } else { (at.w - w * here.to_f64()) / 2.0 }) + w * col.to_f64()
+    place.Rect { x, y: at.y + (at.h - h * lines.to_f64()) / 2.0 + h * line.to_f64(), w, h }
+}
+
+/// How high one place has to be for its boxes: a line of words each, or a small picture.
+priv fn shelf_high(w: Drawn, f: Frame, plot_w: f64) -> f64 {
+    if w.r.mark != .Box { return 0.0 }
+    let s = shelved(w, plot_w / (if f.x.kind == .Band { std.num.max(f.x.levels.len(), 1).to_f64() } else { 1.0 }))
+    if w.r.holds { return 118.0 * shelf_lines(s).to_f64() }
+    if s.most > 1 { 24.0 * shelf_lines(s).to_f64() } else { 0.0 }
+}
+
+/// Draws what is indented under boxes that stand on axes, and says so when it has no room or no box to go into.
+priv fn hold_kids(d: data.Data, rs: [Ready], layers: [Layer], mut o: Out, mut s: Said, mut pal: Palette) {
+    for l in layers {
+        if l.kids.len() == 0 { continue }
+        for r in rs {
+            if r.at != l.at { continue }
+            let line = l.kids[0].at
+            if r.mark != .Box { add(mut s.look, "line $line: nothing can be drawn inside ${show_mark(r.mark)}s, so this line is left out; without its indent it is drawn over them"); break }
+            let inner = Vec.from_fn(r.n, { i => if o.spots.get_cloned_str(r.ids[i]) is .Some(b) { inside_of(b) } else { place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } } })
+            if !inner.any({ b => has_room(b) }) { add(mut s.look, "line $line: the boxes are too small to hold a picture, so this line is left out; names on both axes, `pack` or `grid` give them room"); break }
+            fill_boxes(d, r, l.kids, inner, mut o, mut s, mut pal)
+            break
+        }
+    }
+}
+/// What is left of a box under its name.
+priv fn inside_of(b: place.Rect) -> place.Rect { place.Rect { x: b.x + 6.0, y: b.y + 22.0, w: b.w - 12.0, h: b.h - 28.0 } }
+priv fn has_room(b: place.Rect) -> bool { b.w >= 24.0 && b.h >= 14.0 }

@@ -1,0 +1,158 @@
+/// The lines a picture was drawn from, as a page to send may show them: a value that the picture doesn't show is written `…`.
+namespace core
+
+priv struct Mask { priv d: data.Data, priv names: Vec<str>, priv odd: Vec<str>, priv open: Vec<str>, priv seen: Vec<str> }
+
+/// `specs` without the values that nobody can see in the picture `a`, such as the names that a `where` leaves out.
+pub fn specs_to_send(d: data.Data, specs: [str], a: Answer) -> Vec<str> {
+    let seen: Vec<str> = []
+    for v in a.views { seen.push(lower(v.scene)); for q in v.steps { seen.push(lower(q.scene)) } }
+    let m = Mask { d: d.clone(), names: odd_names([s.name.clone() for s in d.sets], all_names(d)), odd: odd_values(d, std.text.join(specs.to_vec(), "\n")), open: a.open.clone(), seen }
+    [m.spec(t) for t in specs]
+}
+priv fn Mask.spec(m: Mask, spec: str) -> str {
+    let drawing = false
+    let out: Vec<str> = []
+    for line in spec.split("\n") {
+        if line.contains("<svg") { drawing = true }
+        out.push(if drawing { m.in_braces(line) } else { std.text.join([m.line(t) for t in line.split(";;")], ";;") })
+        if line.contains("</svg>") { drawing = false }
+    }
+    std.text.join(out, "\n")
+}
+
+/// One line or one formula. A remark isn't part of the picture and stays out, and so does what can't be read.
+priv fn Mask.line(m: Mask, s: str) -> str {
+    let toks = try { lex(s, m.names, m.odd)? } catch { Fault.Say { .. } => { return "…" } }
+    if toks.len() == 0 { return "" }
+    let hide: Vec<bool> = Vec.filled(toks.len(), false)
+    for i in 0..toks.len() {
+        if i > 0 && compares(toks[i]) && m.is_test(toks, i) { m.values_after(toks, i, mut hide) }
+        // A name that is given to a formula or to `focus=`, or that is one of a list there.
+        if (toks[i].t == .Quote || toks[i].t == .Word) && looks_for(toks, i) && !m.is_column(toks, i) && !m.shown(toks[i].s) && m.in_data(toks[i].s) { hide[i] = true }
+    }
+    let out = s[0..toks[0].at].clone()
+    for i in 0..toks.len() {
+        let end = if i + 1 < toks.len() { toks[i + 1].at } else { tok_end(s, toks[i]) }
+        let whole = s[toks[i].at..end].clone()
+        let own = whole.trim_end().clone()
+        out.push(if hide[i] { "…" } else if toks[i].t == .Quote && own.contains("{") { m.in_braces(own) } else { own.clone() })
+        out.push(whole[own.len()..whole.len()])
+    }
+    out
+}
+
+/// Text with formulas in it, such as a title: only the formulas can hold a test.
+priv fn Mask.in_braces(m: Mask, s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let .Some(a) = std.text.find_byte_from(s, i, { c => c == 123 }) else { break }
+        let .Some(e) = std.text.find_byte_from(s, a, { c => c == 125 }) else { break }
+        out.push(s[i..a + 1])
+        let inner = s[a + 1..e].clone()
+        // A colon begins how a number is written, and is no part of the formula.
+        out.push(if inner.contains("=") || inner.contains("(") { m.line(inner) } else { inner })
+        out.push("}")
+        i = e + 1
+    }
+    out.push(s[i..s.len()])
+    out
+}
+
+/// Whether a word stands where a name is looked for: in a formula, after `focus=`, or further along such a list.
+priv fn looks_for(toks: [Tok], i: u64) -> bool {
+    let k = i
+    while k > 1 && toks[k - 1].t == .Sym && one_of(toks[k - 1].s, [",", "|"]) && toks[k - 2].t != .Sym { k -= 2 }
+    if k == 0 || toks[k - 1].t != .Sym { return false }
+    if toks[k - 1].s == "=" { return k > 1 && one_of(lower(toks[k - 2].s), ["focus", "vs"]) }
+    let depth: i64 = 0
+    for q in 0..k { if toks[q].t == .Sym { if toks[q].s == "(" { depth += 1 }; if toks[q].s == ")" { depth -= 1 } } }
+    depth > 0 && one_of(toks[k - 1].s, ["(", ",", "|"])
+}
+
+priv fn compares(t: Tok) -> bool { t.t == .Sym && one_of(t.s, ["=", "!=", "<", ">", "<=", ">=", "~"]) || t.t == .Word && one_of(lower(t.s), ["has", "contains", "is", "in"]) }
+priv fn joins_tests(t: Tok) -> bool { t.t == .Word && one_of(lower(t.s), ["where", "and", "or", "not"]) }
+
+/// Whether this sign compares something, and doesn't only give a key its value.
+priv fn Mask.is_test(m: Mask, toks: [Tok], i: u64) -> bool {
+    if toks[i].t == .Word && !(toks[i - 1].t == .Word && m.is_column(toks, i - 1) || toks[i - 1].s == ")") { return false }
+    if toks[i].s != "=" || toks[i - 1].t != .Word { return true }
+    let first = i == 1 || !(joins_tests(toks[i - 2]) || toks[i - 2].t == .Sym && toks[i - 2].s != ")")
+    !(first && (key_of(lower(toks[i - 1].s)).is_some() || !m.is_column(toks, i - 1)))
+}
+
+/// Marks the values that something is compared with, unless the picture shows them.
+priv fn Mask.values_after(m: Mask, toks: [Tok], i: u64, mut hide: Vec<bool>) {
+    // What is compared stands before the sign.
+    let shut = false
+    let k = i
+    let depth: i64 = 0
+    while k > 0 {
+        k -= 1
+        let t = toks[k]
+        if t.t == .Sym && (t.s == ")" || t.s == "]") { depth += 1 }
+        if t.t == .Sym && (t.s == "(" || t.s == "[") { depth -= 1; if depth < 0 { break } }
+        if depth == 0 && (joins_tests(t) || t.t == .Sym && one_of(t.s, [",", "=", "&", "|"])) { break }
+        if t.t == .Word && m.is_column(toks, k) && !m.is_open(t.s) { shut = true }
+    }
+    let not = toks[i].s == "!="
+    // In a call such as `if(name=A,0,pay)` the comma leads to what else the call is given.
+    let inner: i64 = 0
+    for q in 0..i { if toks[q].t == .Sym { if toks[q].s == "(" { inner += 1 }; if toks[q].s == ")" { inner -= 1 } } }
+    let j = i + 1
+    depth = 0
+    while j < toks.len() {
+        let t = toks[j]
+        if t.t == .Sym && (t.s == "(" || t.s == "[") { depth += 1 }
+        if t.t == .Sym && (t.s == ")" || t.s == "]") { depth -= 1; if depth < 0 { return } }
+        if depth == 0 && (joins_tests(t) || t.t == .Word && one_of(lower(t.s), ["top", "by"])) { return }
+        if depth == 0 && inner > 0 && t.t == .Sym && t.s == "," { return }
+        // `region=EU, color=team`: the next key.
+        if j > i + 1 && j + 1 < toks.len() && t.t == .Word && compares(toks[j + 1]) { return }
+        if j > i + 1 && depth == 0 && t.t != .Sym && toks[j - 1].t != .Sym { return }
+        let named = t.t == .Word && (m.is_column(toks, j) || j + 1 < toks.len() && toks[j + 1].t == .Sym && toks[j + 1].s == "(")
+        if t.t != .Sym && !named {
+            let text = t.t == .Quote || t.t == .Word
+            if shut || text && (not || !m.shown(t.s)) { hide[j] = true }
+        }
+        j += 1
+    }
+}
+
+priv fn Mask.is_column(m: Mask, toks: [Tok], i: u64) -> bool {
+    if toks[i].t != .Word { return false }
+    let w = last_name(toks[i].s)
+    m.d.sets.any({ s => find_col(s, w).is_some() || find_col(s, toks[i].s).is_some() || lower(s.name) == lower(toks[i].s) })
+}
+priv fn last_name(w: str) -> str { let parts = w.split("."); let k: u64 = 0; let out = ""; for p in parts { out = p.clone(); k += 1 }; if k > 1 { out } else { w.clone() } }
+priv fn Mask.is_open(m: Mask, w: str) -> bool {
+    for s in m.d.sets { for name in [w.clone(), last_name(w)] { if find_col(s, name) is .Some(c) { if m.open.contains(lower(s.cols[c].name)) { return true } } } }
+    false
+}
+/// Whether the picture has this text anywhere.
+priv fn Mask.shown(m: Mask, t: str) -> bool {
+    let want = lower(t)
+    if want == "" { return true }
+    for q in m.seen {
+        let from: u64 = 0
+        while from < q.len() {
+            let .Ok(k) = (try std.text.find(q[from..q.len()], want)) else { break }
+            let (a, e) = (from + k, from + k + want.len())
+            if !(a > 0 && (wordy(q.byte(a - 1)) || digit(q.byte(a - 1)))) && !(e < q.len() && (wordy(q.byte(e)) || digit(q.byte(e)))) { return true }
+            from = a + 1
+            while from < q.len() && q.byte(from) >= 128 && q.byte(from) < 192 { from += 1 }
+        }
+    }
+    false
+}
+priv fn Mask.in_data(m: Mask, t: str) -> bool { let want = lower(t); m.d.sets.any({ s => s.cols.any({ c => c.kind == .Text && c.texts.any({ q => lower(q) == want }) }) }) }
+
+/// Where the last thing on a line ends. A remark may follow it.
+priv fn tok_end(s: str, t: Tok) -> u64 {
+    let b = s.byte(t.at)
+    if b != 34 && b != 39 && b != 96 { return std.num.min(t.at + t.s.len(), s.len()) }
+    let e = std.text.find_byte_from(s, t.at + 1, { c => c == b }) ?? s.len() - 1
+    while in_open_brace(s, t.at + 1, e) { let .Some(z) = std.text.find_byte_from(s, e + 1, { c => c == b }) else { break }; e = z }
+    e + 1
+}

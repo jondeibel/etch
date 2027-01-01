@@ -2,13 +2,15 @@ namespace place
 
 /// Width in px of text in the page font `system-ui, "Segoe UI", Roboto, sans-serif`: the widest it comes out on Windows, macOS or Android. `bold` is weight 600.
 pub fn text_w(t: str, size: f64, bold: bool) -> f64 {
-    let w = Widths { a: 0, b: 0, c: 0, joined: false }
-    for ch in t.chars() { w.add(ch, bold) }
+    let w = Widths { a: 0, b: 0, c: 0, joined: false, flag: false }
+    let strong = bold
+    // Two characters that take no room stand around words in bold.
+    for ch in t.chars() { if ch == 0x91 { strong = true } else { if ch == 0x92 { strong = bold } else { w.add(ch, strong) } } }
     w.most() * em(size)
 }
 
 /// Running width in each of the three fonts, in thousandths of the font size.
-@derive(Copy) priv struct Widths { priv a: u64, priv b: u64, priv c: u64, priv joined: bool }
+@derive(Copy) priv struct Widths { priv a: u64, priv b: u64, priv c: u64, priv joined: bool, priv flag: bool }
 
 priv fn em(size: f64) -> f64 { std.f64.clamp(sane(size, 0.0), 0.0, 1.0e6) / 1000.0 }
 
@@ -18,25 +20,68 @@ priv fn Widths.add(mut w: Widths, c: u32, bold: bool) {
     if c >= 32 && c < 127 {
         let i = (c - 32).to_u64()
         w.joined = false
+        w.flag = false
         if bold { w.a += SEGOE_BOLD[i].to_u64(); w.b += ROBOTO_BOLD[i].to_u64(); w.c += INTER_BOLD[i].to_u64() }
         else { w.a += SEGOE[i].to_u64(); w.b += ROBOTO[i].to_u64(); w.c += INTER[i].to_u64() }
         return ()
     }
-    let same = other_w(c, bold)
-    // A joiner makes one picture of the emoji on both sides.
-    if w.joined { same = 0 }
+    // A joiner makes one picture of the emoji on both sides, and two letters of a flag are one flag.
+    let same = if w.glues(c) { 0 } else { other_w(c, bold) }
     w.joined = c == 0x200d
+    w.flag = is_flag(c) && !w.flag
     w.a += same
     w.b += same
     w.c += same
 }
+
+priv fn is_flag(c: u32) -> bool { c >= 0x1f1e6 && c <= 0x1f1ff }
+
+/// Whether `c` is one letter or picture with what stands before it.
+priv fn Widths.glues(w: Widths, c: u32) -> bool { w.joined || (w.flag && is_flag(c)) || (c >= 127 && other_w(c, false) == 0) }
+
+/// How long a text is to a reader, in letters. An accent on its own counts as none, and a sign as wide as 東 or an emoji as two.
+pub fn long_as(t: str) -> u64 {
+    let w = Widths { a: 0, b: 0, c: 0, joined: false, flag: false }
+    let n: u64 = 0
+    for c in t.chars() { n += letters_of(w, c); w.add(c, false) }
+    n
+}
+priv fn letters_of(w: Widths, c: u32) -> u64 { if w.glues(c) { 0 } else { if c >= 0x1100 && other_w(c, false) >= 1000 { 2 } else { 1 } } }
+
+/// The start of a text, at most `most` letters long as `long_as` counts them, and never a part of a letter or an emoji.
+pub fn start_of(t: str, most: u64) -> str {
+    let w = Widths { a: 0, b: 0, c: 0, joined: false, flag: false }
+    let (n, at): (u64, u64) = (0, 0)
+    for c in t.chars() {
+        n += letters_of(w, c)
+        if n > most { return t[0..at].clone() }
+        w.add(c, false)
+        at += bytes_of(c)
+    }
+    t.clone()
+}
+/// A text in the letters that a reader sees, each with how many characters it is written with.
+pub fn signs_of(t: str) -> Vec<(str, u64)> {
+    let w = Widths { a: 0, b: 0, c: 0, joined: false, flag: false }
+    let out: Vec<(str, u64)> = []
+    for c in t.chars() {
+        let own = std.text.from_scalar(c)
+        if out.len() > 0 && w.glues(c) { let k = out.len() - 1; out[k] = ("${out[k].0}$own", out[k].1 + 1) } else { out.push((own, 1)) }
+        w.add(c, false)
+    }
+    out
+}
+priv fn bytes_of(c: u32) -> u64 { if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 } }
+
+/// Accents and vowel signs that stand on or under the letter before, from the first to the last of each run.
+priv const MARKS: [(u32, u32); 41] = [(0x300, 0x36f), (0x483, 0x489), (0x591, 0x5bd), (0x5bf, 0x5bf), (0x5c1, 0x5c2), (0x5c4, 0x5c5), (0x5c7, 0x5c7), (0x610, 0x61a), (0x64b, 0x65f), (0x670, 0x670), (0x6d6, 0x6dc), (0x6df, 0x6e4), (0x6e7, 0x6e8), (0x6ea, 0x6ed), (0x900, 0x902), (0x93a, 0x93a), (0x93c, 0x93c), (0x941, 0x948), (0x94d, 0x94d), (0x951, 0x957), (0x962, 0x963), (0x981, 0x981), (0x9bc, 0x9bc), (0x9c1, 0x9c4), (0x9cd, 0x9cd), (0xbc0, 0xbc0), (0xbcd, 0xbcd), (0xe31, 0xe31), (0xe34, 0xe3a), (0xe47, 0xe4e), (0x1160, 0x11ff), (0x1ab0, 0x1aff), (0x1dc0, 0x1dff), (0x200b, 0x200f), (0x2060, 0x2060), (0x20d0, 0x20f0), (0x3099, 0x309a), (0xfe00, 0xfe0f), (0xfe20, 0xfe2f), (0x1f3fb, 0x1f3ff), (0xe0020, 0xe01ef)]
 
 priv fn other_w(c: u32, bold: bool) -> u64 {
     if c >= 160 && c <= 383 { let i = (c - 160).to_u64(); return if bold { LATIN_BOLD[i] } else { LATIN[i] }.to_u64() }
     if c >= 0x384 && c <= 0x3ce { let i = (c - 0x384).to_u64(); return if bold { GREEK_BOLD[i] } else { GREEK[i] }.to_u64() }
     if c >= 0x400 && c <= 0x45f { let i = (c - 0x400).to_u64(); return if bold { CYRIL_BOLD[i] } else { CYRIL[i] }.to_u64() }
     // Marks on the letter before, joiners and variation signs take no room.
-    if (c >= 0x300 && c <= 0x36f) || (c >= 0x200b && c <= 0x200f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0x1f3fb && c <= 0x1f3ff) { return 0 }
+    for m in MARKS { if c < m.0 { break }; if c <= m.1 { return 0 } }
     // A line break or tab is drawn as a space.
     if c < 32 { return 290 }
     if c < 160 { return 0 }
@@ -66,16 +111,16 @@ priv fn is_loose(b: u8) -> bool { b == 0x2c || b == 0x2d || b == 0x2e || b == 0x
 /// How many bytes of `t` fit in `room`, with the "…" after them if `dots`. Ends where a reader sees a character end.
 priv fn fits(t: str, room: f64, size: f64, bold: bool, dots: bool) -> u64 {
     let e = em(size)
-    let w = Widths { a: 0, b: 0, c: 0, joined: false }
+    let w = Widths { a: 0, b: 0, c: 0, joined: false, flag: false }
     let tail = if dots { other_w(0x2026, bold).to_f64() } else { 0.0 }
     let best: u64 = 0
     let at: u64 = 0
     for c in t.chars() {
-        let glued = w.joined || (c >= 127 && other_w(c, bold) == 0)
+        let glued = w.glues(c)
         if at > 0 && !glued && (w.most() + tail) * e <= room { best = at }
         if !glued && w.most() * e > room { return best }
         w.add(c, bold)
-        at += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+        at += bytes_of(c)
     }
     if (w.most() + tail) * e <= room { t.len() } else { best }
 }
@@ -104,10 +149,47 @@ pub fn wrap(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
     out
 }
 
+/// As `wrap`, in lines about as long as each other, so that no word is left over on the last one.
+pub fn wrap_even(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
+    let out = wrap(t, w, size, bold, lines)
+    if out.len() < 2 || out[out.len() - 1].ends_with("…") { return out }
+    let least: f64 = w * 0.45
+    for q in t.split(" ") { least = std.f64.max(least, text_w(q, size, bold) + 1.0) }
+    let (lo, hi) = (least, w)
+    for _ in 0u64..7 {
+        if hi <= lo { break }
+        let mid = (lo + hi) / 2.0
+        let next = wrap(t, mid, size, bold, out.len() + 1)
+        if next.len() <= out.len() { hi = mid; out = next } else { lo = mid }
+    }
+    out
+}
+
+/// As full as it goes, but no last line of a word or two: the lines above give up some of their width for that.
+pub fn wrap_full(t: str, w: f64, size: f64, bold: bool, lines: u64) -> Vec<str> {
+    let out = wrap(t, w, size, bold, lines)
+    if out.len() < 2 || out[out.len() - 1].ends_with("…") || text_w(out[out.len() - 1], size, bold) >= w * 0.25 { return out }
+    for k in 1u64..12 {
+        let next = wrap(t, w * (1.0 - k.to_f64() * 0.03), size, bold, lines)
+        if next.len() != out.len() { break }
+        if text_w(next[next.len() - 1], size, bold) >= w * 0.25 { return next }
+    }
+    out
+}
+
+/// A measure stays with its number: "60 °C", "3 m".
+priv fn starts_unit(t: str, i: u64) -> bool {
+    let e = i
+    while e < t.len() && t.byte(e) != 0x20 && t.byte(e) != 0x2e && t.byte(e) != 0x2c && t.byte(e) != 0x29 { e += 1 }
+    let unit = t[i..e]
+    ["m", "cm", "mm", "km", "g", "mg", "kg", "t", "s", "ms", "µs", "ns", "h", "min", "°C", "°F", "K", "W", "kW", "MW", "V", "A", "Hz", "kHz", "MHz", "GHz", "B", "KB", "kB", "MB", "GB", "TB", "%", "l", "ml", "px", "°"].any({ q => q == unit })
+}
+
 /// A line may end before byte i: at a space, or beside a sign that joins words.
 priv fn may_break(t: str, i: u64) -> bool {
     let a = t.byte(i - 1)
-    if a == 0x20 || (i < t.len() && t.byte(i) == 0x20) { return true }
+    if a == 0x20 { return !(i > 1 && t.byte(i - 2) >= 0x30 && t.byte(i - 2) <= 0x39 && starts_unit(t, i)) }
+    if i < t.len() && t.byte(i) == 0x20 { return !(a >= 0x30 && a <= 0x39 && starts_unit(t, i + 1)) }
     if i < 2 || i + 1 >= t.len() { return false }
     let b = t.byte(i)
     // Digits stay together: 3.14, 2020-03.

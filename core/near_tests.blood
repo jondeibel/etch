@@ -9,9 +9,23 @@ priv fn put_right(spec: str) -> str {
 }
 
 test "a name with all the words asked for is the column, unless two have them" {
-    let names: Vec<str> = ["queue_nm", "Flight Date", "openedAt", "cost_usd", "cost_eur", "ticket_count", "status"]
-    for (asked, want) in [("queue", "queue_nm"), ("flight", "Flight Date"), ("opened", "openedAt"), ("tickets", "ticket_count"), ("nm queue", "queue_nm")] { assert (near_col(names, asked) ?? "") == want }
-    for asked in ["cost", "count", "start", "stat", "at", "queue name", "", "é"] { assert near_col(names, asked).is_none() }
+    let d = data.read("queue_nm,Flight Date,openedAt,cost_usd,cost_eur,ticket_count,status,price_target,max_wait,unit_weight,home_town,shop_type,rent_eur,floor_area\nA,2024-01-02,2024-02-03,1,2,3,x,4,5,6,Hill,big,7,8\nB,2024-01-03,2024-02-04,2,3,4,y,5,6,7,Vale,small,8,9\n", "hits.csv") ?? data.Data { sets: [], notes: [] }
+    let names = all_names(d)
+    for (asked, want) in [("queue", "queue_nm"), ("flight", "Flight Date"), ("opened", "openedAt"), ("tickets", "ticket_count"), ("nm queue", "queue_nm"), ("weight", "unit_weight"), ("town", "home_town"), ("rent", "rent_eur"), ("area", "floor_area")] { assert (near_col(d, names, asked) ?? "") == want }
+    for asked in ["cost", "count", "start", "stat", "at", "queue name", "", "é", "price", "wait", "shop", "ticket"] { assert near_col(d, names, asked).is_none() }
+}
+
+test "an amount may be named without the word in front of it, unless that makes it another amount" {
+    let d = data.read("home,\"floor area, m²\",target_rent,rooms\nA,40,900,2\nB,60,1200,3\n", "h.csv") ?? data.Data { sets: [], notes: [] }
+    assert near_col(d, all_names(d), "area") == .Some("floor area, m²") && near_col(d, all_names(d), "rent").is_none() && near_col(d, all_names(d), "floor").is_none()
+}
+
+test "who asks for `less` has said which amount it is" {
+    let d = data.read("home,% less energy,price_target,rent\nA,40,900,2\nB,60,1200,3\n", "h.csv") ?? data.Data { sets: [], notes: [] }
+    assert near_col(d, all_names(d), "less") == .Some("% less energy")
+    assert near_col(d, all_names(d), "price").is_none()
+    let two = data.read("home,less_energy,less_water\nA,40,9\nB,60,12\n", "h.csv") ?? data.Data { sets: [], notes: [] }
+    assert near_col(two, all_names(two), "less").is_none()
 }
 
 test "only what stands for a column is put right" {

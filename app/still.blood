@@ -1,0 +1,209 @@
+/// `etch … -o chart.png` and the tool `save`: a picture as a file of exactly the size that was asked for.
+/// It is laid out for that size: the plot takes the height that is there, and letters stay as large as people read them.
+namespace app
+
+/// What was asked for. `high` is 0 when the picture may be as high as it needs.
+pub struct Order { pub file: str, pub wide: u64, pub high: u64, pub dark: bool, pub replace: bool = false }
+/// A file that the server still has to write: which picture, how, and the words that go before it.
+pub struct Ordered { pub at: u64, pub order: Order, pub text: str }
+/// What came of it: the words for the agent, whether there is a file, and the picture as it looks, small enough to be looked at.
+pub struct Framed { pub said: str, pub well: bool, pub late: bool = false, pub seen: Option<Seen> = .None }
+
+/// Without a size it is as wide as a page, with two pixels for each so that it stays sharp.
+priv const USUAL: u64 = 1440
+/// About this much room in points is what a picture looks good in. A larger file has larger letters, not more of nothing.
+priv const ROOMY: f64 = 400_000.0
+priv const LEAST_WIDE: u64 = 200
+priv const LEAST_HIGH: u64 = 120
+priv const MOST_SIDE: u64 = 8000
+priv const MOST_PIXELS: u64 = 40_000_000
+priv const MOST_PNG: u64 = 80_000_000
+/// The first time a browser that hangs is given up earlier, and the second one gets the rest.
+priv const FILE_NS: [u64; 2] = [12_000_000_000, 28_000_000_000]
+/// The page shows a drawing this much larger than it was laid out.
+priv const LARGER: f64 = 1.09
+/// Letters smaller than this, in pixels of the file, are worth a word.
+priv const LEGIBLE: f64 = 9.0
+
+/// Reads `1200x630`, `1200 × 630`, `1200` or nothing, or says what is wrong with it.
+pub fn size_in(t: str) -> (u64, u64, str) {
+    let s = t.lower().replace("px", " ").replace("×", "x").replace("*", "x").replace(",", " ").replace(" by ", "x").trim().clone()
+    if s == "" { return (USUAL, 0, "") }
+    let ps: Vec<str> = [p.trim().clone() for p in s.replace("x", " ").split(" ") if p.trim() != ""]
+    let ns: Vec<u64> = [std.num.parse_u64(p) catch { _ => 0 } for p in ps]
+    if ns.len() == 0 || ns.len() > 2 || ns.contains(0) { return (0, 0, "The size `$t` isn't one. Write the width and the height in pixels, such as 1200x630, or only the width.") }
+    let (w, h) = (ns[0], if ns.len() > 1 { ns[1] } else { 0 })
+    if w < LEAST_WIDE || h > 0 && h < LEAST_HIGH { return (0, 0, "$t is too small for a chart that can be read. The least is ${LEAST_WIDE}x$LEAST_HIGH.") }
+    if w > MOST_SIDE || h > MOST_SIDE || w * std.num.max(h, 1) > MOST_PIXELS { return (0, 0, "$t is too large. A side has at most $MOST_SIDE pixels, and a file 40 million in all, such as 7680x4320.") }
+    (w, h, "")
+}
+/// The two numbers in the head of a PNG.
+pub fn png_size(b: [u8]) -> (u64, u64) {
+    if b.len < 24 || b[1] != 80 || b[2] != 78 || b[3] != 71 { return (0, 0) }
+    (four_at(b, 16), four_at(b, 20))
+}
+priv fn four_at(b: [u8], at: u64) -> u64 { b[at].to_u64() * 16_777_216 + b[at + 1].to_u64() * 65_536 + b[at + 2].to_u64() * 256 + b[at + 3].to_u64() }
+
+/// Etch signs its files, with two notes that every PNG may carry: its name, and a sum over all the rest. That is how it knows later which ones it may replace.
+/// One that somebody drew on afterwards has another sum, and is theirs.
+priv const SIGNED: str = "Software\u{0}Etch"
+priv const SUMMED: str = "Etch\u{0}"
+priv const HEAD: u64 = 33
+pub fn signed(b: [u8]) -> Vec<u8> {
+    if png_size(b).0 == 0 || b.len < HEAD { return b.to_vec() }
+    let out: Vec<u8> = Vec.with_capacity(b.len + 128)
+    out.append_cloned(b[0..HEAD].to_vec())
+    push_note(mut out, SIGNED)
+    push_note(mut out, "$SUMMED${sum_of(b[0..HEAD], b[HEAD..b.len])}")
+    out.append_cloned(b[HEAD..b.len].to_vec())
+    out
+}
+priv fn push_note(mut out: Vec<u8>, text: str) {
+    let note: Vec<u8> = std.bytes.of_str("tEXt$text")
+    push_four(mut out, note.len() - 4)
+    out.append_cloned(note)
+    push_four(mut out, std.hash.crc32(note).to_u64())
+}
+priv fn push_four(mut out: Vec<u8>, n: u64) { for s in [24u64, 16, 8, 0] { out.push(((n >> s) & 255).to_u8()) } }
+priv fn sum_of(a: [u8], b: [u8]) -> str {
+    let all: Vec<u8> = Vec.with_capacity(a.len + b.len)
+    all.append_cloned(a.to_vec()); all.append_cloned(b.to_vec())
+    let sum = std.crypto.sha256(all)
+    let out = ""
+    for i in 0u64..16 { for k in [sum[i] / 16, sum[i] % 16] { let at = k.to_u64(); out.push("0123456789abcdef"[at..at + 1]) } }
+    out
+}
+/// Whether a file begins as Etch's pictures do.
+pub fn begins_signed(b: [u8]) -> bool { png_size(b).0 > 0 && b.len >= HEAD + 8 + SIGNED.len() && b[HEAD + 4..HEAD + 8 + SIGNED.len()] == std.bytes.of_str("tEXt$SIGNED") }
+pub fn is_signed(b: [u8]) -> bool {
+    if png_size(b).0 == 0 { return false }
+    // A note is its length, its kind, its text and a check of four bytes.
+    let first = HEAD + 12 + SIGNED.len()
+    let rest = first + 12 + SUMMED.len() + 32
+    if b.len <= rest || b[HEAD + 4..HEAD + 8 + SIGNED.len()] != std.bytes.of_str("tEXt$SIGNED") { return false }
+    b[first + 4..rest - 4] == std.bytes.of_str("tEXt$SUMMED${sum_of(b[0..HEAD], b[rest..b.len])}")
+}
+
+/// Where a picture file goes, or what is wrong with its name. A name without a folder goes into the project's.
+pub fn file_for(asked: str, root: str) -> (str, str) {
+    let f = asked.trim().replace("\\", "/")
+    if f == "" { return ("", "Give the file a name, such as sales.png.") }
+    let l = f.lower()
+    for e in [".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".bmp", ".tif", ".tiff", ".heic", ".avif", ".ico", ".eps", ".html", ".htm"] { if l.ends_with(e) { return ("", "Etch writes PNG files, so the name has to end in .png, such as ${leaf(f)[0..leaf(f).len() - e.len()]}.png.") } }
+    if f.ends_with("/") { f.push("chart.png") } else if !l.ends_with(".png") { f.push(".png") }
+    if is_absolute(f) { return (f, "") }
+    let home = root.replace("\\", "/")
+    while home.ends_with("/") { home = home[0..home.len() - 1].clone() }
+    if home == "" || f.starts_with("~") { return ("", "Give the whole path of the file, such as C:/work/sales.png.") }
+    while f.starts_with("./") { f = f[2..f.len()].clone() }
+    ("$home/$f", "")
+}
+/// How a page is laid out for a file: points across and down, how many pixels a point has, and how much higher than usual plots are.
+priv struct Sheet { priv w: f64, priv k: f64, priv high: f64 }
+/// How much stands around the drawing on both sides together, as the page has it.
+priv fn margins(w: f64) -> f64 { 2.0 * std.f64.clamp(w * 0.034, 14.0, 36.0) }
+priv fn points(wide: u64, k: f64) -> f64 { std.f64.max(std.f64.round(wide.to_f64() / k), 120.0) }
+
+/// How high the drawing is, from the head of its scene.
+priv fn scene_high(a: core.Answer) -> f64 {
+    if a.views.len() == 0 { return 0.0 }
+    let v = a.views[0]
+    let h = h_in(v.scene)
+    for s in v.steps { h = std.f64.max(h, h_in(s.scene)) }
+    h
+}
+
+priv fn h_in(s: str) -> f64 {
+    let i = std.text.find(s, ",\"h\":") ?? s.len()
+    if i >= s.len() { return 0.0 }
+    let e = i + 5
+    while e < s.len() && (s.byte(e) == 46 || s.byte(e) >= 48 && s.byte(e) <= 57) { e += 1 }
+    std.num.parse_f64(s[i + 5..e]) catch { _ => 0.0 }
+}
+
+/// Draws the picture at `at` for a file of this size. The browser says how high the words over the drawing come out, and the drawing takes the rest.
+/// A computer with much to do may be too slow the first time, so a browser that didn't answer is followed by a new one, once.
+pub fn Desk.framed(mut d: Desk, at: u64, o: Order, mut cam: Camera) -> Framed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let first = d.framed_once(at, o, mut cam, FILE_NS[0])
+    if !first.late { return first }
+    d.framed_once(at, o, mut cam, FILE_NS[1])
+}
+priv fn Desk.framed_once(mut d: Desk, at: u64, o: Order, mut cam: Camera, long: u64) -> Framed needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    if cam.off { return Framed { well: false, said: cam.why_none() } }
+    let p = d.drawn[at].clone()
+    let from = d.find(p.data) catch { NoData { why } => return Framed { well: false, said: "No picture file was written: $why" } }
+    let taken = if o.replace { "" } else { in_the_way(o.file) }
+    if taken != "" { return Framed { well: false, said: taken } }
+    // As in a page to send, only what the picture shows goes along.
+    let rows = core.to_send(d.sources[from].data)
+    let (wide, high) = (o.wide.to_f64(), o.high.to_f64())
+    let k = std.f64.max(if o.high > 0 { std.f64.sqrt(wide * high / ROOMY) } else { wide / 720.0 }, 1.0)
+    let s = Sheet { w: points(o.wide, k), k: 1.0, high: 1.0 }
+    s.k = wide / s.w
+    let until = std.sys.Clock.now() + long
+    let grown = false
+    for turn in 0u64..9 {
+        let across = (s.w - margins(s.w)) / LARGER
+        let a = core.draw(rows, p.spec, across, p.only, s.high, if o.high > 0 { high / wide } else { 0.0 })
+        if !a.ok || a.views.len() == 0 { return Framed { well: false, said: "No picture file was written: there is nothing to draw at this size." } }
+        let none: Vec<core.View> = []
+        let (payload, fits) = pack([a.views[0].clone()], none, "", "", ROOM * 4, ",\"still\":1")
+        if !fits { return Framed { well: false, said: "No picture file was written: the picture has too many marks. Filter, take the top ones, or group them." } }
+        let tall = if o.high > 0 { high / s.k } else { 0.0 }
+        let came = cam.settle(page_of(payload), o.dark, s.w, tall, s.k, until) catch { _ => return Framed { well: false, said: "No picture file was written: the browser at ${cam.browser} didn't answer in time, twice. Try again when the computer has less to do.", late: true } }
+        let last = turn == 8
+        if o.high > 0 && !last {
+            let room = tall - (came.full - came.stage)
+            let has = came.full
+            // Too high for its place, or with room to spare that it could use.
+            if has > tall + 0.5 || has < tall * 0.97 {
+                let to = high_for(rows, p, across, std.f64.max(room, 1.0) / LARGER, high / wide)
+                if to is .Some(q) { if std.f64.abs(q - s.high) > 0.004 * s.high { s.high = q; continue } }
+                if has > tall + 0.5 {
+                    // Even the lowest plot is too much, as with many rows: smaller letters make room.
+                    let less = std.f64.clamp(std.f64.sqrt(tall / has), 0.6, 0.95)
+                    s.w = points(o.wide, s.k * less); s.k = wide / s.w; s.high = 1.0; grown = true
+                    continue
+                }
+                // A drawing with a height of its own is shown larger while it fits.
+                if !grown && has < tall * 0.8 {
+                    let more = std.f64.min(std.f64.sqrt(tall / has), 1.45)
+                    let was = s.clone()
+                    s.w = points(o.wide, s.k * more); s.k = wide / s.w; grown = true
+                    if s.w < 300.0 { s = was } else { continue }
+                }
+            }
+        }
+        let down = if o.high > 0 { tall } else { came.full }
+        let high_px = if o.high > 0 { o.high } else { std.num.min(std.f64.round(came.full * s.k).to_u64(), MOST_SIDE * 2) }
+        let got = cam.take(o.wide, high_px, s.w, down, s.k, until) catch { _ => return Framed { well: false, said: "No picture file was written: the browser at ${cam.browser} didn't answer in time, twice. Try again when the computer has less to do.", late: true } }
+        let (there, why) = written(o.file, signed(got.0), .Picture, o.replace)
+        if why == "" { halves_go(o.file) }
+        if why != "" { return Framed { well: false, said: why } }
+        let said = "${if there { "Replaced the earlier picture" } else { "Saved" }} ${o.file.replace("\\", "/")}, ${got.1} x ${got.2} pixels, ${if o.dark { "dark" } else { "light" }}."
+        if came.moment != "" { said.push(" It plays on a page; the file shows moment ${came.moment}.") }
+        if a.views.count({ v => !v.made }) > 1 { said.push(" The file shows the first of ${a.views.count({ v => !v.made })} pictures.") }
+        let small = 11.0 * LARGER * s.k
+        if small < LEGIBLE { let up = LEGIBLE * 1.1 / small; said.push("\nLook: its small words are only ${std.f64.round(small).to_u64()} pixels high, since so much is in it. ${std.f64.ceil(wide * up / 50.0).to_u64() * 50}${if o.high > 0 { "x${std.f64.ceil(high * up / 50.0).to_u64() * 50}" } else { "" }} would be enough, or fewer rows.") }
+        if o.high > 0 && came.full > tall + 1.0 { said.push("\nLook: the picture doesn't fit into this size, and its foot is cut off. Show less of it, or ask for a higher file.") }
+        for l in a.check.split("\n") { if l.starts_with("Look: ") && !p.check.contains(l) { said.push("\n${l.trim()} (at this size)") } }
+        if a.phone != "" { said.push("\nLook: at this size ${a.phone}.") }
+        return Framed { well: true, said, seen: .Some(Seen { png: got.3.clone(), tall: std.f64.ceil(down).to_u64(), moment: came.moment.clone() }) }
+    }
+    Framed { well: false, said: "No picture file was written: the picture doesn't fit into this size." }
+}
+
+/// How much higher than usual the plots have to be for the drawing to come out this high. Nothing when no height does it.
+priv fn high_for(rows: data.Data, p: Drawn, across: f64, want: f64, shape: f64) -> Option<f64> {
+    let (lo, hi) = (0.3f64, 6.0f64)
+    let (low, top) = (scene_high(core.draw(rows, p.spec, across, p.only, lo, shape)), scene_high(core.draw(rows, p.spec, across, p.only, hi, shape)))
+    // Something with a height of its own.
+    if top - low < 4.0 { return .None }
+    if low > want { return .None }
+    if top <= want { return .Some(hi) }
+    for _ in 0u64..9 {
+        let mid = std.f64.sqrt(lo * hi)
+        if scene_high(core.draw(rows, p.spec, across, p.only, mid, shape)) <= want { lo = mid } else { hi = mid }
+    }
+    .Some(lo)
+}

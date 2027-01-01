@@ -98,19 +98,22 @@ pub fn say_time(ms: f64, g: Grain) -> str {
     }
 }
 
-/// Dates written as one fixed hour (a time zone's midnight) go back to being plain dates.
-pub fn plain_dates(mut times: Vec<f64>) {
+/// Dates written as one fixed hour (a time zone's midnight, an hour apart in summer) go back to being plain dates.
+pub fn plain_dates(mut times: Vec<f64>) { let by = dates_shift(times); if by is .Some(shift) { to_dates(mut times, shift) } }
+pub fn to_dates(mut times: Vec<f64>, shift: f64) { for ms in mut times { if !std.f64.is_nan(ms) { ms = std.f64.floor(ms / DAY) * DAY + shift } } }
+/// Whether all of a column's times are such dates, and how far they go on to the next day. Times within one hour, 11:05 and 11:40, are no dates; ask it of the whole column, since a filter may leave only those of 11:00.
+pub fn dates_shift(times: [f64]) -> Option<f64> {
     let lo: f64 = 1e12
     let hi: f64 = -1.0
     for ms in times {
         if std.f64.is_nan(ms) { continue }
         let h = (ms / DAY - std.f64.floor(ms / DAY)) * 24.0
+        if std.f64.abs(h - std.f64.round(h)) > 0.001 { return .None }
         lo = std.f64.min(lo, h)
         hi = std.f64.max(hi, h)
     }
-    if hi <= 0.0 || hi - lo > 1.001 || times.len() < 3 || std.f64.abs(lo - std.f64.round(lo)) > 0.001 { return }
-    let shift = if lo > 12.0 { DAY } else { 0.0 }
-    for ms in mut times { if !std.f64.is_nan(ms) { ms = std.f64.floor(ms / DAY) * DAY + shift } }
+    if hi <= 0.0 || hi - lo > 1.001 || times.len() < 3 { return .None }
+    .Some(if lo > 12.0 { DAY } else { 0.0 })
 }
 
 /// The coarsest step every one of these times starts on.

@@ -1,0 +1,394 @@
+/// A picture with a scale of its own that lies on another one: where that is emptiest, over a stretch of it, or inside a shape of a drawing.
+/// One that shows the same two things from closer by says which part of the picture it is about.
+namespace core
+
+/// Between the edge of its plate and what is on it.
+priv const PLATE_PAD: f64 = 9.0
+/// How much of the picture under it is as wide as it is, and the least it needs, there and in a drawing on a phone.
+priv const INSET_SHARE: f64 = 0.3334
+priv const LEAST_INSET: f64 = 150.0
+priv const LEAST_IN_SHAPE: f64 = 110.0
+/// How far it stays from the edges of the plot.
+priv const INSET_OFF: f64 = 8.0
+
+/// What pale ground weighs against a mark, and how much of a box may be covered for it to count as free: less than one mark.
+priv const PALE: f64 = 0.00002
+priv const FREE: f64 = 0.00005
+
+/// Something that was drawn, noted so that free room can be found: a box or a path, and how much it matters that it stays in sight.
+pub struct Trace { pub at: place.Rect, pub d: str = "", pub weight: f64 = 1.0 }
+
+/// How much is lost when this is covered: nothing with the lines of a grid, little with pale ground.
+priv fn trace_weight(l: Look) -> f64 { if l.id == "" && l.tip == 0 && one_of(l.c, ["grid", "axis", "frame", "surface", "row"]) { 0.0 } else if l.o < 0.3 && l.sw == 0.0 { PALE } else { 1.0 } }
+pub fn Out.trace(mut o: Out, at: place.Rect, d: str, l: Look) {
+    if !o.tracing { return }
+    let weight = trace_weight(l)
+    if weight > 0.0 { o.traces.push(Trace { at, d: d.clone(), weight }) }
+}
+
+/// Insets go behind the other parts of a page, each with the number of the picture it lies on: the one that began the row above it.
+priv fn insets_last(more: [Cast], first: bool, mut wrong: Vec<str>) -> Vec<Cast> {
+    if !more.any({ q => q.seat.spot == "inset" }) { return more.to_vec() }
+    let (out, lying): (Vec<Cast>, Vec<Cast>) = ([], [])
+    let host: Option<u64> = if first { .Some(0) } else { .None }
+    for q in more {
+        let one = q.clone()
+        if one.seat.spot == "inset" {
+            if host is .Some(h) { one.seat.host = h; lying.push(move one); continue }
+            wrong.push("line ${q.seat.at}: an inset lies on the picture above it, and there is none")
+            one.seat.spot = ""
+        }
+        out.push(move one)
+        if q.step { host = .None } else if q.seat.spot == "" && pictured(q) { host = .Some(out.len()) }
+    }
+    for q in lying { out.push(q.clone()) }
+    out
+}
+/// The insets that lie on this picture, by their numbers.
+priv fn insets_of(c: Cast, host: u64) -> Vec<u64> { [k + 1 for k in 0..c.more.len() if c.more[k].seat.spot == "inset" && c.more[k].seat.host == host] }
+/// Whether it was said where it goes.
+priv fn has_place(q: Cast) -> bool { q.seat.on != "" || q.seat.span.len() > 0 }
+
+/// Whether it lies on its picture on a page `w` wide. Where there is one column only those in a drawing do, when they are still large enough; the others come under it.
+priv fn stays_on(c: Cast, q: Cast, w: f64) -> bool {
+    if q.seat.off { return false }
+    if w >= ONE_COLUMN { return true }
+    let .Some(a) = cast_of(c, q.seat.host).art else { return false }
+    let k = fullest(a, w, false)
+    let (wide, high): (f64, f64) = if q.seat.on != "" { if box_within(a, q.seat.on) is .Some(b) { (b.w, b.h) } else { return false } } else { (if on_paper(q, a, .X) is .Some(p) { p.1 - p.0 } else { a.frame.w * (if q.seat.wide > 0.0 { q.seat.wide } else { INSET_SHARE }) }, if on_paper(q, a, .Y) is .Some(p) { p.1 - p.0 } else { a.frame.h * 0.6 }) }
+    // Under its name there has to be room for something to see.
+    wide * k >= LEAST_IN_SHAPE && high * k >= 56.0 + place.wrap_even(q.title, std.f64.max(wide * k - 10.0, 40.0), 13.0, true, 3).len().to_f64() * 17.0
+}
+
+/// The largest box with the middle of a named shape that lies inside it.
+priv fn box_within(a: Art, name: str) -> Option<place.Rect> {
+    let id = shape_for([n.0.clone() for n in a.named], name).0
+    if id == "" { return .None }
+    for i in 0..a.named.len() {
+        if a.named[i].0 != id { continue }
+        let (b, on) = meant_by(a, i)
+        let k: f64 = 0.985
+        while k > 0.5 {
+            let (w, h) = (b.w * k, b.h * k)
+            let r = place.Rect { x: b.x + (b.w - w) / 2.0, y: b.y + (b.h - h) / 2.0, w, h }
+            if on.any({ q => q.shut && q.lines.any({ l => in_shape(l, r.x, r.y) && in_shape(l, r.x + w, r.y) && in_shape(l, r.x, r.y + h) && in_shape(l, r.x + w, r.y + h) }) }) { return .Some(r) }
+            k -= 0.015
+        }
+        return .Some(place.Rect { x: b.x + b.w * 0.02, y: b.y + b.h * 0.02, w: b.w * 0.96, h: b.h * 0.96 })
+    }
+    .None
+}
+/// From where to where it goes on the paper of a drawing, along one side.
+priv fn on_paper(q: Cast, a: Art, key: Key) -> Option<(f64, f64)> { paper_stretch(q.seat, a.box, key) }
+priv fn paper_stretch(seat: Seat, paper: place.Rect, key: Key) -> Option<(f64, f64)> {
+    for c in seat.span { if c.key == key {
+        let .Some(p) = plain_num(c.vals[0]) else { return .None }
+        let far = if c.to is .Some(e) { plain_num(e) } else { Option<f64>.None }
+        let long = if key == .X { paper.w } else { paper.h } * (if seat.wide > 0.0 { seat.wide } else { INSET_SHARE })
+        let z = far ?? p + long
+        return .Some((std.f64.min(p, z), std.f64.max(p, z)))
+    } }
+    .None
+}
+/// The part of the paper that is shown, with the room that insets on it were given. One without a place may go wherever the paper is empty.
+priv fn with_insets(f: place.Rect, a: Art, after: [Sheet]) -> place.Rect {
+    let out = f
+    for q in after {
+        if !q.part || q.seat.spot == "" { break }
+        if q.seat.spot != "inset" || q.seat.on != "" { continue }
+        let (x, y) = (paper_stretch(q.seat, a.box, .X) ?? (a.box.x, a.box.x + a.box.w), paper_stretch(q.seat, a.box, .Y) ?? (a.box.y, a.box.y + a.box.h))
+        let (x0, x1, y0, y1) = (std.f64.max(x.0, a.box.x), std.f64.min(x.1, a.box.x + a.box.w), std.f64.max(y.0, a.box.y), std.f64.min(y.1, a.box.y + a.box.h))
+        if x1 > x0 && y1 > y0 { out = around_both(out, place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) }
+    }
+    out
+}
+
+/// The same on the axes of a chart, in pixels.
+priv fn along_axis(d: data.Data, c: Cast, q: Cast, ax: Axis, key: Key, mut s: Said) -> Option<(f64, f64)> {
+    if !q.seat.span.any({ k => k.key == key }) { return .None }
+    let near = c.layers[0]
+    let set = set_for(d, near, .None)
+    let l = Layer { at: q.seat.at, depth: 0, chans: [], kids: [], span: [k.clone() for k in q.seat.span if k.key == key] }
+    let r = try { section_of(d, l, 0, set, .None)? } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${q.seat.at}: $why"); return .None } }
+    let (a, b) = if key == .X { (onto(ax, r.x), onto(ax, r.x2)) } else { (onto(ax, r.y), onto(ax, r.y2)) }
+    if a.len() == 0 { return .None }
+    let half = if ax.kind == .Band { ax.slot() / 2.0 } else { 0.0 }
+    let (p, z) = (ax.pos(a[0]), if b.len() > 0 { ax.pos(b[0]) } else { std.f64.NAN })
+    if !std.f64.is_finite(p) { add(mut s.look, "line ${q.seat.at}: `${key_word(key)}=` of the inset is no place on that axis, so it lies where there is room"); return .None }
+    if !std.f64.is_finite(z) { let long = std.f64.abs(ax.b - ax.a) * INSET_SHARE; return .Some((p, p + (if key == .X { long } else { -long }))) }
+    .Some((std.f64.min(p, z) - half, std.f64.max(p, z) + half))
+}
+/// Brings a stretch onto the plot, and says whether it had to move.
+priv fn brought_in(p: (f64, f64), lo: f64, hi: f64) -> ((f64, f64), bool) {
+    let (a, z) = (std.f64.min(p.0, p.1), std.f64.max(p.0, p.1))
+    if a >= lo - 1.0 && z <= hi + 1.0 { return ((a, z), false) }
+    let long = std.f64.min(z - a, hi - lo)
+    let from = std.f64.clamp(a, lo, hi - long)
+    ((from, from + long), true)
+}
+
+/// An empty page that knows the colours of this one.
+priv fn trial_page(o: Out) -> Out {
+    let q = Out.new(o.w)
+    q.live = o.live
+    q.hues = o.hues.clone()
+    q.tones = o.tones.clone()
+    q.legend = o.legend.clone()
+    q.known = o.known.clone()
+    q
+}
+/// How it is drawn: smaller letters, no bond with anything, and as high as asked.
+priv fn as_inset(mut o: Out, id: u64, tall: f64) {
+    o.less = true
+    o.tall = tall
+    o.grew = 0.0
+    o.part = id
+    o.part_asked = false
+    o.bond = .None
+    o.joined = .None
+    o.minor = true
+}
+/// Draws it without keeping any of it, to learn how high it comes out and where its plot is.
+priv fn tried_inset(d: data.Data, q: Cast, id: u64, w: f64, tall: f64, o: Out, pal: Palette) -> (f64, f64, Option<Rim>) {
+    let (one, quiet, trial) = (trial_page(o), Said.new(), pal.clone())
+    as_inset(mut one, id, tall)
+    // A picture ends with a little room for what comes under it, and here nothing does.
+    let h = part_of(d, q, id, place.Rect { x: 1.0, y: 1.0, w, h: 0.0 }, 0.0, mut one, mut quiet, mut trial) - 1.0 - (if pictured(q) { 7.0 } else { 6.0 })
+    (h, one.grew, rim_of(one.rims, id))
+}
+
+/// Lays the insets of a picture on it once it is drawn. `room` is all the room that picture has.
+priv fn insets_on(d: data.Data, c: Cast, host: u64, room: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) {
+    let paper = o.paper
+    let rim = rim_of(o.rims, host)
+    let was = (o.less, o.tall, o.grew, o.part, o.part_asked, o.bond.clone(), o.joined.clone(), o.minor, o.solid.clone(), o.lit.clone())
+    // Those that were given a place have it, and the others find theirs beside them.
+    let taken: Vec<place.Rect> = []
+    for first in [true, false] { for id in insets_of(c, host) {
+        if has_place(c.more[id - 1]) != first || !stays_on(c, c.more[id - 1], o.w) { continue }
+        o.joined = .None
+        lay_inset(d, c, id, room, paper, rim, mut taken, mut o, mut s, mut pal)
+    } }
+    o.less = was.0; o.tall = was.1; o.grew = was.2; o.part = was.3; o.part_asked = was.4; o.bond = was.5.clone(); o.joined = was.6.clone(); o.minor = was.7; o.solid = was.8.clone(); o.lit = was.9.clone()
+}
+priv fn lay_inset(d: data.Data, c: Cast, id: u64, room: place.Rect, paper: Option<(f64, f64, f64)>, rim: Option<Rim>, mut taken: Vec<place.Rect>, mut o: Out, mut s: Said, mut pal: Palette) {
+    let q = c.more[id - 1].clone()
+    let host = cast_of(c, q.seat.host)
+    let called = if q.title != "" { "\"${q.title}\"" } else { "the inset" }
+    let field = room
+    let (x, y): (Option<(f64, f64)>, Option<(f64, f64)>) = (.None, .None)
+    if host.art is .Some(a) {
+        let (k, dx, dy) = paper ?? (1.0, room.x, room.y)
+        let f = a.frame
+        field = place.Rect { x: f.x * k + dx, y: f.y * k + dy, w: f.w * k, h: f.h * k }
+        if q.seat.on != "" {
+            if box_within(a, q.seat.on) is .Some(b) { x = .Some((b.x * k + dx, (b.x + b.w) * k + dx)); y = .Some((b.y * k + dy, (b.y + b.h) * k + dy)) } else {
+                let ids = [n.0.clone() for n in a.named]
+                add(mut s.wrong, "line ${q.seat.at}: ${if ids.len() == 0 { "no shape in the drawing has a name; give the one it goes into an `id`" } else { "no shape in the drawing is called `${q.seat.on}`. It has ${few_of(ids, 8)}" }}")
+                return
+            }
+        } else {
+            if on_paper(q, a, .X) is .Some(p) { x = .Some((p.0 * k + dx, p.1 * k + dx)) }
+            if on_paper(q, a, .Y) is .Some(p) { y = .Some((p.0 * k + dy, p.1 * k + dy)) }
+        }
+    } else {
+        if q.seat.on != "" { add(mut s.wrong, "line ${q.seat.at}: `at=` puts an inset into a shape of a drawing, and it lies on a chart; there it takes `x=A..B y=C..D`"); return }
+        if rim is .Some(m) {
+            field = m.box
+            x = along_axis(d, host, q, m.on_x, .X, mut s)
+            y = along_axis(d, host, q, m.on_y, .Y, mut s)
+        } else if q.seat.span.len() > 0 { add(mut s.look, "line ${q.seat.at}: that picture has no axes of its own to place the inset by, so it lies where there is room") }
+    }
+    let moved = false
+    if x is .Some(p) { let (r, off) = brought_in(p, field.x, field.x + field.w); x = .Some(r); moved = moved || off }
+    if y is .Some(p) { let (r, off) = brought_in(p, field.y, field.y + field.h); y = .Some(r); moved = moved || off }
+    if moved { add(mut s.look, "$called would lie partly outside the picture and was moved onto it") }
+    let both = x.is_some() && y.is_some()
+    o.known = "${q.title} ${q.sub}${if rim is .Some(m) { " ${m.x.title} ${m.y.title}" } else { "" }}"
+    let pad = std.f64.min(PLATE_PAD, field.w * 0.03)
+    // What is covered already, seen from the corner of the field.
+    let busy = busy_field(host, field, paper, o)
+    let best: Option<(place.Rect, f64, f64)> = .None
+    let frame: Option<place.Rect> = .None
+    for part in [1.0f64, 0.87, 0.75] {
+        if best is .Some(b) { if b.1 <= FREE { break } }
+        let usual = std.f64.min(std.f64.max(field.w * (if q.seat.wide > 0.0 { q.seat.wide } else { INSET_SHARE }), if q.seat.wide > 0.0 { LEAST_IN_SHAPE } else { LEAST_INSET }) , field.w - INSET_OFF * 2.0)
+        let w = if x is .Some(p) { p.1 - p.0 } else { usual * part }
+        if part < 1.0 && (x.is_some() || q.seat.wide > 0.0 || w < LEAST_INSET) { break }
+        let want = if y is .Some(p) { p.1 - p.0 } else { 0.0 }
+        let most = (w * 0.5 * (if q.seat.high > 0.0 { q.seat.high } else { 1.0 }), field.h * 0.75 - pad * 2.0)
+        let (h, tall, near) = inset_high(d, q, id, w - pad * 2.0, if y.is_some() { want - pad * 2.0 } else { 0.0 }, most, o, pal)
+        let high = std.f64.max(h + pad * 2.0, if y.is_some() { want } else { 0.0 })
+        if y.is_some() && high > want + 2.0 { add(mut s.look, "$called needs ${(high - want).to_u64()} px more height than its place has") }
+        let mark = if rim is .Some(m) { if near is .Some(n) { closer_part(host, q, m, n) } else { Option<place.Rect>.None } } else { Option<place.Rect>.None }
+        let all = busy.clone()
+        if mark is .Some(r) { all.fill(place.Rect { x: r.x - field.x - 4.0, y: r.y - field.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }, 1.0) }
+        for r in taken { all.fill(place.Rect { x: r.x - field.x - 5.0, y: r.y - field.y - 5.0, w: r.w + 10.0, h: r.h + 10.0 }, 1.0) }
+        all.ready()
+        let (at, over) = emptiest(all, field, w, high, x, y)
+        if if best is .Some(b) { over < b.1 } else { true } { best = .Some((at, over, tall)); frame = mark }
+    }
+    let .Some((at, over, tall)) = best else { return }
+    if !both && over > FREE { o.homeless.push(id); add(mut s.look, "$called found no place without marks and covers some") }
+    if both && host.art.is_none() && over > 0.02 { add(mut s.look, "$called lies on marks of the picture; without `x=` and `y=` it goes where there are none") }
+    taken.push(at)
+    if frame is .Some(r) { mark_part(r, at, mut o) }
+    o.area(round_box(at, 6.0), Look { c: "surface", lay: true })
+    o.path(round_box(at, 6.0), Look { c: "axis", sw: 1.0 })
+    o.solid = []
+    as_inset(mut o, id, tall)
+    let from = s.notes.len()
+    let _ = part_of(d, q, id, place.Rect { x: at.x + pad, y: at.y + pad, w: at.w - pad * 2.0, h: 0.0 }, 0.0, mut o, mut s, mut pal)
+    let place_said = if q.seat.on != "" { "in `${q.seat.on}`" } else { "at the ${side_said(at, field)}" }
+    if from <= s.notes.len() { s.notes.push("${opened(called)} lies $place_said${if frame.is_some() { ", and a thin frame marks the part it shows" } else { "" }}.") }
+}
+priv fn side_said(at: place.Rect, field: place.Rect) -> str {
+    let (u, v) = ((at.x + at.w / 2.0 - field.x) / field.w, (at.y + at.h / 2.0 - field.y) / field.h)
+    let across = if u < 0.4 { "left" } else if u > 0.6 { "right" } else { "" }
+    let up = if v < 0.42 { "top" } else if v > 0.58 { "bottom" } else { "" }
+    if across == "" && up == "" { "middle" } else if across == "" { up } else if up == "" { across } else { "$up $across" }
+}
+
+/// How high it has to be drawn for its place, what that makes, and where its plot is then. Without a height that was asked for, its plot is as high as the first of `free`, and all of it no higher than the second.
+priv fn inset_high(d: data.Data, q: Cast, id: u64, w: f64, asked: f64, free: (f64, f64), o: Out, pal: Palette) -> (f64, f64, Option<Rim>) {
+    let (h, grew, rim) = tried_inset(d, q, id, w, 1.0, o, pal)
+    let want = if asked > 0.0 { asked } else if grew > 0.0 { std.f64.min(h - grew + free.0, free.1) } else { std.f64.min(h, free.1) }
+    if std.f64.abs(h - want) < 1.0 { return (h, 1.0, rim) }
+    // A drawing keeps its shape, so it only ever gets smaller; a chart is as high as there is room.
+    let tall = if q.art.is_some() { std.f64.min(want / std.f64.max(h, 1.0), 1.0) } else if grew > 0.0 { std.f64.max(1.0 + (want - h) / grew, 0.12) } else { return (h, 1.0, rim) }
+    let (h2, grew2, rim2) = tried_inset(d, q, id, w, tall, o, pal)
+    if q.art.is_some() || grew2 <= 0.0 || std.f64.abs(h2 - want) < 1.5 { return (h2, tall, rim2) }
+    // Room for a second line of names may come or go with the height.
+    let last = std.f64.max(tall + (want - h2) / grew, 0.12)
+    let (h3, _, rim3) = tried_inset(d, q, id, w, last, o, pal)
+    if std.f64.abs(h3 - want) < std.f64.abs(h2 - want) { (h3, last, rim3) } else { (h2, tall, rim2) }
+}
+
+/// What of the picture is covered, in tiles from the corner of `field`.
+priv fn busy_field(host: Cast, field: place.Rect, paper: Option<(f64, f64, f64)>, o: Out) -> Busy {
+    if host.art is .Some(a) { if paper is .Some(p) {
+        let words: Vec<place.Rect> = [place.Rect { x: r.x - field.x, y: r.y - field.y, w: r.w, h: r.h } for r in o.solid]
+        return busy_page(a, words, p.0, 0.0, field.w, field.h)
+    } }
+    let busy = Busy { cols: std.f64.ceil(field.w / TILE).to_u64() + 1, rows: std.f64.ceil((field.h + AROUND * 2.0) / TILE).to_u64() + 1, w: [], paper: place.Rect { x: 0.0, y: 0.0, w: field.w, h: field.h } }
+    busy.w = Vec.filled(busy.cols * busy.rows, 0.0)
+    for t in o.traces {
+        if t.d == "" { busy.fill(place.Rect { x: t.at.x - field.x, y: t.at.y - field.y, w: std.f64.max(t.at.w, 1.0), h: std.f64.max(t.at.h, 1.0) }, t.weight); continue }
+        let bends = try { read_path(t.d)? } catch { Fault.Say { .. } => continue }
+        let lines = points_along(bends, TILE * 0.7)
+        for l in lines { for p in l { busy.mark(p.0 - field.x, p.1 - field.y, t.weight) } }
+        // What is filled is covered from edge to edge.
+        if t.at.w > 0.0 {
+            let v = TILE / 2.0
+            while v < field.h {
+                let cuts: Vec<f64> = []
+                for l in lines { if l.len() < 3 { continue }; let j = l.len() - 1; for i in 0..l.len() { let (p, r) = (l[i], l[j]); if (p.1 - field.y > v) != (r.1 - field.y > v) { cuts.push((r.0 - p.0) * (v + field.y - p.1) / (r.1 - p.1) + p.0 - field.x) }; j = i } }
+                cuts.sort_by({ a, b => order(a, b) })
+                for i in 0..cuts.len() / 2 { let u = std.f64.max(cuts[i * 2], 0.0); while u < std.f64.min(cuts[i * 2 + 1], field.w) { busy.mark(u, v, t.weight); u += TILE } }
+                v += TILE
+            }
+        }
+    }
+    busy
+}
+
+/// The place where a box of this size covers least, a corner before anything between two. Gives back how much of it is covered there.
+priv fn emptiest(busy: Busy, field: place.Rect, w: f64, h: f64, x: Option<(f64, f64)>, y: Option<(f64, f64)>) -> (place.Rect, f64) {
+    let (xs, ys) = (steps_between(x, field.x, field.w, w, false), steps_between(y, field.y, field.h, h, true))
+    let best = place.Rect { x: xs[0], y: ys[0], w, h }
+    let (least, over): (f64, f64) = (std.f64.INFINITY, 1.0)
+    for i in 0..xs.len() { for j in 0..ys.len() {
+        let on = busy.over(place.Rect { x: xs[i] - field.x - 2.0, y: ys[j] - field.y - 2.0, w: w + 4.0, h: h + 4.0 })
+        let off = std.f64.min(i.to_f64(), (xs.len() - 1 - i).to_f64()) / std.f64.max(xs.len().to_f64(), 2.0) + std.f64.min(j.to_f64(), (ys.len() - 1 - j).to_f64()) / std.f64.max(ys.len().to_f64(), 2.0)
+        let cost = (if on > FREE { 10.0 } else { 0.0 }) + on * 40.0 + off
+        if cost < least - 1e-9 { least = cost; best = place.Rect { x: xs[i], y: ys[j], w, h }; over = on }
+    } }
+    (best, over)
+}
+/// Where it may start along one side. The right goes before the left and the top before the foot.
+priv fn steps_between(p: Option<(f64, f64)>, from: f64, long: f64, own: f64, up: bool) -> Vec<f64> {
+    if p is .Some(q) { return [q.0] }
+    let (a, z) = (from + INSET_OFF, from + long - INSET_OFF - own)
+    if z <= a { return [from + (long - own) / 2.0] }
+    let n = std.num.max((z - a) / 8.0, 1.0).to_u64()
+    Vec.from_fn(n + 1, { i => let t = (z - a) * i.to_f64() / n.to_f64(); if up { a + t } else { z - t } })
+}
+
+/// The part of a chart that an inset shows from closer by, when both are about the same two things. Nothing when it shows as much as the chart does.
+priv fn closer_part(host: Cast, q: Cast, big: Rim, near: Rim) -> Option<place.Rect> {
+    for side_x in [true, false] { let t = along_name(host, side_x); if t == "" || t != along_name(q, side_x) { return .None } }
+    let (.Some(a), .Some(b)) = (span_on(big.on_x, near.x), span_on(big.on_y, near.y)) else { return .None }
+    let f = big.box
+    let (x0, x1, y0, y1) = (std.f64.max(a.0, f.x), std.f64.min(a.1, f.x + f.w), std.f64.max(b.0, f.y), std.f64.min(b.1, f.y + f.h))
+    if x1 <= x0 || y1 <= y0 || x1 - x0 > f.w * 0.9 && y1 - y0 > f.h * 0.9 { return .None }
+    let r = place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    if r.w < 8.0 { r.x -= (8.0 - r.w) / 2.0; r.w = 8.0 }
+    if r.h < 8.0 { r.y -= (8.0 - r.h) / 2.0; r.h = 8.0 }
+    .Some(r)
+}
+/// From where to where one axis goes on another, in pixels.
+priv fn span_on(big: Axis, own: Axis) -> Option<(f64, f64)> {
+    if big.kind != own.kind || big.kind == .Nothing || big.log != own.log { return .None }
+    if big.kind == .Band {
+        let (a, z): (f64, f64) = (std.f64.INFINITY, -std.f64.INFINITY)
+        for t in own.levels {
+            let at: Option<u64> = .None
+            for k in 0..big.levels.len() { if big.levels[k] == t { at = .Some(k) } }
+            let .Some(k) = at else { return .None }
+            let p = big.pos(k.to_f64())
+            a = std.f64.min(a, p)
+            z = std.f64.max(z, p)
+        }
+        return if z >= a { .Some((a - big.slot() / 2.0, z + big.slot() / 2.0)) } else { .None }
+    }
+    let (p, r) = (big.pos(own.lo), big.pos(own.hi))
+    if std.f64.is_finite(p + r) { .Some((std.f64.min(p, r), std.f64.max(p, r))) } else { .None }
+}
+/// A thin frame around that part, and two lines from its corners to those of the plate.
+priv fn mark_part(r: place.Rect, at: place.Rect, mut o: Out) {
+    // From the side that faces the plate to the side of it that faces the frame.
+    let (over, beside) = (std.f64.max(at.y - r.y - r.h, r.y - at.y - at.h), std.f64.max(at.x - r.x - r.w, r.x - at.x - at.w))
+    if std.f64.max(over, beside) > 1.0 {
+        let ends: Vec<((f64, f64), (f64, f64))> = if over >= beside {
+            let (p, z) = if at.y > r.y { (r.y + r.h, at.y) } else { (r.y, at.y + at.h) }
+            [((r.x, p), (at.x + 3.0, z)), ((r.x + r.w, p), (at.x + at.w - 3.0, z))]
+        } else {
+            let (p, z) = if at.x > r.x { (r.x + r.w, at.x) } else { (r.x, at.x + at.w) }
+            [((p, r.y), (z, at.y + 3.0)), ((p, r.y + r.h), (z, at.y + at.h - 3.0))]
+        }
+        for l in ends { o.path("M${px(l.0.0)} ${px(l.0.1)}L${px(l.1.0)} ${px(l.1.1)}", Look { c: "soft", sw: 0.8, o: 0.55 }) }
+    }
+    o.path("M${px(r.x)} ${px(r.y)}H${px(r.x + r.w)}V${px(r.y + r.h)}H${px(r.x)}Z", Look { c: "soft", sw: 1.0 })
+}
+priv fn round_box(at: place.Rect, r: f64) -> str {
+    let (x, y, z, w) = (at.x, at.y, at.x + at.w, at.y + at.h)
+    "M${px(x + r)} ${px(y)}H${px(z - r)}Q${px(z)} ${px(y)} ${px(z)} ${px(y + r)}V${px(w - r)}Q${px(z)} ${px(w)} ${px(z - r)} ${px(w)}H${px(x + r)}Q${px(x)} ${px(w)} ${px(x)} ${px(w - r)}V${px(y + r)}Q${px(x)} ${px(y)} ${px(x + r)} ${px(y)}Z"
+}
+
+/// The page as it is laid out once it is known which insets find no room on their picture: those stand beside it.
+priv fn insets_settled(d: data.Data, c: Cast, run: u64, w: f64, o: Out, pal: Palette, mut s: Said) -> Option<Cast> {
+    let open = [k + 1 for k in 0..c.more.len() if c.more[k].seat.spot == "inset" && !has_place(c.more[k]) && stays_on(c, c.more[k], w)]
+    if open.len() == 0 { return .None }
+    let plays = c.rows.len() > 0 || pal.hold.is_some() || o.live
+    let homeless: Vec<u64> = []
+    if plays { homeless = open.clone() } else {
+        let quiet = Said.new()
+        for r in rows_set(c, rows_written(c, run), w, mut quiet) {
+            if r.steps || !r.cols.any({ q => q.cells.any({ i => open.any({ k => c.more[k - 1].seat.host == i }) }) }) { continue }
+            let (one, hush, trial, said) = (trial_page(o), Drawing { h: 0.0, title: "", top: "", over: "", shown: [], clocked: false }, pal.clone(), Said.new())
+            let _ = draw_row(d, c, r, 0.0, [], Map.new(), 0.0, [], w, mut hush, mut one, mut said, mut trial)
+            for id in one.homeless { homeless.push(id) }
+        }
+    }
+    if homeless.len() == 0 { return .None }
+    let out = c.clone()
+    for id in homeless {
+        let q = out.more[id - 1].clone()
+        if w < ONE_COLUMN { q.seat.off = true; out.more[id - 1] = move q; continue }
+        q.seat.spot = "beside"
+        if q.seat.wide == 0.0 { q.seat.wide = INSET_SHARE }
+        add(mut s.look, "${if q.title != "" { "\"${q.title}\"" } else { "the inset" }} stands beside the picture, ${if plays { "since that moves and could run under it anywhere" } else { "since every place on that has marks in it" }}; `x=A..B y=C..D` lays it there all the same")
+        out.more[id - 1] = move q
+    }
+    .Some(out)
+}

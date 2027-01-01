@@ -1,0 +1,363 @@
+/// Figures that compare several things over time do it at the same time, and what isn't there is neither drawn nor said.
+namespace core
+
+priv const THREE_TOWNS: str = "month,town,sales\n2024-01,Mill,10\n2024-02,Mill,25\n2024-03,Mill,40\n2024-01,Hill,20\n2024-02,Hill,22\n2024-03,Hill,12\n2024-01,Lake,30\n2024-02,Lake,21\n2024-03,Lake,33\n"
+
+test "a rank over time compares the lines with each other and not with their own past" {
+    let want = "Mill: Jan 2024 3, Feb 2024 1, Mar 2024 1; Hill: Jan 2024 2, Feb 2024 2, Mar 2024 3; Lake: Jan 2024 1, Feb 2024 3, Mar 2024 2"
+    for s in ["line x=month y=rank(sales) color=town", "line x=month y=rank(sales) by=town", "dot x=month y=rank(sales) color=town", "cell x=month y=town color=rank(sales)"] {
+        let a = reply(THREE_TOWNS, s)
+        assert a.ok && a.check.contains(want) && a.check.contains("within each month")
+    }
+    // The first of each month, and not every month in which a town did well.
+    let few = reply(THREE_TOWNS, "dot x=month y=sales color=town where rank(sales)<=1")
+    assert few.check.contains("drew 3 dots")
+}
+
+test "a share over time is a share of that time, and the top is a share of everything" {
+    for s in ["area x=month y=share(sales) color=town", "dot x=month y=share(sales) color=town", "cell x=month y=town color=share(sales)", "bar x=month y=share(sales) color=town group"] {
+        assert reply(THREE_TOWNS, s).check.contains("Mill: Jan 2024 16.7%, Feb 2024 36.8%, Mar 2024 47.1%")
+    }
+    assert reply(THREE_TOWNS, "bar y=town x=share(sum(sales)) top 2 town by sum(sales)").check.contains("Lake is highest at 39.4%")
+    assert reply(THREE_TOWNS, "bar y=town x=1-share(sum(sales))").check.contains("Lake 60.6%")
+}
+
+test "what runs along the time starts anew for each name in a heatmap" {
+    assert reply(THREE_TOWNS, "cell x=month y=town color=cum(sales)").check.contains("Hill: Jan 2024 20, Feb 2024 42, Mar 2024 54")
+    assert reply(THREE_TOWNS, "cell x=month y=town color=change(sales)").check.contains("Hill: Jan 2024 0%, Feb 2024 10%, Mar 2024 -40%")
+}
+
+test "an amount with cents never looks like a whole one" {
+    let a = reply("day,price\nMon,$223.02\nTue,$300.97\nWed,$99.98\nThu,$450\n", "bar y=day x=price").check
+    assert a.contains("$223.02") && a.contains("$300.97") && a.contains("$99.98") && !a.contains("$223 ") && !a.contains("$301")
+}
+
+test "titles are read over years that are plain numbers too" {
+    let rows = "year,town,rent\n2020,Harbour,500\n2021,Harbour,900\n2022,Harbour,1500\n2020,Hill,600\n2021,Hill,700\n2022,Hill,800\n"
+    assert reply(rows, "\"Hill gained the most\"\nline x=year y=rent color=town").check.contains("but on this chart Harbour gained the most: +1,000, and Hill +200")
+    assert !reply(rows, "\"Harbour gained the most\"\nline x=year y=rent color=town").check.contains("Look:")
+}
+
+test "a date that is none is refused with the way to write it" {
+    let on = "line x=month y=sales color=town where month"
+    for (q, why) in [(">2024-13", "there is no month 13"), (">=2024-13-01", "there is no month 13"), ("<2024-02-31", "that month has 29 days"), (">foo", "holds dates, and foo isn't one"), (">13", "holds dates, and 13 isn't one"), ("=2024-01..2024-15", "there is no month 15"), (">2024-1", "write `2024-01`")] {
+        let a = reply(THREE_TOWNS, "${on}${q}")
+        assert !a.ok && a.check.contains(why)
+    }
+    for q in [">2024-01", ">=2024-02", "=2024-01..2024-02", "<2025", ">2023"] { assert reply(THREE_TOWNS, "${on}${q}").ok }
+}
+
+test "facts of some of the rows are of those rows, and a wrong name is told" {
+    let a = reply(THREE_TOWNS, "where town=Mill")
+    assert a.ok && a.check.contains("3 rows") && a.check.contains("line x=month y=sales where town=Mill") && !a.check.contains("Hill")
+    assert reply(THREE_TOWNS, "where twon=Mill").check.contains("Did you mean `town`?")
+    let b = reply(THREE_TOWNS, "where town=Mil")
+    assert !b.ok && b.check.contains("Did you mean `Mill`?")
+    // A table made from another is the one that is shown.
+    assert reply(THREE_TOWNS, "set m = things where town=Mill").check.contains("Jan 2024 10, Feb 2024 25, Mar 2024 40")
+}
+
+test "readings that never change have no week" {
+    let rows = "day,temp\n"
+    for i in 0u64..70 { if i % 7 < 5 { rows.push("${iso_day(1704067200000.0 + i.to_f64() * DAY)},21\n") } }
+    assert !reply(rows, "").check.contains("up and down")
+}
+
+test "a step that brings its own number has it once" {
+    let s = reply("a\n1\n", "step \"1. Waiting\" \"why\"\nstep \"2) Going\" \"why\"\nstep \"7. Other\" \"why\"").views[0].scene
+    assert s.contains("\"t\":\"Waiting\"") && s.contains("\"t\":\"Going\"") && s.contains("\"t\":\"7. Other\"")
+}
+
+test "rows of from and to are a network as they are" {
+    let rows = "from,to\nA,B\nB,C\nA,C\nC,D\n"
+    for s in ["dot web label=name\narrow", "dot web\narrow", "box layers label=name\narrow", "dot ring label=name\narrow", "dot web label=name"] {
+        let a = reply(rows, s)
+        assert a.ok && !a.check.contains("Look:") && a.views[0].scene.split("\"t\":\"A\"").len() == 2 && a.views[0].scene.split("\"ends\"").len() == 5 && !a.views[0].scene.contains("nds of ")
+    }
+}
+
+priv fn months_less(n: u64, out: [u64]) -> str {
+    let t = "month,rate\n"
+    for i in 0..n { if !out.any({ k => k == i }) { t.push("${2023 + i / 12}-${if i % 12 < 9 { "0" } else { "" }}${i % 12 + 1},${40 + i * 7 % 11}\n") } }
+    t
+}
+priv fn pieces(a: Answer) -> u64 {
+    let s = a.views[0].scene.clone()
+    let at = s.find("\"id\":\"line/") ?? 0
+    let before = s[0..at].clone()
+    let from = before.split("\"d\":\"")
+    let own = from[from.len() - 1].clone()
+    let n = own.split("M").len() - 1
+    n
+}
+
+test "a line breaks where a regular reading is missing, and says so" {
+    for (out, holes) in [([7u64, 8], 1u64), ([4, 9], 2), ([5, 5], 1), ([99, 99], 0)] {
+        let a = reply(months_less(14, out), "line x=month y=rate")
+        assert pieces(a) == holes + 1 && a.check.contains("nothing was measured between") == (holes > 0)
+        let b = reply(months_less(14, out), "area x=month y=rate")
+        assert b.check.contains("so the area breaks there") == (holes > 0)
+    }
+    // Offices are closed at weekends, and surveys are made when somebody has the time.
+    let (office, now_and_then) = ("day,v\n", "day,v\n")
+    for i in 0u64..60 { if i % 7 < 5 { office.push("${iso_day(1704067200000.0 + i.to_f64() * DAY)},${i * 7 % 11}\n") } }
+    for i in [0u64, 1, 9, 11, 18, 30, 33, 47, 48, 61] { now_and_then.push("${iso_day(1704067200000.0 + i.to_f64() * DAY)},${i * 7 % 11}\n") }
+    for t in [office, now_and_then] { let a = reply(t, "line x=day y=v"); assert pieces(a) == 1 && !a.check.contains("nothing was measured") }
+    // What only one of the lines lacks is told of that one.
+    let two = "month,town,rate\n"
+    for i in 0u64..12 { two.push("2024-${if i < 9 { "0" } else { "" }}${i + 1},Mill,${i * 7 % 11}\n"); if i != 4 { two.push("2024-${if i < 9 { "0" } else { "" }}${i + 1},Hill,${i * 5 % 11}\n") } }
+    assert reply(two, "line x=month y=rate color=town").check.contains("some lines have no reading where others do, and break there: Hill between Apr 2024 and Jun 2024")
+}
+
+priv fn towns_at(times: [str]) -> str {
+    let t = "month,town,sales\n"
+    for (w, s) in [("Mill", [10u64, 25, 40]), ("Hill", [20, 22, 12]), ("Lake", [30, 21, 33])] { for i in 0..times.len() { t.push("${times[i]},$w,${s[i]}\n") } }
+    t
+}
+priv const SEVEN_VISITS: str = "at,n\n2024-03-04 08:15,1\n2024-03-04 09:30,1\n2024-03-05 08:20,2\n2024-03-05 09:40,4\n"
+
+test "times written as words are times" {
+    let ways: [[str; 3]; 11] = [["Jan", "Feb", "Mar"], ["Mon", "Tue", "Wed"], ["Q1", "Q2", "Q3"], ["Week 1", "Week 2", "Week 10"], ["9:00", "10:00", "11:00"], ["2021/22", "2022/23", "2023/24"], ["Q4 2023", "Q1 2024", "Q2 2024"], ["H2 2022", "H1 2023", "H2 2023"], ["11am", "12pm", "1pm"], ["Nov 23", "Dec 23", "Jan 24"], ["1990s", "2000s", "2010s"]]
+    for w in ways {
+        let t = towns_at(w)
+        let sums = reply(t, "cell x=month y=town color=cum(sales)").check
+        assert sums.contains("Hill: ${w[0]} 20, ${w[1]} 42, ${w[2]} 54") && sums.contains("Mill: ${w[0]} 10, ${w[1]} 35, ${w[2]} 75")
+        let parts = reply(t, "cell x=month y=town color=share(sales)").check
+        assert parts.contains("Mill: ${w[0]} 16.7%, ${w[1]} 36.8%, ${w[2]} 47.1%") && parts.contains("Share of sales within each month")
+        assert reply(t, "line x=month y=rank(sales) color=town").check.contains("Mill: ${w[0]} 3, ${w[1]} 1, ${w[2]} 1")
+    }
+    assert !time_words(["Mill", "Hill"]) && !time_words(["Small", "Large"]) && !time_words(["May Company", "Hill"]) && time_words(["Winter 2023", "Spring 2024"])
+}
+
+test "words that say their year stand in the order of time, whatever the file does" {
+    for (w, first) in [(["H1 2024", "H1 2023", "H2 2023"], "Hill: H1 2023 22, H2 2023 34, H1 2024 54"), (["1pm", "8am", "11am"], "Hill: 8am 22, 11am 34, 1pm 54"), (["Q1'24", "Q3'23", "Q4'23"], "Hill: Q3'23 22, Q4'23 34, Q1'24 54"), (["2024 Week 1", "2023 Week 51", "2023 Week 52"], "Hill: 2023 Week 51 22, 2023 Week 52 34, 2024 Week 1 54")] {
+        assert reply(towns_at(w), "line x=month y=cum(sales) color=town").check.contains(first)
+    }
+    // A winter begins its year or ends it: the order the names stand in tells which.
+    for w in [["Winter 2023", "Spring 2023", "Summer 2023"], ["Autumn 2023", "Winter 2023", "Spring 2024"]] { assert reply(towns_at(w), "line x=month y=cum(sales) color=town").check.contains("Hill: ${w[0]} 20, ${w[1]} 42, ${w[2]} 54") }
+}
+
+test "two times across each other are one whole, and a running total says where it starts" {
+    let a = reply(SEVEN_VISITS, "cell x=hour(at) y=weekday(at) color=share(sum(n))").check
+    assert a.contains("Every value (Share of total N): ") && a.contains("12.5%") && a.contains("50%") && !a.contains("66.7%")
+    assert reply(SEVEN_VISITS, "cell x=hour(at) y=weekday(at) color=cum(sum(n))").check.contains("Running total of N within each day of the week")
+}
+
+test "one reading between two gaps is still seen in an area" {
+    let a = reply("month,rate\n2024-01,40\n2024-02,47\n2024-03,43\n2024-05,49\n2024-07,41\n2024-08,46\n2024-09,44\n", "area x=month y=rate")
+    let s = a.views[0].scene
+    assert s.contains("\"k\":\"dot\"") && s.contains("\"r\":2.5") && a.check.contains("peak 49 in May 2024")
+}
+
+test "a share inside a running total is one of its own line" {
+    let t = "plan,days\n"
+    for (p, k) in [("Basic", 3u64), ("Plus", 5)] { for i in 0u64..20 { t.push("$p,${i * k % 10 + 1}\n") } }
+    let a = reply(t, "line x=days y=1-cum(share(count())) color=plan")
+    assert a.ok && !a.check.contains(" -") && a.check.contains("Plus: 0 100%, 1 50% (10 rows), 6 0% (10 rows)")
+}
+
+test "a rank of 1 is at the top, and a rank is a whole number" {
+    let a = reply(towns_at(["2024-01", "2024-02", "2024-03"]), "line x=month y=rank(sales) color=town").views[0].scene
+    // Lake goes from first to third to second.
+    assert a.contains("L") && !a.contains("\"t\":\"1.5\"") && !a.contains("\"t\":\"2.5\"") && a.contains("\"t\":\"1\"") && a.contains("\"t\":\"3\"")
+    let high = a.split("\"id\":\"line/0/Lake/")[0].split("\"d\":\"M")
+    let ys = [std.num.parse_f64(q.split(" ")[1].split("L")[0]) ?? -1.0 for q in high[high.len() - 1].split("\"")[0].split("L")]
+    assert ys.len() == 3 && ys[0] < ys[2] && ys[2] < ys[1]
+}
+
+test "ranks side by side stand up over their years" {
+    let a = reply("year,town,sales\n2021,Hill,9\n2022,Hill,8\n2023,Hill,8\n2024,Hill,8\n2021,Fern,4\n2022,Fern,4\n2023,Fern,4\n2024,Fern,4\n", "bar x=year y=rank(sales) color=town group")
+    assert a.check.contains("Hill: 2021 1, 2022 1, 2023 1, 2024 1; Fern: 2021 2, 2022 2, 2023 2, 2024 2") && a.views[0].scene.contains("\"round\":\"top\"")
+}
+
+test "a share in a label is written once as a percent" {
+    let a = reply(THREE_TOWNS, "bar y=town x=share(sum(sales)) label=\"{share(sum(sales)):.0%}\"").views[0].scene
+    assert a.contains("\"t\":\"39%\"") && !a.contains("3,9")
+}
+
+test "a filter with a rank of totals keeps whole things" {
+    for s in ["bar y=town x=sum(sales) where rank(sum(sales))<=2", "line x=month y=sales color=town where rank(sum(sales))<=2", "bar y=town x=sum(sales) color=month where rank(sum(sales))<=2"] {
+        let a = reply(THREE_TOWNS, s).check
+        assert a.contains("Lake") && a.contains("Mill") && !a.contains("Hill") && !a.contains("within each")
+    }
+}
+
+test "what a filter takes out was read all the same" {
+    let t = "month,v\n"
+    for i in 0u64..12 { t.push("2024-${if i < 9 { "0" } else { "" }}${i + 1},${if i == 4 { 12 } else { 40 + i * 7 % 11 }}\n") }
+    let a = reply(t, "line x=month y=v where v>30").check
+    assert a.contains("the filter leaves out what was read between Apr 2024 and Jun 2024, so the line breaks there") && !a.contains("nothing was measured")
+}
+
+test "a change can't go on from moment to moment, and the way to do it works" {
+    let a = reply(THREE_TOWNS, "bar y=town x=sales-prev(sales) play=month")
+    assert !a.ok && a.check.contains("then `u bar y=town x=now-before play=month`") && !a.check.contains("Op.") && !a.check.contains("highest")
+    let steps = a.check.split("Work it out first: ")[1].split("\n")[0].split("`")
+    let b = reply(THREE_TOWNS, "${steps[1]}\n${steps[3]}\n${steps[5]}")
+    assert b.ok && b.check.contains("Mill is highest at 15, then Lake 12; Hill is lowest at -10")
+}
+
+test "an amount of the links tells their sum for each name" {
+    for s in ["dot web label=name color=weight\narrow", "dot web label=name size=weight\narrow"] { let a = reply("from,to,weight\nA,B,3\nB,C,5\nA,C,1\nC,D,4\n", s); assert a.ok && !a.check.contains("in all") }
+    assert reply("from,to,weight\nA,B,3\nB,C,5\nA,C,1\nC,D,4\n", "dot web label=name size=weight\narrow").check.contains("Total weight of its links: C is largest at 10")
+}
+
+test "a title that names the wrong one at the end is doubted" {
+    for (t, wrong) in [("Hill ends highest", true), ("Mill ends highest", false), ("Hill ends lowest", false), ("Mill ends last", true)] { assert reply(THREE_TOWNS, "\"$t\"\nline x=month y=sales color=town").check.contains("Look: ") == wrong }
+}
+
+test "a running total stays level where a reading is missing" {
+    let a = reply(months_less(14, [7, 8]), "line x=month y=cum(rate)")
+    assert pieces(a) == 1 && a.check.contains("so the running total stays level there") && !a.check.contains("breaks")
+    assert !reply("month,kind,v\n2024-01,a,3\n2024-01,b,4\n2024-02,a,5\n2024-03,a,2\n2024-03,b,6\n", "area x=month y=cum(v) color=kind").check.contains("as zero")
+}
+
+test "a rank that begins with the lowest says so" {
+    let a = reply(THREE_TOWNS, "line x=month y=rank(-sales) color=town")
+    assert a.check.contains("Rank by lowest sales within each month") && a.check.contains("Hill: 1 in") == false && a.views[0].scene.contains("ends first, at rank 1") && !a.views[0].scene.contains("ends highest")
+    assert !reply(THREE_TOWNS, "line x=month y=rank(sales) color=town").check.contains("lowest")
+}
+
+test "nobody rose the most where all of them fell" {
+    let down = "month,town,sales\n2024-01,Lake,30\n2024-02,Lake,29\n2024-01,Mill,60\n2024-02,Mill,20\n2024-01,Hill,20\n2024-02,Hill,12\n"
+    let up = "month,town,sales\n2024-02,Lake,30\n2024-01,Lake,29\n2024-02,Mill,60\n2024-01,Mill,20\n2024-02,Hill,20\n2024-01,Hill,12\n"
+    assert reply(down, "\"Lake rose the most\"\nline x=month y=sales color=town").check.contains("but on this chart Lake fell: -1, as did all the others")
+    assert reply(up, "\"Lake fell the most\"\nline x=month y=sales color=town").check.contains("but on this chart Lake rose: +1, as did all the others")
+    assert !reply(down, "\"Mill fell the most\"\nline x=month y=sales color=town").check.contains("Look:") && !reply(up, "\"Mill rose the most\"\nline x=month y=sales color=town").check.contains("Look:")
+}
+
+priv const PLACED: str = "month,town,sales,place\n2024-01,Lake,30,2\n2024-02,Lake,29,1\n2024-01,Mill,60,1\n2024-02,Mill,20,2\n2024-01,Hill,20,3\n2024-02,Hill,12,3\n"
+test "a column of finished ranks has 1 at the top, and says how to turn it over" {
+    for s in ["line x=month y=place color=town", "line x=month y=-place color=town", "area x=month y=place color=town", "dot x=month y=place color=town"] {
+        let a = reply(PLACED, s)
+        let q = a.views[0].scene
+        assert a.check.contains("place is a ranking, so 1 stands at the top (`y=0+place` puts it at the bottom)") && written_at(q, "1").1 < written_at(q, "3").1 && !q.contains("\"t\":\"1.5\"")
+    }
+    let b = reply(PLACED, "line x=month y=0+place color=town")
+    assert b.ok && !b.check.contains("ranking") && b.check.contains("peak 3")
+    assert reply(PLACED.replace("place", "world_rank"), "line x=month y=world_rank color=town").check.contains("world_rank is a ranking")
+    // A car has a position too, and a change of rank is no rank.
+    assert !reply("minute,car,position\n1,a,12\n1,b,12\n2,a,30\n2,b,41\n", "line x=minute y=position color=car").check.contains("ranking")
+    assert !reply(PLACED.replace("place", "rank change"), "line x=month y=`rank change` color=town").check.contains("ranking")
+    // Ranks add up to nothing.
+    assert !reply(PLACED, "bar x=month y=place color=town group").check.contains("in all")
+}
+
+test "an area of ranks is drawn as lines" {
+    let a = reply(PLACED, "area x=month y=rank(sales) color=town")
+    assert a.check.contains("drew 3 lines") && a.check.contains("lines and no area, since a rank has no amount to fill")
+}
+
+test "names at the ends of low charts keep clear of each other" {
+    let t = "month,town,sales\n"
+    for (w, a) in [("Mill", 1u64), ("Hill", 2), ("Lake", 3), ("Fern", 4), ("Moss", 5)] { for i in 0u64..8 { t.push("2024-0${i + 1},$w,${100 + (a * 37 + i * a * 53) % 211}\n") } }
+    let d = try { data.read(t, "things")? } catch { _ => data.Data { sets: [], notes: [] } }
+    for high in [0.3f64, 0.45, 0.7, 1.0] {
+        let s = draw(d, "line x=month y=rank(sales) color=town\npart \"Sales\"\nline x=month y=sales color=town", 760.0, "", high).views[0].scene
+        let ys: Vec<f64> = [written_at(s, w).1 for w in ["Mill", "Hill", "Lake", "Fern", "Moss"]]
+        // Where each name has a line under it, that one needs room as well.
+        let need: f64 = if s.contains(" → ") { 26.0 } else { 11.0 }
+        ys.sort_by({ a, b => order(a, b) })
+        for k in 1..5 { assert ys[k] - ys[k - 1] >= need }
+    }
+}
+
+test "what is left starts at all of it" {
+    let t = "weeks,plan\n1,Basic\n3,Basic\n4,Basic\n4,Basic\n2,Plus\n5,Plus\n"
+    let a = reply(t, "line x=weeks y=1-cum(share(count())) color=plan")
+    assert a.ok && a.check.contains("Basic: 0 100%, 1 75% (1 row), 3 50% (1 row), 4 0% (2 rows); Plus: 0 100%, 2 50% (1 row), 5 0% (1 row)")
+    assert a.check.contains("each line starts at 100% at 0, before the first was gone")
+    assert reply(t, "line x=weeks y=1-cum(share(count()))").check.contains("the line starts at 100% at 0")
+    // A start that the data gives stays as it is, and a calendar has none.
+    assert !reply("weeks,left\n0,1\n2,1\n5,2\n", "line x=weeks y=1-cum(share(left))").check.contains("before the first was gone")
+    for t in ["year,left\n2019,1\n2020,1\n2021,2\n", "date,left\n2024-01-03,1\n2024-01-04,1\n2024-01-05,2\n", "week,left\n31,1\n32,1\n33,2\n"] {
+        let col = std.text.split(t, ",")[0]
+        assert !reply(t, "line x=$col y=1-cum(share(left))").check.contains("before the first was gone")
+    }
+    assert !reply(t, "line x=weeks y=cum(share(count())) color=plan").check.contains("100% at 0")
+}
+
+test "bars of a running total stand on where nothing was read" {
+    let t = "month,who,v\n2024-01,Ann,11\n2024-02,Bob,12\n2024-03,Cid,13\n2024-04,Dan,14\n2024-07,Eve,17\n"
+    for spec in ["bar x=month y=cum(v)", "bar y=month x=cum(v)", "bar x=month y=cum(v) label=who tip=v"] {
+        let a = reply(t, spec)
+        assert a.check.contains("Apr 2024 50, May 2024 50, Jun 2024 50, Jul 2024 67") && a.check.contains("the running total stays level where nothing adds to it: May 2024, Jun 2024")
+    }
+    // The added ones have nobody's name and no amount of their own.
+    let d = try { data.read(t, "things")? } catch { _ => data.Data { sets: [], notes: [] } }
+    let s = draw(d, "bar x=month y=cum(v) label=who", 760.0, "", 1.0).views[0].scene
+    assert s.split("\"t\":\"Dan\"").len() == 2
+    for spec in ["bar x=month y=v", "bar x=month y=share(v)", "bar x=who y=cum(v)"] { assert !reply(t, spec).check.contains("stays level") }
+    let two = reply("month,town,v\nJan,Mill,4\nJan,Hill,3\nFeb,Mill,2\nMar,Mill,5\nMar,Hill,6\n", "bar x=month y=cum(v) color=town group")
+    assert two.check.contains("Hill: Jan 3, Feb 3, Mar 9") && two.check.contains("where nothing adds to it: Feb")
+    assert reply("week,v\n1,4\n2,3\n3,9\n5,2\n6,2\n", "bar x=week y=cum(v)").check.contains("where nothing adds to it: week 4")
+}
+
+priv fn cells_of(col: str, names: [str], beside: str) -> str {
+    let t = "$col,$beside,n\n"
+    for i in 0..names.len() { for (j, w) in [(0u64, "Mill"), (1, "Hill")] { t.push("${names[i]},$w,${50 + i * 13 + j * 6 + i * i * j}\n") } }
+    t
+}
+
+test "people, products and sizes that look like times are names" {
+    for (col, names) in [("person", ["May", "June", "April"]), ("name", ["June", "May", "August"]), ("First Name", ["May", "June", "Autumn"]), ("product", ["Q1", "Q2", "Q3"]), ("car model", ["H1", "H2", "W12"]), ("question", ["Q1", "Q2", "Q3"]), ("size", ["8:30", "9:30", "10:30"]), ("collection line", ["June", "April", "Summer"])] {
+        let t = cells_of(col, names, "town")
+        let q = tick(col)
+        let a = reply(t, "cell x=$q y=town color=share(n)")
+        assert a.ok && a.check.contains("Share of N:") && a.check.contains("the values of $col are names and not times (`time($col)` if they are times)")
+        // What the reply offers works, and is held to.
+        let b = reply(t, "cell x=time($col) y=town color=share(n)")
+        assert b.ok && b.check.contains("Share of N within each ${lower(col)}") && !b.check.contains("not times")
+        assert b.views[0].spec.contains("x=time($col)")
+    }
+}
+
+test "times under any other name stay times, and the reply says where that is a guess" {
+    for (col, names, said) in [("month", ["June", "May", "April"], false), ("quarter", ["Q1", "Q2", "Q3"], false), ("model year", ["2021/22", "2022/23", "2023/24"], false), ("name", ["Jan", "Feb", "Mar"], false), ("product", ["Q1 2024", "Q2 2024", "Q3 2024"], false), ("team", ["Monday", "Tuesday", "Friday"], true), ("label", ["April", "May", "June"], true), ("x", ["Q1", "Q2", "Q3"], true)] {
+        let t = cells_of(col, names, "town")
+        let a = reply(t, "cell x=${tick(col)} y=town color=share(n)")
+        assert a.ok && a.check.contains("Share of N within each ${lower(col)}") || a.check.contains("Share of N within each X")
+        assert a.check.contains("are times (`name($col)` if they are names)") == said
+        let b = reply(t, "cell x=name($col) y=town color=share(n)")
+        assert b.ok && b.check.contains("Share of N:") && !b.check.contains("are times")
+    }
+    // Four groups in every month are no quarters.
+    let t = "group,month,n\nQ1,Jan,3\nQ2,Jan,5\nQ1,Feb,4\nQ2,Feb,9\nQ1,Mar,2\nQ2,Mar,1\n"
+    assert reply(t, "line x=month y=n color=group").check.contains("the values of group are names and not times")
+    // Any names can be said to follow each other in time.
+    let steps = cells_of("step", ["Cut", "Glue", "Paint"], "town")
+    assert reply(steps, "line x=time(step) y=n color=town").check.contains("50 in Cut to 76 in Paint")
+    // In a title only a formula in braces is one.
+    assert reply(cells_of("person", ["May", "June"], "town"), "\"All of time(person)\"\nbar x=person y=n color=town").check.contains("time(person)") 
+}
+
+test "names that begin with a letter from outside the alphabet draw as any others" {
+    for (a, b) in [("Österreich", "Italien"), ("東京", "大阪"), ("é1", "é2"), ("1Ö", "2024é"), ("½ kg", "€ 5")] {
+        assert reply("k,n\n$a,1\n$b,2\n", "bar x=n y=k").ok
+        assert reply("k,n\n$a,1\n$b,2\n", "bar x=n y=time(k)").ok
+        assert reply("k,g,n\n$a,$b,1\n$b,$b,2\n", "bar x=k y=n color=g\nnote red \"$a\" where k=\"$a\"").ok
+    }
+    assert code_of("é") == 0 && code_of("é1") == 0 && code_of("w12") == 4
+}
+
+test "names from any writing keep their letters where a text is cut, measured or set in capitals" {
+    for a in ["Córdoba", "Łódź", "東京都x", "ab👩‍👧cd", "Rst\u{301}uvw"] {
+        // Along lines the end of a name is looked at for a year.
+        assert reply("d,k,n\n2025-01-01,$a,1\n2025-01-02,$a,3\n2025-01-01,Rom,2\n2025-01-02,Rom,1\n", "line x=d y=n color=k").ok
+        assert reply("k,$a,Plan\nx,1,2\ny,3,4\n", "bar x=k y=sum(`$a`) vs=sum(Plan)").ok
+        assert reply("k,n\n$a,1\nRom,2\n", "bar x=n y=k color=\"#$a\"").check != ""
+        let d = try { data.read("k,n\n$a,1\nRom,2\n", "k")? } catch { _ => data.Data { sets: [], notes: [] } }
+        for pad in ["", "a", "ab", "abc"] {
+            for by in ["change $pad$a", "change all $a", "change \"n\" to \"k\" $a", "+ note \"A line that is longer than it is$pad$a$a\" where k=Rom", "$pad$a"] { let _ = changed_spec(d, "bar x=n y=k", by) }
+        }
+    }
+    assert reply("k,Öl,Plan\nx,1,2\ny,3,4\n", "bar x=k y=sum(Öl) vs=sum(Plan)").ok
+    assert big_first("öl") == "öl" && big_first("oil") == "Oil" && big_first("") == ""
+    assert last_six("Jan 1, 2025") == ", 2025" && last_six("Córdoba") == "" && last_six("東京都") == "京都"
+    assert colour_of("#é1").is_none() && colour_of("#東").is_none() && colour_of("#12é").is_none() && colour_of("#f06") == .Some("#ff0066")
+    // Where a page is lower than the number that stands for some words, the number goes in the middle.
+    assert kept_in(9.0, 7.0, 3.0) == 5.0 && kept_in(9.0, 3.0, 7.0) == 7.0
+    // A Japanese title may say as much as an English one.
+    assert headline_fits("東京の売上は大阪の売上より四割多く、名古屋の三倍です") 
+}
+priv fn headline_fits(t: str) -> bool { t.len() > TITLE_MOST && place.long_as(t) <= TITLE_MOST }

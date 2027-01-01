@@ -1,0 +1,63 @@
+/// A true 0: every test of a figure holds somewhere in the data, and no row has them all.
+namespace core
+
+priv struct Asked { priv of: Vec<str>, priv asks: Expr }
+
+/// The tests of a figure and of its picture, those on the same column taken as one, `n>3 and n<5`. Empty where one of them holds for no row at all, since that is a slip or a hole in the data, or where some row has them all.
+priv fn never_together(d: data.Data, set: u64, filter: Option<Expr>, own: Expr) -> Vec<str> {
+    // The picture has such rows, and none of them is among what `top` shows.
+    if takes_shown(own) && some_pass(d, set, filter, own) { let rest: Vec<Expr> = []; each_test(own, mut rest); return if rest.len() > 1 { ["shown", joined_tests([t.clone() for t in rest if !is_same_num(t, SHOWN)])] } else { [] } }
+    let tests: Vec<Expr> = split_tests(d, set, filter, own).0
+    let mine: Vec<Expr> = []
+    each_test(own, mut mine)
+    for t in mine { if !is_same_num(t, ALL) && !is_same_num(t, SHOWN) { tests.push(t.clone()) } }
+    let groups: Vec<Asked> = []
+    let every: Option<Expr> = .None
+    for t in tests {
+        every = .Some(both(every, t))
+        let looks: Vec<(str, str)> = []
+        looks_at(d, set, t, "", mut looks)
+        let one = Asked { of: [q.0.clone() for q in looks], asks: t.clone() }
+        let rest: Vec<Asked> = []
+        for g in groups { if g.of.all({ a => one.of.contains(a) }) && one.of.all({ a => g.of.contains(a) }) { one = Asked { of: g.of.clone(), asks: both(.Some(g.asks.clone()), one.asks) } } else { rest.push(g.clone()) } }
+        rest.push(one)
+        groups = move rest
+    }
+    if groups.len() < 2 { return [] }
+    if (rows_under(d, set, every) ?? [0]).len() > 0 { return [] }
+    if groups.any({ g => (rows_under(d, set, .Some(g.asks.clone())) ?? []).len() == 0 }) { return [] }
+    [copyable(g.asks) for g in groups]
+}
+/// Whether nothing at all adds up to 0 here; an average of nothing is no number.
+priv fn none_is_zero(e: Expr) -> bool { if e is .Call { f, args } { one_of(f, ["count", "sum", "unique"]) && !is_maths(f, args.len()) } else { false } }
+priv fn is_true_zero(d: data.Data, set: u64, filter: Option<Expr>, e: Expr, own: Expr) -> bool { none_is_zero(e) && never_together(d, set, filter, own).len() > 0 }
+/// "no row of sales has both `site=North` and `kwh=0`, so `count(where …)` is 0"
+priv fn zero_told(d: data.Data, set: u64, filter: Option<Expr>, e: Expr, own: Expr) -> str {
+    if !none_is_zero(e) || takes_shown(own) && some_pass(d, set, filter, own) { return "" }
+    let l = never_together(d, set, filter, own)
+    if l.len() == 0 { return "" }
+    let names: Vec<str> = ["`$t`" for t in l]
+    "no row of ${d.sets[set].name} has ${if l.len() == 2 { "both " } else { "all of " }}${in_list(names)}, so `${copyable(.Call { f: "among", args: [e.clone(), own.clone()] })}` is 0"
+}
+/// A `stat` or a `column` whose own `where` holds in each of its parts and for no row in all: the same with that `where` at every total, which then is 0.
+priv fn zero_line(d: data.Data, set: u64, picture: Option<Expr>, l: Layer, shown: Option<Vec<u32>>) -> Option<Layer> {
+    let f = l.filter.clone()?
+    if l.has(.By) || takes_all(f) && !takes_shown(f) && never_together(d, set, .None, f).len() == 0 { return .None }
+    let rows = rows_under(d, set, line_where(picture, l.filter))?
+    if takes_shown(f) { if shown is .Some(q) { rows = [k for k in rows if q.contains(k)] } }
+    if rows.len() > 0 || never_together(d, set, if takes_shown(f) { picture.clone() } else { .None }, f).len() == 0 { return .None }
+    let all: Vec<Expr> = l.words.clone()
+    for m in l.more { for e in m { all.push(e.clone()) } }
+    for e in all { if e is .Quote(_) { continue }; let plain: Vec<Expr> = []; plain_totals(e, mut plain); if plain.len() == 0 || !plain.all({ t => none_is_zero(t) }) { return .None } }
+    .Some(Layer { filter: .None, words: [if e is .Quote(_) { e.clone() } else { held_back(e, f) } for e in l.words], more: [[if e is .Quote(_) { e.clone() } else { held_back(e, f) } for e in m] for m in l.more], ..l.clone() })
+}
+/// The totals of a formula that have no test of their own.
+priv fn plain_totals(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Call { f, args } => { if f == "among" && args.len() == 2 { return }; if is_agg(f) && !is_maths(f, args.len()) { out.push(e.clone()) } else { for a in args { plain_totals(a, mut out) } } }
+        .Two { op: _, a, b } => { plain_totals(a.view(), mut out); plain_totals(b.view(), mut out) }
+        .Not(a) => { plain_totals(a.view(), mut out) }
+        _ => {}
+    }
+}
+priv fn in_list(l: [str]) -> str { if l.len() < 2 { return std.text.join(l.to_vec(), "") }; "${std.text.join(l[0..l.len() - 1].to_vec(), ", ")} and ${l[l.len() - 1]}" }

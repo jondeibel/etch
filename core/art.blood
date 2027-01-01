@@ -1,0 +1,879 @@
+/// Lays out what someone drew: fits it to the page, sets its words so that they can be read, and puts the callouts where there is room.
+/// On a wide page a callout stands beside what it is about with a thin line to it. On a narrow one it is a number there, and its words stand under the picture.
+namespace core
+
+/// A picture narrower than this has its callouts under it.
+priv const SLIM: f64 = 400.0
+priv const TILE: f64 = 5.0
+/// How far callouts may stand over and under the drawing.
+priv const AROUND: f64 = 130.0
+
+/// Words about one place in the drawing.
+priv struct Callout { priv no: str, priv head: str, priv soft: str, priv tint: str, priv x: f64, priv y: f64, priv hold: Option<place.Rect> = .None, priv ring: bool = false, priv on: Vec<Solid> = [] }
+/// The outline of something a callout is about: closed, or a line half as wide as `half` says to each side.
+priv struct Solid { priv lines: Vec<Vec<(f64, f64)>>, priv shut: bool, priv half: f64 }
+/// A callout with its words cut into lines: where they stand and from where the line starts.
+priv struct Put { priv at: place.Rect, priv side: str, priv a: Vec<str>, priv b: Vec<str>, priv from: (f64, f64), priv to: (f64, f64), priv cost: f64 }
+/// One size of the drawing with everything in its place.
+priv struct Plan { priv k: f64, priv x0: f64, priv h: f64, priv bs: Vec<Block>, priv laid: Laid, priv puts: Vec<Put>, priv cost: f64 }
+
+/// Whether a part of the page has a picture, of data or drawn by hand.
+priv fn pictured(c: Cast) -> bool { c.layers.len() > 0 || c.art.is_some() }
+
+// ---- Taking drawings out of a spec
+
+/// Cuts every `<svg>…</svg>` out of a spec and leaves `<svg #0>` where it was, on a line of its own. Lines keep their numbers.
+pub fn take_art(spec: str) -> (str, Vec<str>) { let q = art_apart(spec); (q.bare, q.arts) }
+
+/// A spec without its drawings. `pads` is how many empty lines stand in for the rest of each one, and `tied` whether it began on the line before it.
+pub struct Bared { pub bare: str, pub arts: Vec<str>, pub pads: Vec<u64>, pub tied: Vec<bool> }
+pub fn art_apart(spec: str) -> Bared {
+    if !spec.contains("<svg") && !spec.contains("<SVG") { return Bared { bare: spec.clone(), arts: [], pads: [], tied: [] } }
+    let out = ""
+    let arts: Vec<str> = []
+    let pads: Vec<u64> = []
+    let tied: Vec<bool> = []
+    let i: u64 = 0
+    while i < spec.len() {
+        let a = std.num.min(next_at(spec, "<svg", i), next_at(spec, "<SVG", i))
+        out.push(spec[i..a])
+        if a >= spec.len() { break }
+        // One that was taken out already.
+        if a + 5 < spec.len() && spec.byte(a + 5) == 35 { out.push(spec[a..a + 6]); i = a + 6; continue }
+        let shut = std.num.min(next_at(spec, "</svg>", a), next_at(spec, "</SVG>", a))
+        let end = std.num.min(shut + 6, spec.len())
+        let one = spec[a..end].clone()
+        let breaks = one.split("\n").len() - 1
+        let tall = breaks
+        // A drawing that a `def` gives a name to stays on the line of its definition.
+        if for_a_name(out) {
+            let t = out.trim_end().clone()
+            let gone = out[t.len()..out.len()].clone()
+            breaks += gone.split("\n").len() - 1
+            out = "$t <svg #${arts.len()}>"
+            arts.push(one)
+            pads.push(tall)
+            tied.push(false)
+            for _ in 0..breaks { out.push("\n") }
+            i = end
+            if breaks > 0 && i < spec.len() && spec[i..next_at(spec, "\n", i)].trim() == "" { i = std.num.min(next_at(spec, "\n", i) + 1, spec.len()); out.push("\n") }
+            continue
+        }
+        let before = out[last_break(out)..out.len()].trim() != ""
+        if before { out.push("\n"); if breaks > 0 { breaks -= 1 } }
+        // A drawing on one line stays one line, so that errors name the lines as they were written.
+        let alone = breaks == 0 && (end >= spec.len() || spec[end..next_at(spec, "\n", end)].trim() == "")
+        out.push(if alone { "<svg #${arts.len()}>" } else { "<svg #${arts.len()}>\n" })
+        arts.push(one)
+        pads.push(breaks)
+        tied.push(before && tall > 0)
+        for _ in 1..std.num.max(breaks, 1) { out.push("\n") }
+        i = end
+    }
+    Bared { bare: out, arts, pads, tied }
+}
+/// The changed text `t` with its drawings, `now` in the place of those that were taken out.
+/// The empty lines that stood in for them go, so every line keeps its number.
+pub fn art_back(t: str, was: Bared, now: [str]) -> str {
+    let out: Vec<str> = []
+    let skip: u64 = 0
+    for l in t.split("\n") {
+        if skip > 0 && l.trim() == "" { skip -= 1; continue }
+        skip = 0
+        let joined = false
+        for k in 0..was.arts.len() {
+            if !l.contains("<svg #$k>") { continue }
+            skip = was.pads[k]
+            let last = if out.len() > 0 { out[out.len() - 1].clone() } else { "" }
+            if was.tied[k] && l.trim() == "<svg #$k>" && last.trim() != "" && !last.contains("<svg #") && !for_a_name(last) { out[out.len() - 1] = "${last.trim_end()} <svg #$k>"; joined = true }
+        }
+        if !joined { out.push(l.clone()) }
+    }
+    with_art(std.text.join(out, "\n"), now)
+}
+/// Whether what stands before a drawing is `def NAME =`, or a definition that it is written into.
+priv fn for_a_name(before: str) -> bool {
+    let t = before.trim_end()
+    if !t.ends_with("=") { return is_def(before[last_break(before)..before.len()].trim()) }
+    let head = t[last_break(t)..t.len()].trim().clone()
+    is_def(if head.starts_with("+") { head[1..head.len()].trim().clone() } else { head })
+}
+priv fn last_break(t: str) -> u64 { let k: u64 = 0; for i in 0..t.len() { if t.byte(i) == 10 { k = i + 1 } }; k }
+/// Puts the drawings back where they were taken from.
+pub fn with_art(t: str, arts: [str]) -> str { let out = t.clone(); for k in 0..arts.len() { out = out.replace("<svg #$k>", arts[k]) }; out }
+
+/// What the drawings of a page are read with.
+priv struct Desk { priv pieces: Vec<Piece>, priv odd: Vec<str>, priv only: Option<Expr>, priv trees: Vec<Leaf> = [] }
+
+/// Reads the drawings of all sheets. Those on one page that share their paper are shown at the same size, so that steps can be compared.
+priv fn read_arts(mut d: data.Data, mut sheets: Vec<Sheet>, arts: [str], lines: [str], only: Option<Expr>, mut wrong: Vec<str>) {
+    carried_on(d, mut sheets, mut wrong)
+    for q in mut sheets { if q.art == "" { unbound(mut q, mut wrong) } }
+    if arts.len() == 0 { return }
+    let (sets, names): (Vec<str>, Vec<str>) = ([s.name.clone() for s in d.sets], all_names(d))
+    let odd = odd_names(sets, names)
+    let rest: Vec<str> = lines.to_vec()
+    let mute: Vec<str> = []
+    let braced = arts.any({ t => t.contains("{") }) || sheets.any({ q => q.notes.len() > 0 })
+    let pieces: Vec<Piece> = if braced { take_pieces(mut rest, odd, [], sets, mut mute).0 } else { [] }
+    let desk = Desk { pieces, odd, only: only.clone() }
+    let page: Vec<u64> = []
+    let no: u64 = 0
+    for i in 0..sheets.len() {
+        if !sheets[i].part { no += 1 }
+        page.push(no)
+        if sheets[i].art == "" { continue }
+        let k = (std.num.parse_f64(sheets[i].art[6..sheets[i].art.len() - 1]) ?? 0.0).to_u64()
+        sheets[i].text = with_art(sheets[i].text, arts)
+        let name = if sheets[i].title != "" { "the drawing under \"${sheets[i].title}\"" } else { "the drawing" }
+        if sheets[i].shots.len() > 0 { wrong.push("a drawing can't be followed by `>`; `step again \"…\"` goes on with it, and a step with an `<svg>` of its own starts anew"); sheets[i].shots = [] }
+        try {
+            let lines = with_shared(d, sheets[i].layers, sheets[i].shared)
+            if lines.any({ l => l.has(.Play) }) {
+                if only is .Some(f) { lines = narrowed(d, lines, f) }
+                let c = clocked_lines(mut d, lines)?
+                sheets[i].shared = []
+                // All of it at once finds what is wrong; what a moment has no row for is only missing then.
+                let whole = sheets[i].clone()
+                whole.layers = c.lines.clone()
+                let art = art_with(d, mut whole, arts[k], mut desk, true, mut wrong)?
+                sheets[i].base = whole.base.clone()
+                let reel = Reel { clock: c.clock.clone(), arts: [], notes: [] }
+                if c.clock.len() > 1 { for m in 0..c.clock.len() {
+                    let now = sheets[i].clone()
+                    now.layers = lines_at(c, m)
+                    let hush: Vec<str> = []
+                    let one = art_with(d, mut now, arts[k], mut desk, false, mut hush)?
+                    one.moves = true
+                    reel.arts.push(move one)
+                    reel.notes.push(now.notes.clone())
+                }; sheets[i].reel = .Some(move reel) }
+                sheets[i].layers = []
+                sheets[i].notes = whole.notes.clone()
+                sheets[i].drawing = .Some(move art)
+                continue
+            }
+            let art = art_with(d, mut sheets[i], arts[k], mut desk, true, mut wrong)?
+            sheets[i].drawing = .Some(move art)
+        } catch { Fault.Say { text: why } => { wrong.push("$name can't be read: $why") } }
+    }
+    let frames: Vec<Option<place.Rect>> = []
+    for at in 0..sheets.len() {
+        let q = sheets[at]
+        let .Some(a) = q.drawing else { frames.push(.None); continue }
+        let f = with_insets(with_stamps(with_aims(frame_of(a), a, q.notes), a), a, sheets.slice(at + 1, sheets.len()))
+        if q.reel is .Some(r) { for one in r.arts { f = around_both(f, with_stamps(with_aims(frame_of(one), one, q.notes), one)) } }
+        frames.push(.Some(f))
+    }
+    for i in 0..sheets.len() {
+        let .Some(a) = sheets[i].drawing.clone() else { continue }
+        let paper = a.box
+        let box = frames[i] ?? paper
+        for j in 0..sheets.len() { if j != i && page[j] == page[i] { if sheets[j].drawing is .Some(b) { if b.box.w == paper.w && b.box.h == paper.h && b.box.x == paper.x && b.box.y == paper.y { if frames[j] is .Some(f) { box = around_both(box, f) } } } } }
+        a.frame = box
+        sheets[i].drawing = .Some(move a)
+        if sheets[i].reel is .Some(r) { let q = r.clone(); for one in mut q.arts { one.frame = box }; sheets[i].reel = .Some(move q) }
+    }
+}
+/// Reads one drawing with the data that its lines put on it, and takes those lines out. What nobody can see at one moment, such as a note about a row of another, is left out quietly unless it is `strict`.
+priv fn art_with(d: data.Data, mut sh: Sheet, src: str, mut desk: Desk, strict: bool, mut wrong: Vec<str>) -> Art fails { Fault } {
+    let b = Braces { main: first_table(d, sh.shared, desk.only), pieces: desk.pieces.clone(), odd: desk.odd.clone(), at: "in the drawing" }
+    let tree = read_tags(src)?
+    let (binds, owns) = bind_lines(d, mut sh, desk.only, tree, mut wrong, mut b.look)
+    let lines: Vec<Layer> = []
+    if sh.layers.len() > 0 { lines = with_shared(d, sh.layers, sh.shared); if desk.only is .Some(f) { lines = narrowed(d, lines, f) } }
+    sh.layers = []
+    // The words of the picture are about the rows that it shows.
+    for l in [binds.clone(), lines.clone()] { if l.len() > 0 { b.main = Layer { at: l[0].at, depth: 0, set: l[0].set, chans: [], kids: [], filter: l[0].filter.clone() }; break } }
+    sh.base = .Some(b.main.clone())
+    if src.contains("{") { tree = leaf_filled(mut b, d, tree, .None, owns) ?? Leaf { tag: "" } }
+    let notes: Vec<Layer> = []
+    for n in sh.notes { let (q, was) = (n.clone(), b.wrong.len()); note_filled(mut b, d, mut q, tree, owns); if strict || b.wrong.len() == was { notes.push(move q) } }
+    sh.notes = notes
+    for t in b.wrong { wrong.push(t.clone()) }
+    let (root, earlier) = looks_settled(tree, desk.trees)
+    // A later drawing may use the pieces of an earlier one.
+    if strict { desk.trees.push(tree.clone()) }
+    let art = art_from(root, earlier)?
+    let (look, guess) = (b.look.clone(), b.guess.clone())
+    if binds.len() > 0 { art.binds = binds; art.root = root; art.others = earlier }
+    if lines.len() > 0 {
+        let ids: Vec<str> = []
+        shape_ids(tree, mut ids)
+        art.stamps = stamps_of(d, lines, art, ids, mut wrong, mut look, mut guess)
+    }
+    art.look = move look
+    art.guess = move guess
+    art
+}
+/// The same with room for what notes point at where nothing is painted.
+priv fn with_aims(f: place.Rect, a: Art, notes: [Layer]) -> place.Rect {
+    let out = f
+    for n in notes {
+        let name = named_shape(n)
+        for i in 0..a.named.len() { if name != "" && lower(a.named[i].0) == lower(name) && !a.shapes.slice(a.spans[i].0, a.spans[i].1).any({ q => q.shows() }) { out = around_both(out, a.named[i].1) } }
+        let (x, y) = (std.f64.NAN, std.f64.NAN)
+        for h in n.span { if h.vals[0] is .Num(v) { if h.key == .X { x = v } else { y = v } } }
+        if x >= a.box.x && x <= a.box.x + a.box.w && y >= a.box.y && y <= a.box.y + a.box.h { out = around_both(out, place.Rect { x, y, w: 0.0, h: 0.0 }) }
+    }
+    out
+}
+priv fn with_stamps(f: place.Rect, a: Art) -> place.Rect { let out = f; for q in a.stamps { if stamped_box(q, a) is .Some(b) { out = around_both(out, b) } }; out }
+priv fn around_both(a: place.Rect, b: place.Rect) -> place.Rect {
+    let (x, y) = (std.f64.min(a.x, b.x), std.f64.min(a.y, b.y))
+    place.Rect { x, y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
+}
+/// How far a shape may run off the paper and still be shown whole, as a part of the paper.
+priv const OVER: f64 = 0.25
+/// Whether a shape goes past what is shown, and a line that does so by more than a little: the ground may be larger than the picture, a line has an end that is missing then.
+priv fn cut_at(a: Art, f: place.Rect) -> (bool, Option<place.Rect>) {
+    let any = false
+    for q in a.shapes {
+        if !q.shows() { continue }
+        let half = if q.line != "" { q.thick / 2.0 } else { 0.0 }
+        let past = std.f64.max(std.f64.max(f.x - q.box.x, f.y - q.box.y), std.f64.max(q.box.x + q.box.w - f.x - f.w, q.box.y + q.box.h - f.y - f.h)) + half
+        if past <= 0.5 { continue }
+        any = true
+        if q.fill == "" && q.line != "" && past > half + 1.0 { return (true, .Some(q.box.clone())) }
+    }
+    (any, .None)
+}
+/// The part of the paper that is drawn on. What nobody can see takes no room; while a drawing plays, its frame is that of all its moments together, so what comes and goes has its room from the start. A shape that runs off the paper by up to a quarter of it is shown whole, and so are words; one that goes further, or a large filled one with its middle outside, ends at the edge.
+priv fn frame_of(a: Art) -> place.Rect {
+    let (x0, y0, x1, y1) = (a.box.x, a.box.y, a.box.x + a.box.w, a.box.y + a.box.h)
+    let (sx, sy) = (a.box.w * OVER, a.box.h * OVER)
+    let out: Option<place.Rect> = .None
+    for q in a.shapes {
+        if !q.shows() { continue }
+        let half = if q.line != "" { q.thick / 2.0 } else { 0.0 }
+        let (l, t, r, b) = (q.box.x - half, q.box.y - half, q.box.x + q.box.w + half, q.box.y + q.box.h + half)
+        // A sun that peeks in from the side was put there to be cut off.
+        let (cx, cy) = (q.box.x + q.box.w / 2.0, q.box.y + q.box.h / 2.0)
+        let solid = q.fill != "" && (q.box.w > sx / 2.0 || q.box.h > sy / 2.0)
+        if l < x0 - sx || solid && cx < x0 { l = x0 }
+        if t < y0 - sy || solid && cy < y0 { t = y0 }
+        if r > x1 + sx || solid && cx > x1 { r = x1 }
+        if b > y1 + sy || solid && cy > y1 { b = y1 }
+        if r < l || b < t { continue }
+        let one = place.Rect { x: l, y: t, w: r - l, h: b - t }
+        out = .Some(if out is .Some(q) { around_both(q, one) } else { one })
+    }
+    for q in a.words { let one = lettered_box(q); out = .Some(if out is .Some(w) { around_both(w, one) } else { one }) }
+    let f = out ?? a.box
+    if f.w < 1.0 || f.h < 1.0 { a.box } else { f }
+}
+priv fn lettered_box(q: Written) -> place.Rect {
+    let wide = place.text_w(q.t, q.size, q.bold)
+    place.Rect { x: left_of(q.x, wide, if q.align == "start" || q.align == "end" { q.align.clone() } else { "middle" }), y: q.y - q.size * 0.55, w: wide, h: q.size * 1.1 }
+}
+
+// ---- What a line of the paper is covered with
+
+/// How busy each tile of the page is, summed up from the corner so that any box can be asked at once.
+pub struct Busy { pub cols: u64, pub rows: u64, pub w: Vec<f64>, pub sum: Vec<f64> = [], pub paper: place.Rect }
+/// A mark of the drawing itself, which ends at the edge of its paper.
+priv fn Busy.ink(mut b: Busy, x: f64, y: f64, weight: f64) { if x >= b.paper.x - 1.0 && y >= b.paper.y - 1.0 && x <= b.paper.x + b.paper.w + 1.0 && y <= b.paper.y + b.paper.h + 1.0 { b.mark(x, y, weight) } }
+pub fn Busy.mark(mut b: Busy, x: f64, y: f64, weight: f64) {
+    if x < 0.0 || y < -AROUND { return }
+    let (i, j) = ((x / TILE).to_u64(), ((y + AROUND) / TILE).to_u64())
+    if i < b.cols && j < b.rows { let k = j * b.cols + i; if b.w[k] < weight { b.w[k] = weight } }
+}
+pub fn Busy.fill(mut b: Busy, at: place.Rect, weight: f64) {
+    let y = at.y + TILE / 2.0
+    while y < at.y + at.h + TILE / 2.0 { let x = at.x + TILE / 2.0; while x < at.x + at.w + TILE / 2.0 { b.mark(x, y, weight); x += TILE }; y += TILE }
+}
+pub fn Busy.ready(mut b: Busy) {
+    let sum: Vec<f64> = Vec.filled((b.cols + 1) * (b.rows + 1), 0.0)
+    for j in 0..b.rows { let row: f64 = 0.0; for i in 0..b.cols { row += b.w[j * b.cols + i]; sum[(j + 1) * (b.cols + 1) + i + 1] = sum[j * (b.cols + 1) + i + 1] + row } }
+    b.sum = sum
+}
+priv fn tile_of(v: f64, most: u64) -> u64 { if v <= 0.0 { 0 } else { std.num.min((v / TILE).to_u64(), most) } }
+/// The share of a box that is covered.
+pub fn Busy.over(b: Busy, r: place.Rect) -> f64 {
+
+    let (i0, i1) = (tile_of(r.x, b.cols), std.num.min(tile_of(r.x + r.w, b.cols) + 1, b.cols))
+    let (j0, j1) = (tile_of(r.y + AROUND, b.rows), std.num.min(tile_of(r.y + r.h + AROUND, b.rows) + 1, b.rows))
+    if i1 <= i0 || j1 <= j0 { return 0.0 }
+    let n = b.cols + 1
+    (b.sum[j1 * n + i1] - b.sum[j0 * n + i1] - b.sum[j1 * n + i0] + b.sum[j0 * n + i0]) / ((i1 - i0) * (j1 - j0)).to_f64()
+}
+/// What a line from `p` to `q` runs over, leaving out the last bit where it arrives.
+priv fn Busy.along(b: Busy, p: (f64, f64), q: (f64, f64)) -> f64 {
+    let far = std.f64.hypot(q.0 - p.0, q.1 - p.1)
+    let sum: f64 = 0.0
+    let t = TILE
+    while t < far - 14.0 {
+        let (x, y) = (p.0 + (q.0 - p.0) * t / far, p.1 + (q.1 - p.1) * t / far)
+        if x >= 0.0 && y >= -AROUND { let (i, j) = ((x / TILE).to_u64(), ((y + AROUND) / TILE).to_u64()); if i < b.cols && j < b.rows { sum += b.w[j * b.cols + i] } }
+        t += TILE
+    }
+    sum
+}
+
+priv fn pale_tone(t: str) -> bool { one_of(t, ["", "surface", "land", "frame", "grid"]) }
+
+/// Marks a shape: its edges, and what it fills with a strong colour.
+priv fn Busy.shape(mut b: Busy, q: Outline, k: f64, x0: f64, f: place.Rect) {
+    let lines = points_along(q.bends, TILE * 0.7 / k)
+    let to = Scaled { k, dx: x0 - f.x * k, dy: -f.y * k }
+    let edge = if q.line != "" { if pale_tone(q.line) || q.line == "axis" { 0.3 } else { 0.9 } * std.f64.min(q.line_o + 0.2, 1.0) } else if pale_tone(q.fill) || q.fill_o < 0.5 { 0.25 } else { 0.8 }
+    let half = if q.line != "" { q.thick * k / 2.0 } else { 0.0 }
+    for l in lines { for p in l { let (x, y) = to.at(p); b.ink(x, y, edge); if half > TILE * 0.6 { b.ink(x + half, y, edge); b.ink(x - half, y, edge); b.ink(x, y + half, edge); b.ink(x, y - half, edge) } } }
+    if q.fill == "" { return }
+    let inside = if pale_tone(q.fill) || q.fill_o < 0.5 { 0.06 } else { 0.7 }
+    let (top, low) = (std.f64.max((q.box.y - f.y) * k, -AROUND), std.f64.min((q.box.y + q.box.h - f.y) * k, f.h * k + AROUND))
+    let y = std.f64.floor(top / TILE) * TILE + TILE / 2.0
+    while y < low {
+        let cuts: Vec<f64> = []
+        for l in lines { let j = l.len() - 1; for i in 0..l.len() { let (p, r) = (to.at(l[i]), to.at(l[j])); if (p.1 > y) != (r.1 > y) { cuts.push((r.0 - p.0) * (y - p.1) / (r.1 - p.1) + p.0) }; j = i } }
+        cuts.sort_by({ u, v => order(u, v) })
+        for i in 0..cuts.len() / 2 { let x = std.f64.max(cuts[i * 2], 0.0); while x < cuts[i * 2 + 1] { b.ink(x, y, inside); x += TILE } }
+        y += TILE
+    }
+}
+
+// ---- Shapes on the page
+
+/// How the paper lies on the page.
+priv struct Scaled { priv k: f64, priv dx: f64, priv dy: f64 }
+priv fn Scaled.at(s: Scaled, p: (f64, f64)) -> (f64, f64) { (p.0 * s.k + s.dx, p.1 * s.k + s.dy) }
+
+/// The colour that lies under a place of the paper, as the page takes it, or nothing.
+priv fn under_at(a: Art, x: f64, y: f64) -> str {
+    let i = a.shapes.len()
+    while i > 0 {
+        i -= 1
+        let q = a.shapes[i]
+        if q.paint == "none" || q.fill_o < 0.55 && !q.tinted && data_tone(q.paint).is_none() || x < q.box.x || y < q.box.y || x > q.box.x + q.box.w || y > q.box.y + q.box.h { continue }
+        let on = false
+        for l in points_along(q.bends, std.f64.max(q.box.w, q.box.h) / 16.0) { if l.len() > 2 && in_shape(l, x, y) { on = !on } }
+        if on && data_tone(q.paint).is_some() && q.fill_o < 0.95 { return "x${fixed(q.fill_o * 100.0, 0)}:${paint_on(q.paint)}" }
+        if on { let c = paint_on(q.paint); return if q.ground && c.starts_with("a#") { "g${c[1..c.len()]}" } else { c } }
+    }
+    ""
+}
+priv fn paint_on(t: str) -> str { if data_tone(t) is .Some(q) { q } else if t.starts_with("#") { "a${t[0..7]}" } else { t.clone() } }
+
+// ---- Words in the drawing
+
+/// The closed shapes that words may stand in.
+priv fn plates_in(a: Art, k: f64, x0: f64, labelled: [place.Rect]) -> Vec<Plate> {
+    let f = a.frame
+    let plates: Vec<Plate> = []
+    for q in a.shapes {
+        if q.box.w * k < 12.0 || q.box.h * k < 12.0 || q.bends[q.bends.len() - 1].k != "Z" { continue }
+        let tight = if q.bends.any({ b => b.k == "C" }) && !q.bends.any({ b => b.k == "L" }) { 0.08 } else { 0.0 }
+        let w = q.box.w * k
+        // A label goes by the outline itself.
+        if labelled.any({ r => r.x == q.box.x && r.y == q.box.y && r.w == q.box.w && r.h == q.box.h }) {
+            let lines = points_along(q.bends, std.f64.max(q.box.w, q.box.h) / 40.0)
+            let most: u64 = 0
+            for i in 0..lines.len() { if lines[i].len() > lines[most].len() { most = i } }
+            plates.push(Plate { at: place.Rect { x: x0 + (q.box.x - f.x) * k, y: (q.box.y - f.y) * k, w, h: q.box.h * k }, pts: [(x0 + (p.0 - f.x) * k, (p.1 - f.y) * k) for p in lines[most]], text: "", firm: true })
+            continue
+        }
+        plates.push(Plate { at: place.Rect { x: x0 + (q.box.x - f.x) * k + w * tight, y: (q.box.y - f.y) * k, w: w * (1.0 - 2.0 * tight), h: q.box.h * k }, pts: [], text: "" })
+    }
+    plates
+}
+/// The size at which a word stays inside the shape it was written in, no smaller than `least`.
+priv fn fitted(q: Word, plates: [Plate], least: f64) -> f64 {
+    let wide = place.text_w(q.text, q.tall, q.bold)
+    let mid = left_of(q.x, wide, q.side) + wide / 2.0
+    let room = std.f64.INFINITY
+    let small = std.f64.INFINITY
+    for p in plates {
+        if mid < p.at.x || mid > p.at.x + p.at.w || q.y < p.at.y || q.y > p.at.y + p.at.h || p.at.h < q.tall * 0.9 || p.at.w < wide * 0.5 || p.at.w * p.at.h >= small { continue }
+        small = p.at.w * p.at.h
+        room = p.at.w - 6.0
+    }
+    if wide <= room { q.tall } else { std.f64.max(q.tall * room / wide, std.f64.min(least, q.tall)) }
+}
+
+/// The words of the drawing at this size, each line by itself, and the boxes they were written into.
+/// The colour of words, and behind a bar how solid they are where they aren't quite.
+priv fn tint_and_faint(q: Written) -> str { if q.o < 0.995 { "${q.tint}|${fixed(q.o, 2)}" } else { q.tint.clone() } }
+priv fn blocks_in(a: Art, k: f64, x0: f64, slim: bool) -> (Vec<Block>, Vec<Plate>) {
+    let f = a.frame
+    let sizes: Vec<f64> = [q.size for q in a.words]
+    sizes.sort_by({ u, v => order(u, v) })
+    // Someone who draws on small paper means ordinary letters all the same.
+    let usual = if sizes.len() > 0 { sizes[sizes.len() / 2] * k } else { 13.0 }
+    let g = if usual > 15.0 { 15.0 / usual } else { 1.0 }
+    let bs: Vec<Block> = []
+    let tints: Vec<str> = []
+    for q in a.words { let t = tint_and_faint(q); if !tints.contains(t) { tints.push(t) } }
+    let plates = plates_in(a, k, x0, [r.clone() for q in a.words if q.within is .Some(r)])
+    for t in tints {
+        let mine: Vec<Word> = []
+        for q in a.words { if tint_and_faint(q) == t {
+            let one = Word { x: x0 + (q.x - f.x) * k, y: (q.y - f.y) * k, text: q.t.clone(), tall: std.f64.max(q.size * k * g, if slim { 9.0 } else { 11.0 }), bold: q.bold, side: if q.align == "start" || q.align == "end" { q.align.clone() } else { "middle" }, id: t.clone(), within: if q.within is .Some(r) { .Some(place.Rect { x: x0 + (r.x - f.x) * k, y: (r.y - f.y) * k, w: r.w * k, h: r.h * k }) } else { .None } }
+            if q.within.is_none() { one.tall = fitted(one, plates, if slim { 9.0 } else { 10.5 }) }
+            mine.push(one)
+        } }
+        if slim { for b in blocks_of(mine, 1.0) { bs.push(b.clone()) } } else { for w in mine { for b in blocks_of([w.clone()], 1.0) { bs.push(b.clone()) } } }
+    }
+    find_plates(mut bs, plates)
+    (bs, plates)
+}
+
+/// Sets the words. What is too wide for its place first gets smaller letters.
+priv fn set_words(mut bs: Vec<Block>, plates: [Plate], page: place.Rect, slim: bool) -> Laid {
+    let laid = lay_words(bs, plates, [], page, 1.0, 9.0, 10.0)
+    for _ in 0u64..3 {
+        if laid.badges.len() == 0 { break }
+        for q in laid.badges { if bs[q.0].within.is_some() && !slim && bs[q.0].tall <= 10.5 { bs[q.0].within = .None; bs[q.0].plate = .None }; bs[q.0].tall = std.f64.max(bs[q.0].tall * 0.9, if slim { 9.0 } else { 10.5 }) }
+        laid = lay_words(bs, plates, [], page, 1.0, 9.0, 10.0)
+    }
+    laid
+}
+
+// ---- Callouts
+
+/// What a note on a drawing is about: a place on the paper, a stretch of it, or a shape by its name.
+priv fn callouts_of(c: Cast, a: Art, mut s: Said) -> Vec<Callout> {
+    let out: Vec<Callout> = []
+    for l in c.notes {
+        let head = quotes_of(l.words)
+        let soft = std.text.join([quotes_of(m) for m in l.more], " ")
+        let one = Callout { no: "", head, soft, tint: l.wear.tint.clone(), x: 0.0, y: 0.0 }
+        let seen: u64 = 0
+        let box = place.Rect { x: a.box.x, y: a.box.y, w: a.box.w, h: a.box.h }
+        let ranged = false
+        for h in l.span {
+            let from = if h.vals[0] is .Num(v) { v } else { std.f64.NAN }
+            let to = if h.to is .Some(t) { ranged = true; if t is .Num(v) { v } else { std.f64.NAN } } else { from }
+            if std.f64.is_nan(from) || std.f64.is_nan(to) { continue }
+            seen += 1
+            let (lo, hi) = (std.f64.min(from, to), std.f64.max(from, to))
+            if h.key == .X { one.x = (lo + hi) / 2.0; box.x = lo; box.w = hi - lo } else { one.y = (lo + hi) / 2.0; box.y = lo; box.h = hi - lo }
+        }
+        if seen == 2 && ranged { one.hold = .Some(box); one.ring = true }
+        if seen < 2 {
+            let name = named_shape(l)
+            let found: Option<place.Rect> = .None
+            let on: Vec<Solid> = []
+            for i in 0..a.named.len() { if name != "" && lower(a.named[i].0) == lower(name) { let q = meant_by(a, i); found = .Some(q.0); on = q.1.clone() } }
+            if found is .Some(q) { let mid = (q.x + q.w / 2.0, q.y + q.h / 2.0); let p = brought_onto(on, mid, mid); one.x = p.0; one.y = p.1; one.on = on; if std.f64.min(q.w, q.h) > a.box.w * 0.05 { one.hold = .Some(q) } } else {
+                add(mut s.wrong, if name == "" { "line ${l.at}: a `note` on a drawing says where, on the paper of its `viewBox`: `note \"…\" x=290 y=188`, or by the `id` of a shape: `where id=pump`" } else { "line ${l.at}: nothing in the drawing has `id=\"$name\"`${if a.named.len() > 0 { "; it has ${std.text.join([q.0.clone() for q in a.named.slice(0, std.num.min(a.named.len(), 8))], ", ")}" } else { "" }}" })
+                continue
+            }
+        }
+        if one.head == "" && one.soft == "" { continue }
+        out.push(one)
+    }
+    // Explanations are read one after the other, names of parts in any order.
+    let own = out.len() > 0 && out.all({ q => own_number(q.head) != "" })
+    let told = !a.step && out.len() > 1 && out.all({ q => q.soft != "" })
+    for i in 0..out.len() { if own { let n = own_number(out[i].head); out[i].head = out[i].head[n.len()..out[i].head.len()].trim().clone(); if out[i].head.starts_with(".") || out[i].head.starts_with(")") || out[i].head.starts_with(":") { out[i].head = out[i].head[1..out[i].head.len()].trim().clone() }; out[i].no = n } else if told { out[i].no = "${i + 1}" } }
+    out
+}
+priv fn quotes_of(words: [Expr]) -> str { std.text.join([if e is .Quote(t) { t.clone() } else { "{${expr_name(e)}}" } for e in words], "").trim().clone() }
+/// The number that someone wrote in front of a heading: `1. Mic` or `2 Chip`.
+priv fn own_number(t: str) -> str {
+    let k: u64 = 0
+    while k < t.len() && t.byte(k) >= 48 && t.byte(k) <= 57 { k += 1 }
+    if k == 0 || k > 2 || k + 1 >= t.len() || t.byte(k) >= 128 || !one_of(t[k..k + 1].clone(), [" ", ".", ")", ":"]) || (t.byte(k) != 32 && t.byte(k + 1) != 32) { "" } else { t[0..k].clone() }
+}
+priv fn named_shape(l: Layer) -> str {
+    if l.filter is .Some(f) { if f is .Two { op, a, b } { if op == .Eq && lower(expr_name(a.view())) == "id" { return said_id(b.view()) } } }
+    ""
+}
+
+/// The words of a callout as a box of this width.
+priv fn boxed(q: Callout, w: f64) -> (Vec<str>, Vec<str>, f64, f64) {
+    let room = w - (if q.no != "" { 24.0 } else { 0.0 })
+    let a = place.wrap_even(q.head, room, 13.0, true, 3)
+    let b: Vec<str> = if q.soft == "" { [] } else { place.wrap_even(q.soft, room, 12.0, false, 6) }
+    let wide: f64 = 0.0
+    for t in a { wide = std.f64.max(wide, place.text_w(t, 13.0, true)) }
+    for t in b { wide = std.f64.max(wide, place.text_w(t, 12.0, false)) }
+    (a.clone(), b.clone(), wide + (if q.no != "" { 24.0 } else { 0.0 }), 17.0 * a.len().to_f64() + 15.0 * b.len().to_f64())
+}
+
+priv fn turned_by(p: (f64, f64), q: (f64, f64), r: (f64, f64)) -> f64 { (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0) }
+priv fn crosses(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+
+    (turned_by(a, b, c) > 0.0) != (turned_by(a, b, d) > 0.0) && (turned_by(c, d, a) > 0.0) != (turned_by(c, d, b) > 0.0)
+}
+priv fn cuts_box(p: (f64, f64), q: (f64, f64), r: place.Rect) -> bool {
+    let (x1, y1) = (r.x + r.w, r.y + r.h)
+    p.0 > r.x && p.0 < x1 && p.1 > r.y && p.1 < y1 || q.0 > r.x && q.0 < x1 && q.1 > r.y && q.1 < y1 || crosses(p, q, (r.x, r.y), (x1, y1)) || crosses(p, q, (r.x, y1), (x1, r.y))
+}
+/// The part of a named thing that a callout points at, and its outlines. In a group that is the piece it is known by, such as the tank and not the gauge beside it, unless no piece makes up much of it.
+priv fn meant_by(a: Art, i: u64) -> (place.Rect, Vec<Solid>) {
+    let whole = a.named[i].1
+    let mine: Vec<Outline> = a.shapes.slice(a.spans[i].0, a.spans[i].1)
+    let (lead, most): (u64, f64) = (mine.len(), 0.0)
+    for k in 0..mine.len() { let q = area_held(mine[k].bends); if mine[k].fill != "" && q > most { most = q; lead = k } }
+    if lead < mine.len() { let b = mine[lead].box; if b.w * b.h > whole.w * whole.h * 0.4 { return (b, [solid_of(mine[lead])]) } }
+    (whole, [solid_of(q) for q in mine])
+}
+priv fn solid_of(q: Outline) -> Solid { Solid { lines: points_along(q.bends, std.f64.max(std.f64.max(q.box.w, q.box.h) / 16.0, 0.5)), shut: q.bends[q.bends.len() - 1].k == "Z" || q.fill != "", half: std.f64.max(q.thick / 2.0, 0.5) } }
+priv fn nearest_on(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let long = dx * dx + dy * dy
+    let t = if long > 0.0 { std.f64.clamp(((p.0 - a.0) * dx + (p.1 - a.1) * dy) / long, 0.0, 1.0) } else { 0.0 }
+    (a.0 + dx * t, a.1 + dy * t)
+}
+priv fn lies_on_any(on: [Solid], p: (f64, f64)) -> bool {
+    for s in on {
+        if s.shut { let odd = false; for l in s.lines { if l.len() > 2 && in_shape(l, p.0, p.1) { odd = !odd } }; if odd { return true }; continue }
+        for l in s.lines { for i in 1..l.len() { let q = nearest_on(p, l[i - 1], l[i]); if std.f64.hypot(q.0 - p.0, q.1 - p.1) <= s.half { return true } } }
+    }
+    false
+}
+priv fn towards(p: (f64, f64), c: (f64, f64), t: f64) -> (f64, f64) { (p.0 + (c.0 - p.0) * t, p.1 + (c.1 - p.1) * t) }
+/// Where a callout that comes to `p` really touches one of these: on the way from there to the middle `c`, or else as near to it as they come.
+priv fn brought_onto(on: [Solid], p: (f64, f64), c: (f64, f64)) -> (f64, f64) {
+    if on.len() == 0 || lies_on_any(on, p) { return p }
+    for i in 1u64..=12 {
+
+        let q = towards(p, c, i.to_f64() / 12.0)
+        // A little further in than the very edge.
+        if lies_on_any(on, q) { let r = towards(p, c, i.to_f64() / 12.0 + 0.08); return if lies_on_any(on, r) { r } else { q } }
+    }
+    let (best, least): ((f64, f64), f64) = (p, std.f64.INFINITY)
+    for s in on { for l in s.lines { for i in 1..l.len() {
+        let q = nearest_on(p, l[i - 1], l[i])
+        let far = std.f64.hypot(q.0 - p.0, q.1 - p.1)
+        if far >= least { continue }
+        least = far
+        best = q
+        if s.shut { let (x, y) = (range_of([r.0 for r in l]), range_of([r.1 for r in l])); let r = (q.0 + ((x.0 + x.1) / 2.0 - q.0) * 0.25, q.1 + ((y.0 + y.1) / 2.0 - q.1) * 0.25); if lies_on_any([s.clone()], r) { best = r } }
+    } } }
+    best
+}
+
+/// Where a line that comes from `p` meets what it is about.
+priv fn met(p: (f64, f64), x: f64, y: f64, hold: Option<place.Rect>, ring: bool, on: [Solid]) -> (f64, f64) {
+    let .Some(r) = hold else { return (x, y) }
+    let (dx, dy) = (p.0 - x, p.1 - y)
+    let t: f64 = 1.0
+    if std.f64.abs(dx) > 1e-6 { t = std.f64.min(t, r.w / 2.0 / std.f64.abs(dx)) }
+    if std.f64.abs(dy) > 1e-6 { t = std.f64.min(t, r.h / 2.0 / std.f64.abs(dy)) }
+    if !ring { t *= 0.62 }
+    brought_onto(on, (x + dx * t, y + dy * t), (x, y))
+}
+
+/// The best place for one callout, with all others where they are.
+priv fn seat(q: Callout, x: f64, y: f64, hold: Option<place.Rect>, on: [Solid], me: u64, puts: [Option<Put>], busy: Busy, words: [place.Rect], w: f64, h: f64) -> Put {
+    let best: Option<Put> = .None
+    let past: (f64, f64) = (0.0, h)
+    for i in 0..puts.len() { if i != me { if puts[i] is .Some(p) { past = (std.f64.min(past.0, p.at.y), std.f64.max(past.1, p.at.y + p.at.h)) } } }
+    let half: (f64, f64) = if hold is .Some(r) { (r.w / 2.0, r.h / 2.0) } else { (0.0, 0.0) }
+    for wide in [230.0f64, 170.0, 130.0] {
+        let (a, b, bw, bh) = boxed(q, wide)
+        let first = 17.0 * 0.5
+        let spots: Vec<(f64, f64, str)> = []
+        for d in [14.0f64, 26.0, 42.0, 64.0, 92.0, 126.0, 168.0, 220.0, 290.0, 380.0] {
+            for off in [0.0f64, -22.0, 22.0, -46.0, 46.0, -74.0, 74.0, -110.0, 110.0, -150.0, 150.0] {
+                spots.push((x + half.0 + d, y + off - first, "r"))
+                spots.push((x - half.0 - d - bw, y + off - first, "l"))
+                spots.push((x + off * 1.4 - bw / 2.0, y - half.1 - d - bh, "u"))
+                spots.push((x + off * 1.4 - bw / 2.0, y + half.1 + d, "d"))
+            }
+        }
+        // In the margins, where callouts line up with each other.
+        for off in [0.0f64, -30.0, 30.0, -60.0, 60.0, -95.0, 95.0, -140.0, 140.0, -190.0, 190.0] {
+            spots.push((w - bw, y + off - first, "r"))
+            spots.push((0.0, y + off - first, "l"))
+            spots.push((x + off * 1.4 - bw / 2.0, -bh - 14.0, "u"))
+            spots.push((x + off * 1.4 - bw / 2.0, h + 14.0, "d"))
+        }
+        for t in spots {
+            let side = t.2.clone()
+            let left = if side == "u" || side == "d" { std.f64.clamp(t.0, 0.0, std.f64.max(w - bw, 0.0)) } else { t.0 }
+            if left < -0.5 || left + bw > w + 0.5 || t.1 < -AROUND || t.1 + bh > h + AROUND { continue }
+            if side == "r" && left < x + 8.0 || side == "l" && left + bw > x - 8.0 { continue }
+            let at = place.Rect { x: left, y: t.1, w: bw, h: bh }
+            let head = place.text_w(a[0], 13.0, true) + (if q.no != "" { 24.0 } else { 0.0 })
+            let from: (f64, f64) = match side { "r" => (left - 6.0, t.1 + first), "l" => (left + (if q.no != "" { head } else { bw }) + 6.0, t.1 + first), "u" => (std.f64.clamp(x, left + 6.0, left + std.f64.max(bw - 6.0, 6.0)), t.1 + bh + 4.0), _ => (std.f64.clamp(x, left + 6.0, left + std.f64.max(bw - 6.0, 6.0)), t.1 - 4.0) }
+            let to = met(from, x, y, hold, q.ring, on)
+            // A line that would run through its own words starts beside them, at the height it is going to.
+            if side == "l" && b.len() > 0 && cuts_box(from, to, place.Rect { x: left, y: t.1 + 17.0 * a.len().to_f64(), w: bw, h: 15.0 * b.len().to_f64() }) { from = (left + bw + 6.0, std.f64.clamp(y, t.1 + first, t.1 + bh - 7.0)); to = met(from, x, y, hold, q.ring, on) }
+            let far = std.f64.hypot(from.0 - to.0, from.1 - to.1)
+            let air = place.Rect { x: at.x - 6.0, y: at.y - 4.0, w: at.w + 12.0, h: at.h + 8.0 }
+            let covered = busy.over(air)
+            let cost = far * 0.08 + std.f64.min(std.f64.abs(from.0 - to.0), std.f64.abs(from.1 - to.1)) * 0.05 + covered * 150.0 + (if covered > 0.03 { 24.0 } else if covered > 0.008 { 14.0 } else { 0.0 }) + busy.along(from, to) * 0.45 + (if wide < 160.0 { 5.0 } else if wide < 200.0 { 1.0 } else { 0.0 })
+            // A drawing that stays as tall as it is leaves more of the page to the rest.
+            cost += (std.f64.max(past.0 - at.y, 0.0) + std.f64.max(at.y + at.h - past.1, 0.0)) * 0.12
+            if best is .Some(p) { if cost >= p.cost { continue } }
+            for r in words { if cuts_box(from, to, r) { cost += 60.0 } }
+            if best is .Some(p) { if cost >= p.cost { continue } }
+            for i in 0..puts.len() { if i != me { if puts[i] is .Some(p) {
+                if hits(place.Rect { x: p.at.x - 8.0, y: p.at.y - 6.0, w: p.at.w + 16.0, h: p.at.h + 12.0 }, at) { cost += 220.0 }
+                if cuts_box(from, to, p.at) { cost += 90.0 }
+                if cuts_box(p.from, p.to, at) { cost += 90.0 }
+                if crosses(from, to, p.from, p.to) { cost += 70.0 }
+                // Callouts on one side start on one line.
+                if p.side == side && (side == "r" && std.f64.abs(p.at.x - at.x) < 1.0 || side == "l" && std.f64.abs(p.at.x + p.at.w - at.x - at.w) < 1.0 || side == "u" && std.f64.abs(p.at.y + p.at.h - at.y - at.h) < 1.0 || side == "d" && std.f64.abs(p.at.y - at.y) < 1.0) { cost -= 5.0 }
+            } } }
+            if if best is .Some(p) { cost < p.cost } else { true } { best = .Some(Put { at, side, a: a.clone(), b: b.clone(), from, to, cost }) }
+        }
+    }
+    best ?? Put { at: place.Rect { x: 0.0, y: h + 14.0, w: 0.0, h: 0.0 }, side: "", a: [], b: [], from: (x, y), to: (x, y), cost: 500.0 }
+}
+
+/// What of the page the drawing and its words cover at this size.
+priv fn busy_page(a: Art, words: [place.Rect], k: f64, x0: f64, w: f64, h: f64) -> Busy {
+    let busy = Busy { cols: std.f64.ceil(w / TILE).to_u64() + 1, rows: std.f64.ceil((h + AROUND * 2.0) / TILE).to_u64() + 1, w: [], paper: place.Rect { x: x0, y: 0.0, w: a.frame.w * k, h } }
+    busy.w = Vec.filled(busy.cols * busy.rows, 0.0)
+    for q in a.shapes { busy.shape(q, k, x0, a.frame) }
+    for r in words { busy.fill(r, 1.6) }
+    busy.ready()
+    busy
+}
+
+priv fn plan_at(a: Art, calls: [Callout], k: f64, w: f64, slim: bool, seats: bool) -> Plan {
+    let f = a.frame
+    let (x0, h) = ((w - f.w * k) / 2.0, f.h * k)
+    let (bs, plates) = blocks_in(a, k, x0, slim)
+    let laid = set_words(mut bs, plates, place.Rect { x: 0.0, y: 0.0, w, h }, slim)
+    let out = Plan { k, x0, h, bs, laid, puts: [], cost: 0.0 }
+    if !seats || calls.len() == 0 { return out }
+    let words: Vec<place.Rect> = [t.at for q in out.laid.stands if q is .Some(t)]
+    for q in stamped_spots(a, k, x0) { words.push(q) }
+    let busy = busy_page(a, words, k, x0, w, h)
+
+    let holds: Vec<Option<place.Rect>> = [if q.hold is .Some(r) { .Some(place.Rect { x: x0 + (r.x - f.x) * k, y: (r.y - f.y) * k, w: r.w * k, h: r.h * k }) } else { .None } for q in calls]
+    let solids: Vec<Vec<Solid>> = [[Solid { lines: [[(x0 + (p.0 - f.x) * k, (p.1 - f.y) * k) for p in l] for l in o.lines], shut: o.shut, half: o.half * k } for o in q.on] for q in calls]
+    let puts: Vec<Option<Put>> = Vec.from_fn(calls.len(), { _ => Option<Put>.None })
+    for _ in 0u64..3 { for i in 0..calls.len() { let p = (x0 + (calls[i].x - f.x) * k, (calls[i].y - f.y) * k); puts[i] = .None; let got = seat(calls[i], p.0, p.1, holds[i], solids[i], i, puts, busy, words, w, h); puts[i] = .Some(move got) } }
+    for q in puts { if q is .Some(p) { out.cost += p.cost; out.puts.push(p.clone()) } }
+    out
+}
+
+/// How much smaller a drawing may get to leave room beside it for its callouts.
+priv const SMALLER: [f64; 3] = [0.88, 0.76, 0.64]
+priv fn fullest(a: Art, w: f64, alone: bool) -> f64 { std.f64.min(w / a.frame.w, (if a.most > 0.0 { a.most } else if alone { 460.0 } else { std.f64.clamp(w * 0.8, 220.0, 380.0) }) / a.frame.h) }
+/// Whether the callouts are short enough to stand around a small drawing, too.
+priv fn just_names(calls: [Callout]) -> bool { calls.len() <= 5 && calls.all({ q => q.no == "" && (q.soft == "" || calls.len() <= 2 && place.long_as(q.soft) <= 60) }) }
+
+/// The steps of a page with the drawings in them all the same size: the one that suits their callouts best together.
+priv fn drawn_alike(run: [Cast], w: f64, most: f64) -> Vec<Cast> {
+    let out: Vec<Cast> = [q.clone() for q in run]
+    let costs: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let n: u64 = 0
+    let same = true
+    let slim = w < SLIM
+    for i in 0..out.len() {
+        let .Some(a) = out[i].art.clone() else { continue }
+        a.step = true
+        a.most = most
+        if n > 0 { for q in run[0..i] { if q.art is .Some(b) { if b.frame.w != a.frame.w || b.frame.h != a.frame.h { same = false } } } }
+        n += 1
+        let quiet = Said.new()
+        let calls = callouts_of(run[i], a, mut quiet)
+        if calls.len() > 0 && (!slim || just_names(calls)) { for k in 0u64..4 {
+            let part = if k == 0 { 1.0f64 } else { SMALLER[k - 1] }
+            costs[k] += plan_at(a, calls, fullest(a, w, false) * part, w, slim, true).cost / calls.len().to_f64() + (1.0 - part) * 45.0
+        } }
+        out[i].art = .Some(move a)
+    }
+    if n < 2 || !same { return out }
+    let best: u64 = 0
+    for k in 1u64..4 { if costs[k] < costs[best] { best = k } }
+    for q in mut out { if q.art is .Some(old) { let a = old.clone(); a.size = if best == 0 { 1.0 } else { SMALLER[best - 1] }; q.art = .Some(move a) } }
+    out
+}
+
+/// Draws one drawing with its words and callouts inside `at`.
+priv fn draw_art(d: data.Data, plain: Art, c: Cast, at: place.Rect, alone: bool, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
+    let (rs, who, unseen): (Vec<Ready>, Vec<str>, Vec<Shown>) = ([], [], [])
+    let (a, live) = if plain.binds.len() > 0 { dyed(d, plain, fullest(plain, at.w, alone), mut o, mut s, mut pal, mut rs, mut who) } else { (plain.clone(), unseen) }
+    a.stamps = plain.stamps.clone()
+    // A drawing that plays keeps its size, whatever its words need from moment to moment.
+    let held = if plain.moves { pal.hold.clone() } else { Option<Hold>.None }
+    if held is .Some(h) { if !h.looking && h.paper > 0.0 { a.size = h.paper } }
+    let calls = callouts_of(c, a, mut s)
+    let slim = at.w < SLIM
+    let f = a.frame
+    let full = std.f64.min(fullest(a, at.w, alone) * o.tall, at.w / a.frame.w)
+    let names = slim && just_names(calls)
+    let plan = plan_at(a, calls, if a.size > 0.0 { full * a.size } else { full }, at.w, slim, !slim || names)
+    if (!slim || names) && calls.len() > 0 {
+        plan.cost /= calls.len().to_f64()
+        // A smaller drawing leaves room beside it, which is worth it when the words would lie on it otherwise.
+        if a.size == 0.0 { for q in SMALLER {
+            let next = plan_at(a, calls, full * q, at.w, slim, true)
+            next.cost = next.cost / calls.len().to_f64() + (1.0 - q) * 45.0
+            if next.cost < plan.cost { plan = next }
+        } }
+        // Where words find no room they go under the picture, as on a phone.
+        if plan.cost > (if slim { 45.0 } else { 95.0 }) { plan = plan_at(a, calls, if a.size > 0.0 { full * a.size } else { full }, at.w, slim, false) }
+    }
+    let under = plan.puts.len() == 0
+    let up: f64 = 0.0
+    let low = plan.h
+    for p in plan.puts { up = std.f64.min(up, p.at.y); low = std.f64.max(low, p.at.y + p.at.h) }
+    if held is .Some(h) { if !h.looking { up = std.f64.min(up, h.over) } }
+    let (dx, dy) = (at.x, at.y - up + 2.0)
+    o.drawn_at = if o.drawn_at > 0.0 { std.f64.min(o.drawn_at, plan.k) } else { plan.k }
+    let (over, lost) = cut_at(a, f)
+    o.art(place.Rect { x: dx + plan.x0, y: dy, w: f.w * plan.k, h: f.h * plan.k }, f, a.body, over)
+    if lost is .Some(q) { add(mut s.look, "a line of the drawing goes from ${fixed(q.x, 0)},${fixed(q.y, 0)} to ${fixed(q.x + q.w, 0)},${fixed(q.y + q.h, 0)}, far past the paper of its `viewBox` (${fixed(a.box.x, 0)},${fixed(a.box.y, 0)} to ${fixed(a.box.x + a.box.w, 0)},${fixed(a.box.y + a.box.h, 0)}), so it is cut off there; give the `viewBox` more room or draw it shorter") }
+    let paper = Scaled { k: plan.k, dx: dx + plan.x0 - f.x * plan.k, dy: dy - f.y * plan.k }
+    o.paper = .Some((paper.k, paper.dx, paper.dy))
+    for q in live { show_shape(q, paper, mut o) }
+    let tied = rs.len()
+    draw_stamps(d, a, place.Rect { x: dx + plan.x0, y: dy, w: f.w * plan.k, h: f.h * plan.k }, plan.k, at.w, mut o, mut s, mut pal, mut rs)
+    for q in plan.laid.stands { if q is .Some(t) { o.solid.push(place.Rect { x: dx + t.at.x, y: dy + t.at.y, w: t.at.w, h: t.at.h }) } }
+    for p in plan.puts { o.solid.push(place.Rect { x: dx + p.at.x, y: dy + p.at.y, w: p.at.w, h: p.at.h }) }
+    if who.len() == 1 { o.cuts.push("{\"who\":${quoted(who[0])},\"box\":[${px(dx + plan.x0)},${px(dy)},${px(dx + plan.x0 + f.w * plan.k)},${px(dy + f.h * plan.k)}]}") }
+    let tight: Vec<str> = []
+    for i in 0..plan.bs.len() {
+        let b = plan.bs[i]
+        let look: Vec<str> = [t.clone() for t in b.id.split("|")]
+        o.ink = look[0].clone()
+        o.faint = if look.len() > 1 { std.num.parse_f64(look[1]) ?? 1.0 } else { 1.0 }
+        let mid_of = (f.x + (b.was.x + b.was.w / 2.0 - plan.x0) / plan.k, f.y + (b.top + b.low) / 2.0 / plan.k)
+        let on = under_at(a, mid_of.0, mid_of.1)
+        let of = shape_at(live, mid_of.0, mid_of.1)
+        if plan.laid.stands[i] is .Some(t) {
+            let step = t.size * 1.16
+            let held = b.plate.is_some() && !t.beside && !t.inside
+            let (wide, _) = box_of(t.lines, t.size)
+            let mid = if held { (b.top + b.low) / 2.0 } else { t.at.y + t.at.h / 2.0 }
+            let x = if held { left_of(match b.side { "start" => t.x - wide / 2.0, "end" => t.x + wide / 2.0, _ => t.x }, 0.0, b.side) } else { t.x }
+            for q in 0..t.lines.len() { o.text(dx + x, dy + mid + step * (q.to_f64() + 0.5 - t.lines.len().to_f64() / 2.0), t.lines[q].0, if t.beside { "middle" } else { b.side.clone() }, lettered(t.size, t.lines[q].1), of, if t.beside { "" } else { on }) }
+        } else if !slim {
+            for q in 0..b.lines.len() { o.text(dx + b.x, dy + b.top + b.tall * (0.5 + 1.16 * q.to_f64()), b.lines[q].0, b.side, lettered(b.tall, b.lines[q].1), of, on) }
+            tight.push("\"${std.text.join([q.0.clone() for q in b.lines], " ")}\"")
+        }
+    }
+    o.ink = ""
+    o.faint = 1.0
+    if tight.len() > 0 { add(mut s.look, "in the drawing ${std.text.join(tight.slice(0, std.num.min(tight.len(), 4)), ", ")} ${if tight.len() == 1 { "is" } else { "are" }} too wide for the room there; use fewer words, or a `note` with `x=` and `y=`") }
+    for t in a.look { add(mut s.look, t.clone()) }
+    for t in a.guess { add(mut s.guess, t.clone()) }
+    if a.left_out.len() > 0 { add(mut s.look, "left out of the drawing: ${std.text.join(["<$t>" for t in a.left_out], ", ")}; say colours and lines on the shapes themselves") }
+    let end = dy + low + 2.0
+    let crowded: Vec<str> = if slim { ["\"${cut(std.text.join([q.0.trim() for q in plan.bs[m.0].lines], " "), 200.0, "label")}\"" for m in plan.laid.badges] } else { [] }
+    if crowded.len() > 0 && o.numbered == "" { o.numbered = "${crowded.len()} ${if crowded.len() == 1 { "text of the drawing has" } else { "texts of the drawing have" }} no room and ${if crowded.len() == 1 { "stands" } else { "stand" }} numbered under the picture: ${few_of(crowded, 3)}" }
+    s.phone = o.numbered.clone()
+    if under { end = numbered_under(a, calls, plan, dx, dy, at.w, end, slim, mut o) } else { for i in 0..calls.len() { ring_of(calls[i], plan.k, dx + plan.x0 - f.x * plan.k, dy - f.y * plan.k, mut o); write_callout(calls[i], plan.puts[i], dx, dy, mut o) }; if crowded.len() > 0 { end = numbered_under(a, [], plan, dx, dy, at.w, end, slim, mut o) } }
+    if held is .Some(h) {
+        if h.looking { let q = h.clone(); let part = plan.k / full; q.paper = if q.paper > 0.0 { std.f64.min(q.paper, part) } else { part }; q.over = std.f64.min(q.over, up); q.deep = std.f64.max(q.deep, end - at.y); if pal.hold is .Some(p) { q.tints = p.tints.clone() }; pal.hold = .Some(move q) } else { end = std.f64.max(end, at.y + h.deep) }
+    }
+    if a.stamps.len() > 0 { o.settle(place.Rect { x: at.x, y: at.y - 2.0, w: at.w, h: end - at.y + 4.0 }) }
+    let n = if plain.binds.len() > 0 { a.shapes.count({ q => q.no > 0 }) } else { a.shapes.len() }
+    let said = if c.upon != "" { "on the drawing of ${c.upon}" } else { "a drawing of $n ${if n == 1 { "shape" } else { "shapes" }}${if calls.len() > 0 { " with ${calls.len()} ${if calls.len() == 1 { "callout" } else { "callouts" }}" } else { "" }}" }
+    if rs.len() > 0 {
+        let (by, ids): (Vec<str>, Vec<str>) = ([], [])
+        for r in rs[0..tied] { if r.y is .Some(y) { if y.title != "" { add(mut by, soft(y.title)) } } }
+        for q in live { if !q.none { add(mut ids, q.id.clone()) } }
+        if ids.len() > 0 { said = "$said, ${ids.len()} ${if c.upon == "" { "of them" } else if ids.len() == 1 { "shape" } else { "shapes" }} ${if by.len() > 0 { "by ${std.text.join(by, " and ")} of" } else { "from" }} ${soft(pretty(unnumbered(d.sets[rs[0].set].name)))}" }
+    }
+    let marks: Vec<str> = []
+    for r in rs[tied..rs.len()] { add(mut marks, shows(d, r)) }
+    for t in marks { said = "$said; $t" }
+    if s.first == "" { s.first = said.clone() }
+    // Without a title of its own the finding stands over it, as over a chart.
+    let (title, top) = if c.title != "" || rs.len() == 0 { (c.title.clone(), "") } else { (plain_title(d, Ready { x: rs[0].y.clone(), y: .None, ..rs[0].clone() }), if c.own_words && !c.told { headline(s, rs, 0) } else { "" }) }
+    Drawing { h: end - at.y + 2.0, title, top, over: "", shown: [said], clocked: false }
+}
+
+priv fn ring_of(q: Callout, k: f64, dx: f64, dy: f64, mut o: Out) {
+    if !q.ring { return }
+    if q.hold is .Some(r) {
+        let (x, y, w, h) = (dx + r.x * k, dy + r.y * k, r.w * k, r.h * k)
+        o.path("M${px(x)} ${px(y)}L${px(x + w)} ${px(y)}L${px(x + w)} ${px(y + h)}L${px(x)} ${px(y + h)}Z", Look { c: if q.tint != "" { q.tint.clone() } else { "soft" }, sw: 1.4, dash: true })
+    }
+}
+
+priv fn write_callout(q: Callout, p: Put, dx: f64, dy: f64, mut o: Out) {
+    if p.a.len() == 0 && p.b.len() == 0 { return }
+    let c = if q.tint != "" { q.tint.clone() } else { "ink" }
+    let far = std.f64.hypot(p.from.0 - p.to.0, p.from.1 - p.to.1)
+    let (tx, ty) = (dx + p.to.0, dy + p.to.1)
+    if far > 5.0 {
+        let d = "M${px(dx + p.from.0)} ${px(dy + p.from.1)}L${px(tx)} ${px(ty)}"
+        // A thin edge of paper keeps the line apart from what it runs over.
+        o.path(d, Look { c: "surface", sw: 3.4, o: 0.8 })
+        o.path(d, Look { c: "soft", sw: 1.1 })
+    }
+    o.dot(tx, ty, 4.2, Look { c: "surface" })
+    o.dot(tx, ty, 2.8, Look { c: c.clone() })
+    let mid = p.side == "u" || p.side == "d"
+    let centred = mid && q.no == "" && std.f64.abs(p.at.x + p.at.w / 2.0 - p.from.0) < 3.0
+    let ends = p.side == "l" && q.no == ""
+    let x = dx + (if centred { p.at.x + p.at.w / 2.0 } else if ends { p.at.x + p.at.w } else { p.at.x + (if q.no != "" { 24.0 } else { 0.0 }) })
+    let align = if centred { "middle" } else if ends { "end" } else { "start" }
+    let y = dy + p.at.y + 8.5
+    if q.no != "" { numbered_disc(q.no, dx + p.at.x + 9.0, y, c, mut o) }
+    o.ink = q.tint.clone()
+    for t in p.a { o.text(x, y, t, align, "F13", "", ""); y += 17.0 }
+    o.ink = ""
+    y -= 1.0
+    for t in p.b { o.text(x, y, t, align, "quiet", "", ""); y += 15.0 }
+}
+priv fn numbered_disc(t: str, x: f64, y: f64, c: str, mut o: Out) {
+    o.dot(x, y, 10.4, Look { c: "surface" })
+    o.dot(x, y, 9.0, Look { c: c.clone() })
+    o.ink = "surface"
+    o.text(x, y, t, "middle", "F11", "", "")
+    o.ink = ""
+}
+
+/// Where a number stands that is about this place: on it when nothing much is there, or else a little off, where it hides neither the thing itself nor words nor another number.
+priv fn free_spot(x: f64, y: f64, full: [place.Rect], busy: Busy, w: f64, h: f64) -> (f64, f64) {
+    let best: (f64, f64) = (std.f64.clamp(x, 10.0, w - 10.0), y)
+    let least: f64 = 1e9
+    for far in [0.0f64, 18.0, 23.0, 29.0, 36.0, 44.0] { for turn in 0u64..12 {
+        let a = std.f64.TAU * turn.to_f64() / 12.0
+        let (u, v) = (x + far * std.f64.cos(a), y + far * std.f64.sin(a))
+        let at = place.Rect { x: u - 10.0, y: v - 10.0, w: 20.0, h: 20.0 }
+        if u < 10.0 || u > w - 10.0 || v < 6.0 || v > std.f64.max(h - 6.0, 6.0) || full.any({ r => hits(r, at) }) { if far == 0.0 { break }; continue }
+        let cost = busy.over(at) * 26.0 + far * 0.22
+        if cost < least { least = cost; best = (u, v) }
+        if far == 0.0 { break }
+    } }
+    best
+}
+
+/// Numbers on the drawing and what they stand for under it: the callouts, and words of the drawing that found no room.
+priv fn numbered_under(a: Art, calls: [Callout], plan: Plan, dx: f64, dy: f64, w: f64, from: f64, slim: bool, mut o: Out) -> f64 {
+    let y = from + (if calls.len() > 0 || slim && plan.laid.badges.len() > 0 { 8.0 } else { 0.0 })
+    let f = a.frame
+    let k = plan.k
+    let taken: Vec<str> = [q.no.clone() for q in calls if q.no != ""]
+    let next: u64 = 1
+    let full: Vec<place.Rect> = []
+    for q in plan.laid.stands { if q is .Some(t) { full.push(t.at) } }
+    if slim { for q in plan.laid.badges { full.push(place.Rect { x: q.1 - 10.0, y: q.2 - 10.0, w: 20.0, h: 20.0 }) } }
+    let busy = busy_page(a, full, k, plan.x0, w, plan.h)
+    for q in calls {
+        let no = q.no.clone()
+        if no == "" { while taken.contains("$next") { next += 1 }; no = "$next"; next += 1 }
+        let c = if q.tint != "" { q.tint.clone() } else { "ink" }
+        ring_of(q, k, dx + plan.x0 - f.x * k, dy - f.y * k, mut o)
+        let on: (f64, f64) = (plan.x0 + (q.x - f.x) * k, (q.y - f.y) * k)
+        let spot = free_spot(on.0, on.1, full, busy, w, plan.h)
+        if std.f64.hypot(spot.0 - on.0, spot.1 - on.1) > 4.0 {
+            let d = "M${px(dx + spot.0)} ${px(dy + spot.1)}L${px(dx + on.0)} ${px(dy + on.1)}"
+            o.path(d, Look { c: "surface", sw: 3.4, o: 0.8 })
+            o.path(d, Look { c: "soft", sw: 1.1 })
+            o.dot(dx + on.0, dy + on.1, 3.8, Look { c: "surface" })
+            o.dot(dx + on.0, dy + on.1, 2.5, Look { c: c.clone() })
+        }
+        full.push(place.Rect { x: spot.0 - 9.0, y: spot.1 - 9.0, w: 18.0, h: 18.0 })
+        numbered_disc(no, dx + spot.0, dy + spot.1, c, mut o)
+        numbered_disc(no, dx + 9.0, y + 8.0, c, mut o)
+        o.ink = q.tint.clone()
+        for t in place.wrap_even(q.head, w - 26.0, 13.0, true, 3) { o.text(dx + 26.0, y + 8.0, t, "start", "F13", "", ""); y += 17.0 }
+        o.ink = ""
+        if q.soft != "" { for t in place.wrap_even(q.soft, w - 26.0, 12.0, false, 8) { o.text(dx + 26.0, y + 7.0, t, "start", "quiet", "", ""); y += 15.0 } }
+        y += 8.0
+    }
+    if slim { for m in plan.laid.badges {
+        while taken.contains("$next") { next += 1 }
+        let said = std.text.join([q.0.trim() for q in plan.bs[m.0].lines], " ")
+        numbered_disc("$next", dx + m.1, dy + m.2, "ink", mut o)
+        numbered_disc("$next", dx + 9.0, y + 8.0, "ink", mut o)
+        for t in place.wrap_even(said, w - 26.0, 12.0, false, 4) { o.text(dx + 26.0, y + 8.0, t, "start", "label", "", ""); y += 15.0 }
+        y += 8.0
+        next += 1
+    } }
+    y
+}

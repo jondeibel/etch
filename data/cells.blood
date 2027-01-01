@@ -265,10 +265,10 @@ priv fn money_of(cells: Vec<Span>, r: Raw) -> str {
 }
 
 /// Units that are written right against the number. Others need a space, so that 12a stays a code.
-priv const TIGHT: [str; 58] = [
+priv const TIGHT: [str; 59] = [
     "m", "km", "cm", "mm", "kg", "g", "mg", "lb", "lbs", "oz", "t", "s", "ms", "h", "hr", "hrs", "min", "mins", "d", "kb", "mb", "gb", "tb",
     "kwh", "mwh", "kw", "mw", "w", "v", "a", "px", "pt", "ft", "in", "mi", "mph", "m2", "m²", "ft²", "km²", "m³", "°", "°c", "°f", "c", "f",
-    "x", "×", "bps", "rps", "l", "ml", "kcal", "cal", "hz", "mhz", "ghz", "db",
+    "¢", "x", "×", "bps", "rps", "l", "ml", "kcal", "cal", "hz", "mhz", "ghz", "db",
 ]
 
 /// `58 m²`, `12.5km`, `1.2M`: numbers that all carry the same unit, or K, M and B for thousands and up.
@@ -313,6 +313,8 @@ priv fn as_measures(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) ->
         nums.push(l.x)
     }
     if present < 2 || (big && unit != "") || (unit == "" && !big) { return .None }
+    // 1990s and 2000s are ten years each, not seconds.
+    if unit == "s" && !bare && nums.all({ x => std.f64.is_nan(x) || x >= 1000.0 && x < 2200.0 && x % 10.0 == 0.0 }) { return .None }
     if bare && !big {
         // `142ms` among plain milliseconds is the same number with its unit left on. A single letter more often makes a code, as in 12a.
         if unit.len() < 2 || !TIGHT.any({ q => std.text.eq_ignore_ascii_case(q, unit) }) { return .None }
@@ -429,6 +431,36 @@ pub fn clock_text(x: f64, parts: u64) -> str {
     "$sign${n / 3600}:${if m < 10 { "0" } else { "" }}$m:$two"
 }
 
+priv fn month_and_day(ms: f64) -> (i64, i64) {
+    let z = std.f64.floor(ms / 86400000.0).to_i64() + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    (if mp < 10 { mp + 3 } else { mp - 9 }, doy - (153 * mp + 2) / 5 + 1)
+}
+/// Whether two zones an hour apart are one place in winter and in summer: they take turns, and only when clocks are changed, in March and April or from September to November.
+priv fn turns_with_summer(nums: [f64], zone: [f64]) -> bool {
+    let ids: Vec<u64> = [i for i in 0..nums.len if !nums[i].is_nan() && !zone[i].is_nan()]
+    ids.sort_by({ a, b => if nums[a] < nums[b] { .Less } else if nums[a] > nums[b] { .Greater } else { .Equal } })
+    let turns: u64 = 0
+    for k in 1..ids.len() {
+        let (a, b) = (ids[k - 1], ids[k])
+        if zone[a] == zone[b] { continue }
+        turns += 1
+        // The hour that comes twice in autumn would put two readings on one spot.
+        if nums[a] < nums[b] && nums[a] + zone[a] >= nums[b] + zone[b] { return false }
+        // Some day between the two has to be one on which clocks may change.
+        let near = false
+        let t = nums[a]
+        while t <= nums[b] + 86400000.0 && t <= nums[a] + 366.0 * 86400000.0 { let (m, d) = month_and_day(t); if m == 3 && d >= 8 || m == 4 && d <= 8 || m == 9 && d >= 23 || m == 10 || m == 11 && d <= 8 { near = true; break }; t += 86400000.0 }
+        if !near { return false }
+    }
+    let years = (nums[ids[ids.len() - 1]] - nums[ids[0]]) / (365.0 * 86400000.0)
+    turns > 0 && turns.to_f64() <= 2.0 * (years + 1.0)
+}
+
 priv fn as_times(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) -> Option<Col> {
     let month = try_times(cells, r, false)
     let nums: Vec<f64> = []
@@ -446,11 +478,18 @@ priv fn as_times(name: str, cells: Vec<Span>, r: Raw, mut notes: Vec<str>) -> Op
     for i in 0..cells.len() { texts.push(if nums[i].is_nan() { "" } else { cell(r, cells[i]).to_owned() }) }
     // A time reads as it was written, so half past midnight in Paris stays on that day.
     let zones: Vec<f64> = []
-    for i in 0..cells.len() { if !nums[i].is_nan() { if zone_of(cell(r, cells[i])) is .Some(z) { if !zones.contains(z) { zones.push(z) } } } }
+    let each: Vec<f64> = Vec.filled(cells.len(), std.f64.NAN)
+    for i in 0..cells.len() { if !nums[i].is_nan() { if zone_of(cell(r, cells[i])) is .Some(z) { each[i] = z; if !zones.contains(z) { zones.push(z) } } } }
+    if zones.len() == 2 && std.f64.abs(zones[0] - zones[1]) == 3600000.0 && turns_with_summer(nums, each) {
+        for i in 0..nums.len() { if !each[i].is_nan() { nums[i] += each[i] } }
+        return .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: move texts, zoned: true, summer: true })
+    }
     let zone = if zones.len() == 1 { zones[0] } else { 0.0 }
     if zones.len() > 1 { notes.push("Times in $name are from ${zones.len()} time zones, so they are shown in UTC.") }
     if zone != 0.0 { for x in mut nums { x += zone } }
-    .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: move texts, zoned: zones.len() > 0, zone })
+    let far: f64 = 0.0
+    for z in zones { far = std.f64.max(far, std.f64.abs(z)) }
+    .Some(Col { name: name.clone(), kind: .Time, nums: move nums, texts: move texts, zoned: zones.len() > 0, zone, moved: if zones.len() > 1 { far } else { 0.0 } })
 }
 
 /// The times, and whether any was written like 1/2/2020 where day and month could swap.

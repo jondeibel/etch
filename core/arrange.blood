@@ -1,0 +1,153 @@
+/// How the steps of an explanation stand on the page: as a list, side by side, two by two, each across the page, or as rows that part and meet again.
+namespace core
+
+/// The room between two rows with arrows in it, and what a panel keeps free inside its edge.
+priv const HANDED: f64 = 40.0
+priv const INSIDE: f64 = 13.0
+/// Below this width a panel has no room for words, and the rows become a list.
+priv const PANEL: f64 = 150.0
+
+/// The rows that the steps were written in: `beside` puts a step next to the one before.
+priv fn step_rows(run: [Cast]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..run.len() { if i > 0 && run[i].beside { let k = out.len() - 1; out[k].1 = i + 1 } else { out.push((i, i + 1)) } }
+    out
+}
+
+/// Whether the steps part or meet: rows of more than one step above or below others.
+priv fn parts_and_meets(run: [Cast], w: f64) -> bool {
+    let rows = step_rows(run)
+    if rows.len() < 2 { return false }
+    let most: u64 = 1
+    for r in rows { most = std.num.max(most, r.1 - r.0) }
+    most > 1 && (w - GUTTER * (most - 1).to_f64()) / most.to_f64() >= PANEL
+}
+
+/// One step in its panel: its words and what is under them, inside `at`. Gives back where it ends.
+priv fn in_panel(d: data.Data, c: Cast, figures: [Figure], k: u64, at: place.Rect, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let (x, w) = (at.x + INSIDE, at.w - INSIDE * 2.0)
+    let y = at.y + INSIDE - 2.0
+    o.ink = c.tint.clone()
+    for t in if c.title == "" { [] } else { place.wrap_even(c.title, w, 14.0, true, 3) } { o.text(x, y + 9.0, t, "start", "F14", "", ""); y += 18.0 }
+    o.ink = ""
+    // A line longer than this is hard to find the way back from.
+    for t in if c.sub == "" { [] } else { place.wrap_even(c.sub, std.f64.min(w, 560.0), 12.5, false, 9) } { o.text(x, y + 9.0, t, "start", "quiet", "", ""); y += 16.5 }
+    if figures.len() > 0 { y += 6.0; y += write_figures(figures, place.Rect { x, y, w, h: 0.0 }, true, mut o) }
+    if pictured(c) { y = part_of(d, bare_step(c), k, place.Rect { x, y: y + 9.0, w, h: 0.0 }, 0.0, mut o, mut s, mut pal) }
+    if c.foot != "" { y = small_print(c.foot, x, w, y, mut o) }
+    y + INSIDE - 3.0
+}
+
+priv fn panel_edge(at: place.Rect) -> str {
+    let r: f64 = 8.0
+    let (x, y, u, v) = (at.x, at.y, at.x + at.w, at.y + at.h)
+    "M${px(x + r)} ${px(y)}H${px(u - r)}Q${px(u)} ${px(y)} ${px(u)} ${px(y + r)}V${px(v - r)}Q${px(u)} ${px(v)} ${px(u - r)} ${px(v)}H${px(x + r)}Q${px(x)} ${px(v)} ${px(x)} ${px(v - r)}V${px(y + r)}Q${px(x)} ${px(y)} ${px(x + r)} ${px(y)}Z"
+}
+
+/// Rows of panels with arrows from each to the next, so that a way that parts and meets again is seen to.
+/// What a step hands on stands at the arrow out of it, or in the last row at the one that comes in.
+priv fn lay_ways(d: data.Data, run: [Cast], figures: [Vec<Figure>], k: u64, w: f64, low: f64, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let rows = step_rows(run)
+    let all: Vec<Cast> = [q.clone() for q in run]
+    // Small print after the last step is about the whole page, and stands under all of it.
+    let foot = std.mem.replace(mut all[all.len() - 1].foot, "")
+    let boxes: Vec<Vec<place.Rect>> = []
+    let y = low
+    for r in 0..rows.len() {
+        let (a, b) = rows[r]
+        let n = (b - a).to_f64()
+        let gap: f64 = 20.0
+        let wide = (w - gap * (n - 1.0)) / n
+        let own: Vec<Cast> = [all[i].clone() for i in a..b]
+        if own.any({ q => q.art.is_some() }) { own = drawn_alike(own, wide - INSIDE * 2.0, if b - a == 1 { 260.0 } else { 0.0 }) }
+        // How tall the row gets is known once it was drawn, so its edges come after what is in them.
+        let end = y
+        for i in a..b {
+            let at = place.Rect { x: (i - a).to_f64() * (wide + gap), y, w: wide, h: 0.0 }
+            pal.stage = i
+            end = std.f64.max(end, in_panel(d, own[i - a], figures[i], k + i, at, mut o, mut s, mut pal))
+        }
+        let line: Vec<place.Rect> = []
+        for i in a..b {
+            let at = place.Rect { x: (i - a).to_f64() * (wide + gap), y, w: wide, h: end - y }
+            o.path(panel_edge(at), Look { c: "axis", sw: 1.0 })
+            line.push(at)
+        }
+        boxes.push(line)
+        y = end
+        if r + 1 == rows.len() { break }
+        // Each arrow belongs to a step of the row that has more of them.
+        let next = rows[r + 1]
+        let out = b - a >= next.1 - next.0
+        let many = if out { (a, b) } else { next }
+        let m = many.1 - many.0
+        let each = (w - gap * (m - 1).to_f64()) / m.to_f64()
+        let words: Vec<Vec<str>> = [if all[i].gives == "" { [] } else { place.wrap_even(all[i].gives, std.f64.min(each * 0.5 + (if m == 1 { 90.0 } else { gap / 2.0 }) - 14.0, 260.0), 12.0, true, 3) } for i in many.0..many.1]
+        // A step between two that hands something on says so on its way out, not twice.
+        if !out && r + 2 < rows.len() { for q in mut words { q = [] } }
+        let deep: u64 = 0
+        for q in words { deep = std.num.max(deep, q.len()) }
+        let drop = std.f64.max(HANDED, deep.to_f64() * 15.0 + 22.0)
+        for j in 0..m {
+            let x = j.to_f64() * (each + gap) + each / 2.0
+            let tint = all[many.0 + j].tint.clone()
+            o.path("M${px(x)} ${px(y + 3.0)}L${px(x)} ${px(y + drop - 4.0)}", Look { c: if tint == "" { "soft" } else { tint.clone() }, sw: 1.8, arrow: true })
+            o.ink = tint
+            let at = y + drop / 2.0 - (words[j].len().to_f64() - 1.0) * 7.5
+            for t in words[j] { o.text(x + 11.0, at, t, "start", "strong", "", ""); at += 15.0 }
+            o.ink = ""
+        }
+        y += drop
+    }
+    small_print(foot, 0.0, w, y, mut o)
+}
+
+/// "Ana types and Ben types, then the server": the order as the reply tells it.
+priv fn ways_told(run: [Cast]) -> str { std.text.join([std.text.join([run[i].title.clone() for i in r.0..r.1], " | ") for r in step_rows(run)], " > ") }
+
+/// How large the drawings come out in a file of this height, for a way of standing that takes `high` with drawings at `k`: they give way first, the words don't.
+priv fn in_a_file(k: f64, high: f64, drawn: f64, most: f64) -> f64 {
+    if high <= most { return k }
+    let words = std.f64.max(high - drawn, 0.0)
+    if words < most * 0.7 { k * (most - words) / std.f64.max(drawn, 1.0) } else { k * most / high * 0.3 }
+}
+/// Which way of standing shows drawings of one scene largest without making the page long: 0 is a list with the words at the side, otherwise how many stand side by side under their words.
+priv fn best_way(d: data.Data, steps: [Cast], from: u64, k: u64, w: f64, mut pal: Palette) -> u64 {
+    let n = steps.len()
+    let ways: Vec<u64> = [0, 1]
+    if n == 2 || n == 3 { ways.push(n) }
+    if n == 4 || n == 6 { ways.push(2) }
+    if n == 6 { ways.push(3) }
+    let (best, most): (u64, f64) = (0, -1.0e9)
+    // How large the drawings are in a list, which is asked first: no other way may shrink them further than that. What keeps the size it was drawn in is large enough.
+    let listed: f64 = 0.0
+    let asked = pal.high
+    pal.high = 1.0
+    for m in ways {
+        let (o, s) = (Out.new(w), Said.new())
+        let high = lay_as(d, steps, from, k, w, 0.0, m, mut o, mut s, mut pal)
+        if !(o.drawn_at > 0.0) { continue }
+        if pal.room > 0.0 {
+            // A file has a height of its own, so what counts is how large they are, and the words on them, once everything is in it.
+            let tall: f64 = 0.0
+            for q in steps { if q.art is .Some(a) { tall = std.f64.max(tall, a.frame.h) } }
+            let rows = if m == 0 { n } else { (n + m - 1) / m }
+            let worth = in_a_file(o.drawn_at, high, rows.to_f64() * tall * o.drawn_at, pal.room * w * 0.92)
+            if worth > most * 1.02 { best = m; most = worth }
+            continue
+        }
+        if m == 0 { listed = o.drawn_at } else if o.drawn_at < std.f64.min(listed, 1.0) * 0.99 { continue }
+        // Side by side they are compared at a glance. A page much taller than wide has to be scrolled, and then nothing is.
+        let worth = std.f64.ln(o.drawn_at) + (if m > 1 { 0.12 } else { 0.0 }) - 1.5 * std.f64.max(high / w - 1.0, 0.0)
+        if worth > most { best = m; most = worth }
+    }
+    pal.high = asked
+    best
+}
+
+/// Whether the drawings of all steps are on the same paper, as states of one scene are.
+priv fn one_paper(run: [Cast]) -> bool {
+    let first: Option<place.Rect> = .None
+    for q in run { let .Some(a) = q.art else { return false }; if first is .Some(b) { if std.f64.abs(a.box.w - b.w) > 1.0 || std.f64.abs(a.box.h - b.h) > 1.0 { return false } } else { first = .Some(a.box) } }
+    first.is_some()
+}

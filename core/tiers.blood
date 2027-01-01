@@ -1,0 +1,132 @@
+/// Series one above the other on one scale. Each row is only as tall as what it holds, stands on a line of its own, and has its name and its sum beside it.
+namespace core
+
+/// Room for the names, as wide as they need between these two.
+priv const TIER_SIDE: f64 = 104.0
+priv const TIER_MOST: f64 = 148.0
+priv fn tier_side(names: [str]) -> f64 { let w = TIER_SIDE; for t in names { w = std.f64.max(w, width_of(t, "strong") + 12.0) }; std.f64.min(w, TIER_MOST) }
+/// A row is never lower than its name and its sum beside it.
+priv const TIER_LEAST: f64 = 54.0
+/// From so many bars on a stack is a wall: only what stands at its foot can be followed from one bar to the next.
+priv const WALL: u64 = 12
+
+/// Gives every colour of a stack of many bars a row of its own, the largest first, unless the stack was asked for.
+priv fn stacks_to_rows(mut rs: Vec<Ready>, mut s: Said) {
+    if rs.count({ r => r.mark == .Bar }) != 1 || !rs.all({ r => r.mark == .Bar || r.about.is_some() || r.mark == .Rule && r.y.is_none() || lies_under(r) }) { return }
+    for r in mut rs {
+        if r.mark != .Bar || r.pile != .Auto && r.pile != .Stack || r.each.is_some() || r.polar || r.live || r.canvas || r.rail || r.x2.is_some() || r.y2.is_some() || r.z.is_some() || r.lap.is_some() || r.label.is_some() { continue }
+        let (.Some(c), .Some(x), .Some(y)) = (r.color.clone(), r.x.clone(), r.y.clone()) else { continue }
+        if c.kind != .Text || y.kind != .Num || y.unit == .Percent || x.kind == .Text && !x.ordered || y.nums.any({ v => v < 0.0 }) { continue }
+        let kinds = distinct(c)
+        if kinds < 3 || kinds > 5 || distinct(x) < WALL { continue }
+        // Asked for by name it stays a stack, but only its lowest colour stands on a line of its own.
+        if r.pile == .Stack { add(mut s.look, "stacked, only the lowest of the $kinds colours can be compared from one place to the next; without `stack` each gets a row of its own with its peak and total"); continue }
+        let sums: Vec<f64> = Vec.filled(c.levels.len(), 0.0)
+        for i in 0..r.n { if !std.f64.is_nan(c.nums[i]) && !std.f64.is_nan(y.nums[i]) { sums[c.nums[i].to_u64()] += y.nums[i] } }
+        let row: Vec<u64> = Vec.from_fn(c.levels.len(), { i => i })
+        // What is only left over comes last, however much it is.
+        let rest: Vec<bool> = [lower(l).starts_with("other") || lower(l) == "rest" || l == "" for l in c.levels]
+        // Names with an order of their own keep it.
+        if !c.ordered || r.fields > 1 { row.sort_by({ a, b => if rest[a] != rest[b] { order(if rest[a] { 1.0 } else { 0.0 }, if rest[b] { 1.0 } else { 0.0 }) } else { order(sums[b], sums[a]) } }) }
+        let to: Vec<f64> = Vec.filled(row.len(), 0.0)
+        for k in 0..row.len() { to[row[k]] = k.to_f64() }
+        r.each = .Some(Vals { levels: [c.levels[k].clone() for k in row], nums: [if v >= 0.0 { to[v.to_u64()] } else { v } for v in c.nums], ..c.clone() })
+        // Columns side by side have no name together, but they share a scale here.
+        if c.title == "" { if r.each.clone() is .Some(e) { r.each = .Some(Vals { title: "Kind", ..e }) }; r.color = .Some(Vals { title: "Kind", ..c.clone() }) }
+        r.down = .Some(true)
+        add(mut s.guess, "each ${if c.title == "" { "column" } else { soft(c.title) }} in a row of its own on one scale (`stack` piles them up)")
+    }
+}
+
+priv fn in_tier(m: Mark) -> bool { m == .Bar || m == .Area }
+
+/// What each row reaches up to and what it adds up to.
+/// `now` has where each began and where it is, for what hardly moves from one step to the next: a number of people is not added up over months.
+priv struct Tiers { priv tops: Vec<f64>, priv sums: Vec<f64>, priv now: Vec<(f64, f64)> = [], priv best: Vec<Option<u64>>, priv adds: bool, priv like: Vals, priv far: f64 }
+
+priv fn tiers_in(ws: [Drawn], f: Frame, count: u64) -> Option<Tiers> {
+    if count < 2 || count > 6 || f.y.kind != .Amount || f.y.log || f.y.lo != 0.0 || !ws.all({ w => in_tier(w.r.mark) || w.r.about.is_some() || w.r.mark == .Rule && w.r.y.is_none() }) { return .None }
+    let main: Option<u64> = .None
+    for k in 0..ws.len() { if in_tier(ws[k].r.mark) { if main.is_some() { return .None }; main = .Some(k) } }
+    let w = ws[main?]
+    let (e, y) = (w.r.each.clone()?, w.r.y.clone()?)
+    if !w.up || w.y.len() != w.r.n || w.r.y2.is_some() || w.y2.any({ v => v > 0.0 }) || y.kind != .Num || w.apart { return .None }
+    let t = Tiers { tops: Vec.filled(count, 0.0), sums: Vec.filled(count, 0.0), best: Vec.filled(count, .None), adds: y.adds && y.unit != .Percent, like: y.clone(), far: 0.0 }
+    for i in 0..w.r.n {
+        if std.f64.is_nan(e.nums[i]) || std.f64.is_nan(w.y[i]) || std.f64.is_nan(y.nums[i]) { continue }
+        let p = e.nums[i].to_u64()
+        t.sums[p] += y.nums[i]
+        if t.best[p].is_none() || w.y[i] > t.tops[p] { t.best[p] = .Some(i) }
+        t.tops[p] = std.f64.max(t.tops[p], w.y[i])
+    }
+    for q in t.tops { t.far = std.f64.max(t.far, q) }
+    if t.far <= 0.0 { return .None }
+    if w.r.x.clone() is .Some(x) { if x.kind == .Time || x.unit == .Year { t.now = hardly_moves(w, e, y, count) } }
+    .Some(move t)
+}
+
+/// The name of a row, its sum and its part of all, to the left of the scale.
+priv fn write_tier(t: Tiers, ws: [Drawn], p: Panel, k: u64, name: str, x: f64, side: f64, mut o: Out) {
+    let all: f64 = 0.0
+    for v in t.sums { all += v }
+    let b = p.box
+    let sum = if t.now.len() > 0 { brief(t.like, t.now[k].1) } else if t.adds { brief(t.like, t.sums[k]) } else { "" }
+    let part = if t.now.len() > 0 { "from ${brief(t.like, t.now[k].0)}" } else if t.adds && all > 0.0 { "${number(std.f64.round(t.sums[k] / all * 100.0))}% of all" } else { "" }
+    let ink = tier_ink(ws, p)
+    if side > 0.0 {
+        o.ink = ink
+        let y = b.y + 6.0
+        for line in tier_name(name, side) { o.text(x, y, cut(line, side - 6.0, "strong"), "start", "strong", "", ""); y += 15.0 }
+        o.ink = ""
+        if sum != "" { o.text(x, y + 5.0, sum, "start", "F20", "", ""); o.text(x, y + 24.0, part, "start", "quiet", "", "") }
+    } else {
+        o.ink = ink
+        o.text(x, b.y - 10.0, name, "start", "strong", "", "")
+        o.ink = ""
+        if sum != "" { o.text(x + width_of(name, "strong") + 8.0, b.y - 10.0, sum, "start", "strong", "", ""); o.text(x + width_of(name, "strong") + width_of(sum, "strong") + 16.0, b.y - 10.0, part, "start", "quiet", "", "") }
+    }
+}
+priv fn tier_name(name: str, side: f64) -> Vec<str> { if width_of(name, "strong") <= side - 6.0 { [name.clone()] } else { fold_two(name, side - 6.0, "strong") } }
+priv fn tier_ink(ws: [Drawn], p: Panel) -> str {
+    for w in ws { if in_tier(w.r.mark) { for i in mine(w, p) { let c = hue(w, i); return if one_of(c, ["other", "past"]) || w.runs < 2 { "" } else { c } } } }
+    ""
+}
+/// The highest bar of a row says how much it is, unless a note does already.
+priv fn write_peak(t: Tiers, ws: [Drawn], p: Panel, k: u64, mut o: Out) {
+    let .Some(i) = t.best[k] else { return }
+    for w in ws {
+        if !in_tier(w.r.mark) { continue }
+        if o.notes.any({ n => n.pre == o.pre && n.on.has.contains(w.r.ids[i]) }) { return }
+        let words = brief(t.like, t.like.nums[i])
+        let half = width_of(words, "label") / 2.0
+        let turn = if w.r.mark == .Bar && p.x.kind != .Band && shifts(w.r.x) { std.f64.abs(p.x.pos(p.x.lo + step_of(w.r.x, w.x)) - p.x.pos(p.x.lo)) / 2.0 } else { 0.0 }
+        let x = std.f64.clamp(p.x.pos(w.x[i]) + turn, p.box.x + half, p.box.x + p.box.w - half)
+        o.text(x, p.y.pos(w.y[i]) - 7.0, words, "middle", "label", w.r.ids[i], "")
+    }
+}
+/// Where each row starts and ends, when most steps along it are small beside its height. Empty for what comes and goes, which adds up.
+priv fn hardly_moves(w: Drawn, e: Vals, y: Vals, count: u64) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let steps: Vec<f64> = []
+    for p in 0..count {
+        let on: Vec<u64> = [i for i in 0..w.r.n if e.nums[i] == p.to_f64() && !std.f64.is_nan(y.nums[i]) && !std.f64.is_nan(w.x[i])]
+        if on.len() < 6 { return [] }
+        on.sort_by({ a, b => order(w.x[a], w.x[b]) })
+        let level: f64 = 0.0
+        for i in on { level += std.f64.abs(y.nums[i]) }
+        level = level / on.len().to_f64()
+        for k in 1..on.len() { if level > 0.0 { steps.push(std.f64.abs(y.nums[on[k]] - y.nums[on[k - 1]]) / level) } }
+        out.push((y.nums[on[0]], y.nums[on[on.len() - 1]]))
+    }
+    steps.sort_by({ a, b => order(a, b) })
+    if steps.len() == 0 || quantile(steps, 0.5) > 0.04 { [] } else { out }
+}
+/// Whether words of a note stand over a bar of this row, which needs room for them there and not in the row above.
+priv fn tier_noted(ws: [Drawn], o: Out, p: u64) -> bool {
+    for w in ws {
+        if !in_tier(w.r.mark) { continue }
+        let .Some(e) = w.r.each else { continue }
+        for n in o.notes { if n.pre == o.pre && !n.gone && !n.zone && n.t != "" { for i in 0..w.r.n { if e.nums[i] == p.to_f64() && n.on.has.contains(w.r.ids[i]) { return true } } } }
+    }
+    false
+}

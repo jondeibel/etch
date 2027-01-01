@@ -2,36 +2,69 @@
 namespace data
 
 @derive(Copy, Eq, Show) pub enum Kind { Num, Time, Text, Flag }
+/// How names or numbers that could be times are read: `Names` by a guess, `Levels` and `Times` because the spec says so.
+@derive(Copy, Eq, Show) pub enum Told { Plain, Names, Levels, Times }
 /// One column. `nums` holds numbers, times as ms since 1970 UTC, flags as 0/1; NaN is missing. `texts` holds the original text for Text and Time, and is empty for Num and Flag.
 /// `unit` is what every number was written with, such as km or €.
 /// `zoned` says the times were written with a time zone; `zone` is how far, in ms, they were moved from UTC to read as written.
 /// `clock` is 2 for numbers written as 17:05 and 3 for 2:36:43, held as a count of their smallest part (1025 and 9403).
 /// `flat` numbers add up to nothing, whatever they are called, and `years` are written without a comma; only made columns say so.
 /// `run` columns only count off, as in `k=1..12`.
-pub struct Col { pub name: str, pub kind: Kind, pub nums: Vec<f64>, pub texts: Vec<str>, pub clock: u64 = 0, pub unit: str = "", pub zoned: bool = false, pub zone: f64 = 0.0, pub flat: bool = false, pub years: bool = false, pub run: bool = false,
+pub struct Col { pub name: str, pub kind: Kind, pub nums: Vec<f64>, pub texts: Vec<str>, pub clock: u64 = 0, pub unit: str = "", pub zoned: bool = false, pub zone: f64 = 0.0, pub flat: bool = false, pub years: bool = false, pub coinless: bool = false, pub run: bool = false,
     /// What to call it for people, when its own name is only a letter or two.
     pub said: str = ""
     /// Made up only to draw with, such as a gap or a radius, and which columns it goes by.
     pub aid: bool = false
-    pub from: Vec<str> = [] }
+    /// Stretches of a table's dates that the data covers only in part, with the words for it, and an amount that grew over such a stretch.
+    pub cut: Vec<(f64, str)> = []
+    /// How long one bin is in a column that `bin()` made.
+    pub every: f64 = 0.0
+    /// How far, in ms, Etch moved some of its times against others to have them all on one clock.
+    pub moved: f64 = 0.0
+    /// Written on one clock that goes from winter to summer time, so its times read as written.
+    pub summer: bool = false
+    pub gathered: bool = false
+    pub from: Vec<str> = []
+    /// Not shown by a page that will be sent on, so `nums` and `texts` are blank. Tests and totals read what stands here.
+    pub hid: bool = false
+    pub reads: Told = .Plain
+    /// What to say of how it was read.
+    pub reads_as: str = ""
+    pub true_nums: Vec<f64> = []
+    pub true_texts: Vec<str> = [] }
 /// The set each row sits inside, with that row's number per row.
 pub struct Up { pub set: u64, pub row: Vec<u32> }
 /// Rows that connect things. `from`/`to` are column numbers in this set; `of` is the set whose rows they name, `key` its column.
 @derive(Copy) pub struct Link { pub from: u64, pub to: u64, pub of: Option<u64>, pub key: u64 }
 /// One kind of thing. A `made` set comes from a spec and repeats what others hold.
 /// `heads` are the rows where each file starts when the set was put together from several, and then the number of rows.
-pub struct Set { pub name: str, pub rows: u64, pub cols: Vec<Col>, pub up: Option<Up>, pub link: Option<Link>, pub made: bool = false, pub said: str = "", pub heads: Vec<u64> = [] }
+pub struct Set { pub name: str, pub rows: u64, pub cols: Vec<Col>, pub up: Option<Up>, pub link: Option<Link>, pub made: bool = false, pub said: str = "", pub heads: Vec<u64> = [],
+    /// Ends the names of its rows in a picture whose rows nobody can match with those of another picture on the same page.
+    pub tie: str = "",
+    /// Of several dates the one that the picture goes by, and so what is first and last.
+    pub runs_by: Option<u64> = .None,
+    /// A chart of this page is drawn from it.
+    pub on_page: bool = false,
+    /// The test that the rows it was made from had to pass, in words, and what is to be said of how it was made.
+    pub drawn_from: str = "",
+    pub remarks: Vec<str> = [] }
 
 /// What a row is called in a picture. A row of one of several files keeps its name while the others grow.
 pub fn row_name(s: Set, k: u64) -> str {
     if s.heads.len() > 1 && s.heads[s.heads.len() - 1] == s.rows && k < s.rows {
         let p: u64 = 0
         while p + 2 < s.heads.len() && s.heads[p + 1] <= k { p += 1 }
-        return "${s.name}:${s.cols[0].texts[k]}:${k - s.heads[p]}"
+        return "${s.name}:${if s.cols[0].hid { s.cols[0].true_texts[k] } else { s.cols[0].texts[k] }}:${k - s.heads[p]}${s.tie}"
     }
-    "${s.name}:$k"
+    "${s.name}:$k${s.tie}"
 }
 /// `name` is the file's name without its ending.
 /// `brief` says what is in it that a list of columns doesn't, such as where the time of a profile goes.
-pub struct Data { pub sets: Vec<Set>, pub notes: Vec<str>, pub name: str = "", pub brief: str = "" }
+pub struct Data { pub sets: Vec<Set>, pub notes: Vec<str>, pub name: str = "", pub brief: str = "",
+    /// For a page that will be sent on, which shows the columns its pictures name and no others.
+    pub sealed: bool = false,
+    /// Someone asks for the figures: a single line is told value by value.
+    pub close: bool = false
+    /// For a picture that speaks in fractions, such as one with a line at 0.1, where a change isn't turned into a percentage.
+    pub fractions: bool = false }
 pub enum Bad { Unreadable { at: u64, why: str }, Empty }

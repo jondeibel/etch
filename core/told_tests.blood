@@ -1,0 +1,75 @@
+/// The figures a reply has for the agent, and small things in a picture that say more than they should or less.
+namespace core
+
+/// `n` weeks of three wards. The second jumps after two thirds.
+priv fn ward_weeks(n: u64) -> str {
+    let out = "week,ward,beds\n"
+    for i in 0..n { for (k, s) in [(0u64, "North"), (1u64, "East"), (2u64, "South")] { out.push("${iso_day(ms_of(2023, 1, 2) + i.to_f64() * 7.0 * DAY)},$s,${20u64 + k * 10u64 + i % 2u64 + (if k == 1 && i * 3 >= n * 2 { 25u64 } else { 0u64 })}\n") } }
+    out
+}
+
+test "long lines are told with where they change most, and how to get every value of one" {
+    let a = reply(ward_weeks(90), "line x=week y=beds color=ward")
+    assert a.ok && a.check.contains("Biggest changes (averages of 4 readings before and after): East 30.5 to 55.5 around Feb 26, 2024.")
+    assert a.check.contains("Every value of one: facts where ward=North")
+    // A line that goes on as it began has no change to tell of, and short ones are listed anyway.
+    assert !reply(ward_weeks(20), "line x=week y=beds color=ward").check.contains("Biggest changes")
+    // Of more lines than the reply can list, the ones that rose and fell most.
+    let many = "at,shop,v\n"
+    for s in 0u64..20 { for i in 1u64..10 { many.push("2025-0$i,Shop ${s + 10},${100 + i * s}\n") } }
+    let b = reply(many, "line x=at y=v color=shop")
+    assert b.check.contains("First to last value of all 20, up most: Shop 29 119 to 271")
+}
+
+test "somebody who asks for the figures gets each value of one line, every tenth with its place" {
+    let d = try { data.read(ward_weeks(90), "wards")? } catch { _ => data.Data { sets: [], notes: [] } }
+    let spec = "line x=week y=beds where ward=East"
+    let a = draw(close_up(d), spec, 720.0, "")
+    assert a.check.contains("one after the other: from Jan 2, 2023 30, 31, 30") && a.check.contains("; from Mar 13, 2023 30,")
+    assert !draw(d, spec, 720.0, "").check.contains("one after the other") && draw(d, spec, 720.0, "").check.contains("Every value: facts")
+    assert !draw(close_up(d), "line x=week y=beds color=ward", 720.0, "").check.contains("one after the other")
+}
+
+test "a line at zero has no figure unless somebody writes one" {
+    let t = "at,v\n1,-0.2\n2,0.1\n3,0.3\n"
+    let tags: fn(str) -> bool = { s => s.contains("\"t\":\"0\",\"s\":\"strong\"") }
+    let (none, one, own) = (drawn_by(t, "line x=at y=v\nrule y=0"), drawn_by(t, "line x=at y=v\nrule y=0.2"), drawn_by(t, "line x=at y=v\nrule y=0 \"Even\""))
+    assert !tags(none) && one.contains("0.2") && own.contains("\"Even\"") && !none.starts_with("refused")
+    assert none.split("\"t\":\"0\"").len() <= drawn_by(t, "line x=at y=v").split("\"t\":\"0\"").len()
+}
+
+test "a hollow dot at the end of a named line isn't filled by the line's own" {
+    let t = "at,team,v\n"
+    for i in 1u64..7 { t.push("2025-0$i,North,${20 + i}\n2025-0$i,South,${40 + i}\n") }
+    let dots: fn(str) -> u64 = { s => s.split("\"k\":\"dot\"").len() - 1 }
+    let (alone, both) = (drawn_by(t, "line x=at y=v color=team"), drawn_by(t, "line x=at y=v color=team\ndot hollow x=at y=v color=team"))
+    assert dots(both) == 12 && dots(alone) >= 2
+}
+
+test "the figures in a grid are all written alike, smaller or shorter where the cells are narrow" {
+    let t = "at,shop,v\n"
+    for i in 1u64..13 { for s in ["Dale", "Mill"] { t.push("2025-${pad2(i.to_i64())},$s,${1100 + i * 37}\n") } }
+    for w in [700.0f64, 560.0, 440.0, 330.0] {
+        let a = reply_at(t, "cell x=at y=shop color=v", w)
+        assert a.ok
+        let s = a.views[0].scene.clone()
+        let long = [1u64 for i in 1u64..13 if s.contains("\"${number((1100 + i * 37).to_f64())}\"")].len()
+        // Either every cell has the whole figure or none has.
+        assert long == 12 || long <= 2
+    }
+}
+
+test "dates on a phone keep their year, the first ones too" {
+    let t = "at,v\n"
+    for i in 1u64..13 { t.push("2025-${pad2(i.to_i64())},${20 + i}\n") }
+    for spec in ["bar x=at y=v", "line x=at y=v"] { assert reply_at(t, spec, 330.0).views[0].scene.contains("2025") }
+    let days = "day,v\n"
+    for i in 0u64..20 { days.push("${iso_day(ms_of(2025, 3, 3) + i.to_f64() * DAY)},${20 + i}\n") }
+    for spec in ["bar x=day y=v", "line x=day y=v"] { assert reply_at(days, spec, 330.0).views[0].scene.contains("2025") }
+}
+
+test "a full ring is drawn by its middle, so it never comes out empty" {
+    let full = slice_path(100.0, 100.0, 0.0, 50.0, 0.0, 7.0)
+    assert full.split("A").len() == 3 && full.contains("150")
+    assert slice_path(100.0, 100.0, 20.0, 50.0, 0.0, 1.0).split("A").len() == 3
+}

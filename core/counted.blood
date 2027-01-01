@@ -1,0 +1,166 @@
+/// Totals over values of another table: taken at every row here, as a join does, or with `once()` for each row there.
+namespace core
+
+/// The rows of another table that all values of `e` come from, one for each row here, and whether every one of them is written with the name of that table.
+priv fn far_values(d: data.Data, sc: Scope, e: Expr) -> Option<(u64, Vec<u32>, bool)> {
+    if d.sets.len() < 2 || d.sets[sc.set].link.is_some() || sc.items.mate.len() > 0 { return .None }
+    let names: Vec<str> = []
+    value_names(e, mut names)
+    if names.len() == 0 { return .None }
+    let out: Option<(u64, Vec<u32>)> = .None
+    let named = true
+    for n in names {
+        if find_col(d.sets[sc.set], n).is_some() { return .None }
+        let .Some(r) = reach(d, sc.set, n) else { return .None }
+        let .Some(rows) = r.rows else { return .None }
+        if r.set == sc.set || (if out is .Some(q) { q.0 != r.set } else { false }) { return .None }
+        if bare_tail(d, r.set, n) == n { named = false }
+        if out.is_none() { out = .Some((r.set, [if k.to_u64() < rows.len() { rows[k.to_u64()] } else { NONE } for k in sc.items.row])) }
+    }
+    if out is .Some(q) { .Some((q.0, q.1.clone(), named)) } else { .None }
+}
+/// `target` of `plans.target`, and any other name as it is.
+priv fn bare_tail(d: data.Data, set: u64, n: str) -> str {
+    let dot = std.text.find_byte_from(n, 0, { c => c == 46 }) ?? return n.clone()
+    let head = squash(n[0..dot])
+    if head == squash(d.sets[set].name) || head == single_word(d.sets[set].name) { n[dot + 1..n.len()].clone() } else { n.clone() }
+}
+/// The rows there that `once(target)` takes one by one.
+priv fn far_rows(d: data.Data, sc: Scope, e: Expr) -> Option<(u64, Vec<u32>)> { if far_values(d, sc, e) is .Some(q) { .Some((q.0, q.1.clone())) } else { .None } }
+/// A value of another table that is taken at several rows here, wherever each row there once comes to something else: right for the price of every sale, and too much for the target of a town. `rows` are those of the picture.
+priv fn once_told(d: data.Data, set: u64, rows: [u32], e: Expr, mut out: Vec<str>) {
+    match e {
+        .Call { f, args } => {
+            if is_agg(f) && !is_maths(f, args.len()) {
+                if args.len() == 0 || one_of(f, ["min", "max", "unique", "first", "last"]) || once_of(args[0]).1 { return }
+                // `sum(amount-target)` takes the target off every order.
+                if f == "sum" { if args[0] is .Two { op, a, b } { if op == .Sub || op == .Add { for q in [a.view().to_owned(), b.view().to_owned()] {
+                    if q is .Name(_) { let had = out.len(); once_told(d, set, rows, Expr.Call { f: "sum", args: [q.clone()] }, mut out); if out.len() > had { return } }
+                } } } }
+                let sc = Scope { set, items: Items { row: rows.to_vec(), fld: Vec.filled(rows.len(), 0) }, fields: [] }
+                let .Some(q) = far_values(d, sc, args[0]) else { return }
+                let had: Set<u32> = Set.new()
+                if !q.1.any({ k => k != NONE && !had.insert(k) }) { return }
+                let one = Expr.Call { f: f.clone(), args: [Expr.Call { f: "once", args: [args[0].clone()] }] }
+                let all = Groups { of: Vec.filled(rows.len(), 0), first: [0] }
+                let (a, b) = try { (eval(d, sc, e, .Some(all), Run { part: [], ord: [] })?, eval(d, sc, one, .Some(all), Run { part: [], ord: [] })?) } catch { Fault.Say { .. } => return }
+                if a.nums.len() == 0 || b.nums.len() == 0 || std.f64.is_nan(a.nums[0]) || std.f64.abs(a.nums[0] - b.nums[0]) <= 1e-9 * std.f64.abs(a.nums[0]) { return }
+                let (own, far) = (d.sets[set].name.clone(), d.sets[q.0].name.clone())
+                let what = copyable(args[0])
+                let t = "`$f($what)` takes the value at every row of $own, ${say(a, a.nums[0])} in all, as is right for a price; what is given once for each row of $far, such as a target, is `${copyable(one)}`, ${say(b, b.nums[0])}"
+                if f != "sum" { t = t.replace(" in all, as is right for a price; what is given once for each row of $far, such as a target, is", "; with each row of $far once it is") }
+                if !out.any({ q => q.contains("`$f($what)` takes") }) { out.push(t) }
+                return
+            }
+            for a in args[0..carried(f, args.len())] { once_told(d, set, rows, a, mut out) }
+        }
+        .Two { op: _, a, b } => { once_told(d, set, rows, a.view(), mut out); once_told(d, set, rows, b.view(), mut out) }
+        .Not(a) => { once_told(d, set, rows, a.view(), mut out) }
+        _ => {}
+    }
+}
+/// `bar y=item x=sum(price)` can do with the table of items alone, where a price stands once. How the sales are asked for instead, when a table leads to it with several rows for one of them.
+priv fn own_told(d: data.Data, set: u64, l: Layer, mark: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if l.set.is_some() || d.sets.len() < 2 || d.sets[set].made || d.sets[set].link.is_some() { return out }
+    let (all, sums): (Vec<str>, Vec<Expr>) = ([], [])
+    let counts = false
+    for c in l.chans { for v in c.vals { names_in(v, mut all); sums_in(v, mut sums); let calls: Vec<Expr> = []; calls_in(v, mut calls); if calls.any({ q => if q is .Call { f, args } { f == "count" && args.len() == 0 } else { false } }) { counts = true } } }
+    if l.filter is .Some(f) { names_in(f, mut all) }
+    for t in l.tops { if t.by is .Some(b) { names_in(b, mut all); sums_in(b, mut sums) }; if t.of is .Some(b) { names_in(b, mut all) } }
+    if sums.len() == 0 && !counts { return out }
+    for s in 0..d.sets.len() {
+        if s == set || d.sets[s].made || d.sets[s].name == KEY_SET { continue }
+        // Names may stand several times on both sides; then only the rows can be counted from there.
+        let twin = false
+        if !all.all({ n => if reach(d, s, n).is_some() { true } else { match many_to(d, s, n) { .Some(m) => { twin = twin || !m.sure; m.set == set && !m.sure }, .None => false } } }) { continue }
+        let (many, uneven) = (false, twin)
+        if !twin {
+            let .Some(k) = shared_key(d, s, set) else { continue }
+            let had: Set<u32> = Set.new()
+            let to = match_rows(d, s, k.0, set, k.1)
+            many = to.any({ q => q != NONE && !had.insert(q) })
+            uneven = many || to.len() != d.sets[set].rows || to.any({ q => q == NONE })
+        }
+        // `count() color=target` is a picture of the plans, and each town has one of them.
+        if counts && uneven && all.any({ n => find_col(d.sets[set], bare_tail(d, set, n)).is_some() && find_col(d.sets[s], n).is_none() }) {
+            let t = "`count()` counts the rows of ${d.sets[set].name}; `${if mark == "" { "= ${d.sets[s].name} …" } else { "${d.sets[s].name} $mark …" }}` counts those of ${d.sets[s].name}"
+            if !out.contains(t) { out.push(t) }
+        }
+        if !many { continue }
+        for e in sums {
+            let names: Vec<str> = []
+            value_names(e, mut names)
+            // What the other table has itself is no different there.
+            if names.len() == 0 || !names.all({ n => find_col(d.sets[set], n).is_some() && find_col(d.sets[s], n).is_none() }) { continue }
+            let t = "`${copyable(e)}` counts each row of ${d.sets[set].name} once; `${if mark == "" { "= ${d.sets[s].name} …" } else { "${d.sets[s].name} $mark …" }}` takes the value at every row of ${d.sets[s].name}"
+            if !out.contains(t) { out.push(t) }
+        }
+    }
+    out
+}
+/// The totals in a formula that come out differently when a value counts more than once.
+priv fn sums_in(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Call { f, args } => {
+            if is_agg(f) && !is_maths(f, args.len()) { if args.len() > 0 && !one_of(f, ["min", "max", "unique", "first", "last"]) { out.push(e.clone()) }; return }
+            for a in args[0..carried(f, args.len())] { sums_in(a, mut out) }
+        }
+        .Two { op: _, a, b } => { sums_in(a.view(), mut out); sums_in(b.view(), mut out) }
+        .Not(a) => { sums_in(a.view(), mut out) }
+        _ => {}
+    }
+}
+/// Which two a change in words compares.
+priv fn changes_told(d: data.Data, t: Told, e: Expr, mut out: Vec<str>) {
+    if changed_over(e) is .Some(q) { let r = try { ends_over(d, q, t)? } catch { Fault.Say { .. } => return }; if !out.contains(r.1) { out.push(r.1.clone()) }; return }
+    match e { .Call { f: _, args } => { for a in args { changes_told(d, t, a, mut out) } }, .Two { op: _, a, b } => { changes_told(d, t, a.view(), mut out); changes_told(d, t, b.view(), mut out) }, _ => {} }
+}
+/// The same for every formula in the words of a page: titles, large figures, columns, notes and small print.
+priv fn words_counted(mut d: data.Data, sheets: [Sheet]) -> Vec<str> {
+    let out: Vec<str> = []
+    let odd = odd_names([q.name.clone() for q in d.sets], all_names(d))
+    let base: Option<Layer> = first_shown(sheets)
+    for q in sheets {
+        go_by(mut d, q.layers)
+        for l in q.layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { base = .Some(l.clone()); break } }
+        let usual = if base is .Some(l) { set_for(d, l, .None) } else { 0 }
+        let said: Vec<Layer> = []
+        for t in [q.title, q.sub, q.foot] { if t.contains("{") { said.push(Layer { at: 0, depth: 0, chans: [], kids: [], words: try { said_parts(t, odd)? } catch { Fault.Say { .. } => continue } }) } }
+        for l in q.layers { for t in [l.name, l.unit] { if t.contains("{") { said.push(Layer { at: 0, depth: 0, chans: [], kids: [], words: try { said_parts(t, odd)? } catch { Fault.Say { .. } => continue } }) } } }
+        for t in q.seat.more { if t.contains("{") { said.push(Layer { at: 0, depth: 0, chans: [], kids: [], words: try { said_parts(t, odd)? } catch { Fault.Say { .. } => continue } }) } }
+        for group in [q.stats.clone(), q.columns.clone(), q.notes.clone()] { for l in group { let w = l.clone(); for m in l.more { for e in m { w.words.push(e.clone()) } }; said.push(w) } }
+        for l in said {
+            let set = l.set ?? usual
+            if l.set.is_none() && strangers(d, usual, l) { for k in 0..d.sets.len() { if set == usual && d.sets[k].name != KEY_SET && !strangers(d, k, l) { set = k } } }
+            for e in l.words {
+                if has_agg(e) && !q.columns.any({ c => c.at == l.at && c.words.len() > 0 && l.at > 0 }) {
+                    let quiet = Said.new()
+                    let there: Option<Expr> = if base is .Some(b) { if set == usual { b.filter.clone() } else { .None } } else { .None }
+                    // A note points into its picture, so both hold for it.
+                    let filter: Option<Expr> = if l.filter is .Some(f) { if l.at > 0 && q.notes.any({ n => n.at == l.at }) { Option<Expr>.Some(both(there, f)) } else { line_where(there, l.filter) } } else { there.clone() }
+                    wheres_told(d, set, filter, e, mut out)
+                    let fr: Option<About> = .Some(About { filter: filter.clone(), keys: .Some([]), shown: if base is .Some(b) { if b.tops.len() > 0 && set == usual { top_rows(d, b, set) } else { .None } } else { .None } })
+                    let of = try { found_there(d, Layer { at: 0, depth: 0, chans: [c.clone() for c in l.chans if c.key == .By], kids: [], filter: filter.clone() }, [], set, mut quiet)? } catch { Fault.Say { .. } => [] }
+                    if set != usual { for w in total_rows(d.sets[set]) { if of.any({ t => w.rows.any({ i => t.rows.contains(i) }) }) { let t = total_note(d.sets[set], w); if !out.contains(t) { out.push(t) } } } }
+                    tests_told(d, set, every_row(d.sets[set]), e, mut out)
+                    if l.filter is .Some(f) { tests_told(d, set, every_row(d.sets[set]), f, mut out) }
+                    for t in of { missing_told(d, Scope { set, items: Items { row: t.rows.clone(), fld: Vec.filled(t.rows.len(), 0) }, fields: [], frame: fr.clone() }, e, mut out); changes_told(d, Told { about: fr.clone(), ..t.clone() }, e, mut out) }
+                    if !l.stat && set == usual { if base is .Some(b) { if b.tops.len() > 0 { shown_told(d, b, set, filter, l.words, e, mut out) } } }
+                    for t in of { let ends: Vec<str> = []; years_told(d, Scope { set, items: Items { row: t.rows.clone(), fld: Vec.filled(t.rows.len(), 0) }, fields: [] }, [e.clone()], mut out); ends_told(d, Scope { set, items: Items { row: t.rows.clone(), fld: Vec.filled(t.rows.len(), 0) }, fields: [], frame: fr.clone() }, Groups { of: Vec.filled(t.rows.len(), 0), first: [0] }, 1, e, mut ends); for z in ends { if !out.any({ o => alike_ends(o, z) }) { out.push(z.clone()) } } }
+                }
+                // A figure over another table that also asks for something of this one: whose rows they are changes what it comes to.
+                if set != usual && has_agg(e) {
+                    let names: Vec<str> = []
+                    names_in(e, mut names)
+                    let t = "`${copyable(e)}` goes over the rows of ${d.sets[set].name}"
+                    // So does a plain name where both tables have the same key, but one that stands twice and so joins nothing.
+                    let twins = usual < d.sets.len() && d.sets[usual].cols.any({ c => c.kind == .Text && d.sets[set].cols.any({ q => q.kind == .Text && squash(q.name) == squash(c.name) }) })
+                    if names.any({ n => if reach(d, set, n) is .Some(r) { r.set != set || twins && bare_tail(d, set, n) == n && reach(d, usual, n).is_none() } else { false } }) && !out.contains(t) { out.push(t) }
+                }
+                if d.sets.len() > 1 { once_told(d, set, rows_under(d, set, if l.filter.is_some() { l.filter.clone() } else if base is .Some(b) { if set == usual { b.filter.clone() } else { Option.None } } else { Option.None }) ?? [], e, mut out) }
+            }
+        }
+    }
+    out
+}

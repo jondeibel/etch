@@ -1,0 +1,142 @@
+/// `{first(town)}` in the words over a picture that stands town by town: the name it shows first, in the order of the picture.
+namespace core
+
+/// The column whose names a chart stands on, and those names in the order they are drawn in.
+priv fn names_on(d: data.Data, l: Layer) -> Option<(str, Vec<str>)> {
+    if l.has(.Each) { return .None }
+    let set = set_for(d, l, .None)
+    for key in [Key.Y, Key.X] {
+        let .Some(c) = l.chan(key) else { continue }
+        if c.vals.len() != 1 || c.to.is_some() { continue }
+        let .Name(s) = c.vals[0] else { continue }
+        let .Some(r) = reach(d, set, s) else { continue }
+        if d.sets[r.set].cols[r.col].kind != .Text { continue }
+        let quiet = Said.new()
+        let q = try { ready(d, l, .None, .None, mut quiet)? } catch { Fault.Say { .. } => return .None }
+        // A name without a single value has no mark, so nobody sees it.
+        let seen = names_seen(q, key == .X)
+        let names: Vec<str> = [t.clone() for t in names_along([q], key == .X) if t != "" && t != "Not given" && (seen.is_none() || (seen ?? []).contains(t))]
+        return if names.len() > 0 { .Some((s.clone(), names)) } else { .None }
+    }
+    .None
+}
+/// The names with something drawn beside them; nothing where every one has.
+priv fn names_seen(q: Ready, side_x: bool) -> Option<Vec<str>> {
+    let .Some(names) = if side_x { q.x.clone() } else { q.y.clone() } else { return .None }
+    let .Some(v) = if side_x { q.y.clone() } else { q.x.clone() } else { return .None }
+    if names.kind != .Text || v.nums.len() == 0 || v.nums.len() != names.nums.len() || v.kind == .Text { return .None }
+    .Some([names.levels[names.nums[i].to_u64()].clone() for i in 0..v.nums.len() if !std.f64.is_nan(v.nums[i]) && names.nums[i] >= 0.0 && names.nums[i] < names.levels.len().to_f64()])
+}
+/// The end of the picture that `first(town)` or `last(town)` asks for; one with a test of its own is about rows and stays.
+priv fn end_drawn(e: Expr, on: (str, Vec<str>)) -> Option<str> {
+    let .Call { f, args } = e else { return .None }
+    if f == "among" && args.len() == 2 { return if is_same_num(args[1], SHOWN) { end_drawn(args[0], on) } else { .None } }
+    if !one_of(f, ["first", "last"]) || args.len() != 1 { return .None }
+    let .Name(s) = args[0] else { return .None }
+    if lower(s) != lower(on.0) { return .None }
+    .Some(if f == "first" { on.1[0].clone() } else { on.1[on.1.len() - 1].clone() })
+}
+priv fn with_ends_drawn(e: Expr, on: (str, Vec<str>), mut told: Vec<str>) -> Expr {
+    if end_drawn(e, on) is .Some(t) {
+        let what = copyable(e)
+        let said = "`$what` is the ${if what.starts_with("last") { "last" } else { "first" }} name as the picture stands, $t"
+        if !told.contains(said) { told.push(said) }
+        return .Quote(t)
+    }
+    match e {
+        .Call { f, args } => {
+            // What stands before a `where` goes over the rows that pass it.
+            if f == "among" && args.len() == 2 && args[0] is .Call { f: g, .. } && one_of(g, ["first", "last"]) { return e.clone() }
+            let all: Vec<Expr> = []
+            for a in args { all.push(with_ends_drawn(a, on, mut told)) }
+            .Call { f: f.clone(), args: move all }
+        }
+        .Two { op, a, b } => .Two { op, a: Box.new(with_ends_drawn(a.view(), on, mut told)), b: Box.new(with_ends_drawn(b.view(), on, mut told)) }
+        .Not(a) => .Not(Box.new(with_ends_drawn(a.view(), on, mut told)))
+        _ => e.clone()
+    }
+}
+priv fn asks_ends(t: str) -> bool { t.contains("{") && (t.contains("first(") || t.contains("last(")) }
+priv fn asks_ends_in(words: [Expr]) -> bool { words.any({ e => let t = copyable(e); t.contains("first(") || t.contains("last(") }) }
+
+/// The same for a sentence that is still text.
+priv fn text_drawn(t: str, on: (str, Vec<str>), odd: [str], mut told: Vec<str>) -> str {
+    if !asks_ends(t) { return t.clone() }
+    let out = ""
+    let rest = t.clone()
+    loop {
+        let a = std.text.find_byte_from(rest, 0, { c => c == 123 }) ?? break
+        let z = std.text.find_byte_from(rest, a, { c => c == 125 }) ?? break
+        let part = rest[a..z + 1].clone()
+        let next = part.clone()
+        if asks_ends(part) {
+            let words = try { said_parts(part, odd)? } catch { Fault.Say { .. } => [] }
+            if words.len() == 1 {
+                let own: Vec<str> = []
+                let e = with_ends_drawn(words[0], on, mut own)
+                if own.len() > 0 {
+                    next = if e is .Quote(q) { q.clone() } else { "{${copyable(e)}}" }
+                    for w in own { if !told.contains(w) { told.push(w.clone()) } }
+                }
+            }
+        }
+        out.push(rest[0..a])
+        out.push(next)
+        rest = rest[z + 1..rest.len()].clone()
+    }
+    "$out$rest"
+}
+/// Such a sentence has no braces left, so it is told here with the others.
+priv fn text_told(t: str, on: (str, Vec<str>), odd: [str], mut told: Vec<str>, mut says: Vec<str>) -> str {
+    let out = text_drawn(t, on, odd, mut told)
+    if out != t && !out.contains("{") && !says.contains(out) { says.push(out.clone()) }
+    out
+}
+/// Every place of a page where words stand over a picture. A note, a figure or a sentence that goes over rows of its own is left as it is.
+priv fn ends_as_drawn(mut d: data.Data, mut sheets: Vec<Sheet>, mut says: Vec<str>) -> Vec<str> {
+    let told: Vec<str> = []
+    let odd = odd_names([q.name.clone() for q in d.sets], all_names(d))
+    let base: Option<Layer> = first_shown(sheets)
+    for i in 0..sheets.len() {
+        for l in sheets[i].layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { base = .Some(l.clone()); break } }
+        go_by(mut d, sheets[i].layers)
+        for k in 0..sheets[i].layers.len() {
+            let l = sheets[i].layers[k].clone()
+            if !asks_ends(l.name) && !asks_ends(l.unit) { continue }
+            if names_on(d, l) is .Some(on) { sheets[i].layers[k].name = text_told(l.name, on, odd, mut told, mut says); sheets[i].layers[k].unit = text_told(l.unit, on, odd, mut told, mut says) }
+        }
+        let q = sheets[i].clone()
+        let words = [q.title.clone(), q.sub.clone(), q.foot.clone()]
+        let beside: Vec<Layer> = [l.clone() for l in q.stats]
+        for l in q.notes { beside.push(l.clone()) }
+        if !words.any({ t => asks_ends(t) }) && !q.seat.more.any({ t => asks_ends(t) }) && !q.shots.any({ p => asks_ends(p.caption) }) && !beside.any({ l => asks_ends_in(l.words) || l.more.any({ m => asks_ends_in(m) }) }) { continue }
+        let .Some(main) = base else { continue }
+        let .Some(on) = names_on(d, main) else { continue }
+        sheets[i].title = text_told(q.title, on, odd, mut told, mut says)
+        sheets[i].sub = text_told(q.sub, on, odd, mut told, mut says)
+        sheets[i].foot = text_told(q.foot, on, odd, mut told, mut says)
+        let more: Vec<str> = []
+        for t in q.seat.more { more.push(text_told(t, on, odd, mut told, mut says)) }
+        sheets[i].seat.more = move more
+        for k in 0..q.stats.len() { sheets[i].stats[k] = layer_drawn(q.stats[k], on, mut told) }
+        for k in 0..q.notes.len() { sheets[i].notes[k] = layer_drawn(q.notes[k], on, mut told) }
+        if q.shots.any({ p => asks_ends(p.caption) }) {
+            let stages = steps_of(q)
+            for k in 0..std.num.min(stages.len(), q.shots.len()) {
+                let of = main.clone()
+                for l in stages[k] { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { of = l.clone(); break } }
+                if names_on(d, of) is .Some(own) { sheets[i].shots[k].caption = text_told(q.shots[k].caption, own, odd, mut told, mut says) }
+            }
+        }
+    }
+    told
+}
+priv fn layer_drawn(l: Layer, on: (str, Vec<str>), mut told: Vec<str>) -> Layer {
+    let own = if l.filter is .Some(f) { !is_same_num(f, SHOWN) } else { false }
+    if own || l.has(.By) || l.set.is_some() { return l.clone() }
+    let more: Vec<Vec<Expr>> = []
+    for m in l.more { let next: Vec<Expr> = []; for e in m { next.push(with_ends_drawn(e, on, mut told)) }; more.push(move next) }
+    let words: Vec<Expr> = []
+    for e in l.words { words.push(with_ends_drawn(e, on, mut told)) }
+    Layer { words, more, ..l.clone() }
+}

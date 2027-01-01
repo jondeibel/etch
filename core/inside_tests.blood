@@ -1,0 +1,91 @@
+/// Boxes that share a place, pictures inside boxes on axes, parts of only words, and names of `def` in what is written.
+namespace core
+
+priv const BARNS: str = "{\"barns\":[{\"barn\":\"North\",\"bales\":40,\"dry\":0.5,\"farm\":\"Hill\",\"kind\":\"hay\"},{\"barn\":\"Old\",\"bales\":90,\"dry\":0.9,\"farm\":\"Dale\",\"kind\":\"straw\"},{\"barn\":\"Loft\",\"bales\":15,\"dry\":0.2,\"farm\":\"Hill\",\"kind\":\"hay\"},{\"barn\":\"Shed\",\"bales\":35,\"dry\":0.7,\"farm\":\"Moor\",\"kind\":\"hay\"}],\"roads\":[{\"from\":\"North\",\"to\":\"Old\"},{\"from\":\"Old\",\"to\":\"Loft\"}]}"
+priv fn barns(spec: str) -> Answer { reply(BARNS, spec) }
+priv fn barn_scene(spec: str) -> str { let a = barns(spec); if a.ok && a.views.len() > 0 { a.views[a.views.len() - 1].scene.clone() } else { "refused: ${a.check}" } }
+/// The first number after `key` in the item with this id.
+priv fn of_item(scene: str, id: str, key: str) -> f64 {
+    for t in scene.split("{\"k\":") { if t.contains("\"id\":\"$id\"") && t.contains("\"$key\":") { return std.num.parse_f64(t.split("\"$key\":")[1].split(",")[0].replace("}", "")) ?? -1.0 } }
+    -1.0
+}
+
+test "boxes in one place stand side by side and none is hidden" {
+    for spec in ["barns box y=farm label=barn", "barns box x=farm label=barn", "barns box x=farm y=kind label=barn"] {
+        let s = barn_scene(spec)
+        let (a, b) = (of_item(s, "barns:0", "x"), of_item(s, "barns:2", "x"))
+        assert a >= 0.0 && b >= a + of_item(s, "barns:0", "w") - 0.5
+        for t in ["North", "Old", "Loft", "Shed"] { assert s.contains("\"t\":\"$t\"") }
+    }
+    // Many of them take more lines.
+    let many = "job,crew\n${std.text.join(["task number $k,A" for k in 0u64..30], "\n")}\n"
+    let s = reply(many, "box y=crew label=job").views[0].scene.clone()
+    for k in 0u64..30 { assert s.contains("\"t\":\"task number $k\"") }
+}
+
+test "boxes placed by their links can't also stand on an axis" {
+    for spec in ["barns box layers y=farm label=barn\nroads arrow", "barns box layers x=farm label=barn\nroads arrow", "barns box tree y=farm label=barn\nroads arrow"] {
+        assert barns(spec).check.starts_with("WRONG") && barns(spec).check.contains("`in=farm` in its place")
+    }
+    assert barns("barns box layers in=farm label=barn\nroads arrow").check.starts_with("OK")
+}
+
+test "a picture under a box on axes is drawn in it, or its line is told" {
+    let s = barn_scene("barns box x=farm y=kind label=barn\n  bar x=barn y=dry")
+    assert s.contains("\"id\":\"barns:1\"") && [t.clone() for t in s.split("\"round\":\"top\"")].len() == 5
+    for spec in ["barns box x=bales y=farm label=barn\n  bar x=barn y=dry", "barns bar x=barn y=bales\n  text label=farm", "barns cell x=farm y=kind\n  bar x=barn y=dry"] {
+        assert barns(spec).check.contains("line 2: ") && barns(spec).check.contains("so this line is left out")
+    }
+}
+
+test "bars inside boxes run the same way on a phone" {
+    let s = drawn_in(BARNS, "barns box x=farm y=kind label=barn\n  bar x=barn y=dry", 360.0)
+    assert [t.clone() for t in s.split("\"round\":\"top\"")].len() == 5 && !s.contains("\"round\":\"right\"")
+}
+
+test "pictures inside boxes stand on one scale, each thing over its own name" {
+    let s = barn_scene("barns box pack label=barn\n  bar x=barn y=dry")
+    let bars: Vec<str> = [t.clone() for t in s.split("{\"k\":") if t.contains("\"round\":\"top\"")]
+    assert bars.len() == 4
+    let high: Vec<f64> = [std.num.parse_f64(t.split("\"h\":")[1].split(",")[0]) ?? 0.0 for t in bars]
+    let (lo, hi) = range_of(high)
+    // 0.2 against 0.9.
+    assert hi > lo * 4.0 && hi < lo * 5.0
+    // The four names stand at four places, and so do the bars over them.
+    let from: Vec<f64> = [std.num.parse_f64(t.split("\"x\":")[1].split(",")[0]) ?? 0.0 for t in bars]
+    for i in 0..4 { for j in i + 1..4 { assert std.f64.abs(from[i] - from[j]) > 20.0 } }
+}
+
+test "a part or a view of only words is there when it is the last one" {
+    assert barn_scene("barns bar x=barn y=bales\npart beside \"Why now\" \"The rain is close.\"").contains("The rain is close.")
+    assert barn_scene("barns bar x=barn y=bales\npart\nfoot \"Counted on Monday\"").contains("Counted on Monday")
+    let two = barns("barns bar x=barn y=bales\n---\n\"Only this\" \"And no more\"")
+    assert two.ok && two.views.any({ v => v.name == "Only this" && v.scene.contains("Only this") })
+}
+
+test "a total of a test is how many meet it, and the average is which part" {
+    assert barns("\"{sum(bales>30)} of {count()}, {count(bales>30)}, {avg(bales>30)}, {round(avg(bales>30)*100)}\"\nbarns bar x=barn y=bales").check.contains("The words say: 3 of 4, 3, 0.75, 75%")
+    let a = barns("barns bar x=farm y=sum(bales>30)")
+    assert a.ok && a.check.contains("Number of barns with bales > 30") && a.check.contains("3 in all")
+    assert barns("barns bar x=farm y=avg(bales>30)").ok
+    // A column of yes and no keeps its answers, and rows with one are still counted.
+    assert reply("name,late\na,true\nb,false\nc,true\n", "\"{count(late)} and {sum(late)}\"\nbar x=name y=count()").check.contains("3 and 2")
+}
+
+test "names of def are known in everything that is written" {
+    let head = "def rate = 7\ndef load = bales*2\ndef twice(k) = k*2\n"
+    let said = barns("$head\"At {rate}%: {sum(load)}\" \"{twice(rate)}, {max(load):.1f}\"\nbarns bar x=barn y=bales\nnote \"Rate {rate}\" where barn=Old\nfoot \"Up to {max(load)}\"").check.clone()
+    assert said.starts_with("OK") && said.contains("At 7%: 360") && said.contains("14, 180") && said.contains("Up to 180") && said.contains("Rate 7")
+    assert barn_scene("${head}barns bar x=barn y=bales\nstat \"{sum(load)}\" \"At {rate}\"").contains("At 7")
+    assert barn_scene("${head}barns bar x=barn y=bales\nrule y=30 \"Line {rate}\"").contains("Line 7")
+    let steps = barns("${head}barns bar x=barn y=bales\n> \"All at {rate}\"\n> \"Now {sum(load)}\" where bales>30").check.clone()
+    assert steps.contains("Now 330")
+    // A definition that has the name of a column is put in once.
+    assert barns("def bales = bales*2\n\"{sum(bales)}\"\nbarns bar x=barn y=dry").check.contains("The words say: 360")
+}
+
+test "a drawing can't have its links moved" {
+    let s = drawn_at("\"T\"\n<svg viewBox='0 0 90 50'><defs><path id='a' d='M0 0H10V10Z'/></defs><use href='#a'><animate attributeName='href' to='#b' dur='1s'/><set attributeName=' XLINK:href ' to='https://x.y/z.svg'/><animate attributeName='opacity' from='0' to='1' dur='1s'/></use></svg>", 720.0)
+    assert s.check.contains("<animate attributeName=href>") && !s.views[0].scene.contains("x.y") && !s.views[0].scene.contains("\"attributename\":\"href\"") && s.views[0].scene.contains("\"attributename\":\"opacity\"")
+}
+priv fn drawn_in(text: str, spec: str, w: f64) -> str { let a = draw(try { data.read(text, "data")? } catch { _ => data.Data { sets: [], notes: [] } }, spec, w); if a.ok { a.views[0].scene.clone() } else { "refused: ${a.check}" } }

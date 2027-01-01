@@ -1,0 +1,114 @@
+/// Lines, stretches, notes and words written beside an axis of names: they stand on a name that is there, or the reply says what to write.
+namespace core
+
+/// What a mill ground on each day of 2026 and a little of 2027.
+priv fn mill_days() -> str {
+    let t = "at,sacks\n"
+    for i in 0u64..400 { let c = civil(ms_of(2026, 1, 1) + i.to_f64() * DAY); t.push("${c.y}-${pad2(c.m)}-${pad2(c.d)},${40 + (i * 7) % 23}\n") }
+    t
+}
+priv fn mill_years() -> str {
+    let t = "year,sacks\n"
+    for i in 0u64..6 { t.push("${2019 + i},${40 + (i * 7) % 23}\n") }
+    t
+}
+/// The names along the axis and where each stands on it.
+priv fn stands_of(scene: str, flat: bool) -> Vec<(str, f64)> {
+    let out: Vec<(str, f64)> = []
+    for p in scene.split("],\"tips\":")[0].split("{\"k\":\"text\"") {
+        let t = word_after(p, "\"t\":\"")
+        if !one_of(word_after(p, "\"s\":\""), ["tick", "label"]) || is_number(t.replace(",", "")) && !(t.starts_with("20") && t.len() == 4) { continue }
+        out.push((t, if flat { number_after(p, "\"y\":") - 4.2 } else { number_after(p, "\"x\":") }))
+    }
+    out
+}
+priv fn names_of(v: [(str, f64)]) -> str { let l: Vec<str> = [q.0.clone() for q in v if !q.0.contains(" ")]; l.sort(); std.text.join(l, " ") }
+/// What is wrong with one line, note or word: a place more or less than without it, or one that is not at `want`.
+priv fn place_fault(text: str, base: str, more: str, want: str) -> str {
+    let (a, b) = (reply(text, base), reply(text, "$base\n$more"))
+    if !b.ok { return "$base | $more: refused, ${b.check}\n" }
+    let flat = more.contains(" y=") && !more.contains(" x=")
+    let (was, now) = (stands_of(a.views[0].scene, flat), stands_of(b.views[0].scene, flat))
+    if names_of(was) != names_of(now) { return "$base | $more: the names were ${names_of(was)} and are ${names_of(now)}\n" }
+    let at = std.f64.NAN
+    for q in now { if q.0 == want { at = q.1 } }
+    if std.f64.is_nan(at) { return "$base | $more: no $want on the axis\n" }
+    let on = std.f64.NAN
+    if more.starts_with("note") {
+        let q = note_box(b.views[0].scene)
+        if q.len() == 4 { on = if flat { (q[1] + q[3]) / 2.0 } else { (q[0] + q[2]) / 2.0 } }
+    } else { for p in b.views[0].scene.split("{\"k\":\"path\",\"d\":\"M") { if p.contains("\"dash\":1") { let two = p.split("\"")[0].split(if flat { "H" } else { "V" })[0].split(" "); if two.len() == 2 { on = std.num.parse_f64(two[if flat { 1u64 } else { 0u64 }]) ?? std.f64.NAN } } } }
+    if std.f64.abs(on - at) < 2.5 { "" } else { "$base | $more: stands at $on and $want is at $at\n" }
+}
+
+test "a line or a note in October stands at Oct and adds no place, on every axis of names" {
+    let wrong = ""
+    let days = mill_days()
+    for k in [("month(at)", "Oct", "2026-10|2026-10-14|Oct|\"October\""), ("weekday(at)", "Wed", "2026-10-14|Wed|\"Wednesday\""), ("quarter(at)", "Q3", "2026-08|2026-08-14|Q3|2026-Q3")] {
+        for m in ["bar x=${k.0} y=sum(sacks)", "bar y=${k.0} x=sum(sacks)", "cell x=${k.0} y=\"All\" color=sum(sacks)", "cell y=${k.0} x=\"All\" color=sum(sacks)", "line x=${k.0} y=sum(sacks)"] {
+            let side = if m.contains(" y=${k.0}") { "y" } else { "x" }
+            for v in k.2.split("|") { for how in ["rule $side=$v", "note red \"Here\" $side=$v"] { wrong.push(place_fault(days, m, how, k.1)) } }
+        }
+    }
+    assert wrong == ""
+}
+
+test "May 2023 stands at 2023 among plain years, and years of dates in cells take in their months" {
+    let wrong = ""
+    for m in ["bar x=year y=sacks", "bar y=year x=sacks", "cell x=year y=\"All\" color=sacks", "cell y=year x=\"All\" color=sacks"] {
+        let side = if m.contains(" y=year") { "y" } else { "x" }
+        for v in ["2023", "2023-05", "2023-05-04"] { for how in ["rule $side=$v", "note red \"Here\" $side=$v"] { wrong.push(place_fault(mill_years(), m, how, "2023")) } }
+    }
+    for how in ["rule x=2026", "rule x=2026-05", "note red \"Here\" x=2026-05"] { wrong.push(place_fault(mill_days(), "cell x=year(at) y=\"All\" color=sum(sacks)", how, "2026")) }
+    assert wrong == ""
+}
+
+test "what is no place on an axis of names is refused, with what to write" {
+    let wrong: Vec<str> = []
+    let (days, years) = (mill_days(), mill_years())
+    for q in [
+        (days.clone(), "bar x=month(at) y=sum(sacks)", "2026|13|Mon|Q3", "x=Jan`"),
+        (days.clone(), "bar y=month(at) x=sum(sacks)", "2026|Mon", "y=Jan`"),
+        (days.clone(), "bar x=weekday(at) y=sum(sacks)", "2026-10|Oct", "x="),
+        (days.clone(), "bar y=quarter(at) x=sum(sacks)", "2026|Oct", "y=Q1`"),
+        (days.clone(), "cell x=year(at) y=\"All\" color=sum(sacks)", "2024|Oct", "x=2026`"),
+        (years.clone(), "bar x=year y=sacks", "Oct", "x=2019`"),
+        (years.clone(), "cell y=year x=\"All\" color=sacks", "2030", "y=2019`"),
+    ] {
+        let side = if q.3.starts_with("y") { "y" } else { "x" }
+        for v in q.2.split("|") { for how in ["rule $side=$v", "note red \"Here\" $side=$v"] {
+            let a = reply(q.0, "${q.1}\n$how")
+            if a.ok || !a.check.contains("`$side=$v` on this `${how.split(" ")[0]}` is no place on the $side axis, which has") || !a.check.contains(q.3) { wrong.push("${q.1} | $how: ${a.check}") }
+        } }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+
+test "a stretch and words keep the axis as it is too, also when the line comes before the bars" {
+    let days = mill_days()
+    let plain = stands_of(reply(days, "bar x=month(at) y=sum(sacks)").views[0].scene, false).len()
+    for s in ["rule x=2026-08..2026-10", "rule x=Aug..Oct", "note red \"Here\" x=2026-08-05..2026-10-20", "text x=2026-10 y=2500 \"Here\""] {
+        for whole in ["bar x=month(at) y=sum(sacks)\n$s", "$s\nbar x=month(at) y=sum(sacks)"] {
+            let a = reply(days, whole)
+            assert a.ok && !a.views[0].scene.contains(", 2026\"")
+            let bare = [q.0.clone() for q in stands_of(a.views[0].scene, false) if one_of(q.0, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"])]
+            assert bare.len() == 12 && plain >= 12
+        }
+    }
+}
+
+test "events with dates of their own stand at the names of the bars" {
+    let days: Vec<str> = []
+    for l in mill_days().lines() { if !l.starts_with("at") { let c = l.split(","); days.push("{\"at\":\"${c[0]}\",\"sacks\":${c[1]}}") } }
+    let text = "{\"mill\":[${std.text.join(days, ",")}],\"stops\":[{\"date\":\"2026-03-10\",\"why\":\"Belt\"},{\"date\":\"2026-10-14\",\"why\":\"Flood\"}]}"
+    for spec in ["mill bar x=month(at) y=sum(sacks)\nstops rule x=date label=why", "stops rule x=date label=why\nmill bar x=month(at) y=sum(sacks)"] {
+        let a = reply(text, spec)
+        assert a.ok
+        let s = a.views[0].scene
+        let at = stands_of(s, false)
+        let (mar, oct) = ([q.1 for q in at if q.0 == "Mar"], [q.1 for q in at if q.0 == "Oct"])
+        assert mar.len() == 1 && oct.len() == 1 && !s.contains(", 2026\"")
+        let lines = [std.num.parse_f64(p.split(" ")[0]) ?? std.f64.NAN for p in s.split("{\"k\":\"path\",\"d\":\"M") if p.contains("\"dash\":1")]
+        assert lines.len() == 2 && std.f64.abs(lines[0] - mar[0]) < 1.0 && std.f64.abs(lines[1] - oct[0]) < 1.0
+    }
+}

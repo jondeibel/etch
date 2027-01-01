@@ -1,0 +1,98 @@
+/// Data on the shapes of a drawing: `at=` says which row belongs to which shape.
+namespace core
+
+priv const BEDS: str = "bed,moisture,area,crop,shelf\nA,31,12,Kale,1\nB,48,8,Peas,2\nc 3,22,10,Kale,3\nB,52,8,Peas,2\nF,70,5,Mint,7"
+priv const PLOTS: str = "\"Four beds\"\n<svg viewBox='0 0 440 140'><g id='beds' fill='#eee' stroke='#567' stroke-width='2'><rect id='A' x='10' y='10' width='90' height='110'/><rect id='B' x='115' y='10' width='90' height='110'/><circle id='C-3' cx='270' cy='65' r='50'/><rect id='D' x='335' y='10' width='90' height='110'/></g><rect id='tap' x='206' y='2' width='6' height='6' fill='#333'/></svg>\n"
+priv fn beds() -> data.Data { try { data.read(BEDS, "beds")? } catch { _ => data.Data { sets: [], notes: [] } } }
+priv fn beds_reply(lines: str, wide: f64 = 720.0) -> Answer { draw(beds(), "$PLOTS$lines", wide, "") }
+priv fn beds_scene(lines: str) -> str { let a = beds_reply(lines); if a.ok && a.views.len() > 0 { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+
+test "a line under a drawing colours the shapes its rows are about, and says which have none" {
+    let a = beds_reply("beds at=bed color=moisture label=\"{moisture:.0f}%\"")
+    assert a.ok
+    // `c 3` finds `C-3`, two rows of one bed are one value, and a bed without a row is said and pale.
+    for t in ["3 of them by bed of beds", "B is highest at 50, then A 31; c 3 is lowest at 22", "B has more than one row, so it shows the average", "no row for D; it is pale", "1 row has no shape: F. The drawing has A, B, C-3, D, tap, beds"] { assert a.check.contains(t) }
+    let s = a.views[0].scene
+    for t in ["\"t\":\"50%\"", "\"t\":\"22%\"", "\"No data\"", "\"of\":\"C-3\"", "\"id\":\"shape/D\""] { assert s.contains(t) }
+    // The row without a shape stretches neither the colours nor the facts.
+    assert s.contains("\"hi\":\"50\"") && !a.check.contains("70")
+}
+
+test "`at=` takes names made up of columns, in any letter case" {
+    let a = draw(beds(), "<svg viewBox='0 0 200 60'><g fill='#eee'><rect id='shelf-1' width='50' height='50'/><rect id='Shelf_2' x='60' width='50' height='50'/><rect id='shelf-3' x='120' width='50' height='50'/></g></svg>\nbeds at=\"shelf-{shelf}\" color=crop", 720.0, "")
+    assert a.ok && a.check.contains("3 of them") && !a.check.contains("no row for")
+    let b = draw(beds(), "<svg viewBox='0 0 200 60'><g fill='#eee'><rect id='bed-A' width='50' height='50'/><rect id='bed-B' x='60' width='50' height='50'/></g></svg>\nbeds at=bed color=crop", 720.0, "")
+    assert !b.ok && b.check.contains("write `at=\"bed-{bed}\"`")
+}
+
+test "a shape that two names fit is given to neither" {
+    let a = draw(beds(), "<svg viewBox='0 0 200 60'><g fill='#eee'><rect id='a' width='50' height='50'/><rect id='A-' x='60' width='50' height='50'/><rect id='B' x='120' width='50' height='50'/></g></svg>\nbeds at=bed color=moisture", 720.0, "")
+    assert a.check.contains("`A` fits more than one shape of the drawing")
+}
+
+test "a room drawn as a path is missed among rooms drawn as boxes" {
+    let a = draw(beds(), "<svg viewBox='0 0 200 60'><g fill='#eee'><rect id='A' width='50' height='50'/><path id='E' d='M60 0H110V50H60Z'/></g></svg>\nbeds at=bed color=moisture", 720.0, "")
+    assert a.check.contains("no row for E; it is pale")
+}
+
+test "one colour goes on the shapes that match and leaves the others as they were drawn" {
+    let a = beds_reply("beds at=bed color=red where moisture<25")
+    assert a.ok && a.check.contains("1 of them by bed") && !a.check.contains("pale") && !a.views[0].scene.contains("No data")
+}
+
+test "what a filter leaves out is not said to be missing" {
+    let a = beds_reply("beds at=bed color=moisture where crop=Kale")
+    assert a.check.contains("no row for D; it is pale") && a.check.contains("the filter leaves out B; it is pale")
+    let b = draw(beds(), "<svg viewBox='0 0 200 60'><g fill='#eee'><rect id='A' width='50' height='50'/><rect id='B' x='60' width='50' height='50'/></g></svg>\nbeds at=bed color=moisture where crop=Kale", 720.0, "")
+    assert b.views[0].scene.contains("Not included") && !b.views[0].scene.contains("No data")
+}
+
+test "no opacity takes a shape away, and its words and its tooltip with it" {
+    let s = beds_scene("beds at=bed color=crop label=crop opacity=if(moisture>40,1,0)")
+    assert s.contains("\"id\":\"shape/B\"") && !s.contains("\"id\":\"shape/A\"") && !s.contains("Kale")
+}
+
+test "in a group the colour goes to what says currentColor" {
+    let a = draw(beds(), "<svg viewBox='0 0 200 60'><g id='A'><rect width='50' height='50' fill='#ddd'/><rect width='9' height='9' fill='currentColor'/></g><g id='B'><rect x='60' width='50' height='50' fill='#ddd'/><rect x='60' width='9' height='9' fill='currentColor'/></g></svg>\nbeds at=bed color=crop", 720.0, "")
+    assert a.ok && a.views[0].scene.split("#dddddd").len() == 3
+}
+
+test "a shape without a filling gets its colour on its line, with its words beside it" {
+    let a = draw(beds(), "<svg viewBox='0 0 400 100'><g fill='none' stroke='#999' stroke-width='8'><path id='A' d='M10 30H390'/><path id='B' d='M10 80H390'/></g></svg>\nbeds at=bed color=moisture label=moisture", 400.0, "")
+    assert a.ok
+    let (_, y) = written_at(a.views[0].scene, "31")
+    let (_, z) = written_at(a.views[0].scene, "50")
+    assert z - y > 15.0
+}
+
+test "a note points at a shape by its name or by its row" {
+    for n in ["note \"Dry\" at=C-3", "note \"Dry\" where moisture=min(moisture)", "note \"Dry\" where bed=\"c 3\"", "note \"Dry\" where id=C-3"] {
+        let a = beds_reply("beds at=bed color=moisture\n$n")
+        assert a.ok && a.check.contains("with 1 callout")
+    }
+    assert beds_reply("beds at=bed color=moisture\nnote \"Many\" where moisture>30").check.contains("picks 2 shapes, A, B")
+    assert beds_reply("beds at=bed color=moisture\nnote \"Gone\" at=Q").check.contains("nothing in the drawing has `id=\"Q\"`")
+}
+
+test "braces inside a shape with rows see those rows" {
+    let s = draw(beds(), "<svg viewBox='0 0 200 60'><g id='A'><rect width='50' height='{area*2}' fill='s1'/><text x='5' y='40' font-size='12'>{crop} {moisture/max(moisture):.0%}</text></g><g id='c 3'><rect x='100' width='50' height='{area*2}' fill='s1'/><text x='105' y='40' font-size='12'>{crop} {moisture}</text></g></svg>\nbeds at=bed", 720.0, "")
+    assert s.ok && s.views[0].scene.contains("Kale 44%") && s.views[0].scene.contains("Kale 22")
+}
+
+test "what can't stand on a shape says so" {
+    for q in [("beds at=bed color=moisture x=area", "not `x=`"), ("beds bar at=bed", "`bar` can't stand on a shape; `dot`, `text`, `box`"), ("beds at=bad color=moisture", "Did you mean `bed`"), ("beds at=crop color=moisture", "none of the 3 names in `crop` is an `id`"), ("beds at=bed color=moisture\nbar x=bed y=area", "a chart with axes goes under `part"), ("beds dot x=bed y=area", "write `at=bed`")] {
+        let a = beds_reply(q.0)
+        assert !a.ok && a.check.contains(q.1)
+    }
+    assert reply(BEDS, "shape at=bed color=moisture").check.contains("this picture has none")
+}
+
+test "a picture with data in its shapes is changed by a word" {
+    let base = "${PLOTS}beds at=bed color=moisture"
+    for q in [("color=crop", "Kale"), ("label=crop", "\"t\":\"Peas\""), ("+ note \"Dry\" at=A", "\"t\":\"Dry\""), ("where crop=Kale", "Not included"), ("opacity=if(crop=Kale,1,.3)", "\"of\":\"A\""), ("<svg viewBox='0 0 90 40'><rect id='A' width='40' height='40' fill='#eee'/></svg>", "\"of\":\"A\"")] {
+        let c = changed_spec(beds(), base, q.0)
+        assert c.wrong == ""
+        let a = draw(beds(), c.text, 720.0, "")
+        assert a.ok && a.views[0].scene.contains(q.1)
+    }
+}

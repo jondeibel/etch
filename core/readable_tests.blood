@@ -1,0 +1,85 @@
+/// What a reader needs first: when a line begins and ends, what was measured, and whose line is whose.
+namespace core
+
+priv fn monthly(n: u64, from: u64) -> str { let out = "at,v\n"; for i in 0..n { let m = from + i; out.push("${2022 + m / 12}-${pad2((m % 12 + 1).to_i64())}-01,${40 + (i * 7) % 11 + i}\n") }; out }
+/// Lines that wander, each over 24 months, `n` of them.
+priv fn herd(n: u64) -> str { let out = "at,who,v\n"; for k in 0..n { for i in 0u64..24 { out.push("${2022 + i / 12}-${pad2((i % 12 + 1).to_i64())}-01,who$k,${20 + k * 3 + (i * (k + 3)) % 7}\n") } }; out }
+priv fn says(s: str, t: str) -> bool { s.contains("\"t\":\"$t\"") }
+priv fn dots_of(s: str) -> u64 { let n: u64 = 0; for _ in s.split("\"k\":\"dot\"") { n += 1 }; n - 1 }
+
+test "the first and the last date stand at the ends of a scale, the first with its year" {
+    let s = drawn_by(monthly(30, 5), "line x=at y=v")
+    assert says(s, "Jun 2022") && says(s, "Nov 2024") && says(s, "2024") && !says(s, "Jan 2024")
+    // A January at the front says that it is one.
+    assert says(drawn_by(monthly(30, 0), "line x=at y=v"), "Jan 2022")
+    // Within a year it is said once.
+    let one = drawn_by(monthly(12, 0), "line x=at y=v")
+    assert says(one, "Jan 2022") && says(one, "Dec") && !says(one, "Dec 2022")
+    // Dots move the ends of a scale out a little, and the dates stay where they are.
+    let two = drawn_by(monthly(9, 3), "line x=at y=v\ndot x=at y=v")
+    assert says(two, "Apr 2022") && says(two, "Dec")
+    assert says(drawn_by(monthly(30, 0), "bar x=at y=v"), "Jan 2022") && says(drawn_by(monthly(30, 0), "bar x=at y=v"), "Jun 2024") && says(drawn_by(monthly(12, 0), "bar x=at y=v"), "Jan 2022")
+    let years = "year,v\n"
+    for y in 2001u64..2024 { years.push("$y,${y % 7 + 3}\n") }
+    let y = drawn_by(years, "line x=year y=v")
+    assert says(y, "2001") && says(y, "2023")
+}
+
+test "days and hours end as they are" {
+    let days = "at,v\n"
+    for i in 1u64..29 { days.push("2025-02-${pad2(i.to_i64())},${i % 5}\n") }
+    let s = drawn_by(days, "line x=at y=v")
+    assert says(s, "Feb 1, 2025") && says(s, "Feb 28")
+    let hours = "at,v\n"
+    for i in 7u64..23 { hours.push("2025-02-03 ${pad2(i.to_i64())}:00,${i % 5}\n") }
+    let h = drawn_by(hours, "line x=at y=v")
+    assert says(h, "7:00") && says(h, "22:00")
+}
+
+test "a line nobody measured has no dots, and neither has a limit" {
+    let t = "at,plan,actual,cap\n"
+    for i in 1u64..10 { t.push("2025-0$i-01,${10 + i},${9 + i * 2 % 7},15\n") }
+    let measured = dots_of(drawn_by(t, "line x=at y=actual"))
+    assert measured >= 9
+    assert dots_of(drawn_by(t, "line x=at y=actual dash")) < measured && dots_of(drawn_by(t, "line x=at y=cap")) == 0
+}
+
+test "a line runs under hollow dots, whichever was written first" {
+    let s = drawn_by(monthly(9, 0), "dot x=at y=v hollow\nline x=at y=v dash")
+    let (dot, line) = (s.find("\"k\":\"dot\"")?, s.find("\"id\":\"line/")?)
+    assert line < dot
+}
+
+test "among many lines a quiet one is named where its name fits, or not at all" {
+    let s = drawn_by(herd(18), "line x=at y=v by=who color=#b8c0c8\nline x=at y=avg(v) thick=3")
+    let named = 0u64
+    for k in 0u64..18 { if says(s, "who$k") { named += 1 } }
+    assert says(s, "who17") && named > 5 && named < 18
+    // The ones that are the point are always named.
+    let two = drawn_by(herd(18), "line x=at y=v color=who focus=who5,who6")
+    assert says(two, "who5") && says(two, "who6")
+}
+
+test "a line that stops early has its name where it stops" {
+    let t = "at,kind,v\n"
+    for i in 1u64..9 { t.push("2025-0$i-01,counted,${20 + i}\n") }
+    for i in 9u64..13 { t.push("2025-${pad2(i.to_i64())}-01,expected,${28 + i}\n") }
+    let s = drawn_by(t, "line x=at y=v color=kind")
+    let at = text_place(s, "counted")
+    assert at.0 > 200.0 && at.0 < 520.0
+}
+priv fn text_place(s: str, t: str) -> (f64, f64) {
+    for q in s.split("{") { if q.contains("\"t\":\"$t\"") { return (field(q, "x"), field(q, "y")) } }
+    (0.0, 0.0)
+}
+priv fn field(q: str, k: str) -> f64 {
+    for f in q.split(",") { if f.starts_with("\"$k\":") { let t = f.clone()[k.len() + 3..f.len()].clone().replace("}", ""); return std.num.parse_f64(t) catch { _ => 0.0 } } }
+    0.0
+}
+
+test "the words of a limit keep off the lines" {
+    // The line lies just over the limit at the right end, where the words usually stand. Then they stand under it.
+    let run: fn(u64) -> str = { high => { let t = "at,v\n"; for i in 1u64..29 { t.push("2025-02-${pad2(i.to_i64())},${if i > 14 { high } else if i == 1 { 56u64 } else { 20u64 }}\n") }; t } }
+    let (free, over) = (text_place(drawn_by(run(30), "line x=at y=v\nrule y=50 \"Limit\""), "Limit"), text_place(drawn_by(run(51), "line x=at y=v\nrule y=50 \"Limit\""), "Limit"))
+    assert free.0 > 420.0 && over.1 > free.1 + 10.0
+}

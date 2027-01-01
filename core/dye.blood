@@ -1,0 +1,394 @@
+/// Puts what the data says about each shape onto the drawing: the colour goes where the shape has its own, the rest of it stays as drawn.
+namespace core
+
+/// In front of a colour that stands for data, so that it is neither taken for ground nor changed for a dark page like a colour of the drawing.
+priv const DATA: str = "="
+/// Whether this is a colour of the page's own, as data gets them.
+priv fn is_tone(t: str) -> bool {
+    if t == OWN { return true }
+    if t.starts_with("#") { return t.len() == 7 && colour_of(t).is_some() }
+    if one_of(t, ["ink", "surface", "soft", "land", "axis", "other", "bad"]) { return true }
+    if t.len() < 2 || t.len() > 5 || t.byte(0) >= 128 || !one_of(t[0..1].clone(), ["s", "q", "w", "d"]) { return false }
+    let n = if t.byte(1) == 45 { t[2..t.len()].clone() } else { t[1..t.len()].clone() }
+    n != "" && std.bytes.of_str(n).all({ b => b >= 48 && b <= 57 })
+}
+priv fn data_tone(t: str) -> Option<str> { if t.starts_with(DATA) && is_tone(t[1..t.len()]) { .Some(t[1..t.len()].clone()) } else { .None } }
+
+// ---- The tree
+
+/// A shape that stands for data can't share its outline with others, so the pieces it uses are written out in it.
+priv fn written_in(n: Leaf, named: [(str, Leaf)], ids: [str], inside: bool, deep: u64) -> Leaf {
+    let own = inside || one_of(n.get("id"), ids)
+    if lower(n.tag) == "use" && own && deep < 12 {
+        let of = pointed_id(if n.get("href") != "" { n.get("href") } else { n.get("xlink:href") })
+        for q in named {
+            if q.0 != of { continue }
+            let piece = q.1.clone()
+            piece.at.retain({ p => p.0 != "id" })
+            let turn = "${n.get("transform")} translate(${n.num("x")} ${n.num("y")})"
+            if lower(piece.tag) == "symbol" {
+                piece.tag = "g"
+                let v = numbers_in(piece.get("viewbox"))
+                let (w, h) = (n.num("width"), n.num("height"))
+                if v.len() == 4 && v[2] > 0.0 && v[3] > 0.0 && w > 0.0 && h > 0.0 { let k = std.f64.min(w / v[2], h / v[3]); turn = "$turn translate(${(w - v[2] * k) / 2.0} ${(h - v[3] * k) / 2.0}) scale($k) translate(${-v[0]} ${-v[1]})" }
+                piece.at.retain({ p => p.0 != "viewbox" && p.0 != "width" && p.0 != "height" })
+            }
+            let at: Vec<(str, str)> = [p.clone() for p in n.at if !one_of(p.0, ["href", "xlink:href", "x", "y", "width", "height", "transform"])]
+            at.push(("transform", turn))
+            return written_in(Leaf { tag: "g", at, kids: [piece] }, named, ids, true, deep + 1)
+        }
+    }
+    Leaf { tag: n.tag.clone(), at: n.at.clone(), kids: [written_in(k, named, ids, own, deep + 1) for k in n.kids], text: n.text.clone() }
+}
+/// Every tag gets a number, by which its outline is found again.
+priv fn with_numbers(n: Leaf, bound: [str], mut no: u64) -> Leaf {
+    no += 1
+    let at = n.at.clone()
+    at.push(("etch-no", "$no"))
+    if n.get("id") != "" && one_of(n.get("id"), bound) { at.push(("etch-on", "1")) }
+    Leaf { tag: n.tag.clone(), at, kids: [with_numbers(k, bound, mut no) for k in n.kids], text: n.text.clone() }
+}
+/// A shape with a name: its own number and the last one inside it, and the group it is in.
+priv struct Named { priv id: str, priv tag: str, priv from: u64, priv to: u64, priv in: u64 }
+priv fn last_no(n: Leaf) -> u64 { if n.kids.len() == 0 { n.num("etch-no").to_u64() } else { last_no(n.kids[n.kids.len() - 1]) } }
+priv fn named_in(n: Leaf, up: u64, ids: [str], mut out: Vec<Named>) {
+    let no = n.num("etch-no").to_u64()
+    let id = n.get("id")
+    if id != "" && one_of(id, ids) && !out.any({ q => q.id == id }) { out.push(Named { id, tag: lower(n.tag), from: no, to: last_no(n), in: up }) }
+    for k in n.kids { named_in(k, no, ids, mut out) }
+}
+
+/// What is seen of a shape through its window has the number of the shape and this.
+priv const BEHIND: u64 = 1000000
+/// What to write on one tag.
+priv struct Coat { priv fill: str = "", priv line: str = "", priv fade: f64 = -1.0,
+    /// The part of it that is full, on the paper, in this tone.
+    /// `window` is where it lies between two levels; a drawing that plays has that instead, so that only the levels change.
+    priv level: Vec<Curve> = [], priv window: Vec<Curve> = [], priv seen: Vec<Curve> = [], priv tone: str = "", priv poured: bool = false,
+    /// Where it goes, in the numbers of the paper.
+    priv goes: Option<Turn> = .None }
+priv fn coated(n: Leaf, coats: Map<u64, Coat>, up: Turn) -> Option<Leaf> {
+    let at = n.at.clone()
+    let own = if n.get("transform") != "" { turns(up, turn_of_text(n.get("transform"))) } else { up }
+    let fills: Option<Coat> = .None
+    if coats.get_cloned(n.num("etch-no").to_u64()) is .Some(c) {
+        if c.fade == 0.0 { return .None }
+        if c.fill != "" { at.retain({ q => q.0 != "fill" && q.0 != "fill-opacity" }); at.push(("fill", c.fill.clone())); at.push(("fill-opacity", "1")) }
+        if c.line != "" { at.retain({ q => q.0 != "stroke" && q.0 != "stroke-opacity" }); at.push(("stroke", c.line.clone())); at.push(("stroke-opacity", "1")) }
+        if c.fade > 0.0 { let was = n.num("opacity", 1.0); at.retain({ q => q.0 != "opacity" }); at.push(("opacity", fixed(was * c.fade, 3))) }
+        if c.goes is .Some(m) { at.retain({ q => q.0 != "transform" }); at.push(("transform", turn_text(turns(turns(turned_back(up), m), own)))) }
+        if c.poured { fills = .Some(c.clone()) }
+    }
+    if fills is .Some(c) { return .Some(filled_leaf(n, at, c, own)) }
+    let kids: Vec<Leaf> = []
+    for k in n.kids { if coated(k, coats, own) is .Some(q) { kids.push(q) } }
+    .Some(Leaf { tag: n.tag.clone(), at, kids, text: n.text.clone() })
+}
+/// A shape as three on top of each other: all of it in a pale tone, the part that is full, and the outline as it was drawn.
+priv fn filled_leaf(n: Leaf, at: [(str, str)], c: Coat, own: Turn) -> Leaf {
+    let outer = ["id", "transform", "opacity", "etch-on", "clip-path", "mask", "filter"]
+    let plain: Vec<(str, str)> = [q.clone() for q in at if !one_of(q.0, outer) && q.0 != "etch-no"]
+    let bare: Vec<(str, str)> = [q.clone() for q in plain if !one_of(q.0, ["fill", "fill-opacity", "stroke", "stroke-opacity", "stroke-width", "stroke-dasharray"])]
+    let rest = bare.clone()
+    for q in [("fill", "$DATA${c.tone}"), ("fill-opacity", "0.15"), ("stroke", "none"), ("etch-no", n.get("etch-no"))] { rest.push(q.clone()) }
+    let kids: Vec<Leaf> = []
+    // What stood behind the shape doesn't show through the empty part of it.
+    let was = n.get("fill")
+    if !one_of(lower(was.trim()), ["none", "transparent"]) && n.num("fill-opacity", 1.0) >= 0.95 {
+        let under = bare.clone()
+        for q in [("fill", "surface"), ("fill-opacity", "1"), ("stroke", "none")] { under.push(q.clone()) }
+        kids.push(Leaf { tag: n.tag.clone(), at: under, kids: [], text: "" })
+    }
+    kids.push(Leaf { tag: n.tag.clone(), at: rest, kids: [], text: "" })
+    if c.window.len() > 0 {
+        let name = "level-${n.get("etch-no")}"
+        kids.push(Leaf { tag: "clipPath", at: [("id", name.clone())], kids: [Leaf { tag: "path", at: [("d", tag_path(bends_by(turned_back(own), c.window)))], kids: [], text: "" }], text: "" })
+        let part = bare.clone()
+        for q in [("fill", "$DATA${c.tone}"), ("fill-opacity", "1"), ("stroke", "none"), ("clip-path", "url(#$name)")] { part.push(q.clone()) }
+        part.push(("etch-no", "${n.num("etch-no").to_u64() + BEHIND}"))
+        kids.push(Leaf { tag: n.tag.clone(), at: part, kids: [], text: "" })
+    }
+    if c.level.len() > 0 {
+        let part: Vec<(str, str)> = [("d", tag_path(bends_by(turned_back(own), c.level))), ("fill", "$DATA${c.tone}"), ("fill-opacity", "1"), ("stroke", "none")]
+        if n.get("fill-rule") != "" { part.push(("fill-rule", n.get("fill-rule"))) }
+        kids.push(Leaf { tag: "path", at: part, kids: [], text: "" })
+    }
+    let top: Vec<(str, str)> = [q.clone() for q in plain if q.0 != "fill" && q.0 != "fill-opacity"]
+    top.push(("fill", "none"))
+    kids.push(Leaf { tag: n.tag.clone(), at: top, kids: n.kids.clone(), text: "" })
+    Leaf { tag: "g", at: [q.clone() for q in at if one_of(q.0, outer)], kids, text: "" }
+}
+
+// ---- Where the colour goes
+
+/// The outlines of a shape that take its colour: those that say `currentColor`, else its largest filled one, else its lines.
+priv struct Parts { priv fills: Vec<u64> = [], priv lines: Vec<u64> = [], priv all: Vec<u64> = [] }
+priv fn coloured_parts(shapes: [Outline], n: Named) -> Parts {
+    let p = Parts { all: [i for i in 0..shapes.len() if shapes[i].no >= n.from && shapes[i].no <= n.to] }
+    for i in p.all { if shapes[i].raw == "currentcolor" && shapes[i].fill != "" { p.fills.push(i) }; if shapes[i].raw_line == "currentcolor" { p.lines.push(i) } }
+    if p.fills.len() > 0 || p.lines.len() > 0 { return p }
+    let most: f64 = 0.0
+    for i in p.all { if shapes[i].fill == "" { continue }; let a = area_held(shapes[i].bends); if a > most { most = a; p.fills = [i] } }
+    if p.fills.len() == 0 { p.lines = [i for i in p.all if shapes[i].line != ""] }
+    p
+}
+/// How much an outline holds.
+priv fn area_held(bends: [Curve]) -> f64 {
+    let sum: f64 = 0.0
+    for l in points_along(bends, 4.0) { let one: f64 = 0.0; let j = l.len() - 1; for i in 0..l.len() { one += l[j].0 * l[i].1 - l[i].0 * l[j].1; j = i }; sum += one }
+    std.f64.abs(sum) / 2.0
+}
+/// How a shape looks as it was drawn, to tell which others are of its kind.
+priv fn drawn_as(shapes: [Outline], p: Parts) -> str { if p.fills.len() > 0 { "fill ${shapes[p.fills[0]].raw}" } else if p.lines.len() > 0 { "line ${shapes[p.lines[0]].raw_line}" } else { "" } }
+
+/// Shapes in the group of those with data that are drawn like them and have no row, and those that only have their kind of tag. `left` lost theirs to a filter.
+priv fn without_rows(shapes: [Outline], names: [Named], bound: [str], left: [str]) -> (Vec<str>, Vec<str>) {
+    let mine: Vec<Named> = [q.clone() for q in names if one_of(q.id, bound)]
+    let looks: Vec<(u64, str, str)> = [(q.in, q.tag.clone(), drawn_as(shapes, coloured_parts(shapes, q))) for q in mine]
+    // Someone who drew each in a colour of its own didn't say with it which of them are alike.
+    let mixed = mine.len() > 1 && looks.all({ a => looks.count({ b => a.0 == b.0 && a.2 == b.2 }) == 1 }) && looks.all({ a => a.2.starts_with("fill") })
+    let (pale, kept): (Vec<str>, Vec<str>) = ([], [])
+    for q in names {
+        if one_of(q.id, bound) || mine.any({ m => m.from > q.from && m.to <= q.to || q.from > m.from && q.to <= m.to }) { continue }
+        let as_ = drawn_as(shapes, coloured_parts(shapes, q))
+        if as_ == "" { continue }
+        let kin = looks.any({ l => l.0 == q.in && l.1 == q.tag })
+        if one_of(q.id, left) || looks.any({ l => l.0 == q.in && l.2 == as_ }) || kin && mixed && as_.starts_with("fill") { pale.push(q.id.clone()) } else if kin && as_.starts_with("fill") { kept.push(q.id.clone()) }
+    }
+    (pale, kept)
+}
+
+// ---- All of it
+
+/// A shape of the page that answers when it is pointed at: its outlines on the paper, and what it says.
+priv struct Shown { priv id: str, priv key: str, priv tone: str, priv tip: u64, priv lead: Vec<Curve> = [], priv rest: Vec<Vec<Curve>> = [], priv line: f64 = 0.0, priv none: bool = false }
+
+/// The drawing with its data on it, at the size where one unit of the paper is `k` px.
+priv fn dyed(d: data.Data, a: Art, k: f64, mut o: Out, mut s: Said, mut pal: Palette, mut rs: Vec<Ready>, mut who: Vec<str>) -> (Art, Vec<Shown>) {
+    let left: Vec<str> = []
+    let worn = shapes_worn(d, a, mut o, mut s, mut pal, mut rs, mut who, mut left)
+    let ids: Vec<str> = []
+    shape_ids(a.root, mut ids)
+    let bound: Vec<str> = []
+    for q in worn { add(mut bound, q.id.clone()) }
+    let pieces: Vec<(str, Leaf)> = []
+    let none: Vec<(str, str)> = []
+    gather(a.root, mut pieces, mut none)
+    for q in a.others { gather(q, mut pieces, mut none) }
+    let no: u64 = 0
+    let root = with_numbers(written_in(a.root, pieces, bound, false, 0), bound, mut no)
+    let plain = try { art_from(root, a.others)? } catch { Fault.Say { .. } => return (a.clone(), []) }
+    let names: Vec<Named> = []
+    named_in(root, 0, ids, mut names)
+    let coats: Map<u64, Coat> = Map.new()
+    let out: Vec<Shown> = []
+    let words: Vec<(str, str)> = []
+    // `at=attic` is about one shape and says nothing about the others.
+    let toned = a.binds.any({ l => (l.has(.Color) || l.full.is_some()) && (if l.on is .Some(e) { !(e is .Quote(_)) } else { false }) })
+    let dressed: Vec<Dyed> = [q.clone() for q in worn]
+    if toned {
+        let (pale, kept) = without_rows(plain.shapes, names, bound, left)
+        let (apart, gone): (Vec<str>, Vec<str>) = ([q.clone() for q in pale if one_of(q, left)], [q.clone() for q in pale if !one_of(q, left)])
+        for id in pale { dressed.push(Dyed { id: id.clone(), tone: "land", full: if a.moves && a.binds.any({ l => l.full.is_some() }) { 0.0 } else { std.f64.NAN }, tip: o.tip(id, [("", if one_of(id, left) { "Not included" } else { "No data" })]), key: "shape/$id" }) }
+        if gone.len() > 0 { add(mut s.look, "no row for ${few_of(gone, 8)}; ${if gone.len() == 1 { "it is" } else { "they are" }} pale") }
+        if apart.len() > 0 { add(mut s.look, "the filter leaves out ${few_of(apart, 8)}; ${if apart.len() == 1 { "it is" } else { "they are" }} pale") }
+        if pale.len() > 0 && !o.legend.any({ l => l.0 == "land" }) { o.legend.push(("land", if gone.len() > 0 { "No data" } else { "Not included" })) }
+        if kept.len() > 0 && kept.len() <= bound.len() { add(mut s.look, "no row for ${few_of(kept, 6)}, which ${if kept.len() == 1 { "stays as it is" } else { "stay as they are" }} drawn") }
+    }
+    // Where each outline is on the paper once it has been moved, and the lines that levels draw through shapes.
+    let placed: Vec<Outline> = [q.clone() for q in plain.shapes]
+    let cuts: Vec<(str, place.Rect)> = []
+    let flat: Vec<str> = []
+    let grown: Option<place.Rect> = .None
+    // What moves at one moment has a place at all of them.
+    let shifts = a.moves && a.binds.any({ l => l.has(.Dx) || l.has(.Dy) || l.has(.Size) })
+    for q in dressed {
+        for n in names {
+            if n.id != q.id { continue }
+            let p = coloured_parts(plain.shapes, n)
+            if q.tone != "" { for i in p.fills { coats.insert(plain.shapes[i].no, coat_on(coats, plain.shapes[i].no, "$DATA${q.tone}", "")) }; for i in p.lines { coats.insert(plain.shapes[i].no, coat_on(coats, plain.shapes[i].no, "", "$DATA${q.tone}")) } }
+            if q.fade >= 0.0 { let c = coat_on(coats, n.from, "", ""); c.fade = if a.moves { std.f64.max(q.fade, 1e-6) } else { q.fade }; coats.insert(n.from, move c) }
+            if q.fade == 0.0 { continue }
+            if q.grow != 1.0 || q.dx != 0.0 || q.dy != 0.0 || shifts {
+                if p.all.len() == 0 { continue }
+                let box = plain.shapes[p.all[0]].box
+                for i in p.all { box = around_both(box, plain.shapes[i].box) }
+                let m = moved_by(box, q.grow, q.dx, q.dy)
+                let c = coat_on(coats, n.from, "", ""); c.goes = .Some(m.clone()); coats.insert(n.from, move c)
+                for i in p.all {
+                    placed[i].bends = bends_by(m, placed[i].bends); placed[i].box = bounds_of(placed[i].bends); placed[i].thick *= std.f64.abs(q.grow)
+                    let (b, half) = (placed[i].box, if placed[i].line != "" { placed[i].thick / 2.0 } else { 0.0 })
+                    let one = place.Rect { x: b.x - half, y: b.y - half, w: b.w + half * 2.0, h: b.h + half * 2.0 }
+                    grown = .Some(if grown is .Some(g) { around_both(g, one) } else { one })
+                }
+            }
+            if !std.f64.is_nan(q.full) {
+                // A vessel drawn as a line alone holds what is inside it.
+                let into = if p.fills.len() > 0 { p.fills.clone() } else { [i for i in p.lines if area_held(plain.shapes[i].bends) > plain.shapes[i].thick * plain.shapes[i].thick] }
+                if into.len() == 0 { flat.push(q.id.clone()) } else {
+                    let (box, at) = (plain.shapes[into[0]].box, placed[into[0]].box)
+                    for i in into { box = around_both(box, plain.shapes[i].box); at = around_both(at, placed[i].box) }
+                    let (from, full) = if q.held == "" { (q.from, q.full) } else {
+                        let all: Vec<Curve> = []
+                        for i in into { for b in plain.shapes[i].bends { all.push(b.clone()) } }
+                        (level_of(all, box, q.across, q.held == "volume", q.from), level_of(all, box, q.across, q.held == "volume", q.full))
+                    }
+                    for i in into { let c = coat_on(coats, plain.shapes[i].no, "", ""); c.poured = true; c.tone = q.tone.clone(); c.line = ""; if a.moves { c.window = window_of(box, from, full, q.across); c.seen = poured(placed[i].bends, at, from, full, q.across) } else { c.level = poured(plain.shapes[i].bends, box, from, full, q.across) }; coats.insert(plain.shapes[i].no, move c) }
+                    for u in [from, full] { if u > 0.0 && u < 1.0 { cuts.push((q.id.clone(), if q.across { place.Rect { x: at.x + at.w * u, y: at.y, w: 0.0, h: at.h } } else { place.Rect { x: at.x, y: at.y + at.h * (1.0 - u), w: at.w, h: 0.0 } })) } }
+                    if p.fills.len() == 0 { p.fills = into }
+                }
+            }
+            if q.label != "" { words.push((q.id.clone(), q.label.clone())) }
+            let lead = if p.fills.len() > 0 { p.fills[0] } else if p.lines.len() > 0 { p.lines[0] } else { continue }
+            let one = Shown { id: q.id.clone(), key: q.key.clone(), tone: q.tone.clone(), tip: q.tip, none: !one_of(q.id, bound), lead: placed[lead].bends.clone(), line: if p.fills.len() > 0 { 0.0 } else { std.f64.max(placed[lead].thick, 0.1) } }
+            for i in p.all { if i != lead && one.rest.len() < 40 { one.rest.push(placed[i].bends.clone()) } }
+            out.push(move one)
+        }
+    }
+    let art = try { art_from(coated(root, coats, Turn {}) ?? root, a.others)? } catch { Fault.Say { .. } => plain.clone() }
+    if a.moves { let all: Vec<Outline> = []; for q in art.shapes { if q.no < BEHIND { all.push(q.clone()); continue }; let one = q.clone(); one.no = 0; let seen: Vec<Curve> = if coats.get_cloned(q.no - BEHIND) is .Some(c) { c.seen.clone() } else { [] }; if seen.len() > 0 { one.box = bounds_of(seen); one.bends = move seen } else { one.fill = ""; one.paint = "none" }; all.push(move one) }; art.shapes = move all }
+    art.frame = a.frame
+    if grown is .Some(g) { art.frame = around_both(around_both(a.frame, g), frame_of(art)) }
+    if flat.len() > 0 { add(mut s.look, "${few_of(flat, 6)} ${if flat.len() == 1 { "is a line" } else { "are lines" }} with nothing inside to fill; draw ${if flat.len() == 1 { "it" } else { "them" }} as a closed shape") }
+    let unfilled: Vec<str> = [q.id.clone() for q in worn if q.void]
+    if unfilled.len() > 0 { add(mut s.look, "no value for ${few_of(unfilled, 8)}; ${if unfilled.len() == 1 { "it is" } else { "they are" }} pale"); if !o.legend.any({ l => l.0 == "land" }) { o.legend.push(("land", "No data")) } }
+    art.step = a.step
+    art.size = a.size
+    art.most = a.most
+    art.look = a.look.clone()
+    art.guess = a.guess.clone()
+    write_on(mut art, placed, names, words, cuts, k)
+    (art, out)
+}
+/// The part of a box between two levels, a little wider than the box.
+priv fn window_of(b: place.Rect, from: f64, full: f64, across: bool) -> Vec<Curve> {
+    let (lo, hi) = (std.f64.clamp(from, 0.0, 1.0), std.f64.clamp(full, 0.0, 1.0))
+    let (over, slack) = (std.f64.max(b.w, b.h) * 0.02, if lo <= 0.0 { std.f64.max(b.w, b.h) * 0.02 } else { 0.0 })
+    let (x0, x1, y0, y1) = if across { (b.x + b.w * lo - slack, b.x + b.w * hi, b.y - over, b.y + b.h + over) } else { (b.x - over, b.x + b.w + over, b.y + b.h * (1.0 - hi), b.y + b.h * (1.0 - lo) + slack) }
+    if hi <= 0.0 { if across { x1 = x0 } else { y0 = y1 } }
+    [Curve { k: "M", x: x0, y: y0 }, Curve { k: "L", x: x1, y: y0 }, Curve { k: "L", x: x1, y: y1 }, Curve { k: "L", x: x0, y: y1 }, Curve { k: "Z" }]
+}
+priv fn coat_on(coats: Map<u64, Coat>, no: u64, fill: str, line: str) -> Coat {
+    let c = coats.get_cloned(no) ?? Coat {}
+    if fill != "" { c.fill = fill.clone() }
+    if line != "" { c.line = line.clone() }
+    c
+}
+
+// ---- Words in the shapes
+
+/// Writes the labels into the middle of their shapes, or under the words that stand there already.
+priv fn write_on(mut art: Art, shapes: [Outline], names: [Named], words: [(str, str)], cuts: [(str, place.Rect)], k: f64) {
+    if words.len() == 0 { return }
+    let sizes: Vec<f64> = [q.size for q in art.words]
+    sizes.sort_by({ u, v => order(u, v) })
+    let size = if sizes.len() > 0 { sizes[sizes.len() / 2] } else { 13.0 / k }
+    let had = art.words.len()
+    for q in words { for n in names { if n.id == q.0 {
+        let p = coloured_parts(shapes, n)
+        let through: Vec<place.Rect> = [c.1 for c in cuts if c.0 == q.0]
+        if through.len() > 0 && p.fills.len() == 0 { p.fills = p.lines.clone() }
+        let at = if p.fills.len() > 0 { p.fills[0] } else if p.lines.len() > 0 { p.lines[0] } else { continue }
+        let there: Vec<place.Rect> = [lettered_box(w) for w in art.words.slice(0, had) if holds_point(shapes[at], w.x, w.y)]
+        if p.fills.len() == 0 {
+            let (x, y) = seat_by(shapes, at, [lettered_box(w) for w in art.words], art.frame, place.text_w(q.1, size, false), size)
+            art.words.push(Written { t: q.1.clone(), x, y, align: "middle", size, bold: false, tint: "" })
+            continue
+        }
+        let (x, y) = seat_in(shapes[at].bends, shapes[at].box, there, through, place.text_w(q.1, size, false), size)
+        art.words.push(Written { t: q.1.clone(), x, y, align: "middle", size, bold: false, tint: "", within: .Some(shapes[at].box.clone()) })
+    } } }
+}
+/// A place beside a line, near its middle, clear of other lines and words.
+priv fn seat_by(shapes: [Outline], at: u64, there: [place.Rect], f: place.Rect, wide: f64, tall: f64) -> (f64, f64) {
+    let run: Vec<(f64, f64)> = []
+    for l in points_along(shapes[at].bends, tall * 0.8) { for i in 1..l.len() {
+        let n = std.num.max((std.f64.hypot(l[i].0 - l[i - 1].0, l[i].1 - l[i - 1].1) / tall).ceil().to_u64(), 1)
+        for k in 0..n { let u = (k.to_f64() + 0.5) / n.to_f64(); run.push((l[i - 1].0 + (l[i].0 - l[i - 1].0) * u, l[i - 1].1 + (l[i].1 - l[i - 1].1) * u)) }
+    } }
+    if run.len() == 0 { return (shapes[at].box.x, shapes[at].box.y) }
+    let best = run[run.len() / 2]
+    let least = std.f64.INFINITY
+    for i in 0..run.len() {
+        let (a, b) = (run[if i > 0 { i - 1 } else { 0 }], run[std.num.min(i + 1, run.len() - 1)])
+        let long = std.f64.max(std.f64.hypot(b.0 - a.0, b.1 - a.1), 0.001)
+        let (u, v) = ((b.1 - a.1) / long, (a.0 - b.0) / long)
+        let off = shapes[at].thick / 2.0 + std.f64.abs(u) * wide / 2.0 + std.f64.abs(v) * tall * 0.55 + tall * 0.3
+        for side in [1.0f64, -1.0] {
+            let q = (run[i].0 + u * off * side, run[i].1 + v * off * side)
+            let box = place.Rect { x: q.0 - wide / 2.0, y: q.1 - tall * 0.55, w: wide, h: tall * 1.1 }
+            let cost = std.f64.abs(i.to_f64() / run.len().to_f64() - 0.5) * tall * 6.0 + (if v * side > 0.1 { tall } else { 0.0 })
+            for r in there { if hits(r, box) { cost += 1000.0 } else if hits(place.Rect { x: r.x - tall, y: r.y - tall, w: r.w + tall * 2.0, h: r.h + tall * 2.0 }, box) { cost += tall * 3.0 } }
+            if box.x < f.x || box.y < f.y || box.x + box.w > f.x + f.w || box.y + box.h > f.y + f.h { cost += 300.0 }
+            for p in run { if p.0 > box.x && p.0 < box.x + box.w && p.1 > box.y && p.1 < box.y + box.h { cost += tall * 2.0 } }
+            for o in shapes { if o.line != "" && o.no != shapes[at].no && hits(o.box, place.Rect { x: box.x - o.thick / 2.0, y: box.y - o.thick / 2.0, w: box.w + o.thick, h: box.h + o.thick }) { for l in points_along(o.bends, tall * 0.8) { for p in l { if p.0 > box.x && p.0 < box.x + box.w && p.1 > box.y - o.thick / 2.0 && p.1 < box.y + box.h + o.thick / 2.0 { cost += tall * 4.0 } } } } }
+            if cost < least { least = cost; best = q }
+        }
+    }
+    best
+}
+/// The roomiest place in an outline for words this wide and high, clear of what is written there.
+priv fn seat_in(bends: [Curve], box: place.Rect, there: [place.Rect], through: [place.Rect], wide: f64, tall: f64) -> (f64, f64) {
+    let (cx, cy) = (box.x + box.w / 2.0, box.y + box.h / 2.0)
+    let lines = points_along(bends, std.f64.max(box.w, box.h) / 24.0)
+    let best = (cx, cy)
+    let least = std.f64.INFINITY
+    let spots: Vec<(f64, f64)> = []
+    for r in there { spots.push((r.x + r.w / 2.0, r.y + r.h + tall * 0.7)); spots.push((r.x + r.w / 2.0, r.y - tall * 0.7)) }
+    for i in 0u64..13 { for j in 0u64..13 { spots.push((box.x + box.w * (i.to_f64() + 1.0) / 14.0, box.y + box.h * (j.to_f64() + 1.0) / 14.0)) } }
+    let n: u64 = 0
+    for q in spots {
+        n += 1
+        // How far to the sides and up and down it is from here to the outline.
+        let (left, right, over, under): (f64, f64, f64, f64) = (std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+        let on = false
+        for l in lines { let j = l.len() - 1; for i in 0..l.len() {
+            let (a, b) = (l[i], l[j])
+            if (a.1 > q.1) != (b.1 > q.1) { let x = (b.0 - a.0) * (q.1 - a.1) / (b.1 - a.1) + a.0; if x > q.0 { right = std.f64.min(right, x - q.0); on = !on } else { left = std.f64.min(left, q.0 - x) } }
+            if (a.0 > q.0) != (b.0 > q.0) { let y = (b.1 - a.1) * (q.0 - a.0) / (b.0 - a.0) + a.1; if y > q.1 { under = std.f64.min(under, y - q.1) } else { over = std.f64.min(over, q.1 - y) } }
+            j = i
+        } }
+        if !on { continue }
+        let at = place.Rect { x: q.0 - wide / 2.0, y: q.1 - tall * 0.6, w: wide, h: tall * 1.2 }
+        let tight = std.f64.max(wide / 2.0 + tall * 0.3 - std.f64.min(left, right), 0.0) * 6.0 + std.f64.max(tall * 0.75 - std.f64.min(over, under), 0.0) * 8.0
+        let cost = tight + std.f64.abs(q.0 - cx) * 0.8 + std.f64.abs(q.1 - cy) * 0.8
+        for r in there { if hits(r, at) { cost += wide * 8.0 + 1000.0 } }
+        // Half on a level and half over it is hard to read.
+        for r in through { if hits(place.Rect { x: r.x, y: r.y - 0.01, w: r.w + 0.01, h: r.h + 0.02 }, at) { cost += tall * 12.0 } }
+        // Right under or over a name reads as one with it.
+        if n <= there.len() * 2 { cost -= tall * 9.0; if n % 2 == 1 { cost -= tall } }
+        if cost < least { least = cost; best = q }
+    }
+    best
+}
+
+// ---- On the page
+
+priv fn on_page(s: Scaled, x: f64, y: f64) -> (f64, f64) { (x * s.k + s.dx, y * s.k + s.dy) }
+priv fn path_on(bends: [Curve], to: Scaled) -> str {
+    let out = ""
+    for b in bends {
+        let e = on_page(to, b.x, b.y)
+        if b.k == "Z" { out.push("Z"); continue }
+        if b.k == "C" { let (p, q) = (on_page(to, b.x1, b.y1), on_page(to, b.x2, b.y2)); out.push("C${px(p.0)} ${px(p.1)} ${px(q.0)} ${px(q.1)} ${px(e.0)} ${px(e.1)}"); continue }
+        out.push("${b.k}${px(e.0)} ${px(e.1)}")
+    }
+    out
+}
+/// Hands the page the outlines of a shape. Nothing of them is painted: they tell what the pointer is on, and which part of the drawing to light.
+priv fn show_shape(q: Shown, to: Scaled, mut o: Out) {
+    let l = Look { c: if q.tone == "" { "ink" } else { q.tone.clone() }, id: q.key.clone(), tip: q.tip }
+    o.part_of(q.id, false, path_on(q.lead, to), if q.line > 0.0 { Look { sw: std.f64.max(q.line * to.k, 1.0), ..l.clone() } } else { l.clone() })
+    for r in q.rest { if r.len() > 1 { o.part_of(q.id, true, path_on(r, to), Look { tip: 0, ..l.clone() }) } }
+}
+/// The name on the page of the smallest shape with data that a word stands in.
+priv fn shape_at(live: [Shown], x: f64, y: f64) -> str {
+    let least = std.f64.INFINITY
+    let out = ""
+    for q in live {
+        if q.line > 0.0 { continue }
+        let box = bounds_of(q.lead)
+        if box.w * box.h < least && holds_point(Outline { bends: q.lead.clone(), box }, x, y) { least = box.w * box.h; out = q.key.clone() }
+    }
+    out
+}

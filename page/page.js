@@ -32,11 +32,13 @@ const SLOTS = {
   dark: ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'],
 }
 const RAMP = ['#cce3fd', '#b6d5f8', '#9dc8f7', '#84b9f3', '#6aabf1', '#519ced', '#338ced', '#257de0', '#2370cd', '#1b64be', '#1757ac', '#0f4a96', '#0e3d7e']
+/** For what lies under a chart, so that it is never taken for something in it. */
+const WARM = ['#fdeccb', '#fbdda3', '#f8c978', '#f3b250', '#e99834', '#d97e24', '#c2661c', '#a55018', '#863e15']
 const POLES = {
   light: { low: ['#efefef', '#84b9f3', '#2370cd'], high: ['#efefef', '#f39f9c', '#d03a3c'] },
   dark: { low: ['#383838', '#2a64a8', '#4b95e8'], high: ['#383838', '#a5403f', '#e2615f'] },
 }
-const FIXED = { light: { other: '#a0a0a0', good: '#0aac23', bad: '#dc3c3d' }, dark: { other: '#727272', good: '#0aac23', bad: '#dc3c3d' } }
+const FIXED = { light: { other: '#a3aab4', past: '#8791a0', base: '#5d6673', good: '#0aac23', bad: '#d63637' }, dark: { other: '#6d747e', past: '#8690a0', base: '#a4adb9', good: '#0aac23', bad: '#e2615f' } }
 
 const probe = document.createElement('canvas')
 probe.width = probe.height = 1
@@ -87,6 +89,17 @@ function fromLch([L, C, h]) {
 }
 const lightness = c => { const [r, g, b] = c.map(v => open255(v / 255)); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
 const contrast = (a, b) => { const x = lightness(a), y = lightness(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) }
+/** A colour for words that lie on another one: the same hue, moved away from it until they can be read. Light words on a strong colour read sooner than the numbers say. */
+function legible(c, back) {
+  const above = lightness(c) >= lightness(back)
+  for (const up of [above, !above]) {
+    const lch = toLch(c), least = up ? 3 : 4.5
+    let out = c
+    for (let k = 0; k < 66 && contrast(out, back) < least; k++) { lch[0] = clamp(lch[0] + (up ? 0.015 : -0.015), 0.05, 1); out = fromLch(lch) }
+    if (contrast(out, back) >= least) return out
+  }
+  return onFill(back)
+}
 /** A colour as it was given, or just as much lighter or darker as it needs to be seen on this paper. */
 function seen(c, least) {
   const lch = toLch(c), up = mode === 'dark' ? 0.015 : -0.015
@@ -97,7 +110,7 @@ function seen(c, least) {
 const turnOf = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)))
 /** The colours given and enough new ones for twelve, each in the widest gap between the directions already used. The eighth is kept red for what went wrong. */
 function palette(given) {
-  const out = given.map(hex), lch = out.map(toLch), vivid = lch.filter(c => c[1] > 0.04), mid = l => l.slice().sort((a, b) => a - b)[l.length >> 1]
+  const out = given.map(c => (c === 'ink' ? ink : hex(c))), lch = out.map(toLch), vivid = lch.filter(c => c[1] > 0.04), mid = l => l.slice().sort((a, b) => a - b)[l.length >> 1]
   const L = clamp(mid(lch.map(c => c[0])), 0.45, 0.8), C = vivid.length ? clamp(mid(vivid.map(c => c[1])), 0.07, 0.17) : 0, turns = vivid.map(c => c[2])
   if (!turns.length) {
     // Greys stay greys, set where the ones given leave the most room.
@@ -125,7 +138,7 @@ function worked() {
   if (!colors && !ramp && !poles && !paper) return null
   const t = {}, neutral = blend(surface, ink, mode === 'dark' ? 0.16 : 0.08)
   if (paper) t.slots = SLOTS[mode].map(c => seen(hex(c), mode === 'dark' ? 2 : 1.7))
-  if (colors) t.slots = palette(colors).map((c, k) => seen(c, k < colors.length ? (mode === 'dark' ? 2.2 : 1.45) : 2.4))
+  if (colors) t.slots = palette(colors).map((c, k) => seen(c, k < colors.length ? (mode === 'dark' ? 2.2 : 1.15) : 2.4))
   if (ramp) t.ramp = ramp.length > 1 ? ramp.map(hex) : shades(hex(ramp[0]))
   else if (colors) t.ramp = shades(t.slots.slice(0, colors.length).find(c => toLch(c)[1] > 0.04) || t.slots[0])
   let ends = poles && poles.length > 1 ? [hex(poles[0]), hex(poles[poles.length - 1])] : null
@@ -174,14 +187,27 @@ function tone(c) {
   if (!v) known.set(c, v = findTone(String(c)))
   return v
 }
+/** A pale grey steps back on a light page and would be the brightest thing on a dark one, so there it stands out from the page as little as it did from white. */
+function quieted(c) {
+  const plain = contrast(c, [255, 255, 255])
+  if (Math.max(...c) - Math.min(...c) > 28 || plain < 1.2 || plain > 3) return c
+  let [lo, hi] = [0, 1]
+  for (let i = 0; i < 12; i++) { const k = (lo + hi) / 2; if (contrast(blend(surface, c, k), surface) < plain) lo = k; else hi = k }
+  return blend(surface, c, hi)
+}
 function findTone(c) {
   let m
-  if (c[0] === '#') return seen(hex(c), mode === 'dark' ? 2.2 : 1.45)
+  if (/^[ag]#/.test(c)) return artTone(c)
+  // Part of a colour, with the page showing through.
+  if ((m = /^x(\d+):(.+)$/.exec(c))) return blend(surface, tone(m[2]), m[1] / 100)
+  // On a light page a colour is what was asked for, however pale; a line only has to be there at all.
+  if (c[0] === '#') return seen(mode === 'dark' && !look.paper ? quieted(hex(c)) : hex(c), mode === 'dark' ? 2.2 : 1.15)
   if ((m = /^s(\d+)$/.exec(c))) return tints && tints.slots ? tints.slots[(m[1] - 1) % tints.slots.length] : hex(SLOTS[mode][(m[1] - 1) % 8])
-  if (tints && tints.ramp && (m = /^q(\d+(?:\.\d+)?)$/.exec(c))) return stopsAt(tints.ramp, m[1] / 100)
+  if (tints && tints.ramp && (m = /^[qw](\d+(?:\.\d+)?)$/.exec(c))) return stopsAt(tints.ramp, m[1] / 100)
   if (tints && tints.poles && (m = /^d(-?\d+(?:\.\d+)?)$/.exec(c))) return stopsAt(tints.poles[m[1] < 0 ? 0 : 1], Math.abs(m[1]) / 100)
   if (c === 'other' && tints && tints.other) return tints.other
   if ((m = /^q(\d+(?:\.\d+)?)$/.exec(c))) return along(mode === 'dark' ? [...RAMP].reverse() : RAMP, m[1] / 100)
+  if ((m = /^w(\d+)$/.exec(c))) return along(mode === 'dark' ? [...WARM].reverse() : WARM, m[1] / 100)
   if ((m = /^d(-?\d+(?:\.\d+)?)$/.exec(c))) return along(POLES[mode][m[1] < 0 ? 'low' : 'high'], Math.abs(m[1]) / 100)
   if (FIXED[mode][c]) return hex(FIXED[mode][c])
   const dark = mode === 'dark'
@@ -224,12 +250,14 @@ function readTheme() {
   if (look.paper) { surface = nth(look.paper); mode = contrast(PAPER, surface) > contrast(NIGHT, surface) ? 'dark' : 'light' }
   const dark = mode === 'dark'
   ink = (!look.paper && pick('--color-text-primary', '--foreground')) || (dark ? [239, 239, 239] : [25, 25, 25])
-  soft = (!look.paper && pick('--color-text-secondary', '--muted-foreground')) || (dark ? [156, 156, 156] : [102, 102, 102])
+  soft = (!look.paper && pick('--color-text-secondary', '--muted-foreground')) || (dark ? [176, 176, 176] : [82, 82, 82])
+  // Numbers and names on a scale are what a chart is read by: quieter than the title, and never pale.
+  for (let k = 0; k < 8 && contrast(soft, surface) < 7 && contrast(ink, surface) > 7; k++) soft = blend(soft, ink, 0.25)
   if (look.paper || look.ink) {
     ink = look.ink ? seen(nth(look.ink), 5.5) : seen(ink, 7)
     if (contrast(ink, surface) < 4.5) ink = dark ? [255, 255, 255] : [0, 0, 0]
     // Quiet words are the same ink, thinner, and still dark enough to read.
-    for (let k = 0.36; k >= 0; k -= 0.04) { soft = blend(ink, surface, k); if (contrast(soft, surface) >= 4.5) break }
+    for (let k = 0.36; k >= 0; k -= 0.04) { soft = blend(ink, surface, k); if (contrast(soft, surface) >= 6) break }
   }
   tints = worked()
   known = new Map()
@@ -390,7 +418,7 @@ function textWidth(t, s) {
 // ---- Looks of marks: hollow, hatched, hand-drawn
 
 /** What stands for data, as opposed to grid lines and frames. */
-const forData = c => /^(s\d|q|d-?\d|#|good|bad|other|ink|link)/.test(c || '')
+const forData = c => /^(s\d|q|w\d|d-?\d|#|good|bad|past|other|base|ink|link)/.test(c || '')
 /** A wobble that depends only on the thing and the way along its outline, so it holds still while things move. */
 function rough(d, name) {
   let h = 7
@@ -460,19 +488,25 @@ function prepare(scene) {
   let s = ready.get(scene)
   if (s) return s
   const items = (scene.items || []).filter(it => it && it.k)
+  let written = null
   const dots = items.reduce((n, it) => n + (it.k === 'dot'), 0)
   s = { scene, w: scene.w || 720, h: scene.h || 400, items, tips: scene.tips || [], byId: new Map(), linked: new Map(), cross: [].concat(scene.cross || []).filter(c => c.stops && c.stops.length) }
   const whole = (scene.style || PLAIN).wear, own = scene.wears || []
   let glowing = 0
+  // A line under hollow dots ends at their rim. Among dots alone the inside stays open, so that others show through.
+  s.lined = items.some(it => it.k === 'path' && forData(it.c))
   s.parts = items.map((it, i) => {
     const p = { it, i, who: who(it) }, wr = it.k !== 'text' && forData(it.c) && (whole || it.wr) ? { ...whole, ...own[it.wr - 1] } : null
     if (wr) {
       p.wr = wr
       if (wr.fade) p.fade = wr.fade
-      if (it.k !== 'path' && (wr.outline || wr.soft || wr.hatch || wr.sketch || wr.dash)) { p.edge = wr.thick ? clamp(wr.thick / 2, 1, 4) : 1.6; p.open = !!(wr.outline || wr.soft || wr.hatch || wr.dash) }
+      if (it.k !== 'path' && (wr.outline || wr.soft || wr.hatch || wr.sketch || wr.dash)) { p.edge = wr.thick ? clamp(wr.thick / 2, 1, 4) : 1.6; p.open = !!(wr.outline || wr.soft || wr.hatch || wr.dash); p.shut = p.open && it.k === 'dot' && s.lined && !wr.soft && !wr.hatch }
       if (wr.glow || wr.shadow) glowing++
     } else if (whole && whole.sketch && (it.c === 'grid' || it.c === 'axis')) p.wr = { sketch: 1 }
     if (scene.style && scene.style.plain && it.c === 'grid') p.off = true
+    // The outline of a shape in a drawing: the shape itself is what is seen.
+    // `*` is a drawn piece: a drawing used as a mark, once for every row.
+    if (it.of) p.off = true
     if (isShape(it)) {
       p.g = 'shape'
       if (it.k === 'dot') {
@@ -483,15 +517,23 @@ function prepare(scene) {
         const inset = it.c === 'card' ? 0.5 : 0, w = Math.max(0, it.w - 2 * inset), h = Math.max(0, it.h - 2 * inset), side = it.round || 'all'
         // Corners asked for on the line itself are round all the way; those of the whole look only where a mark has corners.
         const asked = it.wr && own[it.wr - 1] && own[it.wr - 1].round, all = asked !== undefined && asked !== 0
-        const r = Math.min(all ? asked : wr && wr.round !== undefined && (it.r || /^[qd]/.test(it.c)) ? wr.round : it.r || 0, w / (all || side !== 'left' && side !== 'right' ? 2 : 1), h / (all || side !== 'top' && side !== 'bottom' ? 2 : 1))
+        const r = Math.min(all ? asked : wr && wr.round !== undefined && (it.r || /^[qwd]/.test(it.c)) ? wr.round : it.r || 0, w / (all || side !== 'left' && side !== 'right' ? 2 : 1), h / (all || side !== 'top' && side !== 'bottom' ? 2 : 1))
         const on = names => (all || names.includes(side) ? r : 0)
         p.v = [it.x + inset, it.y + inset, w, h, on(['all', 'top', 'left']), on(['all', 'top', 'right']), on(['all', 'bottom', 'right']), on(['all', 'bottom', 'left'])]
         p.ring = 0
       }
       p.b = [p.v[0], p.v[1], p.v[0] + p.v[2], p.v[1] + p.v[3]]
+    } else if (it.k === 'art') {
+      p.g = 'art'
+      p.b = [it.x, it.y, it.x + it.w, it.y + it.h]
+      p.pc = !!it.pc
+      p.f = []
     } else if (it.k === 'text') {
       p.g = 'text'
       p.tw = textWidth(it.t, it.s)
+      // Words that go on after others start where those end, whatever the font makes of them.
+      if (it.a === 'after' && written) it.x = written.it.x + written.tw + 5
+      written = p
       p.dx = it.a === 'end' ? -p.tw : it.a === 'middle' ? -p.tw / 2 : 0
       const tall = big(it.s) ? big(it.s)[1] / 12 : 1
       p.b = it.up ? [it.x - 7, it.y - 4 - p.tw / 2, it.x + 7, it.y - 4 + p.tw / 2] : [it.x + p.dx, it.y - 10 * tall, it.x + p.dx + p.tw, it.y + 3 * tall]
@@ -529,26 +571,41 @@ function prepare(scene) {
   let a = 0, b = s.parts.length
   while (a < b && context(s.parts[a])) a++
   while (b > a && context(s.parts[b - 1])) b--
-  for (const p of s.parts) p.layer = p.i < a ? 'back' : p.i >= b || (context(p) && (p.it.s === 'tick' || p.it.s === 'axis')) ? 'front' : 'main'
+  // Pale ground under part of a plot lies under everything there, and words may stand on it.
+  const ground = p => !scene.free && p.g === 'shape' && p.it.k === 'rect' && p.who === undefined && p.it.tip == null && (p.it.o ?? 1) < 0.25
+  for (const p of s.parts) p.layer = p.i < a || ground(p) ? 'back' : p.i >= b || (context(p) && (p.it.s === 'tick' || p.it.s === 'axis')) ? 'front' : 'main'
+  // The plate of a picture that lies on another stays as it is when marks fade, unless it covers some of them.
+  for (const q of s.parts) if (q.it.lay && !s.parts.some(p => p.i < q.i && p.layer !== 'back' && overlap(p.b, q.b) > 0 && (!p.f || p.f.some(l => { for (let k = 2; k < l.length; k += 2) if (enters(l[k - 2], l[k - 1], l[k], l[k + 1], q.b)) return true })))) for (const p of s.parts) if (p.i >= q.i && context(p) && p.g !== 'text' && p.b[0] >= q.b[0] - 1 && p.b[2] <= q.b[2] + 1 && p.b[1] >= q.b[1] - 1 && p.b[3] <= q.b[3] + 1) p.layer = 'back'
+  // A drawing with data in its shapes steps back behind the one picked out, as marks do.
+  if (s.parts.some(p => p.it.of)) for (const p of s.parts) if (p.g === 'art') p.layer = 'main'
   // What each piece of text lies on decides its ink and its halo.
   const fills = s.parts.filter(p => (p.g === 'shape' || p.g === 'area') && (p.it.o ?? 1) * (p.fade || 1) >= 0.6)
+  // Pale ground lets the paper through, and the edge around words on it has the colour of the two together.
+  const washes = s.parts.filter(p => p.g === 'shape' && p.it.k === 'rect' && p.it.c && (p.it.o ?? 1) * (p.fade || 1) < 0.25)
   const holds = (f, x, y) => { let on = false; for (const l of f.f) for (let k = 0, j = l.length - 2; k < l.length; j = k, k += 2) if (l[k + 1] > y !== l[j + 1] > y && x < (l[j] - l[k]) * (y - l[k + 1]) / (l[j + 1] - l[k + 1]) + l[k]) on = !on; return on }
   for (const p of s.parts) {
     if (p.g !== 'text') continue
+    p.wash = washes.filter(f => f.i < p.i && f.b[0] <= p.b[0] + 1 && f.b[2] >= p.b[2] - 1 && f.b[1] <= p.b[1] + 2 && f.b[3] >= p.b[3] - 2)
     if (p.it.on === 'band') { p.bare = p.calm = true; continue }
-    if (p.it.on) { p.on = p.it.on; const own = p.who !== undefined && s.byId.get(p.who).find(q => q.g !== 'text'); p.calm = !!(own && own.wr && own.wr.soft); if (own ? own.open : p.on !== 'card' && fills.some(f => f.open && f.it.c === p.on)) p.bare = true; continue }
+    if (p.it.on) { p.on = p.it.on; const own = p.who !== undefined && s.byId.get(p.who).find(q => q.g !== 'text'); p.calm = !!(own && own.wr && own.wr.soft); if (own) p.thin = (own.it.o ?? 1) * (own.fade || 1); if (own ? own.open : p.on !== 'card' && fills.some(f => f.open && f.it.c === p.on)) p.bare = true; continue }
     const x = (p.b[0] + p.b[2]) / 2, y = p.it.y - 4
     for (let k = fills.length - 1; k >= 0; k--) {
       const f = fills[k]
       // A rail or a rule that a word crosses is not what it lies on.
       if (f.b[3] - f.b[1] < (p.b[3] - p.b[1]) * 0.45) continue
       if (f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3] && (f.g === 'shape' || [p.b[0] + 2, x, p.b[2] - 2].every(q => holds(f, q, y)))) {
-        p.on = f.it.c; p.bare = f.open
+        p.on = f.it.c; p.bare = f.open; p.thin = (f.it.o ?? 1) * (f.fade || 1)
         // Where one colour runs into another, the words lie on the shade at their height.
         if (f.wr && f.wr.to && f.it.c[0] === '#') p.on = '#' + blend(hex(f.it.c), hex(f.wr.to), clamp((y - f.b[1]) / (f.b[3] - f.b[1] || 1), 0, 1)).map(v => Math.round(v).toString(16).padStart(2, '0')).join('')
         break
       }
     }
+  }
+  // A line across a bar in a colour of its own, such as a target, is as light or dark as it takes to be seen there.
+  const dyed = fills.filter(f => f.g === 'shape' && f.it.c[0] === '#')
+  if (dyed.length) for (const p of s.parts) if (p.g === 'path' && p.it.c === 'ink' && p.who !== undefined) {
+    const x = (p.b[0] + p.b[2]) / 2, y = (p.b[1] + p.b[3]) / 2, f = dyed.find(f => f.i < p.i && x >= f.b[0] && x <= f.b[2] && y >= f.b[1] && y <= f.b[3])
+    if (f) p.lies = f.it.c
   }
   // A pale eye on a fish or a wide pale sky is seen well enough as it was given; only what lies on the paper itself has to stand out from it.
   if (s.parts.length <= 3000) for (const p of s.parts) {
@@ -576,6 +633,7 @@ function prepare(scene) {
     }
   }
   s.pick = s.parts.filter(p => p.who !== undefined && p.b[0] <= p.b[2] && alive(p.who))
+  s.plates = s.parts.filter(p => p.it.lay)
   s.many = new Set(s.pick.map(p => p.who)).size > 40
   // What lies under a solid shape can't be pointed at through it, even if that shape has nothing to say.
   s.cover = scene.free ? s.parts.filter(p => (p.g === 'area' || p.g === 'shape') && !p.open && (p.it.o ?? 1) * (p.fade || 1) >= 0.75 && !(p.who !== undefined && alive(p.who))) : []
@@ -597,15 +655,26 @@ function inside(s, p) {
   return p.inner = p.it.k !== 'rect' ? [] : s.parts.filter(q => q.i > p.i && q.who !== p.who && q.b[0] >= b[0] - e && q.b[1] >= b[1] - e && q.b[2] <= b[2] + e && q.b[3] <= b[3] + e)
 }
 
+/** A filled shape on a light page has just the colour it was given. */
+const fillOf = c => (c[0] === '#' && mode === 'light' ? hex(c) : tone(c))
+/** So pale that nothing would tell the shape from the paper, unless it lies on something else. */
+const pale = p => p.g === 'shape' && p.it.c[0] === '#' && !p.given && mode === 'light' && contrast(hex(p.it.c), surface) < 1.12
 function colourOf(p) {
   const it = p.it
-  if (p.g !== 'text') return it.sh ? blend(tone(it.c), mode === 'dark' ? [8, 10, 16] : [20, 24, 40], it.sh / 100) : p.given ? hex(it.c) : tone(it.c)
+  if (p.lies) return onFill(fillOf(p.lies))
+  if (p.g !== 'text') return it.sh ? blend(tone(it.c), mode === 'dark' ? [8, 10, 16] : [20, 24, 40], it.sh / 100) : p.given ? hex(it.c) : p.g === 'path' ? tone(it.c) : fillOf(it.c)
+  // Words in a drawing keep their colour, as light or dark as it takes to be read on what lies under them.
+  if (/^[ag]#/.test(p.on || '') || /^[ag]#/.test(it.tc || '')) { const back = p.on ? tone(p.on) : surface, strong = /^[ag]?#/.test(p.on || '') && toLch(hex(p.on.slice(-7)))[1] > 0.1, own = it.tc ? (strong && /^[ag]#/.test(it.tc) ? hex(it.tc.slice(1, 8)) : tone(it.tc)) : it.s === 'quiet' ? soft : ink; return legible(own, back) }
   if (p.bare) return it.s === 'tick' || it.s === 'axis' || it.s === 'quiet' ? soft : ink
-  if (it.s === 'inside' || (p.on && !/^(card|frame|grid|surface)$/.test(p.on))) return onFill(p.on ? tone(p.on) : surface)
+  if (it.s === 'inside' || (p.on && !/^(card|frame|grid|surface)$/.test(p.on))) return onFill(p.on ? groundOf(p) : surface)
+  if (it.tc) return readable(tone(it.tc))
   if (it.c && it.c !== 'ink') return tone(it.c)
   return it.s === 'tick' || it.s === 'axis' || it.s === 'quiet' ? soft : ink
 }
-const haloOf = p => (p.calm ? null : p.bare ? surface : p.it.s === 'inside' ? null : p.on ? tone(p.on) : surface)
+/** What words on a mark lie on: its colour, with the paper that shows through it. */
+const groundOf = p => (p.thin < 1 ? blend(surface, fillOf(p.on), p.thin) : fillOf(p.on))
+const paperBy = p => (p.wash || []).reduce((c, f) => blend(c, tone(f.it.c), (f.it.o ?? 1) * (f.fade || 1)), surface)
+const haloOf = p => (p.calm || /^[ag]#/.test(p.on || '') ? null : p.bare ? surface : p.it.s === 'inside' ? null : p.on ? groundOf(p) : paperBy(p))
 
 // ---- What is on the screen
 
@@ -636,9 +705,10 @@ top.stage.tabIndex = 0
 top.stage.setAttribute('role', 'group')
 
 let picture = { wide: [], narrow: [], data: '', spec: '' }
-let at = 0, beat = 0, narrow = false, now = null, nodes = [], leaving = [], scale = 1
+let at = 0, beat = 0, narrow = '', now = null, nodes = [], leaving = [], scale = 1
 let canCall = false
 
+const hides = o => Math.min(1, o * 4)
 function paint(n, rgb, o) {
   n.rgb = rgb; n.o = o
   if (!n.e) return
@@ -646,9 +716,10 @@ function paint(n, rgb, o) {
   if (n.c !== c) {
     n.c = c
     const p = n.p, w = p.wr
-    if (p.g === 'path') n.e.setAttribute('stroke', c)
+    if (p.g === 'art') { n.e.setAttribute('fill', p.pc ? css(ink) : c); n.e.style.color = p.pc ? c : ''; for (const [e, k, v] of n.inks) e.setAttribute(k, v === '=own' ? 'currentColor' : artCss(v)) }
+    else if (p.g === 'path') n.e.setAttribute('stroke', c)
     else if (p.edge) {
-      n.e.setAttribute('fill', w.hatch ? hatched(c) : p.open && !w.soft ? 'none' : c)
+      n.e.setAttribute('fill', w.hatch ? hatched(c) : p.open && !w.soft ? (p.shut ? css(surface) : 'none') : c)
       if (w.soft && !w.hatch) n.e.setAttribute('fill-opacity', mode === 'dark' ? 0.3 : 0.22)
       n.e.setAttribute('stroke', p.open ? c : css(blend(rgb, ink, 0.45))); n.e.setAttribute('stroke-width', n2(p.edge))
     } else {
@@ -665,14 +736,17 @@ function paint(n, rgb, o) {
   }
   if (n.so !== o) {
     n.so = o
-    for (const e of n.head ? [n.e, n.head] : [n.e]) if (o >= 1) e.removeAttribute('opacity'); else e.setAttribute('opacity', n2(o))
+    // A pale hollow dot has a pale rim, and still hides the line below it.
+    const all = n.p.shut ? hides(o) : o
+    if (n.p.shut) if (o >= all) n.e.removeAttribute('stroke-opacity'); else n.e.setAttribute('stroke-opacity', n2(o / all))
+    for (const e of n.head ? [n.e, n.head] : [n.e]) if (all >= 1) e.removeAttribute('opacity'); else e.setAttribute('opacity', n2(all))
   }
 }
 function edges(n) {
   const p = n.p
   if (p.edge) return
   if (p.g === 'shape') {
-    const card = p.it.c === 'card'
+    const card = p.it.c === 'card' || pale(p)
     if (!card && !p.ring) n.e.removeAttribute('stroke')
     else {
       n.e.setAttribute('stroke', css(card ? tone('axis') : surface))
@@ -691,11 +765,12 @@ function edges(n) {
 function rest(n) {
   const p = n.p
   if (!n.e) { n.geo = p.v; return }
+  if (p.g === 'art') return
   if (p.g === 'shape') { n.geo = p.v; n.e.setAttribute('d', outlineOf(p, p.v)) }
   else if (p.g === 'text') {
     n.geo = [p.it.x + p.dx, p.it.y]
     n.e.setAttribute('x', p.it.x); n.e.setAttribute('y', p.it.y)
-    if (p.it.a && p.it.a !== 'start') n.e.setAttribute('text-anchor', p.it.a)
+    if (p.it.a && p.it.a !== 'start' && p.it.a !== 'after') n.e.setAttribute('text-anchor', p.it.a)
     if (p.it.iso) n.e.setAttribute('transform', `translate(${p.it.x} ${p.it.y}) matrix(.866 -.5 .866 .5 0 0) translate(${-p.it.x} ${-p.it.y + 4})`)
     if (p.it.rot) n.e.setAttribute('transform', `rotate(${p.it.rot} ${p.it.x} ${p.it.y - 4})`)
   } else {
@@ -705,11 +780,51 @@ function rest(n) {
   }
 }
 const make = p => dress({ p, geo: null, rgb: null, o: 1 })
+// ---- A drawing made by hand
+
+/** How the names of tags and attributes are really written, by how they arrive. */
+const CAMEL = new Map('viewBox gradientUnits gradientTransform spreadMethod patternUnits patternContentUnits patternTransform clipPathUnits maskUnits maskContentUnits markerWidth markerHeight markerUnits refX refY stdDeviation attributeName repeatCount keyTimes keySplines calcMode preserveAspectRatio filterUnits primitiveUnits pathLength baseFrequency numOctaves stitchTiles tableValues linearGradient radialGradient clipPath animateTransform animateMotion feGaussianBlur feOffset feMerge feMergeNode feFlood feComposite feBlend feColorMatrix feDropShadow feTurbulence feComponentTransfer feFuncR feFuncG feFuncB feFuncA feMorphology'.split(' ').map(w => [w.toLowerCase(), w]))
+const camel = w => CAMEL.get(w) || w
+const PAINT = new Set(['fill', 'stroke', 'stop-color', 'flood-color', 'color'])
+let arts = 0
+function artTag([tag, at, kids = []], pre, inks) {
+  if (/^(animate|set)/.test(tag) && calm.matches) return null
+  const e = svg(camel(tag))
+  for (const [k, v] of Object.entries(at)) {
+    if (PAINT.has(k) && !/^(none|url)/.test(v)) inks.push([e, k, v])
+    else e.setAttribute(camel(k), k === 'id' ? pre + v : k === 'href' ? '#' + pre + v.slice(1) : v.startsWith('url(#') ? 'url(#' + pre + v.slice(5) : v)
+  }
+  for (const c of kids) { const k = typeof c === 'string' ? document.createTextNode(c) : artTag(c, pre, inks); if (k) e.append(k) }
+  return e
+}
+function artOf(it, inks) {
+  const e = svg('svg', it.pc ? 'art piece' : 'art')
+  e.dataset.pre = `art${arts + 1}-`
+  if (it.over) e.style.overflow = 'hidden'
+  for (const [k, v] of [['x', it.x], ['y', it.y], ['width', it.w], ['height', it.h], ['viewBox', it.vb]]) e.setAttribute(k, v)
+  const g = artTag(it.art, `art${++arts}-`, inks)
+  if (g) e.append(g)
+  return e
+}
+/** A colour of a drawing. On a dark page the ground (`g#…`) turns dark like the paper it stands for. A thing stays as light or dark as it was next to other things, since that can be what the drawing is about: only the darkest greys come up a little, and the lightest go down. */
+function artTone(c) {
+  if (c[0] === '=') return tone(c.slice(1))
+  const h = /^[ag]#/.test(c) ? c.slice(1) : c
+  if (h[0] !== '#') return tone(h)
+  const rgb = hex(h.slice(0, 7))
+  if (mode !== 'dark') return rgb
+  const [L, C, a] = toLch(rgb), strong = clamp((C - 0.02) / 0.12, 0, 1)
+  if (c[0] === 'g') return fromLch([mix(mix(toLch(surface)[0], toLch(ink)[0], (1 - L) ** 0.85), clamp(L, 0.5, 0.82), strong), L > 0.8 && strong < 0.6 ? Math.min(C * 1.4, 0.1) : C, a])
+  return fromLch([mix(L < 0.6 ? 0.26 + 0.567 * L : 0.6 + (L - 0.6) * 0.65, clamp(L, 0.5, 0.84), strong), C, a])
+}
+const artCss = c => { const [r, g, b] = artTone(c).map(Math.round), a = /#.{8}$/.test(c) ? parseInt(c.slice(-2), 16) / 255 : 1; return a < 1 ? `rgba(${r}, ${g}, ${b}, ${n2(a)})` : css([r, g, b]) }
+
 function dress(n) {
   const p = n.p, it = p.it
+  if (p.g === 'art') { n.inks = []; n.e = artOf(it, n.inks); return n }
   if (p.g === 'text') {
     n.e = svg('text', (FONT[it.s] ? it.s : 'label') + (it.up ? ' up' : ''))
-    n.e.textContent = it.t
+    if (it.b) n.e.append(...it.b.map(([t, on]) => { const e = svg('tspan'); e.textContent = t; if (on) e.style.fontWeight = 650; return e })); else n.e.textContent = it.t
     if (big(it.s)) { n.e.style.fontSize = `calc(${big(it.s)[1]}px * var(--fit))`; n.e.style.fontWeight = big(it.s)[0] }
   } else {
     n.e = svg('path', p.edge ? 'edged' : p.g === 'shape' ? 'shape' : p.crisp && !p.wr ? 'crisp' : '')
@@ -730,16 +845,32 @@ function dress(n) {
 /** Marks keep their identity by id; labels by id and words; grid and ticks by being the same thing in the same place. */
 function keyed(list) {
   const keys = new Map(), count = new Map()
+  let drawn = 0
   for (const n of list) {
     const it = n.p.it
     let k
-    if (n.p.who !== undefined) k = (n.p.g === 'text' ? 'text ' + it.t : n.p.g === 'path' ? 'path' + (it.part ?? '') : 'fill') + '\n' + n.p.who
+    if (n.p.g === 'art' && !n.p.pc) { keys.set('art\n' + drawn++, n); continue }
+    if (n.p.who !== undefined) k = (n.p.pc ? 'piece' : n.p.g === 'text' ? 'text ' + it.t : n.p.g === 'path' ? 'path' + (it.part ?? '') : 'fill') + '\n' + n.p.who
     else k = JSON.stringify([it.k, it.t, it.s, it.x, it.y, it.w, it.h, it.d, it.c])
     const seen = count.get(k) || 0
     count.set(k, seen + 1)
     keys.set(k + '\n' + seen, n)
   }
   return keys
+}
+
+const NUMBER = /-?(?:\d+\.?\d*|\.\d+)(?:e-?\d+)?/g
+/** What is different between two states of one drawing and can move from the first to the second: level, place, angle, size, colour. `null` when it is another drawing. */
+function between(a, b, out = []) {
+  if (a.tagName !== b.tagName || a.childNodes.length !== b.childNodes.length) return null
+  for (const { name, value } of [...b.attributes]) {
+    const was = a.getAttribute(name) ?? (/opacity$/.test(name) ? '1' : null)
+    if (was === null || was === value || /art\d+-/.test(value) || value.includes('#')) continue
+    const form = value.replace(NUMBER, '#')
+    if (was.replace(NUMBER, '#') === form) out.push([b, name, was.match(NUMBER).map(Number), value.match(NUMBER).map(Number), form])
+  }
+  for (let i = 0; i < b.children.length; i++) if (!between(a.children[i], b.children[i], out)) return null
+  return out
 }
 
 const TIME = 360
@@ -750,13 +881,14 @@ let motion = null
 let feed = null, masked = 0, onScreen = true
 const grew = new Map()
 
-function show(scene, how, { time = TIME, flat: steady = false } = {}) {
+function show(scene, how, pacing) {
+  const { time = TIME, flat: steady = false } = pacing || {}
   if (how === 'flow') { move_on(scene, time, steady); return }
   const s = prepare(scene), first = !now
   drop()
   const old = [...nodes, ...leaving]
   const interrupted = !!motion
-  if (motion) { cancelAnimationFrame(motion.frame); for (const n of leaving) n.o *= motion.gone }
+  if (motion) { cancelAnimationFrame(motion.frame); for (const n of leaving) paint(n, n.rgb, n.o * motion.gone) }
   const moving = how === 'move' && !first && !calm.matches && document.visibilityState !== 'hidden'
   const from = moving ? keyed(old) : new Map()
   now = s
@@ -771,13 +903,16 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   const to = keyed(nodes), used = new Set()
   if (moving) for (const [k, n] of to) {
     const m = from.get(k)
-    if (m && m.geo) { n.was = m; used.add(m) }
+    if (m && n.p.g === 'art') { paint(n, colourOf(n.p), n.p.pc ? (n.p.it.o ?? 1) * (n.p.fade || 1) * dim(n.p) : 1); const turns = between(m.e, n.e); if (turns) { n.turns = turns; used.add(m) } } else if (m && m.geo) { n.was = m; used.add(m) }
   }
+  // From one moment to the next a word that changes is swapped at once, so that it can be read all the time.
+  if (moving && pacing) for (const [n, m] of swapped(nodes, old, used)) { n.was = m; used.add(m); m.o = (n.p.it.o ?? 1) * (n.p.fade || 1) * dim(n.p) }
   const paths = nodes.reduce((c, n) => c + (n.was && n.p.p ? 1 : 0), 0), fine = paths > 150 ? 16 : 48
   let i = 0
   for (const n of nodes) {
     const goal = colourOf(n.p), o = (n.p.it.o ?? 1) * (n.p.fade || 1) * dim(n.p), m = n.was
     if (n.e) group[n.p.layer].push(n.e)
+    if (n.turns) { if (n.turns.length) { const move = { n, turns: n.turns, wait: 0 }; moves.push(move); step(move, 0) }; n.o = o; n.turns = null; continue }
     if (n.head) group[n.p.layer].push(n.head)
     rest(n)
     if (m) {
@@ -794,13 +929,13 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
       n.was = null
       moves.push(move)
       // A halo in the colour of where the label is going would blot it out on the way.
-      if (n.p.g === 'text') n.e.removeAttribute('stroke')
+      if (n.p.g === 'text') { if (move.same) edges(n); else n.e.removeAttribute('stroke'); move.swift = !!pacing }
       step(move, 0)
-    } else if (moving) { paint(n, goal, 0); fresh.push([n, o]) }
+    } else if (moving && !(steady && n.p.g === 'text')) { paint(n, goal, 0); fresh.push([n, o]) }
     else paint(n, goal, o)
   }
   for (const m of moves) m.wait = i > 1 && !steady ? m.wait / i * 70 : 0
-  for (const m of old) if (moving && !used.has(m) && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
+  for (const m of old) if (moving && !used.has(m) && !(pacing && m.p.g === 'text') && m.o > 0.02 && (m.e || heavy)) { leaving.push(m); if (heavy && m.p.g === 'shape') m.e = null; if (m.e) ghosts.append(m.e); if (m.head) ghosts.append(m.head) }
   layers.main.append(ghosts)
   for (const [name, list] of Object.entries(group)) layers[name].append(...list)
   layers.front.append(heads, drawnOn, band, crossline); layers.back.append(underlay)
@@ -847,6 +982,23 @@ function show(scene, how, { time = TIME, flat: steady = false } = {}) {
   }
   run.frame = requestAnimationFrame(tick)
 }
+/** The words that take the place of others: of the same thing, in the same spot, or the same one in the row of all that are left in that look. */
+function swapped(nodes, old, used) {
+  const out = [], words = l => l.filter(n => n.p.g === 'text'), now = new Set(words(nodes).filter(n => !n.was)), had = new Set(words(old).filter(n => n.geo && !used.has(n)))
+  const look = it => it.s + (it.a || ''), ways = [it => it.id === undefined ? null : it.id + '\n' + look(it), it => [it.x, it.y, look(it)].join(), look]
+  for (const way of ways) {
+    const left = new Map(), count = new Map()
+    for (const m of had) { const k = way(m.p.it); if (k !== null) left.set(k, [...(left.get(k) || []), m]) }
+    for (const n of now) { const k = way(n.p.it); count.set(k, (count.get(k) || 0) + 1) }
+    for (const n of now) {
+      const k = way(n.p.it), l = left.get(k)
+      if (!l || !l.length || way === look && count.get(k) !== l.length + (l.taken || 0)) continue
+      l.taken = (l.taken || 0) + 1
+      const m = l.shift(); out.push([n, m]); now.delete(n); had.delete(m)
+    }
+  }
+  return out
+}
 /** While a picture plays, a pinned thing stays bright and the rest stands back. */
 let spot = null
 function dim(p) {
@@ -872,6 +1024,7 @@ function swarm([old, fresh], gone) {
     if (a === b && b === c && c === d) { if (a * 2 >= w - 0.01 && w === h) g.arc(x + a, y + a, a, 0, 7); else if (a) g.roundRect(x, y, w, h, a); else g.rect(x, y, w, h) } else g.roundRect(x, y, w, h, [a, b, c, d])
     if (n.p.edge) {
       g.globalAlpha = o * (!n.p.open ? 1 : n.p.wr.soft || n.p.wr.hatch ? 0.25 : 0)
+      if (n.p.shut) { g.globalAlpha = hides(o); g.fillStyle = css(surface) }
       g.fill()
       g.globalAlpha = o; g.strokeStyle = ink; g.lineWidth = n.p.edge
       g.stroke()
@@ -886,6 +1039,7 @@ function swarm([old, fresh], gone) {
   for (const n of fresh) put(n, 1)
 }
 function step(m, k) {
+  if (m.turns) { for (const [e, name, a, b, form] of m.turns) { let i = 0; e.setAttribute(name, form.replace(/#/g, () => { const v = k >= 1 ? b[i] : mix(a[i], b[i], k); i++; return +v.toFixed(3) })) } return }
   const n = m.n
   // Marks crossing each other in one colour stay apart by a hairline of background that comes and goes with the move.
   n.gap = 2 * Math.sin(Math.PI * k)
@@ -905,7 +1059,8 @@ function step(m, k) {
       else n.e.setAttribute('d', strokeOf(n.p, g))
     }
   }
-  paint(n, m.same ? m.rgb1 : blend(m.rgb0, m.rgb1, k), mix(m.o0, m.o1, k))
+  // Halfway between two colours a word would be as grey as what it stands on.
+  paint(n, m.same ? m.rgb1 : m.swift ? (k < 0.5 ? m.rgb0 : m.rgb1) : blend(m.rgb0, m.rgb1, k), mix(m.o0, m.o1, k))
 }
 const ROUND = 16, moves = p => p.g === 'path' && (p.it.mv || p.it.lap || p.it.go)
 const animate = (kind, o) => { const e = svg(kind); for (const k in o) e.setAttribute(k, o[k]); e.setAttribute('repeatCount', 'indefinite'); return e }
@@ -1010,7 +1165,7 @@ function fit(h) {
   if (!now) return
   const room = roomOf()
   // Small screens may draw a little larger than life; a wide scene is only ever made smaller.
-  scale = room ? Math.min(room / now.w, narrow ? 1.2 : 1) : 1
+  scale = room && picture.still ? room / now.w : room ? Math.min(room / now.w, views() === picture.narrow ? 1.31 : views() === picture.middle ? 1.25 : Math.max(1, 720 / now.w)) : 1
   // Past the point where words can be read, a picture slides sideways instead of shrinking.
   const slides = room > 0 && scale < 0.7
   if (slides) scale = 0.85
@@ -1061,13 +1216,15 @@ let zoom = null, zoomedOnce = false
 const framesOf = s => { const f = s && s.flame; if (!f) return null; if (!f.map) f.map = new Map(f.rows.map(r => [r[0], r])); return f.map }
 /** Whether one box lies under another, or is the same one. Starts and widths are parts in a million, with one decimal. */
 const under = (r, top) => r === top || r[3] > top[3] && r[1] >= top[1] - 0.06 && r[1] + r[2] <= top[1] + top[2] + 0.16
+const signs = new Intl.Segmenter()
 function fitted_name(name, amount, room) {
   const full = name + '  ' + amount
   if (textWidth(full, 'inside') <= room) return full
   if (textWidth(name, 'inside') <= room) return name
-  let n = name.length
-  while (n > 0 && textWidth(name.slice(0, n) + '…', 'inside') > room) n--
-  return n > 5 ? name.slice(0, n).trimEnd() + '…' : ''
+  // In the letters a reader sees, so that no accent or emoji is cut in two.
+  const letters = Array.from(signs.segment(name), q => q.segment)
+  while (letters.length && textWidth(letters.join('') + '…', 'inside') > room) letters.pop()
+  return letters.length > 5 ? letters.join('').trimEnd() + '…' : ''
 }
 /** The same picture with `id` across all of it, what it was called by above and what it calls below. */
 function zoomed(scene, id) {
@@ -1138,7 +1295,8 @@ function drawNotes(scene) {
     if (n.say) words.append(' ', el('small', '', n.say))
     b.hidden = !n.t && !n.say
     if (n.as) b.classList.add('unseen')
-    if (many && n.ids.length && !n.as) { const e = el('i', '', String(++k)); if (n.c) { e.style.background = css(tone(n.c)); e.style.color = css(against(n.c)) } b.append(e) }
+    if (many && n.ids.length && !n.as) b.append(numberOf(n, ++k))
+    if (n.key) { const e = el('i', 'key'); e.style.background = css(tone(n.c || 'other')); b.append(e) }
     b.append(words)
     if (!n.ids.length) return b
     b.type = 'button'
@@ -1161,28 +1319,49 @@ function drawNotes(scene) {
     return b
   }))
 }
+/** Whether the words of a note stand above the picture, by themselves or because they found no place in it. */
+const outside = n => !n.as || n.ids.length > 0 && n.as.every(t => t === 'mark') && !!(n.t || n.say) && !inPicture.has(notesOf().indexOf(n))
+/** The notes above the picture that have a number, on them and at what they are about: all of them when there are several, when one had to leave the picture, or when it has a colour that nothing else would show. */
+const countedNotes = () => { const l = notesOf().filter(n => n.ids.length && outside(n)); return l.length > 1 || l.some(n => n.as || n.c) ? l : [] }
 /** What the notes light up while nothing else is picked out. */
 function noteLight() {
-  const all = notesOf(), i = noted ?? (framesOf(now.scene) ? null : chosen), list = (i === null ? all : [all[i]]).filter(n => n && n.ids.length)
-  return list.length ? { ids: idsOf(list), box: 'note ' + (i ?? 'all') + zoom, notes: list } : null
+  const all = notesOf(), i = noted ?? (framesOf(now.scene) ? null : chosen)
+  // Words that stand beside their mark point at it already, so nothing else has to step back.
+  const list = (i === null ? all.filter(outside) : [all[i]]).filter(n => n && n.ids.length)
+  // A point of a line or a band is no piece of its own: what it lies on stays bright with it.
+  return list.length ? { ids: [...idsOf(list), ...list.flatMap(n => (n.at || []).map(q => q[0]))], box: 'note ' + (i ?? 'all') + zoom, notes: list } : null
+}
+/** The stretch of a line that a note is about, or a single point of it. */
+function drawStretch(g, n) {
+  // A date marked across the plot is no point of the lines it crosses.
+  if (n.in) return
+  for (const [id, d] of [...n.at || [], ...n.to && n.to.at || []]) {
+    const line = (now.byId.get(id) || []).find(p => p.g === 'path' && p.it.c !== 'axis'), one = !d.includes('L'), c = n.c ? tone(n.c) : line ? tone(line.it.c) : ink
+    const spot = d.slice(1).split('L')[0].split(' ')
+    for (const [paint, more] of [[surface, 3], [c, 0]]) {
+      const o = svg(one ? 'circle' : 'path')
+      if (one) { o.setAttribute('cx', spot[0]); o.setAttribute('cy', spot[1]); o.setAttribute('r', 5 + more / 2); o.setAttribute('fill', css(paint)) } else { o.setAttribute('d', d); o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(paint)); o.setAttribute('stroke-width', 4 + more); o.setAttribute('stroke-linecap', 'round'); o.setAttribute('stroke-linejoin', 'round') }
+      g.append(o)
+    }
+  }
+}
+/** The colour a note takes from what it is about, when that colour sets it apart from the rest. */
+function toneOf(n) {
+  if (n.c) return tone(n.c)
+  const seen = new Set(), here = new Set(), lit = new Set(idsOf([n]))
+  for (const [id] of n.at || []) lit.add(id)
+  for (const p of now.parts) if (p.g !== 'text' && p.layer === 'main' && forData(p.it.c)) { seen.add(p.it.c); if (lit.has(p.who)) here.add(p.it.c) }
+  const [c] = here
+  return !n.in && here.size === 1 && seen.size > 1 && /^(s\d|#|good|bad)/.test(c) ? tone(c) : ink
 }
 /** Outlines around what a note is about, and its number when there are several. */
 function drawBadges(g, list) {
-  const numbered = notesOf().filter(n => n.ids.length && !n.as)
+  const numbered = countedNotes()
   for (const n of list) {
     const own = n.c ? tone(n.c) : ink, on = n.c ? against(n.c) : surface
-    // The stretch of a line that a note is about, or a single point of it.
-    for (const [id, d] of [...n.at || [], ...n.to && n.to.at || []]) {
-      const line = (now.byId.get(id) || []).find(p => p.g === 'path' && p.it.c !== 'axis'), one = !d.includes('L'), c = n.c ? own : line ? tone(line.it.c) : ink
-      const spot = d.slice(1).split('L')[0].split(' ')
-      for (const [paint, more] of [[surface, 3], [c, 0]]) {
-        const o = svg(one ? 'circle' : 'path')
-        if (one) { o.setAttribute('cx', spot[0]); o.setAttribute('cy', spot[1]); o.setAttribute('r', 5 + more / 2); o.setAttribute('fill', css(paint)) } else { o.setAttribute('d', d); o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(paint)); o.setAttribute('stroke-width', 4 + more); o.setAttribute('stroke-linecap', 'round'); o.setAttribute('stroke-linejoin', 'round') }
-        g.append(o)
-      }
-    }
-    if (n.as) continue
-    if (n.at && n.at.length && numbered.length > 1) {
+    if (!outside(n)) continue
+    drawStretch(g, n)
+    if (n.at && n.at.length && numbered.length) {
       const pts = n.at[0][1].slice(1).split('L').map(q => q.split(' ').map(Number)), q = pts.length === 2 ? [(pts[0][0] + pts[1][0]) / 2, (pts[0][1] + pts[1][1]) / 2] : pts[pts.length >> 1]
       // Beside it where the name of the axis stands above.
       const high = q[1] < 36
@@ -1200,13 +1379,13 @@ function drawBadges(g, list) {
     }
     const p = parts[0], small = Math.max(p.b[2] - p.b[0], p.b[3] - p.b[1]) * scale
     // One speck in a large picture is only found with a ring around it.
-    if (numbered.length < 2 && small < 30 && parts.length < 4) {
+    if (!numbered.length && small < 30 && parts.length < 4) {
       const c = svg('circle')
       c.setAttribute('cx', (p.b[0] + p.b[2]) / 2); c.setAttribute('cy', (p.b[1] + p.b[3]) / 2); c.setAttribute('r', small / scale / 2 + 8)
       c.setAttribute('fill', 'none'); c.setAttribute('stroke', css(own)); c.setAttribute('stroke-width', 2)
       g.append(c)
     }
-    if (numbered.length < 2) continue
+    if (!numbered.length) continue
     const l = p.g === 'path' && p.f[0]
     badge(g, l ? l[l.length - 2] : p.b[2] - (p.it.k === 'dot' ? 0 : 5), l ? l[l.length - 1] : p.b[1] + (p.it.k === 'dot' ? 0 : 1), numbered.indexOf(n) + 1, own, on)
   }
@@ -1301,10 +1480,16 @@ function bentArrow(g, from, to, c, out) {
   return Array.from({ length: 15 }, (_, i) => on(i / 14))
 }
 function lined(t, style, room) {
-  const out = []
-  let line = ''
-  for (const w of t.split(/\s+/)) { const next = line ? line + ' ' + w : w; if (line && textWidth(next, style) > room) { out.push(line); line = w } else line = next }
-  if (line) out.push(line)
+  const wrap = most => {
+    const out = []
+    let line = ''
+    for (const w of t.split(/\s+/)) { const next = line ? line + ' ' + w : w; if (line && textWidth(next, style) > most) { out.push(line); line = w } else line = next }
+    if (line) out.push(line)
+    return out
+  }
+  // As narrow as it gets with as many lines, so that no word is left over at the end.
+  let out = wrap(room)
+  if (out.length > 1) for (let r = room - 8; r > room * 0.5; r -= 8) { const q = wrap(r); if (q.length > out.length) break; out = q }
   return out
 }
 /** Where an arrow meets a shape that doesn't fill its box, such as a slice or a country. */
@@ -1316,58 +1501,107 @@ function rimOf(n, b, from) {
   return best && least > 8 ? [best[0] + (from[0] - best[0]) / least * 4, best[1] + (from[1] - best[1]) / least * 4] : null
 }
 /** The best place for a note's words: near what they are about, on nothing that is read. */
-function placeWords(w, h, about, far, taken, inner, lit, zones) {
+function placeWords(w, h, about, far, taken, inner, lit, zones, under, wires) {
   const W = now.w, H = Math.max(now.h, shownHeight), [x0, y0, x1, y1] = about, list = []
-  const add = (x, y, cost) => { if (x >= 0 && y >= 0 && x + w <= W && y + h <= H) list.push([x, y, cost]) }
+  // Words stay in the part of the page they are about: lines from edge to edge divide those.
+  const cuts = now.parts.filter(p => p.it.k === 'rect' && p.it.c === 'grid' && p.it.h <= 1.5 && p.it.w >= W * 0.98).map(p => p.it.y), low = Math.max(0, ...cuts.filter(y => y <= (y0 + y1) / 2)), high = Math.min(H, ...cuts.filter(y => y > (y0 + y1) / 2))
+  // Over another panel of the same picture they would seem to be about that one.
+  const mid = [(x0 + x1) / 2, (y0 + y1) / 2], boxes = (now.scene.cuts || []).map(c => c.box).filter(Boolean), home = boxes.find(q => mid[0] >= q[0] - 1 && mid[0] <= q[2] + 1 && mid[1] >= q[1] - 1 && mid[1] <= q[3] + 1)
+  // The name of that panel stands over it and is part of it.
+  const others = home ? boxes.filter(q => q !== home && overlap(q, home) === 0).map(q => [q[0], q[1] - 24, q[2], q[3]]) : []
+  const add = (x, y, cost) => { if (x >= 0 && y >= low && x + w <= W && y + h <= high) list.push([x, y, cost]) }
+  // What a date stands for is written beside the top of its line.
+  if (inner && x1 - x0 < 1.5) for (const y of [y0 + 1, y0 + 1 + h * 0.6]) for (const [x, more] of [[x1 + 5, 0], [x0 - 5 - w, 0.01]]) add(x, y, more + (y - y0) / 400)
+  // Over a plot that is full from edge to edge there is room kept for them.
+  if (home) for (const x of [(x0 + x1 - w) / 2, x0, x1 - w, home[0]]) add(x, home[1] - h - 4, 0.12)
+  // Over a narrow one they may reach past its edges a little.
+  if (inner && x1 - x0 < w + 12 && x1 - x0 > 40 && w - (x1 - x0) < 40) for (const y of [y0 + 5, y1 - h - 5]) if (y1 - y0 >= h + 10) add((x0 + x1 - w) / 2, y, 0.03)
   if (inner && x1 - x0 >= w + 12) for (const y of [y0 + 5, y1 - h - 5]) if (y1 - y0 >= h + 10) for (const x of [(x0 + x1 - w) / 2, x0 + 7, x1 - w - 7]) add(x, y, 0)
-  for (const [k, gap] of (far ? [30, 46, 66, 92, 126, 170] : [7, 18, 34, 56, 86, 124]).entries()) {
+  for (const [k, gap] of (far ? [30, 46, 66, 92, 126, 170] : [7, 18, 34, 56, 86, 124, 165, 210]).entries()) {
     const cost = 0.05 + k * 0.09
     // Beside something tall the words can stand anywhere along it.
     if (y1 - y0 > h * 3) for (const x of [x1 + gap, x0 - gap - w]) for (let y = y0 + h; y < y1 - h; y += Math.max(16, (y1 - y0) / 10)) add(x, y, cost + 0.02 + (y - y0) / (y1 - y0) * 0.1)
-    for (const y of [y0 - gap - h, y1 + gap]) for (const [x, more] of [[(x0 + x1 - w) / 2, 0], [x0, 0.01], [x1 - w, 0.01], [x0 - w - gap * 0.6, 0.05], [x1 + gap * 0.6, 0.05], [clamp((x0 + x1 - w) / 2, 2, W - w - 2), 0.04]]) add(x, y, cost + more)
+    // Where a row made room below it, that is where they go.
+    for (const y of [y0 - gap - h, y1 + gap]) for (const [x, more] of [[(x0 + x1 - w) / 2, 0], [x0, 0.01], [x1 - w, 0.01], [x0 - w - gap * 0.6, 0.05], [x1 + gap * 0.6, 0.05], [clamp((x0 + x1 - w) / 2, 2, W - w - 2), 0.04]]) add(x, y, cost + more + (under && y < y0 ? 0.3 : 0))
     for (const x of [x1 + gap, x0 - gap - w]) for (const [y, more] of [[(y0 + y1 - h) / 2, 0.02], [y0, 0.03], [y1 - h, 0.03]]) add(x, y, cost + more)
   }
   let best = null, least = Infinity
   const parts = now.parts.filter(p => (p.layer !== 'back' || p.g === 'text') && !p.off)
+  const small = parts.length > 1500 ? [] : parts.filter(p => p.g !== 'text' && p.g !== 'path' && p.b[2] - p.b[0] <= 14 && p.b[3] - p.b[1] <= 14).map(p => p.b)
+  // Nor may that line run through another bar or box on its way, and through words or a number least of all.
+  const solid = parts.length > 1500 ? [] : parts.filter(p => p.g !== 'path' && p.g !== 'area' && !lit.has(p.who) && (p.g === 'text' || p.b[2] - p.b[0] > 14 || p.b[3] - p.b[1] > 14))
   for (const [x, y, cost] of list) {
     const b = [x - 3, y - 2, x + w + 3, y + h + 2], all = (b[2] - b[0]) * (b[3] - b[1])
     let sum = cost
-    if (cost > 0.2) { const p = edgeTo(b, (x0 + x1) / 2, (y0 + y1) / 2), z = edgeTo(about, ...p); if (taken.some(q => overlap(q, about) === 0 && enters(...p, ...z, q))) sum += 0.8 }
+    if (cost > 0.2) {
+      const p = edgeTo(b, (x0 + x1) / 2, (y0 + y1) / 2), z = edgeTo(about, ...p)
+      if (taken.some(q => overlap(q, about) === 0 && enters(...p, ...z, q))) sum += taken.some(q => q.said && enters(...p, ...z, q)) ? 4 : 0.8
+      // The thin line that will lead there shouldn't run over another point, which would seem to be the one that is meant.
+      if (!inner && small.some(q => overlap(q, about) === 0 && enters(...p, ...z, q))) sum += 0.45
+    }
+    // The line of another note would strike these words through.
+    for (const q of wires) if (enters(...q, b)) sum += 4
     for (const q of zones) sum += overlap(b, q) / all * 0.8
+    for (const q of others) sum += overlap(b, q) / all * 4
+    for (const q of now.plates) if (overlap(q.b, about) === 0 || x0 < q.b[0]) sum += overlap(b, q.b) > 0 ? 6 : 0
     for (const q of taken) sum += overlap(b, q) / all * 14 + (overlap(b, q) > 0 ? 5 : 0)
     for (const p of parts) {
       if (sum >= least) break
       const o = p.b
       if (o[0] > b[2] || o[2] < b[0] || o[1] > b[3] || o[3] < b[1]) continue
       const mine = lit.has(p.who)
-      if (p.g === 'text') sum += (mine ? 3 : 1.6) * overlap(b, o) / all + (mine ? 2.4 : 2)
+      if (p.g === 'text' && /^F(1[7-9]|[2-9]\d)$/.test(p.it.s)) sum += 8
+      else if (p.g === 'text') sum += (mine ? 3 : 1.6) * overlap(b, o) / all + (mine ? 2.4 : 2)
+      else if (under && p.it.c === 'grid') continue
       else if (p.g === 'path') { let hits = 0; for (const l of p.f) for (let k = 2; k < l.length && hits < 6; k += 2) if (enters(l[k - 2], l[k - 1], l[k], l[k + 1], b)) hits++; sum += (mine ? 0.7 : 0.16) * Math.min(hits, 6) }
-      else sum += (mine ? 1.6 : 0.4) * overlap(b, o) / all + (mine ? 0.3 : 0.05)
+      // A bar under the words can't be compared any more, and a dot under them is gone.
+      else if (o[2] - o[0] > 12 && o[3] - o[1] > 8) { const on = lainOn(p, b) / all; if (on) sum += (mine ? 1.8 : 1.5) * on + (mine ? 0.35 : 0.3) }
+      else sum += (mine ? 1.6 : 0.6) * overlap(b, o) / all + (mine ? 0.3 : 0.22)
     }
-    if (sum < least) { least = sum; best = [x, y] }
+    if (sum < least && !inner && !far && solid.length) {
+      const p = edgeTo(b, (x0 + x1) / 2, (y0 + y1) / 2), z = edgeTo(about, ...p)
+      if (Math.hypot(p[0] - z[0], p[1] - z[1]) > 16 && (solid.some(q => overlap(q.b, about) === 0 && enters(...p, ...z, q.b)))) sum += solid.some(q => q.g === 'text' && enters(...p, ...z, q.b)) ? 2 : 1.2
+    }
+    if (sum < least) { least = sum; best = [x, y, sum - cost, sum] }
   }
   return best
 }
+/** How much of a box lies on a piece. The outline of a filled area says little about where it is, so that one is felt at 20 spots. */
+function lainOn(p, b) {
+  if (p.g !== 'area' || !overlap(b, p.b)) return overlap(b, p.b)
+  let hits = 0
+  for (const u of [0.05, 0.28, 0.5, 0.72, 0.95]) for (const v of [0.08, 0.36, 0.64, 0.92]) if (within(p.f, mix(b[0], b[2], u), mix(b[1], b[3], v))) hits++
+  return hits / 20 * (b[2] - b[0]) * (b[3] - b[1])
+}
+/** How much of a box lies on bars, cells and other solid pieces. */
+function covered(b) {
+  let sum = 0
+  for (const p of now.parts) if (p.g !== 'text' && p.g !== 'path' && !p.off && p.layer !== 'back' && p.b[2] - p.b[0] > 12 && p.b[3] - p.b[1] > 8) sum += lainOn(p, b)
+  return sum / ((b[2] - b[0]) * (b[3] - b[1]))
+}
+const thin = b => b[2] - b[0] < 1.5 || b[3] - b[1] < 1.5
 function drawMarkup() {
   drawnOn.replaceChildren(); underlay.replaceChildren()
   // A picture opens with its notes on it; later ones come in softly.
   drawnOn.classList.toggle('later', performance.now() > 1500)
   inPicture = new Set()
   if (!now) return
-  const list = notesOf(), taken = [], works = [], k = scale < 1 ? 1 / Math.max(scale, 0.6) : 1
+  const list = notesOf(), taken = [], wires = [], works = [], k = scale < 1 ? 1 / Math.max(scale, 0.6) : 1
   for (const [i, n] of list.entries()) {
     if (!n.as) continue
-    const g = svg('g'), own = n.c ? tone(n.c) : ink, has = w => n.as.includes(w), lit = new Set(idsOf([n]))
+    const g = svg('g'), own = toneOf(n), has = w => n.as.includes(w), lit = new Set(idsOf([n]))
     const aim = placesOf(n), spans = n.in || [], goal = n.to ? gathered(placesOf(n.to), new Set(n.to.ids)) : []
     if (!aim.length && !spans.length) continue
     g.dataset.note = i
+    drawStretch(g, n)
     const inside = b => [Math.max(b[0], 1), Math.max(b[1], 1), Math.min(b[2], now.w - 1), b[3]]
     const around = spans.length && !has('arrow') ? spans : gathered(aim.length ? aim : spans, new Set(n.ids))
     // A band runs through the whole plot; without one it is a wash over the thing itself.
     if (has('band')) for (const b of spans.length ? spans : around) {
       const rooms = spans.length ? [b] : (n.rooms || []).filter(r => overlap(grown(r, 6), grown(b, 1)) > 0), pad = 3
-      if (b[2] - b[0] < 1.5 || b[3] - b[1] < 1.5) { inkLine(g, `M${n2(b[0])} ${n2(b[1])}L${n2(b[2])} ${n2(b[3])}`, own, 1.75); continue }
-      for (const r of rooms.length ? rooms : [grown(b, 4)]) washOver(spans.length || !rooms.length ? r : n.flat ? [r[0], b[1] - pad, r[2], b[3] + pad] : [b[0] - pad, r[1], b[2] + pad, r[3]], own, n.c ? 0.16 : 0.08, spans.length ? 0 : 2)
+      // One day or one value is a thin dashed line, which can't be taken for data.
+      if (thin(b)) { inkLine(g, `M${n2(b[0])} ${n2(b[1])}L${n2(b[2])} ${n2(b[3])}`, n.c ? own : blend(surface, ink, 0.62), 1.25); g.lastChild.setAttribute('stroke-dasharray', '4 4'); continue }
+      for (const r of rooms.length ? rooms : [grown(b, 4)]) washOver(spans.length || !rooms.length ? (n.run ? [r[0], r[1], r[2], n.run] : r) : n.flat ? [r[0], b[1] - pad, r[2], b[3] + pad] : [b[0] - pad, r[1], b[2] + pad, r[3]], own, n.c ? (spans.length ? 0.09 : 0.16) : spans.length ? 0.06 : 0.08, spans.length ? 0 : 2)
     }
     if (has('highlight')) for (const b of around) washOver(inside(grown(b, 4)), n.c ? own : mode === 'dark' ? [214, 158, 20] : [255, 214, 64], mode === 'dark' ? 0.3 : 0.38, 5)
     let edge = around
@@ -1406,20 +1640,34 @@ function drawMarkup() {
       mid = mid && mid[7]
     }
     taken.push(...edge.map(b => (spans.includes(b) || has('band') ? [b[0], b[1], b[0], b[1]] : b)))
-    works.push({ n, i, g, own, edge, lit, mid, spans, pointing: has('arrow') && !goal.length, inner: spans.length > 0 && !goal.length })
+    works.push({ n, i, g, own, edge, lit, mid, spans, pointing: has('arrow') && !goal.length, inner: spans.length > 0 && !goal.length && spans.some(b => b[2] - b[0] > 40 || b[3] - b[1] > 40) })
   }
   for (const { n, i, g, own, edge, lit, mid, inner, pointing } of works) {
     drawnOn.append(g)
     const big = edge.reduce((a, b) => (!a || (b[2] - b[0]) * (b[3] - b[1]) > (a[2] - a[0]) * (a[3] - a[1]) ? b : a), null)
-    const room = Math.min(now.w * 0.46, 220) , said = n.t ? lined(n.t, 'strong', room) : [], more = n.say ? lined(n.say, 'label', room) : []
-    if (!said.length && !more.length) { inPicture.add(i); continue }
-    const w = Math.max(...said.map(t => textWidth(t, 'strong')), ...more.map(t => textWidth(t, 'label'))) * k + 10, h = (said.length * 16 + more.length * 15) * k + 6
-    const about = mid ? [mid[0] - 4, mid[1] - 4, mid[0] + 4, mid[1] + 4] : big
-    const at = placeWords(w, h, about, pointing, taken, inner, lit, works.filter(q => q.i !== i).flatMap(q => q.spans))
-    if (!at) continue
+    if (!n.t && !n.say) { inPicture.add(i); continue }
+    const about = mid ? [mid[0] - 4, mid[1] - 4, mid[0] + 4, mid[1] + 4] : big, others = works.filter(q => q.i !== i).flatMap(q => q.spans), within = (big[2] - big[0]) / k - 20
+    // Words about a stretch may also be cut to its width, to stand inside it.
+    let said, more, w, h, at = null
+    for (const room of [Math.min(now.w * 0.46, 220), ...inner && within >= 34 && within < 220 ? [Math.max(within, 84)] : [], 124]) {
+      // Folded narrower only when they find no good place as they are.
+      if (room === 124 && (!said || at && at[3] < 0.6 || w <= 124)) continue
+      const a = n.t ? lined(n.t, 'strong', room) : [], b = n.say ? lined(n.say, 'label', room) : [], wide = Math.max(...a.map(t => textWidth(t, 'strong')), ...b.map(t => textWidth(t, 'label'))) * k + 10, high = (a.length * 16 + b.length * 15) * k + 6
+      const q = a.length + b.length > 6 ? null : placeWords(wide, high, about, pointing, taken, inner, lit, others, n.under, wires)
+      if (!said || q && (!at || q[3] < at[3])) { said = a; more = b; w = wide; h = high; at = q }
+    }
+    // Words over other words can't be read at all.
+    if (at) { const b = [at[0], at[1], at[0] + w, at[1] + h]; if (now.parts.some(p => p.g === 'text' && !p.off && overlap(b, p.b) > 0.2 * (p.b[2] - p.b[0]) * (p.b[3] - p.b[1]))) at = null }
+    // Where there is only the choice of what to cover, the words go above the picture.
+    if (!at || n.as.length === 1 && n.as[0] === 'mark' && !inner && (at[2] >= 1.6 || covered([at[0], at[1], at[0] + w, at[1] + h]) > 0.35)) continue
     inPicture.add(i)
+    // A line under each part they are about, where the parts stand side by side.
+    if (n.under && at[1] >= big[3]) for (const q of edge) if (Math.abs(q[3] - big[3]) < 2) inkLine(g, `M${n2(q[0] + 2)} ${n2(q[3] + 4)}H${n2(q[2] - 2)}`, own, 2)
     const b = [at[0], at[1], at[0] + w, at[1] + h], c = svg('g', 'callout'), back = svg('path')
-    back.setAttribute('d', roundBox(b, 4)); back.setAttribute('fill', css(surface)); back.setAttribute('fill-opacity', 0.86)
+    // Letters keep a rim in the colour of the paper; only over something solid do they get a ground of their own.
+    const midst = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], paper = paperBy({ wash: now.parts.filter(p => p.layer === 'back' && p.g === 'shape' && p.it.c && (p.it.o ?? 1) < 0.25 && p.b[0] < midst[0] && p.b[2] > midst[0] && p.b[1] < midst[1] && p.b[3] > midst[1]) })
+    const washed = works.find(q => q.n.as.includes('band') && q.spans.some(s => !thin(s) && s[0] <= midst[0] && s[2] >= midst[0] && s[1] <= midst[1] && (q.n.run || s[3]) >= midst[1])), rim = washed ? blend(paper, washed.own, washed.n.c ? 0.09 : 0.06) : paper
+    back.setAttribute('d', roundBox(b, 4)); back.setAttribute('fill', css(paper)); back.setAttribute('fill-opacity', covered(b) > 0.02 ? 0.86 : 0)
     c.append(back)
     let y = at[1] + 3
     const middle = Math.abs((b[0] + b[2]) / 2 - (about[0] + about[2]) / 2) < 4, x = middle ? at[0] + w / 2 : b[2] <= about[0] ? b[2] - 5 : at[0] + 5, side = middle ? 'middle' : b[2] <= about[0] ? 'end' : 'start'
@@ -1428,15 +1676,17 @@ function drawMarkup() {
       y += tall * k
       e.setAttribute('x', n2(x)); e.setAttribute('y', n2(y - 4 * k)); e.setAttribute('text-anchor', side)
       if (k !== 1) e.style.fontSize = 12 * k + 'px'
-      e.setAttribute('fill', css(style === 'strong' ? readable(own) : tone('soft')))
+      e.setAttribute('fill', css(style === 'strong' ? (n.c ? readable(own) : ink) : tone('soft')))
+      e.setAttribute('stroke', css(rim)); e.setAttribute('stroke-width', 4)
       e.textContent = t
       c.append(e)
     }
     // An arrow leads from the words to every place; words that ended up further off get a thin line.
     if (pointing) for (const q of edge.slice(0, 6)) { const z = [(q[0] + q[2]) / 2, (q[1] + q[3]) / 2], near = edgeTo(grown(b, 1), ...z); bentArrow(g, near, rimOf(n, q, near) || edgeTo(grown(q, 4), ...near), own) }
-    else if (!mid && !inner) { const p = edgeTo(b, (big[0] + big[2]) / 2, (big[1] + big[3]) / 2), q = edgeTo(big, ...p); if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 16) inkLine(g, `M${n2(p[0])} ${n2(p[1])}L${n2(q[0])} ${n2(q[1])}`, own, 1.25, true) }
+    else if (!mid && !inner) { const p = edgeTo(b, (big[0] + big[2]) / 2, (big[1] + big[3]) / 2), q = edgeTo(big, ...p); if (Math.hypot(p[0] - q[0], p[1] - q[1]) > 16) { wires.push([...p, ...q]); inkLine(g, `M${n2(p[0])} ${n2(p[1])}L${n2(q[0])} ${n2(q[1])}`, own, 1.25, true) } }
+    else if (!mid && big[2] - big[0] > 1.5) { const right = b[0] - big[2], left = big[0] - b[2], y = (b[1] + b[3]) / 2; if (Math.max(right, left) > 24 && y > big[1] && y < big[3]) inkLine(g, right > 0 ? `M${n2(b[0])} ${n2(y)}H${n2(big[2])}` : `M${n2(b[2])} ${n2(y)}H${n2(big[0])}`, own, 1.25, true) }
     g.append(c)
-    taken.push(grown(b, 2))
+    taken.push(Object.assign(grown(b, 2), { said: true }))
     c.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch') { noted = i; light() } })
     c.addEventListener('pointerleave', () => { noted = null; light() })
     for (const k of ['pointerdown', 'pointerup', 'pointermove']) c.addEventListener(k, e => e.stopPropagation())
@@ -1450,10 +1700,25 @@ function readable(c) {
   for (let k = 0; k < 8 && contrast(q, surface) < 4.5; k++) q = blend(q, ink, 0.2)
   return q
 }
+/** The number of a note, in its colour. */
+function numberOf(n, k) {
+  const e = el('i', '', String(k))
+  if (n.c) { e.style.background = css(tone(n.c)); e.style.color = css(against(n.c)) }
+  return e
+}
 /** Words that stand in the picture aren't repeated above it. */
 function placedNotes() {
   let above = 0
-  for (const [i, b] of [...top.notes.children].entries()) { b.classList.toggle('unseen', inPicture.has(i)); if (!inPicture.has(i) && !b.hidden) above++ }
+  const list = notesOf(), counted = countedNotes(), strayed = counted.length === 1 || counted.some(n => n.as)
+  for (const [i, b] of [...top.notes.children].entries()) {
+    const n = list[i]
+    b.classList.toggle('unseen', inPicture.has(i))
+    if (!inPicture.has(i) && !b.hidden) above++
+    // Words that had to leave the picture get a number in their colour, and so do the others beside them.
+    if (n && (n.as || strayed)) b.querySelector('i:not(.key)')?.remove()
+    if (strayed && counted.includes(n)) b.prepend(numberOf(n, counted.indexOf(n) + 1))
+  }
+  if (above) top.notes.hidden = false
   top.notes.classList.toggle('none', !above && notesOf().length > 0 && notesOf().every(n => n.as))
 }
 function badge(g, x, y, no, own, on) {
@@ -1560,11 +1825,22 @@ function light() {
   const wide = p => Math.max(p.b[2] - p.b[0], p.b[3] - p.b[1]) * scale
   // A height among contours, or one thing in a crowd, gets a line around it. Dimming the whole picture for each of hundreds would only flicker.
   const height = /^level\//.test(pick.id), quiet = height || free && s.many && own.length > 0 && far.size <= same.length
+  const reached = p => far.get(p) ?? (p.who !== undefined ? far.get(p.who) : undefined)
+  // A box that lights up is drawn over the picture, so what it holds has to come along or it would be hidden.
+  const within_lit = new Map()
+  if (!quiet && !flames) for (const p of s.parts) {
+    if (p.layer !== 'main' || p.it.k !== 'rect') continue
+    const hop = reached(p)
+    if (hop !== undefined) for (const q of inside(s, p)) if (!within_lit.has(q)) within_lit.set(q, hop)
+  }
   let links = false
   if (!quiet) for (const n of nodes) {
-    const p = n.p, hop = far.get(p) ?? (p.who !== undefined ? far.get(p.who) : undefined)
+    const p = n.p, hop = reached(p) ?? within_lit.get(p)
     if (hop === undefined || p.layer !== 'main') continue
     if (p.it.ends) links = true
+    // A drawn piece comes with the outline that is pointed at, once.
+    if (p.pc) continue
+    if (p.it.of) { const c = p.it.more ? null : shapeOf(p); if (c) g.append(c); continue }
     for (const e of n.head ? [n.e, n.head] : [n.e]) {
       const c = e.cloneNode(true)
       if (pinned && hop > 0) { c.classList.add('hop'); c.style.animationDelay = Math.min(hop * 70, 700) + 'ms' }
@@ -1576,7 +1852,7 @@ function light() {
     if (moves(p) && !(calm.matches && p.it.mv)) g.append(traffic(p))
   }
   // Of circles in circles only the outermost needs a line around it.
-  const filled = own.filter(p => p.g === 'shape' || p.g === 'area' || height), covers = (q, p) => q !== p && q.b[0] <= p.b[0] + 1 && q.b[1] <= p.b[1] + 1 && q.b[2] >= p.b[2] - 1 && q.b[3] >= p.b[3] - 1 && (q.i > p.i || wide(q) > wide(p) + 1)
+  const filled = own.filter(p => (p.g === 'shape' || p.g === 'area' || height) && !p.it.more), covers = (q, p) => q !== p && q.b[0] <= p.b[0] + 1 && q.b[1] <= p.b[1] + 1 && q.b[2] >= p.b[2] - 1 && q.b[3] >= p.b[3] - 1 && (q.i > p.i || wide(q) > wide(p) + 1)
   let ringed = filled.filter(p => !free || height || filled.length > 40 || !filled.some(q => covers(q, p)))
   if (quiet && !height) {
     // What is only a few pixels wide gets a ring, and small pieces that touch share one.
@@ -1593,9 +1869,36 @@ function light() {
     o.setAttribute('fill', 'none'); o.setAttribute('stroke', css(ink)); o.setAttribute('stroke-width', 1.5)
     g.append(o)
   }
+  // At rest a chart keeps all its colours, since they are what is read; the ring around what a note is about finds it. In a diagram the rest steps back.
+  const rests = pick.notes && noted === null && chosen === null && (now.scene.ramp || (now.scene.cuts || []).some(c => c.x || c.y) || now.parts.some(p => p.g === 'text' && p.it.s === 'tick'))
+  const left = quiet || rests ? '' : pick.notes ? (pick.notes.every(n => n.as) ? 0.5 : 0.35) : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
+  // What a note is about stands out for as long as the page is open, so the words of the rest have to be read as well.
+  if (pick.notes && left) for (const n of nodes) {
+    const p = n.p
+    if (p.g !== 'text' || p.layer !== 'main' || p.off || reached(p) !== undefined || within_lit.has(p)) continue
+    const c = n.e.cloneNode(true), rgb = stepped(p, left)
+    c.setAttribute('fill', css(rgb)); c.removeAttribute('stroke'); c.removeAttribute('opacity'); c.classList.add('still'); g.prepend(c)
+  }
   if (pick.notes) drawBadges(g, pick.notes)
   layers.over.append(g)
-  layers.main.style.opacity = quiet ? '' : pick.notes ? (pick.notes.every(n => n.as) ? 0.5 : 0.35) : free ? (pinned || pick.tone || pick.ids ? 0.2 : far.size > same.length ? 0.28 : 0.45) : pinned || pick.tone || pick.ids ? 0.14 : links ? 0.3 : 0.45
+  layers.main.style.opacity = left
+}
+/** The colour of words that step back with what they stand on, of which `left` is still to be seen: as soft as can be and still be read. */
+function stepped(p, left) {
+  const on = p.g === 'text' && p.on && p.on !== 'surface' ? blend(surface, fillOf(p.on), left) : surface, full = onFill(on)
+  for (const k of [0.62, 0.72, 0.84]) { const c = blend(on, full, k); if (contrast(c, on) >= 4.5) return c }
+  return full
+}
+/** One shape of a drawing by itself, with the groups around it for their places. */
+function shapeOf(p) {
+  if (p.it.of === '*') { const n = nodes.find(n => n.p.pc && n.p.i === p.i - 1), c = n && n.e.cloneNode(true); if (c) c.removeAttribute('opacity'); return c }
+  const art = nodes.find(n => n.p.g === 'art' && n.p.b[0] <= p.b[2] && n.p.b[2] >= p.b[0] && n.p.b[1] <= p.b[3] && n.p.b[3] >= p.b[1] && n.e.querySelector(`[id="${CSS.escape(n.e.dataset.pre + p.it.of)}"]`))
+  if (!art) return null
+  const e = art.e.querySelector(`[id="${CSS.escape(art.e.dataset.pre + p.it.of)}"]`)
+  let c = e.cloneNode(true)
+  for (let up = e.parentNode; up; up = up === art.e ? null : up.parentNode) { const w = up.cloneNode(false); w.append(c); c = w }
+  for (const q of [c, ...c.querySelectorAll('[id]')]) q.removeAttribute('id')
+  return c
 }
 /** The legend and the ramp answer too. */
 function mark(pick) {
@@ -1604,9 +1907,9 @@ function mark(pick) {
   for (const [t, b] of legendTones) { b.classList.toggle('on', t === c); b.setAttribute('aria-pressed', String(!!pinned && pinned.tone === t)) }
   if (!top.ramp.hidden && rampAt) {
     const id = hovered && !hovered.cross ? hovered.id : pinned && pinned.id
-    const q = id !== undefined && id !== null && (now.byId.get(id) || []).map(p => /^(q|d)(-?[\d.]+)$/.exec(p.it.c)).find(Boolean)
+    const q = id !== undefined && id !== null && (now.byId.get(id) || []).map(p => /^(q|d|w)(-?[\d.]+)$/.exec(p.it.c)).find(Boolean)
     rampAt.hidden = !q
-    if (q) rampAt.style.left = (q[1] === 'q' ? +q[2] : (+q[2] + 100) / 2) + '%'
+    if (q) rampAt.style.left = (q[1] !== 'd' ? +q[2] : (+q[2] + 100) / 2) + '%'
   }
 }
 function drop() {
@@ -1637,13 +1940,18 @@ function nearest(x, y) {
   const p = closest(x, y)
   return p && now.cover.some(q => q.i > p.i && x >= q.b[0] && x <= q.b[2] && y >= q.b[1] && y <= q.b[3] && (q.g === 'shape' || within(q.f, x, y))) ? null : p
 }
+/** The plate of a picture that lies on another, where this place is on one. */
+const plateAt = (x, y) => now.plates.findLast(p => x >= p.b[0] && x <= p.b[2] && y >= p.b[1] && y <= p.b[3])
+/** Whether a mark can be meant from here: on a plate only what is on it, and beside one nothing of it. */
+const inReach = (p, on) => !now.plates.length || (on ? p.i > on.i && (p.b[0] + p.b[2]) / 2 >= on.b[0] && (p.b[0] + p.b[2]) / 2 <= on.b[2] && (p.b[1] + p.b[3]) / 2 >= on.b[1] && (p.b[1] + p.b[3]) / 2 <= on.b[3] : !now.plates.some(q => p.i > q.i && p.b[0] >= q.b[0] - 1 && p.b[2] <= q.b[2] + 1 && p.b[1] >= q.b[1] - 1 && p.b[3] <= q.b[3] + 1))
 /** The mark under the pointer, or the nearest small one within a 24 px target. */
 function closest(x, y) {
   const reach = 12 / scale
   let under = null, near = null, close = reach
+  const on = plateAt(x, y)
   for (const p of now.pick) {
     const b = p.b
-    if (x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach) continue
+    if (x < b[0] - reach || x > b[2] + reach || y < b[1] - reach || y > b[3] + reach || !inReach(p, on)) continue
     if (p.it.k === 'dot' || speck(p)) {
       const half = Math.max(b[2] - b[0], b[3] - b[1]) / 2, d = Math.hypot(x - (b[0] + b[2]) / 2, y - (b[1] + b[3]) / 2)
       if (d <= Math.max(p.it.k === 'dot' ? reach : 8 / scale, half)) { const over = d <= half ? d / 1000 : d; if (over <= close) { close = over; near = p } }
@@ -1667,8 +1975,9 @@ function yAt(p, x) {
   }
 }
 function crossUnder(x, y) {
+  const on = plateAt(x, y)
   for (const c of now.cross) {
-    if (x < c.x0 - 6 || x > c.x1 + 6 || y < c.y0 || y > c.y1) continue
+    if (x < c.x0 - 6 || x > c.x1 + 6 || y < c.y0 || y > c.y1 || on && (c.x0 < on.b[0] || c.x1 > on.b[2] || c.y0 < on.b[1] || c.y1 > on.b[3])) continue
     let i = 0
     c.stops.forEach((s, k) => { if (Math.abs(s[0] - x) < Math.abs(c.stops[i][0] - x)) i = k })
     return { cross: c, i, y }
@@ -1779,7 +2088,10 @@ function readCross({ cross, i, y }) {
   const [x, name] = cross.stops[i]
   const read = c => {
     const line = svg('path', 'crisp'), stop = c === cross ? cross.stops[i] : c.stops.find(s => s[1] === name && Math.abs(s[0] - x) < 1)
-    line.setAttribute('d', `M${n2(x)} ${c.y0}V${c.y1}`)
+    // The line passes behind a picture that lies on this one.
+    let d = '', from = c.y0
+    for (const q of now.plates.filter(q => x > q.b[0] && x < q.b[2] && q.b[1] > c.y0 - 1 && q.b[3] < c.y1 + 1).sort((a, b) => a.b[1] - b.b[1])) { d += `M${n2(x)} ${from}V${n2(q.b[1])}`; from = n2(q.b[3]) }
+    line.setAttribute('d', d + `M${n2(x)} ${from}V${c.y1}`)
     line.setAttribute('stroke', css(tone('axis')))
     crossline.append(line)
     return (stop ? stop[2] : []).map(([tint, t, v, high, half]) => {
@@ -1902,17 +2214,32 @@ function readSpan(cross, i, j) {
   showHeld(list)
   return [list[0].textContent, ...rows.map(r => `${r.t} ${r.a} to ${r.b}, ${change(r.a, r.b, r.plus)}`)].join(', ')
 }
+/** Marks that can be gathered by dragging: shapes, and the outlines on a map. */
+const gathers = p => p.g === 'shape' || (p.g === 'area' && !(p.it.of && p.it.c === 'land') && p.who !== undefined && (now.scene.cuts || []).some(c => c.who))
+/** Whether any of an outline lies in the box: an edge of it runs through, or the box is inside as a whole. */
+const reaches = (p, [x0, y0, x1, y1]) => p.f.some(l => {
+  for (let i = 0, j = l.length - 2; i + 1 < l.length; j = i, i += 2) {
+    // The part of the edge that is between the sides, then of that what is between top and foot.
+    let a = 0, b = 1
+    for (const [from, to, lo, hi] of [[l[j], l[i], x0, x1], [l[j + 1], l[i + 1], y0, y1]]) {
+      if (from === to) { if (from < lo || from > hi) b = -1; continue }
+      const u = (lo - from) / (to - from), v = (hi - from) / (to - from)
+      a = Math.max(a, Math.min(u, v)); b = Math.min(b, Math.max(u, v))
+    }
+    if (a <= b) return true
+  }
+}) || within(p.f, (x0 + x1) / 2, (y0 + y1) / 2)
 function readGroup(box) {
   const s = now, ids = new Set()
   let all = 0
   const every = new Set()
   for (const p of s.pick) {
-    if (p.g !== 'shape' || p.it.c === 'frame') continue
+    if (!gathers(p) || p.it.c === 'frame') continue
     if (!every.has(p.who)) { every.add(p.who); all++ }
     const b = p.b, x = (b[0] + b[2]) / 2, y = (b[1] + b[3]) / 2
-    if (p.it.k === 'dot' ? x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3] : b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1]) ids.add(p.who)
+    if (p.g === 'area' ? reaches(p, box) : p.it.k === 'dot' ? x >= box[0] && x <= box[2] && y >= box[1] && y <= box[3] : b[0] < box[2] && b[2] > box[0] && b[1] < box[3] && b[3] > box[1]) ids.add(p.who)
   }
-  if (!ids.size) { letGo(); return }
+  if (!ids.size) { band.replaceChildren(); return }
   held = { ids, box }
   drawBand(box)
   const list = [el('b', '', `${ids.size.toLocaleString('en-US')} of ${all.toLocaleString('en-US')}`)], tints = new Map(), fields = new Map(), names = []
@@ -1950,7 +2277,7 @@ function readGroup(box) {
   return list.map(e => e.textContent).join(', ')
 }
 function showHeld(list) {
-  const want = cutFor(held.box, !!held.cross)
+  const want = cutFor(held.box, !!held.cross, held.ids)
   if (want) {
     const b = el('button', 'only', 'Keep only this')
     b.addEventListener('click', () => { const w = want; letGo(); keep([...only, w]) })
@@ -1974,35 +2301,45 @@ function letGo() {
 let only = []
 const quoteName = t => '`' + t + '`', quoteText = t => (t.includes('"') ? `'${t}'` : `"${t}"`)
 const canKeep = () => canCall && !!picture.data && !!picture.spec && !stepsOf(views()[at])
-function cutFor(box, across) {
+function cutFor(box, across, ids) {
   if (!canKeep()) return
-  const c = (now.scene.cuts || []).find(c => box[0] < c.box[2] && box[2] > c.box[0] && box[1] < c.box[3] && box[3] > c.box[1])
+  const cuts = (now.scene.cuts || []).filter(c => box[0] < c.box[2] && box[2] > c.box[0] && box[1] < c.box[3] && box[3] > c.box[1]), on = plateAt((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+  const c = (on && cuts.find(c => c.box[0] >= on.b[0] && c.box[2] <= on.b[2] && c.box[1] >= on.b[1] && c.box[3] <= on.b[3])) || cuts[0]
   if (!c) return
   const parts = [], words = []
   for (const side of across ? ['x'] : ['x', 'y']) {
-    const a = c[side], lo = box[side === 'x' ? 0 : 1], hi = box[side === 'x' ? 2 : 3]
+    const a = c[side], by = a && (a.as || quoteName(a.col)), lo = box[side === 'x' ? 0 : 1], hi = box[side === 'x' ? 2 : 3]
     if (!a) { if (across) return; continue }
+    if (a.long && ids && [...ids].some(id => (now.byId.get(id) || []).some(m => m.it.k === 'rect'))) continue
     if (a.names) {
       const hit = a.names.filter(([at], i) => { const w = a.names.length > 1 ? Math.abs(a.names[1][0] - a.names[0][0]) / 2 : 1e9; return at + w * 0.9 > lo && at - w * 0.9 < hi }).map(q => q[1])
       if (!hit.length || hit.length === a.names.length || hit.length > 40) continue
-      parts.push(`${quoteName(a.col)}=${hit.map(quoteText).join(',')}`)
+      parts.push(`${by}=${hit.map(quoteText).join(',')}`)
       words.push(hit.length > 3 ? `${hit.length} of ${a.names.length} ${a.col}` : hit.join(', '))
       continue
     }
-    const v = p => a.lo + (a.hi - a.lo) * (p - a.a) / (a.b - a.a), [p, q] = [v(lo), v(hi)].sort((x, y) => x - y)
+    const v = p => a.lo + (a.hi - a.lo) * (p - a.a) / (a.b - a.a), ends = [v(lo), v(hi)].sort((x, y) => x - y)
+    // Bars are kept whole, those that count as held, and end where the next one begins.
+    const mids = [...(ids || [])].flatMap(id => (now.byId.get(id) || []).filter(m => m.it.k === 'rect').map(m => v(side === 'x' ? (m.b[0] + m.b[2]) / 2 : (m.b[1] + m.b[3]) / 2)))
+    const ones = (a.ones || []).filter(([f, t]) => mids.length ? mids.some(m => m >= f && m < t) : t > ends[0] && f < ends[1]), whole = ones.length > 0
+    const [p, q] = whole ? [ones[0][0], ones[ones.length - 1][1]] : ends, under = whole ? '<' : '<='
     if (a.time) {
       if (q - p < 3 * 864e5) return
       const day = ms => new Date(ms).toISOString().slice(0, 10)
-      parts.push(`${quoteName(a.col)}>=${day(p)} and ${quoteName(a.col)}<=${day(q)}`)
-      words.push(`${day(p)} to ${day(q)}`)
+      const at = ms => (whole && ms % 864e5 ? `'${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')}'` : day(ms))
+      parts.push(`${by}>=${at(p)} and ${by}${under}${at(q)}`)
+      words.push(`${day(p)} to ${day(whole ? q - 1 : q)}`)
     } else {
-      const digits = Math.max(0, 2 - Math.floor(Math.log10(Math.abs(a.hi - a.lo) || 1))), f = Math.min(8, digits), t = x => x.toFixed(f)
+      const digits = Math.max(0, 2 - Math.floor(Math.log10(Math.abs(a.hi - a.lo) || 1))), f = Math.min(8, digits), t = x => (whole ? String(+x.toPrecision(12)) : x.toFixed(f))
       // A minus sign would be read as a subtraction, so negative ends are written from zero.
       const put = x => (x < 0 ? `(0-${t(-x)})` : t(x))
-      parts.push(`${quoteName(a.col)}>=${put(p)} and ${quoteName(a.col)}<=${put(q)}`)
+      parts.push(`${by}>=${put(p)} and ${by}${under}${put(q)}`)
       words.push(`${a.col} ${+t(p)} to ${+t(q)}`)
     }
   }
+  // Shapes on a map go by their names.
+  const names = c.who && ids ? [...new Set([...ids].map(id => (now.tipOf(id) || [])[0]).filter(Boolean))] : []
+  if (names.length && names.length <= 40) { parts.push(`${quoteName(c.who)}=${names.map(quoteText).join(',')}`); words.push(names.length > 3 ? `${names.length} marked` : names.join(', ')) }
   if (parts.length) return { text: parts.join(' and '), say: words.join(', ') }
 }
 async function keep(next) {
@@ -2049,7 +2386,7 @@ top.stage.addEventListener('pointerdown', e => {
   if (!now || motion || playing || e.button || (e.pointerType === 'touch' && !now.cross.length)) return
   const [x, y] = spotOf(e), cross = crossUnder(x, y)
   dragged = false
-  if (cross || now.pick.some(p => p.g === 'shape')) grip = { x, y, sx: e.clientX, sy: e.clientY, cross }
+  if (cross || now.pick.some(gathers)) grip = { x, y, sx: e.clientX, sy: e.clientY, cross }
 })
 function drag(e) {
   if (!dragged) { dragged = true; pinned = null; held = null; top.tip.classList.remove('held'); hover(null); try { top.stage.setPointerCapture(e.pointerId) } catch { /* The pointer is already gone. */ } }
@@ -2124,13 +2461,14 @@ top.stage.addEventListener('keydown', e => {
   const tip = now.tipOf(best.who)
   if (tip) top.said.textContent = [tip[0], ...tip.slice(1).map(r => r.join(' '))].join(', ')
 })
-top.stage.addEventListener('blur', () => { keyed_at = null; if (!pointer && now && !motion) hover(null) })
+// Pressing a button in the summary takes the focus away, and the summary has to outlast that press.
+top.stage.addEventListener('blur', () => { keyed_at = null; if (!pointer && !held && now && !motion) hover(null) })
 
 // ---- Everything around the picture
 
 let legendTones = new Map(), rampAt = null, open = false, draft = null, reply = ''
 
-const views = () => (narrow && picture.narrow && picture.narrow.length ? picture.narrow : picture.wide)
+const views = () => (narrow && picture[narrow] && picture[narrow].length ? picture[narrow] : picture.wide)
 function setText(e, t) { e.textContent = t || ''; e.hidden = !t }
 
 /** Views Etch added show the same thing another way; they belong to the view before them. */
@@ -2209,7 +2547,7 @@ function drawLegend(scene) {
   top.ramp.hidden = !r
   if (!r) return
   const two = /^d/.test(r.c), bar = el('span', 'bar'), stops = []
-  for (let k = 0; k <= 10; k++) stops.push(css(tone(two ? 'd' + (k * 20 - 100) : 'q' + k * 10)))
+  for (let k = 0; k <= 10; k++) stops.push(css(tone(two ? 'd' + (k * 20 - 100) : (r.c === 'warm' ? 'w' : 'q') + k * 10)))
   bar.style.background = `linear-gradient(90deg,${stops.join(',')})`
   rampAt = el('span', 'at')
   rampAt.hidden = true
@@ -2339,7 +2677,7 @@ function drawPlayer(list) {
   track.value = beat
   track.style.setProperty('--at', (last ? beat / last * 100 : 0) + '%')
   // A year or a date belongs behind the picture; a plain step number says it once, beside the track.
-  ghost.textContent = counted || list.railed ? '' : s.at
+  ghost.textContent = counted || list.railed || (s.scene.items || []).some(it => it.art && !it.pc) ? '' : s.at
   clock.textContent = clockAt(s, beat)
   track.setAttribute('aria-label', 'Step')
   track.setAttribute('aria-valuetext', [s.at, s.say].filter(Boolean).join(': '))
@@ -2394,11 +2732,25 @@ function stop() {
 button.addEventListener('click', () => (playing ? stop() : play()))
 track.addEventListener('input', () => { stop(); to(+track.value, { time: 200 }) })
 
+/** The key words of a sentence in bold, in the colour of what they are about. */
+function stress(e, bold) {
+  for (const [t, c] of bold || []) for (const n of [...e.childNodes]) {
+    const k = n.nodeType === 3 ? n.data.indexOf(t) : -1
+    if (k < 0) continue
+    const b = el('b', '', t)
+    b.style.color = c ? css(readable(tone(c))) : 'var(--ink)'
+    const rest = n.splitText(k)
+    rest.data = rest.data.slice(t.length)
+    e.insertBefore(b, rest)
+    break
+  }
+}
+
 /** Every caption keeps its room, so the picture under them never jumps. */
 function drawSub(view, scene) {
   const list = stepsOf(view), says = list ? [...new Set(list.map(s => s.say).filter(Boolean))] : []
   top.sub.classList.toggle('telling', says.length > 1)
-  if (says.length < 2) { setText(top.sub, scene.sub); return }
+  if (says.length < 2) { setText(top.sub, scene.sub); stress(top.sub, scene.bold); return }
   top.sub.hidden = false
   if (top.sub.dataset.for !== says.join('\n')) { top.sub.dataset.for = says.join('\n'); top.sub.replaceChildren(...says.map(t => el('span', '', t))) }
   const say = list[beat].say
@@ -2484,11 +2836,28 @@ function railed(steps) {
   }
 }
 // An outline used by several scenes is sent once, and items name it by number.
+const traced = ([, at, kids = []], paths) => { if (typeof at.d === 'number') at.d = paths[at.d]; for (const k of kids) if (typeof k !== 'string') traced(k, paths) }
+/** A drawing that is like an earlier one says only what is different: `same` is the one it is like, `set` what some of its tags say, counted in the order they are written. */
+function redrawn(shots, paths) {
+  const full = []
+  for (const s of shots) for (const it of (s.scene && s.scene.items) || []) {
+    if (it.art) full.push(it.art)
+    if (!it.set) continue
+    const tags = [], copy = n => { if (typeof n === 'string') return n; const t = [n[0], n[1]]; tags.push(t); if (n[2]) t.push(n[2].map(copy)); return t }
+    it.art = copy(full[it.same])
+    for (const [k, says] of it.set) {
+      const at = tags[k][1] = { ...tags[k][1] }
+      for (const [name, v] of Object.entries(says)) if (v === null) delete at[name]; else at[name] = typeof v === 'number' ? paths[v] : v
+    }
+    delete it.set
+  }
+}
 function whole(p) {
+  redrawn([...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])].flatMap(v => v.steps || [v]), p.paths)
   // A step that only says something else about the same picture names the one it looks like.
-  for (const v of [...(p.wide || []), ...(p.narrow || [])]) for (const s of v.steps || []) if (s.scene && s.scene.like !== undefined) { const { like, ...own } = s.scene; s.scene = { ...v.steps[like].scene, notes: undefined, ...own }; s.same = true }
-  if (p.paths) for (const v of [...(p.wide || []), ...(p.narrow || [])]) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (typeof it.d === 'number') it.d = p.paths[it.d]
-  for (const v of [...(p.wide || []), ...(p.narrow || [])]) if (v.steps) { railed(v.steps); quieten(v.steps) }
+  for (const v of [...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])]) for (const s of v.steps || []) if (s.scene && s.scene.like !== undefined) { const { like, ...own } = s.scene; s.scene = { ...v.steps[like].scene, notes: undefined, ...own }; s.same = true }
+  if (p.paths) for (const v of [...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])]) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (it.art) traced(it.art, p.paths); else if (typeof it.d === 'number') it.d = p.paths[it.d]
+  for (const v of [...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])]) if (v.steps) { railed(v.steps); quieten(v.steps) }
   return p
 }
 function load(p, how) {
@@ -2496,6 +2865,7 @@ function load(p, how) {
   zoom = null
   const { name, way } = views()[at] || {}
   picture = whole(p)
+  narrow = layout()
   const same = views().findIndex(v => v.name === name && v.way === way)
   at = same >= 0 ? same : Math.max(0, views().findIndex(v => v.name === name))
   beat = opening(views()[at]); played = false
@@ -2504,11 +2874,14 @@ function load(p, how) {
 }
 
 let settling = 0, room0 = 0
+/** Which layout suits the width of the page: one for a phone, one for a pane beside a chat, and the wide one. */
+const layout = () => { const w = page.clientWidth, full = Math.max(0, ...picture.wide.slice(0, 1).map(v => ((v.steps ? v.steps[0].scene : v.scene) || {}).w || 0)); return !w || w >= 520 && roomOf() >= full * 0.94 ? '' : w >= 520 ? 'middle' : 'narrow' }
 function resized() {
-  const room = roomOf(), thin = page.clientWidth < 520
+  const room = roomOf(), was = views()
   if (!room || !now || room === room0) return
   room0 = room
-  if (thin !== narrow && picture.narrow && picture.narrow.length) { narrow = thin; draw('move') } else fit()
+  narrow = layout()
+  if (views() !== was) draw('move'); else fit()
   if (!motion && (hovered || pinned)) { clearTimeout(settling); hideTip(); settling = setTimeout(() => { if (!motion) hover(pointer || keyed_at ? hovered : null) }, 120) }
 }
 function rethemed() {
@@ -2779,6 +3152,7 @@ function carry_on(p) {
   const view = views()[at] || {}, step = beat, last = view.steps && step === view.steps.length - 1, since = performance.now() - (feed.last || -1e9)
   feed.last = performance.now()
   picture = whole(p)
+  narrow = layout()
   if (!picture.live) { followed(); return }
   const list = views(), same = list.findIndex(v => v.name === view.name && v.way === view.way)
   at = same >= 0 ? same : Math.min(at, list.length - 1)
@@ -2873,8 +3247,8 @@ const keys = el('div', 'keys')
 keys.append(top.ramp, top.legend)
 for (const e of [top.tabs, headline, top.sub, top.live, top.notes, keys, top.only, top.pane, top.player, top.more, top.lost, top.said, top.tip]) page.append(e)
 top.lost.hidden = true
-narrow = page.clientWidth > 0 && page.clientWidth < 520
-try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) picture = whole(p) } catch { /* No picture yet: the host's tool-input brings one. */ }
+try { const p = JSON.parse(document.getElementById('picture').textContent); if (p && p.wide) { picture = whole(p); if (p.still) root.classList.add('still') } } catch { /* No picture yet: the host's tool-input brings one. */ }
+narrow = layout()
 room0 = roomOf()
 beat = opening(views()[at])
 draw('cut')

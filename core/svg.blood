@@ -1,0 +1,631 @@
+/// Reads the shapes of an `<svg>` into plain outlines: what someone draws who knows how the thing looks.
+/// Only shapes and words count. Etch sets the type, picks colours that hold in light and dark, and never cuts anything off.
+namespace core
+
+pub struct Leaf { pub tag: str, pub at: Vec<(str, str)> = [], pub kids: Vec<Leaf> = [], pub text: str = "" }
+
+/// One piece of an outline: M and L end at x, y; C bends there by two handles; Z closes.
+pub struct Curve { pub k: str, pub x1: f64 = 0.0, pub y1: f64 = 0.0, pub x2: f64 = 0.0, pub y2: f64 = 0.0, pub x: f64 = 0.0, pub y: f64 = 0.0 }
+pub struct Outline { pub no: u64 = 0, pub raw_line: str = "", pub bends: Vec<Curve>, pub fill: str = "", pub fill_o: f64 = 1.0, pub line: str = "", pub line_o: f64 = 1.0, pub thick: f64 = 1.0, pub dash: bool = false, pub arrow: bool = false, pub tinted: bool = false, pub paint: str = "none", pub raw: str = "", pub ground: bool = false, pub box: place.Rect = place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+/// `o` is how solid it is: words of no solidity are there and nobody sees them.
+pub struct Written { pub o: f64 = 1.0, pub t: str, pub x: f64, pub y: f64, pub align: str, pub size: f64, pub bold: bool, pub tint: str, pub within: Option<place.Rect> = .None }
+pub struct Art { pub box: place.Rect,
+    /// What of the paper is shown, and where the shapes and groups with a name are.
+    pub body: str = "", pub frame: place.Rect = place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, pub named: Vec<(str, place.Rect)> = [],
+    /// Which of the shapes each of those is made of, from and to, and the outlines that nobody sees.
+    pub spans: Vec<(u64, u64)> = [], pub blank: Vec<place.Rect> = [],
+    pub shapes: Vec<Outline> = [], pub words: Vec<Written> = [], pub left_out: Vec<str> = [],
+    /// In a step its callouts need no numbers, and it is as large as the drawings of the other steps, as a part of the most there is room for.
+    pub step: bool = false, pub size: f64 = 0.0, pub most: f64 = 0.0,
+    /// What the sheet of paper behind it all is filled with.
+    pub sheet: str = "",
+    /// It is one of the moments that play, so its tags have to be the same in all of them.
+    pub moves: bool = false,
+    /// Some of its words are written so that nobody sees them.
+    pub hushed: bool = false,
+    /// What came of the values in it.
+    pub look: Vec<str> = [], pub guess: Vec<str> = [],
+    /// The lines of the spec that put data on its shapes, with the tags they are painted on and the drawings it may take pieces from.
+    pub binds: Vec<Layer> = [], pub stamps: Vec<Stamp> = [], pub root: Leaf = Leaf { tag: "" }, pub others: Vec<Leaf> = [] }
+
+/// Whether anybody can see it.
+pub fn Outline.shows(q: Outline) -> bool { q.fill != "" && q.fill_o > 0.0 || q.line != "" && q.line_o > 0.0 && q.thick > 0.0 }
+/// How a point of a group lies on the page.
+priv struct Turn { priv a: f64 = 1.0, priv b: f64 = 0.0, priv c: f64 = 0.0, priv d: f64 = 1.0, priv e: f64 = 0.0, priv f: f64 = 0.0 }
+priv fn Turn.at(m: Turn, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f) }
+priv fn Turn.then(m: Turn, n: Turn) -> Turn {
+    Turn { a: m.a * n.a + m.c * n.b, b: m.b * n.a + m.d * n.b, c: m.a * n.c + m.c * n.d, d: m.b * n.c + m.d * n.d, e: m.a * n.e + m.c * n.f + m.e, f: m.b * n.e + m.d * n.f + m.f }
+}
+priv fn Turn.grow(m: Turn) -> f64 { std.f64.sqrt(std.f64.abs(m.a * m.d - m.b * m.c)) }
+/// One turn after the other, and the way back from one.
+priv fn turns(m: Turn, n: Turn) -> Turn { m.then(n) }
+priv fn turned_back(m: Turn) -> Turn {
+    let k = m.a * m.d - m.b * m.c
+    if std.f64.abs(k) < 1e-12 { return Turn {} }
+    Turn { a: m.d / k, b: -(m.b / k), c: -(m.c / k), d: m.a / k, e: (m.c * m.f - m.d * m.e) / k, f: (m.b * m.e - m.a * m.f) / k }
+}
+priv fn turn_text(m: Turn) -> str { "matrix(${std.text.join([fixed(x, 5) for x in [m.a, m.b, m.c, m.d, m.e, m.f]], " ")})" }
+priv fn bends_by(m: Turn, bends: [Curve]) -> Vec<Curve> {
+    let out = bends.to_vec()
+    for b in mut out {
+        let (p, q, e) = (m.at(b.x1, b.y1), m.at(b.x2, b.y2), m.at(b.x, b.y))
+        b.x1 = p.0; b.y1 = p.1; b.x2 = q.0; b.y2 = q.1; b.x = e.0; b.y = e.1
+    }
+    out
+}
+
+/// What a group hands down to the shapes in it.
+priv struct Worn { priv fill: str = "?", priv raw: str = "", priv raw_line: str = "", priv line: str = "", priv thick: f64 = 1.0, priv o: f64 = 1.0, priv fill_o: f64 = 1.0, priv line_o: f64 = 1.0, priv dash: bool = false, priv arrow: bool = false, priv size: f64 = 16.0, priv bold: bool = false, priv align: str = "start", priv turn: Turn = Turn {} }
+
+// ---- Tags
+
+priv fn gap_at(s: str, i: u64) -> bool { let b = s.byte(i); b == 32 || b == 10 || b == 13 || b == 9 }
+/// The first place from i on where `what` stands, or the end.
+priv fn next_at(s: str, what: str, i: u64) -> u64 {
+    let k = i
+    while k + what.len() <= s.len() { if s.is_char_boundary(k) && s.is_char_boundary(k + what.len()) { if s[k..k + what.len()] == what { return k } }; k += 1 }
+    s.len()
+}
+priv fn unwritten(t: str) -> str { t.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&nbsp;", " ").replace("&amp;", "&") }
+
+/// The tags of a drawing as a tree. Quotes around values may be double, single or left out.
+/// Where the next tag begins. A `<` in a formula, as in `{if(bar<2,"low","fine")}`, or in front of a number is none.
+priv fn next_tag(s: str, from: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 60 { let c: u8 = if i + 1 < s.len() { s.byte(i + 1) } else { 32 }; if c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 47 || c == 33 || c == 63 { return i } }
+        if b == 123 {
+            let (k, deep, quote): (u64, u64, u8) = (i, 0, 0)
+            let end = i
+            while k < s.len() && !(quote == 0 && s.byte(k) == 60 && k + 1 < s.len() && s.byte(k + 1) == 47) {
+                let c = s.byte(k)
+                if quote != 0 { if c == quote { quote = 0 } } else if c == 34 || c == 39 || c == 96 { quote = c } else if c == 123 { deep += 1 } else if c == 125 { deep -= 1; if deep == 0 { end = k; break } }
+                k += 1
+            }
+            i = end
+        }
+        i += 1
+    }
+    s.len()
+}
+pub fn read_tags(s: str) -> Leaf fails { Fault } {
+    let stack: Vec<Leaf> = [Leaf { tag: "" }]
+    let i: u64 = 0
+    while i < s.len() {
+        let open = next_tag(s, i)
+        if open > i { let raw = s[i..open].clone(); let said = unwritten(raw); if said.trim() != "" { let n = stack.len() - 1; stack[n].text.push(said) } }
+        if open >= s.len() { break }
+        if s[open..s.len()].starts_with("<!--") { i = next_at(s, "-->", open) + 3; continue }
+        if s[open..s.len()].starts_with("<?") || s[open..s.len()].starts_with("<!") { i = next_at(s, ">", open) + 1; continue }
+        if s[open..s.len()].starts_with("</") {
+            let shut = next_at(s, ">", open)
+            let name = lower(s[open + 2..std.num.min(shut, s.len())].trim())
+            if stack.len() < 2 { fail .Say { text: "`</$name>` closes a tag that was never opened" } }
+            let n = stack.len()
+            if lower(stack[n - 1].tag) != name { fail .Say { text: "`<${stack[n - 1].tag}>` is still open where `</$name>` stands" } }
+            let .Some(done) = stack.try_pop() else { break }
+            stack[n - 2].kids.push(move done)
+            i = shut + 1
+            continue
+        }
+        let k = open + 1
+        while k < s.len() && !gap_at(s, k) && s.byte(k) != 62 && s.byte(k) != 47 { k += 1 }
+        let node = Leaf { tag: s[open + 1..k].clone() }
+        let whole = false
+        loop {
+            while k < s.len() && gap_at(s, k) { k += 1 }
+            if k >= s.len() { fail .Say { text: "`<${node.tag}` has no `>`" } }
+            if s.byte(k) == 62 { k += 1; break }
+            if s.byte(k) == 47 { whole = true; k += 1; continue }
+            let from = k
+            while k < s.len() && !gap_at(s, k) && s.byte(k) != 61 && s.byte(k) != 62 && s.byte(k) != 47 { k += 1 }
+            let name = lower(s[from..k])
+            if k == from { k += 1; continue }
+            while k < s.len() && gap_at(s, k) { k += 1 }
+            if k >= s.len() || s.byte(k) != 61 { node.at.push((name, "")); continue }
+            k += 1
+            while k < s.len() && gap_at(s, k) { k += 1 }
+            if k < s.len() && (s.byte(k) == 34 || s.byte(k) == 39) {
+                let q = s[k..k + 1].clone()
+                let end = next_at(s, q, k + 1)
+                if end >= s.len() { fail .Say { text: "`$name=` in `<${node.tag}>` has no closing quote" } }
+                let raw = s[k + 1..end].clone()
+                node.at.push((name, unwritten(raw)))
+                k = end + 1
+            } else {
+                let start = k
+                while k < s.len() && !gap_at(s, k) && s.byte(k) != 62 && !(s.byte(k) == 47 && k + 1 < s.len() && s.byte(k + 1) == 62) { k += 1 }
+                node.at.push((name, s[start..k].clone()))
+            }
+        }
+        i = k
+        if whole { let n = stack.len() - 1; stack[n].kids.push(move node) } else { stack.push(move node) }
+    }
+    if stack.len() > 1 { fail .Say { text: "`<${stack[stack.len() - 1].tag}>` is never closed" } }
+    stack[0].clone()
+}
+pub fn Leaf.get(n: Leaf, key: str) -> str { for q in n.at { if q.0 == key { return q.1.trim().clone() } }; "" }
+pub fn Leaf.num(n: Leaf, key: str, or: f64 = 0.0) -> f64 { let t = n.get(key); if t == "" { or } else { let l = numbers_in(t); if l.len() > 0 { l[0] } else { or } } }
+
+/// All numbers in a text, as in `M10-5.5.5`: -5.5 and .5 stand apart.
+pub fn numbers_in(t: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if !(b == 45 || b == 43 || b == 46 || b >= 48 && b <= 57) { i += 1; continue }
+        let j = i + 1
+        let dot = b == 46
+        while j < t.len() {
+            let c = t.byte(j)
+            if c >= 48 && c <= 57 { j += 1; continue }
+            if c == 46 && !dot { dot = true; j += 1; continue }
+            if (c == 101 || c == 69) && j + 1 < t.len() && (t.byte(j + 1) == 45 || t.byte(j + 1) >= 48 && t.byte(j + 1) <= 57) { dot = true; j += 2; continue }
+            break
+        }
+        let word = t[i..j].clone()
+        if word.starts_with("+") { word = word[1..word.len()].clone() }
+        if word.starts_with(".") { word = "0$word" }
+        if word.starts_with("-.") { word = "-0${word[1..word.len()]}" }
+        if word != "-" && word != "0." && word != "" { out.push(std.num.parse_f64(word) ?? 0.0) }
+        i = j
+    }
+    out
+}
+
+// ---- Outlines
+
+priv fn nth_or(v: [f64], i: u64, or: f64) -> f64 { if i < v.len() { v[i] } else { or } }
+priv fn turn_of_text(t: str) -> Turn {
+    let m = Turn {}
+    for one in t.split(")") {
+        let two: Vec<str> = [p.clone() for p in one.split("(")]
+        if two.len() != 2 { continue }
+        let v = numbers_in(two[1])
+        let word = lower(two[0].replace(",", " ").trim())
+
+        let n = match word {
+            "translate" => Turn { e: nth_or(v, 0, 0.0), f: nth_or(v, 1, 0.0) }
+            "scale" => Turn { a: nth_or(v, 0, 1.0), d: nth_or(v, 1, nth_or(v, 0, 1.0)) }
+            "rotate" => {
+                let r = nth_or(v, 0, 0.0) * std.f64.TAU / 360.0
+                let (cx, cy, p, q) = (nth_or(v, 1, 0.0), nth_or(v, 2, 0.0), std.f64.cos(r), std.f64.sin(r))
+                Turn { a: p, b: q, c: -q, d: p, e: cx - p * cx + q * cy, f: cy - q * cx - p * cy }
+            }
+            "matrix" => Turn { a: nth_or(v, 0, 1.0), b: nth_or(v, 1, 0.0), c: nth_or(v, 2, 0.0), d: nth_or(v, 3, 1.0), e: nth_or(v, 4, 0.0), f: nth_or(v, 5, 0.0) }
+            "skewx" => Turn { c: std.f64.tan(nth_or(v, 0, 0.0) * std.f64.TAU / 360.0) }
+            "skewy" => Turn { b: std.f64.tan(nth_or(v, 0, 0.0) * std.f64.TAU / 360.0) }
+            _ => Turn {}
+        }
+        m = m.then(n)
+    }
+    m
+}
+
+/// A quarter turn of an oval and less, as one bend each.
+priv fn oval_part(cx: f64, cy: f64, rx: f64, ry: f64, lean: f64, from: f64, sweep: f64) -> Vec<Curve> {
+    let n = std.num.max(std.f64.ceil(std.f64.abs(sweep) / (std.f64.HALF_PI + 0.001)).to_u64(), 1)
+    let step = sweep / n.to_f64()
+    let k = 4.0 / 3.0 * std.f64.tan(step / 4.0)
+    let (cl, sl) = (std.f64.cos(lean), std.f64.sin(lean))
+    let out: Vec<Curve> = []
+    for i in 0..n {
+        let a = from + step * i.to_f64()
+        let z = a + step
+        let (ca, sa, cz, sz) = (std.f64.cos(a), std.f64.sin(a), std.f64.cos(z), std.f64.sin(z))
+        let on = Turn { a: rx * cl, b: rx * sl, c: -(ry * sl), d: ry * cl, e: cx, f: cy }
+        let p = on.at(ca - k * sa, sa + k * ca)
+        let q = on.at(cz + k * sz, sz - k * cz)
+        let e = on.at(cz, sz)
+        out.push(Curve { k: "C", x1: p.0, y1: p.1, x2: q.0, y2: q.1, x: e.0, y: e.1 })
+    }
+    out
+}
+
+/// An arc as the path language gives it: two ends, the radii, and which of the four ways round.
+priv fn arc_between(x0: f64, y0: f64, rx0: f64, ry0: f64, lean: f64, large: bool, sweep: bool, x: f64, y: f64) -> Vec<Curve> {
+    let (rx, ry) = (std.f64.abs(rx0), std.f64.abs(ry0))
+    if rx < 1e-6 || ry < 1e-6 || x0 == x && y0 == y { return [Curve { k: "L", x, y }] }
+    let (cl, sl) = (std.f64.cos(lean), std.f64.sin(lean))
+    let (dx, dy) = ((x0 - x) / 2.0, (y0 - y) / 2.0)
+    let (px1, py1) = (cl * dx + sl * dy, cl * dy - sl * dx)
+    let over = px1 * px1 / (rx * rx) + py1 * py1 / (ry * ry)
+    if over > 1.0 { rx *= std.f64.sqrt(over); ry *= std.f64.sqrt(over) }
+    let below = rx * rx * py1 * py1 + ry * ry * px1 * px1
+    let k = std.f64.sqrt(std.f64.max(rx * rx * ry * ry - below, 0.0) / std.f64.max(below, 1e-12)) * (if large == sweep { -1.0 } else { 1.0 })
+    let (ux, uy) = (k * rx * py1 / ry, -(k * ry * px1 / rx))
+    let (cx, cy) = (cl * ux - sl * uy + (x0 + x) / 2.0, sl * ux + cl * uy + (y0 + y) / 2.0)
+    let a = std.f64.atan2((py1 - uy) / ry, (px1 - ux) / rx)
+    let z = std.f64.atan2((-py1 - uy) / ry, (-px1 - ux) / rx)
+    let way = z - a
+    if sweep && way < 0.0 { way += std.f64.TAU }
+    if !sweep && way > 0.0 { way -= std.f64.TAU }
+    oval_part(cx, cy, rx, ry, lean, a, way)
+}
+
+/// The path language, with all its short forms, as lines and bends.
+pub fn read_path(d: str) -> Vec<Curve> fails { Fault } {
+    let out: Vec<Curve> = []
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    let (sx, sy): (f64, f64) = (0.0, 0.0)
+    // The last handle, which a smooth bend mirrors, and what kind it was.
+    let (hx, hy): (f64, f64) = (0.0, 0.0)
+    let was = ""
+    let i: u64 = 0
+    while i < d.len() {
+        let b = d.byte(i)
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122) { i += 1; continue }
+        let j = i + 1
+        while j < d.len() { let c = d.byte(j); if (c >= 65 && c <= 90 || c >= 97 && c <= 122) && c != 101 { break }; j += 1 }
+        let own = d[i..i + 1].clone()
+        let up = if b >= 97 { std.text.from_scalar(b.to_u32() - 32) } else { own.clone() }
+        let near = own != up
+        let v = if up == "A" { arc_numbers(d[i + 1..j]) } else { numbers_in(d[i + 1..j]) }
+        i = j
+        if up == "Z" { out.push(Curve { k: "Z", x: sx, y: sy }); x = sx; y = sy; was = "Z"; continue }
+        let need: u64 = match up { "M" | "L" | "T" => 2, "H" | "V" => 1, "C" => 6, "S" | "Q" => 4, "A" => 7, _ => fail .Say { text: "a path can't have `$own`; it takes M L H V C S Q T A Z" } }
+        if v.len() < need { fail .Say { text: "`$own` in a path needs $need numbers and has ${v.len()}" } }
+        for t in 0..v.len() / need {
+            let g: Vec<f64> = [v[t * need + q] for q in 0..need]
+            let (ox, oy): (f64, f64) = if near { (x, y) } else { (0.0, 0.0) }
+            match up {
+                "M" => { x = g[0] + ox; y = g[1] + oy; if t == 0 { sx = x; sy = y; out.push(Curve { k: "M", x, y }) } else { out.push(Curve { k: "L", x, y }) } }
+                "L" => { x = g[0] + ox; y = g[1] + oy; out.push(Curve { k: "L", x, y }) }
+                "H" => { x = g[0] + ox; out.push(Curve { k: "L", x, y }) }
+                "V" => { y = g[0] + oy; out.push(Curve { k: "L", x, y }) }
+                "C" => { out.push(Curve { k: "C", x1: g[0] + ox, y1: g[1] + oy, x2: g[2] + ox, y2: g[3] + oy, x: g[4] + ox, y: g[5] + oy }); hx = g[2] + ox; hy = g[3] + oy; x = g[4] + ox; y = g[5] + oy }
+                "S" => {
+                    let (ax, ay) = if was == "C" || was == "S" { (2.0 * x - hx, 2.0 * y - hy) } else { (x, y) }
+                    out.push(Curve { k: "C", x1: ax, y1: ay, x2: g[0] + ox, y2: g[1] + oy, x: g[2] + ox, y: g[3] + oy })
+                    hx = g[0] + ox; hy = g[1] + oy; x = g[2] + ox; y = g[3] + oy
+                }
+                "Q" | "T" => {
+                    let (ax, ay) = if up == "Q" { (g[0] + ox, g[1] + oy) } else { if was == "Q" || was == "T" { (2.0 * x - hx, 2.0 * y - hy) } else { (x, y) } }
+                    let (ex, ey) = if up == "Q" { (g[2] + ox, g[3] + oy) } else { (g[0] + ox, g[1] + oy) }
+                    out.push(Curve { k: "C", x1: x + (ax - x) * 2.0 / 3.0, y1: y + (ay - y) * 2.0 / 3.0, x2: ex + (ax - ex) * 2.0 / 3.0, y2: ey + (ay - ey) * 2.0 / 3.0, x: ex, y: ey })
+                    hx = ax; hy = ay; x = ex; y = ey
+                }
+                _ => {
+                    for q in arc_between(x, y, g[0], g[1], g[2] * std.f64.TAU / 360.0, g[3] != 0.0, g[4] != 0.0, g[5] + ox, g[6] + oy) { out.push(q.clone()) }
+                    x = g[5] + ox; y = g[6] + oy
+                }
+            }
+            was = up.clone()
+        }
+    }
+    out
+}
+/// The two flags of an arc may stand without a gap: `a5 5 0 0110 10`.
+priv fn arc_numbers(t: str) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if !(b == 45 || b == 43 || b == 46 || b >= 48 && b <= 57) { i += 1; continue }
+        let place = out.len() % 7
+        if place == 3 || place == 4 { out.push(if b == 49 { 1.0 } else { 0.0 }); i += 1; continue }
+        let j = i + 1
+        let dot = b == 46
+        while j < t.len() && (t.byte(j) >= 48 && t.byte(j) <= 57 || t.byte(j) == 46 && !dot) { if t.byte(j) == 46 { dot = true }; j += 1 }
+        let l = numbers_in(t[i..j])
+        if l.len() > 0 { out.push(l[0]) }
+        i = j
+    }
+    out
+}
+
+/// The outline of a tag that draws, in its own measures.
+priv fn tag_outline(n: Leaf) -> Option<Vec<Curve>> fails { Fault } {
+    let out: Vec<Curve> = []
+    match lower(n.tag) {
+        "path" => { out = read_path(n.get("d"))? }
+        "line" => { out = [Curve { k: "M", x: n.num("x1"), y: n.num("y1") }, Curve { k: "L", x: n.num("x2"), y: n.num("y2") }] }
+        "polyline" | "polygon" => {
+            let v = numbers_in(n.get("points"))
+            for k in 0..v.len() / 2 { out.push(Curve { k: if k == 0 { "M" } else { "L" }, x: v[k * 2], y: v[k * 2 + 1] }) }
+            if lower(n.tag) == "polygon" && out.len() > 0 { out.push(Curve { k: "Z", x: out[0].x, y: out[0].y }) }
+        }
+        "circle" | "ellipse" => {
+            let r = n.num("r")
+            let (rx, ry) = if lower(n.tag) == "circle" { (r, r) } else { (n.num("rx"), n.num("ry")) }
+            let (cx, cy) = (n.num("cx"), n.num("cy"))
+            if rx > 0.0 && ry > 0.0 { out = [Curve { k: "M", x: cx + rx, y: cy }]; for q in oval_part(cx, cy, rx, ry, 0.0, 0.0, std.f64.TAU) { out.push(q.clone()) }; out.push(Curve { k: "Z", x: cx + rx, y: cy }) }
+        }
+        "rect" => {
+            let (x, y, w, h) = (n.num("x"), n.num("y"), n.num("width"), n.num("height"))
+            if w <= 0.0 || h <= 0.0 { return .Some([]) }
+            let rx = std.f64.min(if n.get("rx") != "" { n.num("rx") } else { n.num("ry") }, std.f64.min(w, h) / 2.0)
+            let q = std.f64.HALF_PI
+            if rx <= 0.0 { for p in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] { out.push(Curve { k: if out.len() == 0 { "M" } else { "L" }, x: p.0, y: p.1 }) } } else {
+                out.push(Curve { k: "M", x: x + rx, y })
+                out.push(Curve { k: "L", x: x + w - rx, y }); for b in oval_part(x + w - rx, y + rx, rx, rx, 0.0, -q, q) { out.push(b.clone()) }
+                out.push(Curve { k: "L", x: x + w, y: y + h - rx }); for b in oval_part(x + w - rx, y + h - rx, rx, rx, 0.0, 0.0, q) { out.push(b.clone()) }
+                out.push(Curve { k: "L", x: x + rx, y: y + h }); for b in oval_part(x + rx, y + h - rx, rx, rx, 0.0, q, q) { out.push(b.clone()) }
+                out.push(Curve { k: "L", x, y: y + rx }); for b in oval_part(x + rx, y + rx, rx, rx, 0.0, q * 2.0, q) { out.push(b.clone()) }
+            }
+            out.push(Curve { k: "Z", x: out[0].x, y: out[0].y })
+        }
+        _ => { return .None }
+    }
+    .Some(out)
+}
+
+// ---- Colours
+
+/// A colour of a drawing as one of the theme's, so that it holds in light and dark and goes with the rest of the page, and how much of it shows.
+/// Greys go by how light they are, pale tints are the full colour thinned, and anything else stays as it was given.
+pub fn drawn_tone(t: str) -> (str, f64) {
+    let s = lower(t.trim())
+    if s == "" || s == "none" || s == "transparent" { return ("", 1.0) }
+    if data_tone(s) is .Some(t) { return (t, 1.0) }
+    let known = match s {
+        "ink" | "text" | "black" | "currentcolor" | "currentColor" => "ink"
+        "paper" | "surface" | "white" | "background" => "surface"
+        "soft" | "whitesmoke" | "gainsboro" | "lightgray" | "lightgrey" => "land"
+        "line" | "silver" => "axis"
+        "grey" | "gray" | "darkgray" | "darkgrey" => "other"
+        "dimgray" | "dimgrey" | "slategray" | "slategrey" => "soft"
+        "blue" => "s1", "orange" => "s2", "teal" => "s3", "yellow" | "gold" => "s4", "pink" => "s5", "green" => "s6", "purple" | "violet" => "s7", "red" | "bad" => "bad"
+        _ => ""
+    }
+    if known != "" { return (known, 1.0) }
+    let hex = if s.starts_with("rgb") { let v = numbers_in(s); if v.len() >= 3 { "#${two_hex(v[0])}${two_hex(v[1])}${two_hex(v[2])}" } else { "" } } else { colour_of(s) ?? "" }
+    if hex == "" { return ("other", 1.0) }
+
+    let (r, g, b) = (hex_pair(hex, 1), hex_pair(hex, 3), hex_pair(hex, 5))
+    let (hi, lo) = (std.f64.max(r, std.f64.max(g, b)), std.f64.min(r, std.f64.min(g, b)))
+    let light = 0.3 * r + 0.59 * g + 0.11 * b
+    if hi - lo < 0.06 || light <= 0.84 && (hi - lo < 0.1 && light < 0.4 || hi - lo < 0.16 && hi == b && lo == r) { return (if light >= 0.98 { "surface" } else if light >= 0.86 { "land" } else if light >= 0.68 { "axis" } else if light >= 0.45 { "other" } else if light >= 0.26 { "soft" } else { "ink" }, 1.0) }
+    if light > 0.84 && lo > 0.3 || lo > 0.5 {
+        // Around the wheel: orange at 25, yellow 45, green 130, teal 170, blue 212, purple 260, pink 335.
+        let turn = if hi == r { 60.0 * ((g - b) / (hi - lo)) } else if hi == g { 60.0 * (2.0 + (b - r) / (hi - lo)) } else { 60.0 * (4.0 + (r - g) / (hi - lo)) }
+        if turn < 0.0 { turn += 360.0 }
+        let near = if turn < 12.0 { "bad" } else if turn < 38.0 { "s2" } else if turn < 70.0 { "s4" } else if turn < 150.0 { "s6" } else if turn < 190.0 { "s3" } else if turn < 235.0 { "s1" } else if turn < 290.0 { "s7" } else if turn < 350.0 { "s5" } else { "bad" }
+        return (near, std.f64.clamp((1.0 - lo) / 0.85, 0.1, 0.62))
+    }
+    (hex, 1.0)
+}
+priv fn two_hex(x: f64) -> str { let digits = "0123456789abcdef"; let k = std.f64.round(std.f64.clamp(x, 0.0, 255.0)).to_u64(); "${digits[k / 16..k / 16 + 1]}${digits[k % 16..k % 16 + 1]}" }
+
+// ---- The drawing
+
+/// Everything in an `<svg>` that can be drawn, with its groups taken apart.
+pub fn read_art(text: str, before: [str]) -> Art fails { Fault } {
+    let earlier: Vec<Leaf> = []
+    for t in before { try { earlier.push(read_tags(t)?) } catch { Fault.Say { .. } => {} } }
+    art_of(read_tags(text)?, earlier)?
+}
+/// The same from trees whose values are filled in.
+priv fn art_of(tree: Leaf, before: [Leaf]) -> Art fails { Fault } { let (root, earlier) = looks_settled(tree, before); art_from(root, earlier)? }
+/// Trees whose tags say themselves how they look, whatever style sheets and groups said about it.
+priv fn looks_settled(tree: Leaf, before: [Leaf]) -> (Leaf, Vec<Leaf>) {
+    let root = styled_tree(tree)
+    let earlier: Vec<Leaf> = [styled_tree(q) for q in before]
+    let around: Vec<(str, Vec<(str, str)>)> = []
+    group_looks(root, [], mut around)
+    for q in earlier { group_looks(q, [], mut around) }
+    if around.len() > 0 { root = with_looks(root, [], around); earlier = [with_looks(q, [], around) for q in earlier] }
+    (root, earlier)
+}
+/// `words`: its texts are part of the drawing and shrink with it, as in a drawn piece.
+priv fn art_from(root: Leaf, earlier: [Leaf], words: bool = false) -> Art fails { Fault } {
+    let top = root.clone()
+    for k in root.kids { if lower(k.tag) == "svg" { top = k.clone() } }
+    let v = numbers_in(top.get("viewbox"))
+    let (w, h) = (top.num("width"), top.num("height"))
+    let art = Art { box: if v.len() == 4 { place.Rect { x: v[0], y: v[1], w: v[2], h: v[3] } } else { place.Rect { x: 0.0, y: 0.0, w, h } } }
+    if art.box.w <= 0.0 || art.box.h <= 0.0 { fail .Say { text: "an `<svg>` needs to say how large its paper is: `<svg viewBox='0 0 720 360'>`" } }
+    // Pieces with a name can be used again, wherever they stand.
+    let named: Vec<(str, Leaf)> = []
+    let faded: Vec<(str, str)> = []
+    gather(root, mut named, mut faded)
+    // A later drawing may use the pieces of an earlier one.
+    for q in earlier { gather(q, mut named, mut faded) }
+    let worn = Worn {}
+    wear(top, faded, mut worn)?
+    for k in top.kids { take_in(k, worn, named, faded, 0, mut art)? }
+    if art.shapes.len() == 0 && art.words.len() == 0 && !art.hushed { fail .Say { text: "the `<svg>` draws nothing; put `<path>`, `<rect>`, `<circle>`, `<line>` or `<text>` in it" } }
+    let grounds = find_grounds(mut art, named)
+    art.body = art_json(top, named, art.box, grounds, mut art.left_out, words)
+    moved_links(root, mut art.left_out)
+    art
+}
+priv fn gather(n: Leaf, mut named: Vec<(str, Leaf)>, mut faded: Vec<(str, str)>) {
+    let id = n.get("id")
+    if id != "" {
+        named.push((id.clone(), n.clone()))
+        if lower(n.tag).ends_with("gradient") { for k in n.kids { let c = k.get("stop-color"); if c != "" { faded.push((id.clone(), c)); break } } }
+    }
+    for k in n.kids { gather(k, mut named, mut faded) }
+}
+
+/// A run of colours counts as its first one.
+priv fn plain_colour(t: str, faded: [(str, str)]) -> str {
+    if !t.starts_with("url(") { return t.clone() }
+    let id = t.replace("url(", "").replace(")", "").replace("#", "").replace("'", "").replace("\"", "").trim().clone()
+    for q in faded { if q.0 == id { return q.1.clone() } }
+    "other"
+}
+/// Lays what a tag says about looks over what it was handed.
+priv fn wear(n: Leaf, faded: [(str, str)], mut w: Worn) fails { Fault } {
+
+    let fill = n.get("fill")
+    if fill != "" { w.fill = plain_colour(fill, faded); w.raw = lower(fill.trim()) }
+    let line = n.get("stroke")
+    if line != "" { w.line = plain_colour(line, faded); w.raw_line = lower(line.trim()) }
+    if n.get("stroke-width") != "" { w.thick = n.num("stroke-width") }
+    if n.get("opacity") != "" { w.o *= n.num("opacity", 1.0) }
+    if n.get("fill-opacity") != "" { w.fill_o = n.num("fill-opacity", 1.0) }
+    if n.get("stroke-opacity") != "" { w.line_o = n.num("stroke-opacity", 1.0) }
+    let dash = n.get("stroke-dasharray")
+    if dash != "" { w.dash = dash != "none" && dash != "0" }
+    if n.at.any({ q => (q.0 == "marker-end" || q.0 == "arrow") && q.1 != "none" }) { w.arrow = true }
+    if n.get("font-size") != "" { w.size = n.num("font-size", 16.0) }
+    let bold = lower(n.get("font-weight"))
+    if bold != "" { w.bold = one_of(bold, ["bold", "bolder", "600", "700", "800", "900"]) }
+    let side = lower(n.get("text-anchor"))
+    if side != "" { w.align = if one_of(side, ["middle", "end"]) { side } else { "start" } }
+    if n.get("transform") != "" { w.turn = w.turn.then(turn_of_text(n.get("transform"))) }
+}
+
+priv fn take_in(n: Leaf, given: Worn, named: [(str, Leaf)], faded: [(str, str)], deep: u64, mut art: Art) fails { Fault } {
+    let (from, words, blank) = (art.shapes.len(), art.words.len(), art.blank.len())
+    draw_in(n, given, named, faded, deep, mut art)?
+    if clip_of(n, given, named) is .Some(hole) { for i in from..art.shapes.len() { art.shapes[i].box = common(art.shapes[i].box, hole) } }
+    let id = n.get("id")
+    // A name is found whether anything of the shape is painted or not, and so is that of words.
+    let boxes: Vec<place.Rect> = [q.box for q in art.shapes.slice(from, art.shapes.len())]
+    if boxes.len() == 0 { boxes = art.blank.slice(blank, art.blank.len()) }
+    if boxes.len() == 0 { boxes = [lettered_box(q) for q in art.words.slice(words, art.words.len())] }
+    if id == "" || boxes.len() == 0 { return }
+    let box = boxes[0]
+    for q in boxes { box = around_both(box, q) }
+    art.named.push((id, box))
+    art.spans.push((from, art.shapes.len()))
+}
+/// The room that `clip-path` leaves of a shape or a group. What lies outside it is never seen, so it asks for no place.
+priv fn clip_of(n: Leaf, given: Worn, named: [(str, Leaf)]) -> Option<place.Rect> {
+    let said = n.get("clip-path").trim()
+    if !said.starts_with("url(") { return .None }
+    let id = said.replace("url(", "").replace(")", "").replace("#", "").replace("'", "").replace("\"", "").trim().clone()
+    let turn = given.turn
+    if n.get("transform") != "" { turn = turn.then(turn_of_text(n.get("transform"))) }
+    for q in named {
+        if q.0 != id || lower(q.1.tag) != "clippath" || lower("${q.1.get("clipPathUnits")}${q.1.get("clippathunits")}") == "objectboundingbox" { continue }
+        if q.1.get("transform") != "" { turn = turn.then(turn_of_text(q.1.get("transform"))) }
+        let out: Option<place.Rect> = .None
+        for k in q.1.kids {
+            let own = if k.get("transform") != "" { turn.then(turn_of_text(k.get("transform"))) } else { turn }
+            // What isn't a plain shape could be of any size.
+            let .Some(bends) = (try { tag_outline(k)? } catch { _ => .None }) else { return .None }
+            if bends.len() < 2 { continue }
+            for b in mut bends { let (p, e, z) = (own.at(b.x1, b.y1), own.at(b.x2, b.y2), own.at(b.x, b.y)); b.x1 = p.0; b.y1 = p.1; b.x2 = e.0; b.y2 = e.1; b.x = z.0; b.y = z.1 }
+            let one = bounds_of(bends)
+            out = .Some(if out is .Some(had) { around_both(had, one) } else { one })
+        }
+        return out
+    }
+    .None
+}
+/// What two boxes share, and a point at the edge of the second when they share nothing.
+priv fn common(a: place.Rect, b: place.Rect) -> place.Rect {
+    let (x, y) = (std.f64.min(std.f64.max(a.x, b.x), b.x + b.w), std.f64.min(std.f64.max(a.y, b.y), b.y + b.h))
+    place.Rect { x, y, w: std.f64.max(std.f64.min(a.x + a.w, b.x + b.w) - x, 0.0), h: std.f64.max(std.f64.min(a.y + a.h, b.y + b.h) - y, 0.0) }
+}
+priv fn draw_in(n: Leaf, given: Worn, named: [(str, Leaf)], faded: [(str, str)], deep: u64, mut art: Art) fails { Fault } {
+    let tag = lower(n.tag)
+    if one_of(tag, ["defs", "title", "desc", "marker", "lineargradient", "radialgradient", "symbol", "metadata", "style", "filter", "mask", "clippath", "pattern", "animate", "animatetransform", "animatemotion", "set"]) || deep > 12 { return }
+    if one_of(tag, ["script", "foreignobject", "image", "textpath", "video", "audio", "iframe"]) {
+        add(mut art.left_out, n.tag.clone())
+        return
+    }
+    let w = given.clone()
+    wear(n, faded, mut w)?
+    if tag == "g" || tag == "svg" || tag == "a" { for k in n.kids { take_in(k, w, named, faded, deep + 1, mut art)? }; return }
+    if tag == "use" {
+        let id = (if n.get("href") != "" { n.get("href") } else { n.get("xlink:href") }).replace("#", "")
+        for q in named { if q.0 == id {
+            w.turn = w.turn.then(Turn { e: n.num("x"), f: n.num("y") })
+            let piece = q.1.clone()
+            // A symbol only shows where it is used.
+            if lower(piece.tag) == "symbol" { piece.tag = "g" }
+            return take_in(piece, w, named, faded, deep + 1, mut art)?
+        } }
+        fail .Say { text: "`<use href='#$id'>` names a piece that isn't in the drawing; give it `id='$id'`" }
+    }
+    if tag == "text" { if !leans(n) { write_in(n, w, mut art) }; return }
+    let .Some(bends) = tag_outline(n)? else { add(mut art.left_out, n.tag.clone()); return }
+    if bends.len() < 2 { return }
+    let m = w.turn
+    for b in mut bends {
+        let (p, q, e) = (m.at(b.x1, b.y1), m.at(b.x2, b.y2), m.at(b.x, b.y))
+        b.x1 = p.0; b.y1 = p.1; b.x2 = q.0; b.y2 = q.1; b.x = e.0; b.y = e.1
+    }
+    // A stroke that nobody asked to be filled is a line, whatever the standard says.
+    let own = w.fill != "?"
+    let open = tag == "line" || !own && w.line != "" && bends[bends.len() - 1].k != "Z"
+    let (fill, thin): (str, f64) = if open { ("", 1.0) } else { drawn_tone(if own { w.fill } else { "ink" }) }
+    let (line, pale) = drawn_tone(w.line)
+    if fill == "" && line == "" { art.blank.push(bounds_of(bends)); return }
+    let box = bounds_of(bends)
+    // A sheet of paper behind everything is what the page has already.
+    if art.shapes.len() == 0 && art.words.len() == 0 && n.get("etch-on") == "" && one_of(fill, ["surface", "land"]) && box.w >= art.box.w * 0.97 && box.h >= art.box.h * 0.97 { art.sheet = w.raw.clone(); art.blank.push(box); return }
+    art.shapes.push(Outline { no: n.num("etch-no").to_u64(), raw_line: w.raw_line.clone(), bends, fill, fill_o: thin * w.fill_o * w.o, tinted: thin < 1.0 && w.fill_o * w.o > 0.9, paint: if open { "none" } else { art_paint(if own { w.fill } else { "ink" }) }, raw: w.raw.clone(), line, line_o: pale * w.line_o * w.o, thick: w.thick * m.grow(), dash: w.dash, arrow: w.arrow, box })
+}
+
+priv fn one_line(t: str, x: f64, y: f64, w: Worn) -> Written {
+    let p = w.turn.at(x, y)
+    let tint = paint_on(art_paint(if w.fill == "?" { "ink" } else { w.fill }))
+    if tint.starts_with("a#") { tint = "g${tint[1..tint.len()]}" }
+    let size = w.size * w.turn.grow()
+    Written { o: w.o * w.fill_o, t: t.clone(), x: p.0, y: p.1 - size * 0.35, align: w.align.clone(), size, bold: w.bold, tint: if one_of(tint, ["surface", "ink", "none"]) { "" } else { tint } }
+}
+/// The lines of a `<text>`: its own words, and each `<tspan>` that starts somewhere else.
+priv fn write_in(n: Leaf, w: Worn, mut art: Art) {
+    let (x, y) = (n.num("x"), n.num("y"))
+    let (line, at) = (squeezed(n.text), y)
+    // `x="20 52 84"` puts each letter at a place of its own, as in a row of boxes.
+    if spelled(line, numbers_in(n.get("x")), y, w, mut art) { line = "" }
+
+    for k in n.kids {
+        if lower(k.tag) != "tspan" { continue }
+        let own = w.clone()
+        try { wear(k, [], mut own)? } catch { Fault.Say { .. } => {} }
+        let dy = k.get("dy")
+        let moved = dy != "" || k.get("y") != "" || k.get("x") != "" && k.get("dx") == ""
+        if !moved { line = squeezed("$line ${k.text}"); continue }
+        if line != "" { art.words.push(one_line(line, x, at, w)) }
+        line = ""
+        at = if k.get("y") != "" { k.num("y") } else { at + k.num("dy") * (if dy.ends_with("em") { own.size } else { 1.0 }) }
+        if !spelled(squeezed(k.text), numbers_in(k.get("x")), at, own, mut art) { art.words.push(one_line(squeezed(k.text), k.num("x", x), at, own)) }
+    }
+    if line != "" { art.words.push(one_line(line, x, at, w)) }
+    // Words that nobody sees keep their place for whoever names them, and are not written.
+    for q in art.words { if q.t != "" && q.o <= 0.0 { art.blank.push(lettered_box(q)); art.hushed = true } }
+    art.words.retain({ q => q.t != "" && q.o > 0.0 })
+}
+/// Sets letters at the places given for them, the last place taking what is left of the words.
+priv fn spelled(t: str, xs: [f64], y: f64, w: Worn, mut art: Art) -> bool {
+    let each = place.signs_of(t)
+    if xs.len() < 2 || each.len() < 2 { return false }
+    // An accent has a place in the list as well, and stands with its letter all the same.
+    let k: u64 = 0
+    for i in 0..each.len() {
+        if k >= xs.len() { break }
+        let last = k + each[i].1 >= xs.len()
+        let own = if last { std.text.join([q.0.clone() for q in each.slice(i, each.len())], "").trim().clone() } else { each[i].0.clone() }
+        if own != "" && own != " " { art.words.push(one_line(own, xs[k], y, w)) }
+        if last { break }
+        k += each[i].1
+    }
+    true
+}
+priv fn squeezed(t: str) -> str { std.text.join([p.clone() for p in t.replace("\n", " ").replace("\t", " ").split(" ") if p != ""], " ") }
+
+/// The points an outline goes through, close enough together to stand for it.
+pub fn points_along(bends: [Curve], gap: f64) -> Vec<Vec<(f64, f64)>> {
+    let out: Vec<Vec<(f64, f64)>> = []
+    let (x, y): (f64, f64) = (0.0, 0.0)
+    for b in bends {
+        if b.k == "M" { out.push([(b.x, b.y)]); x = b.x; y = b.y; continue }
+        if out.len() == 0 { out.push([(x, y)]) }
+        let k = out.len() - 1
+        let far = if b.k == "C" { std.f64.hypot(b.x1 - x, b.y1 - y) + std.f64.hypot(b.x2 - b.x1, b.y2 - b.y1) + std.f64.hypot(b.x - b.x2, b.y - b.y2) } else { std.f64.hypot(b.x - x, b.y - y) }
+        let n = std.num.min(std.num.max(std.f64.ceil(far / gap).to_u64(), 1), 400)
+        for i in 1..=n {
+            let t = i.to_f64() / n.to_f64()
+            let u = 1.0 - t
+            out[k].push(if b.k == "C" { (u * u * u * x + 3.0 * u * u * t * b.x1 + 3.0 * u * t * t * b.x2 + t * t * t * b.x, u * u * u * y + 3.0 * u * u * t * b.y1 + 3.0 * u * t * t * b.y2 + t * t * t * b.y) } else { (x + (b.x - x) * t, y + (b.y - y) * t) })
+        }
+        x = b.x; y = b.y
+    }
+    out
+}
+priv fn bounds_of(bends: [Curve]) -> place.Rect {
+    let (x0, y0, x1, y1): (f64, f64, f64, f64) = (std.f64.INFINITY, std.f64.INFINITY, -std.f64.INFINITY, -std.f64.INFINITY)
+    for l in points_along(bends, 1e6) { for p in l { x0 = std.f64.min(x0, p.0); y0 = std.f64.min(y0, p.1); x1 = std.f64.max(x1, p.0); y1 = std.f64.max(y1, p.1) } }
+    // A bend swings out past its ends.
+    for l in points_along(bends, std.f64.max(std.f64.max(x1 - x0, y1 - y0) / 24.0, 0.5)) { for p in l { x0 = std.f64.min(x0, p.0); y0 = std.f64.min(y0, p.1); x1 = std.f64.max(x1, p.0); y1 = std.f64.max(y1, p.1) } }
+    place.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}

@@ -15,16 +15,194 @@ priv struct Chunk { priv is: Is, priv name: str, priv from: u64, priv to: u64 }
 priv struct SpecLine { priv text: str, priv no: u64, priv kind: LineKind, priv bits: Vec<Chunk> = [], priv home: Option<u64> = .None, priv lost: bool = false, priv touched: bool = false, priv gone: bool = false }
 priv struct Sheaf { priv lines: Vec<SpecLine>, priv d: data.Data, priv sets: Vec<str>, priv names: Vec<str>, priv odd: Vec<str>, priv values: Vec<str>, priv pieces: Vec<Piece>,
     /// While a change to a note is read: `box` is something to draw there, and `to` starts a test.
-    priv asks: bool = false }
+    priv asks: bool = false,
+    /// The line that is changed is a `part` or a `step`.
+    priv parted: bool = false,
+    /// What was read in a way that has to be told.
+    priv took: Vec<str> = [],
+    /// Lines that another one took the place of.
+    priv swaps: Vec<str> = [] }
 /// Where the next change goes: to which view, right behind which step or indented line, or to a tab that is new.
-priv struct Spot { priv view: Option<u64> = .None, priv behind: Option<u64> = .None, priv last: Option<u64> = .None, priv raw: bool = false }
+/// `more` says that lines of a part follow the one at hand, and `draws` that one of them is a picture.
+priv struct Spot { priv view: Option<u64> = .None, priv behind: Option<u64> = .None, priv last: Option<u64> = .None, priv raw: bool = false, priv more: bool = false, priv draws: bool = false }
 /// One test of a filter, and the columns it looks at.
 priv struct Test { priv text: str, priv cols: Vec<str>, priv either: bool }
 
 priv fn spec_lines(text: str) -> Vec<str> { [l.trim_end().clone() for l in text.replace(";; ", "\n").replace(";;", "\n").lines()] }
 
+/// `change "M175 2V236" to "M175 40V236"`: a piece of a drawing, so that it needn't be sent again as a whole. `all` when it stands there several times.
+priv struct Swap { priv from: str, priv to: str, priv all: bool }
+
+/// Reads one from the front of `t`, which starts at a line, and says where it ends. The marks around a piece may be of any kind, and stand around both.
+priv fn swap_in(t: str) -> Option<(Swap, u64)> {
+    let skip = t.len() - t.trim_start().len()
+    if !lower(t[skip..t.floor_char_boundary(std.num.min(t.len(), skip + 7))]).starts_with("change ") { return .None }
+    let i = skip + 7
+    i = past_spaces(t, i)
+    let all = i + 4 <= t.len() && lower(t[i..t.floor_char_boundary(i + 4)]) == "all "
+    if all { i = past_spaces(t, i + 4) }
+    if i >= t.len() { return .None }
+    let mark = t.byte(i)
+    if mark != 34 && mark != 39 && mark != 96 { return .None }
+    let q = t[i..i + 1]
+    let mid = next_at(t, "$q to $q", i + 1)
+    if mid >= t.len() { return .None }
+    // The last such mark on a line ends it, since what is put in may hold more of them.
+    let from = mid + 6
+    let end = t.len()
+    for k in from..t.len() { if t.byte(k) == mark { let rest = t[k + 1..next_at(t, "\n", k + 1)].trim(); if rest == "" || rest.starts_with(";;") { end = k; break } } }
+    if end >= t.len() { return .None }
+    .Some((Swap { from: t[i + 1..mid].clone(), to: t[from..end].clone(), all }, end + 1))
+}
+
+priv fn past_spaces(t: str, from: u64) -> u64 { let j = from; while j < t.len() && t.byte(j) == 32 { j += 1 }; j }
+
+/// Takes the swaps out of a change and does them. What is left are lines like any others.
+priv fn pieces_swapped(base: str, by: str) -> (str, str, str, str) {
+    let (text, rest, said) = (base.clone(), "", "")
+    let i: u64 = 0
+    while i < by.len() {
+        let end = std.num.min(next_at(by, "\n", i) + 1, by.len())
+        if swap_in(by[i..by.len()]) is .Some(w) {
+            let (q, len) = w
+            let n = if q.from == "" { 0 } else { text.split(q.from).len() - 1 }
+            let few = if place.long_as(q.from) > 60 { "${place.start_of(q.from, 60)}…" } else { q.from.clone() }
+            if n == 0 { return (base.clone(), "", "", "`change`: \"$few\" isn't in the picture as it was sent; copy it letter by letter from there") }
+            if n > 1 && !q.all { return (base.clone(), "", "", "`change`: \"$few\" stands there $n times; copy a little more of what is around the one you mean, or write `change all \"…\" to \"…\"`") }
+            text = text.replace(q.from, q.to)
+            said.push("\"$few\" is changed${if n > 1 { " in $n places" } else { "" }}.\n")
+            i += len
+            while i < by.len() && (by.byte(i) == 32 || by.byte(i) == 59 || by.byte(i) == 13) { i += 1 }
+            if i < by.len() && by.byte(i) == 10 { i += 1 }
+            continue
+        }
+        rest.push(by[i..end])
+        i = end
+    }
+    (text, rest, said, "")
+}
+
 /// The spec `base` with `by` laid over it.
 pub fn changed_spec(given: data.Data, base_: str, by_: str) -> Change {
+    let (text, rest, said, wrong) = pieces_swapped(base_, by_)
+    if wrong != "" { return refused(base_, wrong) }
+    if said == "" { return changed_whole(given, base_, by_) }
+    if rest.trim() == "" { return Change { text, said, wrong: "" } }
+    let c = changed_whole(given, text, rest)
+    if c.wrong != "" { return refused(base_, c.wrong) }
+    c.said = "$said${c.said}"
+    c
+}
+priv fn changed_whole(given: data.Data, base_: str, by_: str) -> Change {
+    // Drawings by hand are one piece each: a new one takes the place of the old one, and what is said around them changes as ever.
+    let apart = art_apart(base_)
+    let (bare, arts) = (apart.bare.clone(), apart.arts.clone())
+    let bare_was = apart.bare.clone()
+    let (rest, more) = take_art(by_)
+    if arts.len() == 0 && more.len() == 0 { return changed_lines(given, base_, by_) }
+
+    let all: Vec<str> = arts.clone()
+    let fresh: Vec<str> = []
+    // A piece that is drawn anew goes along with its definition, which takes the place of the old one by its name.
+    if more.len() > 0 {
+        let lines: Vec<str> = [l.clone() for l in rest.lines()]
+        for l in mut lines { if !l.contains(" = <svg #") && !l.contains("= <svg #") { continue }; for k in 0..more.len() { if l.contains("<svg #$k>") { l = l.replace("<svg #$k>", "<svg #${all.len()}>"); all.push(more[k].clone()); break } } }
+        rest = std.text.join(lines, "\n")
+    }
+    // `10: <svg …>` is a new drawing in the place of the one that begins on that line.
+    if more.len() > 0 {
+        let lines: Vec<str> = [l.clone() for l in rest.lines()]
+        let old: Vec<str> = [l.trim().clone() for l in bare.lines()]
+        // The drawing itself was moved to the line below its number.
+        for i in 1..lines.len() {
+            let (head, tail) = numbered_apart(lines[i - 1])
+            if head == "" || tail.trim() != "" || !lines[i].starts_with("<svg #") { continue }
+            let no = std.num.parse_u64(head[0..std.text.find_byte_from(head, 0, { c => !digit(c) }) ?? head.len()]) ?? 0
+            let j = [q for q in 0..old.len() if q < no && old[q] != ""]
+            let at = if j.len() > 0 { j[j.len() - 1] } else { 0 }
+            if no == 0 || no > old.len() || !old[at].starts_with("<svg #") { return refused(base_, "no drawing begins on line $no\n${spec_numbered(base_)}") }
+            for k in 0..more.len() { if lines[i].contains("<svg #$k>") { for q in 0..arts.len() { if old[at].contains("<svg #$q>") { all[q] = more[k].clone(); fresh.push("line ${at + 1}") } } } }
+            lines[i - 1] = ""
+            lines[i] = ""
+        }
+        rest = std.text.join(lines, "\n")
+    }
+    if more.len() > 0 {
+        let (had, asks) = (owned_arts(bare), owned_arts(rest))
+        let lines: Vec<str> = [l.clone() for l in rest.lines()]
+        let old: Vec<str> = [l.clone() for l in bare.lines()]
+        // As many new ones as there are, and none of them says whose it is: they take the places in order.
+        let in_turn = asks.all({ q => q.name == "" }) && asks.len() == had.len()
+        for k in 0..asks.len() {
+            let q = asks[k]
+            let j = had.len()
+            if in_turn { j = k } else { for i in 0..had.len() { if had[i].name == q.name && (q.name != "" || had.len() == 1 && asks.len() == 1) { j = i } } }
+            if j < had.len() {
+                all[had[j].no] = more[q.no].clone()
+                fresh.push(had[j].name.clone())
+                lines[q.line] = ""
+                if q.head < lines.len() { lines[q.head] = "" }
+                continue
+            }
+            if q.name == "" { return refused(base_, if had.len() == 0 { "the picture has no drawing to change; start over with `new` on the first line, or give the drawing a `step \"…\"` or `part \"…\"` of its own" } else { "the picture has ${had.len()} ${if had.len() == 1 { "drawing" } else { "drawings" }} and the change ${asks.len()}; write above each new one the `step \"…\"` or `part \"…\"` it belongs to, or in front of it the number of the line that the old one begins on, as in `10: <svg …>`" }) }
+            let no = all.len()
+            all.push(more[q.no].clone())
+            fresh.push(q.name.clone())
+            // A step that went on with the drawing before it gets one of its own.
+            let at = old.len()
+            for i in 0..old.len() { if owner_line(old[i]) == q.name { at = i; break } }
+            if at < old.len() { old[at] = "${old[at]}\n<svg #$no>"; lines[q.line] = ""; if q.head < lines.len() { lines[q.head] = "" } } else { lines[q.line] = "<svg #$no>" }
+        }
+        rest = std.text.join(lines, "\n")
+        bare = std.text.join(old, "\n")
+    }
+    let c = if rest.trim() == "" { Change { text: bare, said: "", wrong: "" } } else { changed_lines(given, bare, rest) }
+    if c.wrong != "" { return refused(base_, c.wrong.clone()) }
+    if fresh.len() == 1 { c.said.push(if fresh[0] == "" { "The drawing is new.\n" } else { "The drawing of ${fresh[0]} is new.\n" }) } else if fresh.len() > 1 { c.said.push("The ${fresh.len()} drawings are new.\n") }
+    c.text = art_back(c.text, apart, all)
+    // A new drawing has other lines than the old one, so the lines are told by the numbers they have now.
+    if fresh.len() > 0 { let rest_said = [l.clone() for l in c.said.lines() if numbered_apart(l).0 == ""]; c.said = "${lines_now(bare_was, art_apart(c.text).bare)}${std.text.join(rest_said, "\n")}${if rest_said.len() > 0 { "\n" } else { "" }}" }
+    c
+}
+/// The lines of `now` that `was` doesn't have in the same place. All of them when there are more or fewer.
+priv fn lines_now(was: str, now: str) -> str {
+    let (a, b) = (spec_lines(was), spec_lines(now))
+    let out = ""
+    for i in 0..b.len() {
+        let t = b[i].trim_end().clone()
+        if t.trim() == "" || t.trim().starts_with("<svg #") || a.len() == b.len() && a[i].trim_end() == t { continue }
+        out.push("${i + 1}: ${if place.long_as(t) > 400 { "${place.start_of(t, 400)}…" } else { t }}\n")
+    }
+    out
+}
+priv fn refused(base: str, why: str) -> Change { Change { text: base.clone(), said: "", wrong: why.clone() } }
+/// A drawing in a spec: whose it is, such as `step "five"`, on which line it stands and which line names its owner.
+priv struct OwnedArt { priv no: u64, priv name: str, priv line: u64, priv head: u64 }
+priv fn owner_line(l: str) -> str {
+    let t = l.trim()
+    let low = lower(t)
+    if !(low.starts_with("step ") || low.starts_with("part ")) { return "" }
+    let .Some(a) = std.text.find_byte_from(t, 0, { c => c == 34 }) else { return "" }
+    let .Some(z) = std.text.find_byte_from(t, a + 1, { c => c == 34 }) else { return "" }
+    "${low[0..4]} \"${low[a + 1..z]}\""
+}
+priv fn owned_arts(t: str) -> Vec<OwnedArt> {
+    let out: Vec<OwnedArt> = []
+    let lines: Vec<str> = [l.clone() for l in t.lines()]
+    let (name, head) = ("", lines.len())
+    for i in 0..lines.len() {
+        let l = lines[i].trim()
+        if l.starts_with("---") { name = ""; head = lines.len(); continue }
+        let own = owner_line(l)
+        if own != "" { name = own; head = i; continue }
+        if l.starts_with("<svg #") { out.push(OwnedArt { no: (std.num.parse_f64(l[6..l.len() - 1]) ?? 0.0).to_u64(), name: name.clone(), line: i, head }) }
+    }
+    out
+}
+/// Whether something of the picture stands on a line: a line of the spec or a drawing.
+priv fn SpecLine.stands(l: SpecLine) -> bool { !l.gone && (l.kind != .Blank || l.text.trim().starts_with("<svg #")) }
+
+priv fn changed_lines(given: data.Data, base_: str, by_: str) -> Change {
     let (base, by) = (live_apart(given, base_), live_apart(given, by_))
     let own: Vec<str> = [s.name.clone() for s in given.sets]
     let was = spec_lines(own_named(given, base, own))
@@ -32,25 +210,31 @@ pub fn changed_spec(given: data.Data, base_: str, by_: str) -> Change {
     let k = sheaf_of(given, was, more)
     let had = k.lines.any({ l => l.kind == .Layer })
     let now = Spot {}
-    for line in gathered(more) {
-        try { apply(mut k, line, mut now)? } catch { Fault.Say { text: why } => { return Change { text: base.clone(), said: "", wrong: if more.len() > 1 { "`${line.trim()}`: $why" } else { why } } } }
+    let all = gathered(more)
+    for i in 0..all.len() {
+        let line = all[i]
+        let (some, draws) = ahead(k, all[i + 1..all.len()])
+        now.more = some
+        now.draws = draws
+        try { apply(mut k, line, mut now)? } catch { Fault.Say { text: why } => { return Change { text: base.clone(), said: "", wrong: "${if more.len() > 1 { "`${line.trim()}`: $why" } else { why }}${if with_number(line.trim()).is_some() || taken_out(line.trim()).len() > 0 { "\n${spec_numbered(base)}" } else { "" }}" } } }
     }
     if had && !k.lines.any({ l => l.kind == .Layer && !l.gone }) { return Change { text: base.clone(), said: "", wrong: "that would leave nothing to draw; start over with `new` on the first line and the whole spec under it" } }
     let out: Vec<str> = [l.text.clone() for l in k.lines if !l.gone]
-    Change { text: std.text.join(out, "\n"), said: lines_said(k.lines), wrong: "" }
+    Change { text: std.text.join(out, "\n"), said: "${lines_said(k.lines)}${std.text.join(k.swaps, "")}${if k.took.len() > 0 { "Guessed: ${std.text.join(k.took, ", ")}.\n" } else { "" }}", wrong: "" }
 }
 
 /// The spec that a change to `was` is laid over. A picture that opened without a spec is changed as it was shown;
 /// it is empty, for a whole new one, when `by` draws something itself.
 pub fn changed_from(given: data.Data, was_: str, by: str) -> str {
     let was = live_apart(given, was_)
+    if take_art(by).1.len() > 0 && take_art(was).1.len() == 0 && !by.trim().starts_with("+") { return "" }
     if only_asks(was) { return asked(given, was) }
     if !is_bare(was) { return was.clone() }
     let own: Vec<str> = [s.name.clone() for s in given.sets]
     let k = sheaf_of(given, spec_lines(own_named(given, by, own)), [])
     for l in k.lines {
         let t = l.text.trim()
-        if t.starts_with("+") || t.starts_with("-") || t.starts_with(">") || with_number(t).is_some() { continue }
+        if t.starts_with("+") || t.starts_with("-") || t.starts_with(">") || names_line(t) { continue }
         if l.kind == .Table { return "" }
         let head = head_of(l)
         if l.kind == .Layer && head != "" && l.bits.len() > 1 && !one_of(head, ["note", "rule"]) { return "" }
@@ -67,9 +251,122 @@ priv fn lines_said(lines: [SpecLine]) -> str {
     for i in 0..kept.len() {
         if kept[i].kind == .Blank || !(moved || kept[i].touched) { continue }
         let t = kept[i].text.trim_end().clone()
-        out.push("${i + 1}: ${if t.len() > 400 { "${std.text.from_utf8_lossy(std.bytes.of_str(t)[0..400])}…" } else { t }}\n")
+        out.push("${i + 1}: ${if place.long_as(t) > 400 { "${place.start_of(t, 400)}…" } else { t }}\n")
     }
     out
+}
+
+/// The lines of a picture under the numbers that a change calls them by.
+pub fn spec_numbered(spec: str) -> str {
+    let out = "Its lines are:"
+    let no: u64 = 0
+    for l in spec_lines(take_art(spec).0) { no += 1; let t = l.trim(); if t != "" { out.push("\n$no: ${if place.long_as(t) > 100 { "${place.start_of(t, 90)}…" } else { t.clone() }}") } }
+    out
+}
+/// The same in one line, each cut to its first words. Nothing for a picture of one line.
+pub fn lines_brief(spec: str) -> str {
+    let out: Vec<str> = []
+    let no: u64 = 0
+    for l in spec_lines(take_art(spec).0) { no += 1; let t = l.trim(); if t != "" { out.push("$no: ${if place.long_as(t) > 44 { "${place.start_of(t, 40).trim_end()}…" } else { t.clone() }}") } }
+    if out.len() < 2 { "" } else { "\nIts lines: ${std.text.join(out, " | ")}" }
+}
+/// Whether a change calls lines by their numbers.
+pub fn by_number(change: str) -> bool { spec_lines(change).any({ l => names_line(l.trim()) || taken_out(l.trim()).len() > 0 }) }
+
+/// Whether lines without a sign or a number in front follow in a change, up to the next part, and whether one of them draws something.
+priv fn ahead(k: Sheaf, lines: [str]) -> (bool, bool) {
+    let some = false
+    for l in lines {
+        let t = l.trim()
+        if t == "" { continue }
+        if ["+", "-", ">", "#"].any({ q => t.starts_with(q) }) || names_line(t) { break }
+        let toks = try { lex(t, k.odd, k.values)? } catch { Fault.Say { .. } => [] }
+        if toks.len() == 0 || one_of(page_word(toks, k.sets), ["part", "foot"]) { break }
+        some = true
+        if starts_note(toks, k.sets) { continue }
+        let at: u64 = if toks.len() > 1 && set_of(toks[0].s, k.sets).is_some() { 1 } else { 0 }
+        if toks[at].t == .Word { if mark_of(lower(toks[at].s)) is .Some(m) { if m != .Rule && m != .Text { return (true, true) } } }
+    }
+    (some, false)
+}
+
+/// The words in quotes on a line, without their marks and as they sound, so that curly and straight ones are the same.
+priv fn words_said(text: str, bits: [Chunk]) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in bits { if b.is == .Quote && b.to > b.from + 1 { out.push(sounds(text[b.from + 1..b.to - 1])) } }
+    out
+}
+priv fn sounds(t: str) -> str { std.text.join(std.text.split_whitespace(lower(t.replace("’", "'").replace("‘", "'").replace("“", "'").replace("”", "'").replace("\"", "'").replace("`", "'"))), " ") }
+
+/// The note, part or step that says the same as this line.
+priv fn same_words(k: Sheaf, v: u64, body: str, bits: [Chunk]) -> Option<u64> {
+    let head = ""
+    for b in bits { if b.is == .Head { head = b.name.clone(); break } }
+    if !one_of(head, ["note", "part"]) { return .None }
+    let says = words_said(body, bits)
+    if says.len() == 0 { return .None }
+    let rows: Vec<u64> = []
+    for i in here(k, v, [.Layer]) { if head_of(k.lines[i]) == head { let own = words_said(k.lines[i].text, k.lines[i].bits); if own.len() > 0 { if own[0] == says[0] { rows.push(i) } } } }
+    if rows.len() == 1 { .Some(rows[0]) } else { .None }
+}
+
+/// The part that a line `part "…"` with nothing to draw behind it gives another title: the one whose title shares most of its words. Only a part of its own could be meant otherwise, and that has something in it.
+priv fn part_renamed(k: Sheaf, v: u64, body: str, bits: [Chunk]) -> Option<u64> fails { Fault } {
+    let says = words_said(body, bits)
+    if says.len() == 0 { return .None }
+    let new = std.text.split_whitespace(says[0])
+    let (best, most, twice): (Option<u64>, f64, bool) = (.None, 0.0, false)
+    let parts: Vec<u64> = []
+    for i in here(k, v, [.Layer]) { if head_of(k.lines[i]) == "part" {
+        parts.push(i)
+        let own = words_said(k.lines[i].text, k.lines[i].bits)
+        if own.len() == 0 { continue }
+        let old = std.text.split_whitespace(own[0])
+        let alike = new.count({ w => old.any({ q => q == w }) }).to_f64() * 2.0 / (new.len() + old.len()).to_f64()
+        if alike > most { best = .Some(i); most = alike; twice = false } else if alike == most { twice = true }
+    } }
+    if parts.len() == 0 { return .None }
+    if most >= 0.5 && !twice { return best }
+    let one = parts[0..1]
+    fail .Say { text: "no part of this picture has a title like that, and nothing follows it to draw. Its parts are on ${if parts.len() == 1 { "line" } else { "lines" }} ${lines_named(k, parts)}: give one another title by its number, as in `${lines_named(k, one)}: part \"New title\"`, or put the chart of a new part on the next line" }
+}
+
+/// Takes out a line that was pointed at. Of a picture's own line, words alone take only those words away.
+priv fn take_words(mut k: Sheaf, i: u64, t: str) {
+    let l = k.lines[i].clone()
+    if t != "" && t.byte(0) < 128 && one_of(t[0..1], ["\"", "'", "`"]) && (l.kind == .Title || l.kind == .Layer && !is_note(l)) {
+        let own: Vec<Chunk> = [b.clone() for b in l.bits if b.is == .Quote]
+        let says = words_said(l.text, own)
+        for n in 0..std.num.min(own.len(), says.len()) { if says[n] == sounds(t[1..t.len() - 1]) && !(n == 0 && l.kind == .Title) { cut_line(mut k, i, [(own[n].from, own[n].to, "")]); return } }
+    }
+    take_line(mut k, i)
+}
+
+/// The lines that `-"words"`, `-note "words"` or a line written out behind a minus point at. Nothing for `-label` and the like.
+priv fn pointed_at(k: Sheaf, v: u64, t: str) -> Option<Vec<u64>> fails { Fault } {
+    let toks = try { lex(t, k.odd, k.values)? } catch { Fault.Say { .. } => { return .None } }
+    if toks.len() < 2 && !(toks.len() == 1 && toks[0].t == .Quote) { return .None }
+    let all = here(k, v, [.Layer, .Title, .View, .Step, .Look, .Table])
+    let want = sounds(t)
+    let same: Vec<u64> = [i for i in all if sounds(k.lines[i].text) == want]
+    if same.len() > 0 { return .Some(same) }
+    // By its first words, when only one line begins so.
+    let first: Option<u64> = .None
+    for i in 0..toks.len() { if first.is_none() && toks[i].t == .Quote { first = .Some(i) } }
+    let .Some(q) = first else {
+        if !toks.any({ x => x.t == .Sym && x.s == "=" }) || mark_of(lower(toks[0].s)).is_none() && set_of(toks[0].s, k.sets).is_none() { return .None }
+        let near: Vec<u64> = [i for i in all if sounds(k.lines[i].text).starts_with(want)]
+        if near.len() == 1 { return .Some(near) }
+        fail .Say { text: "${if near.len() == 0 { "no line reads like that" } else { "lines ${lines_named(k, near)} begin like that" }}; take one out by its number, as in `-${if near.len() > 0 { lines_named(k, near[0..1]) } else { "2" }}`" }
+    }
+    // `-label "New title"` takes the names away and gives a title.
+    let head = if q == 0 { "" } else { lower(toks[0].s) }
+    if q > 0 && !one_of(head, ["note", "part", "step", "stat", "column", "foot", "rule", "text"]) { return .None }
+    let says = sounds(toks[q].s)
+    let rows: Vec<u64> = []
+    for i in all { let l = k.lines[i]; if (head == "" || head_of(l) == head || head == "step" && head_of(l) == "part") && words_said(l.text, l.bits).any({ w => w == says }) { rows.push(i) } }
+    if rows.len() == 0 { fail .Say { text: "no ${if head == "" { "line" } else { "`$head`" }} in this picture says \"${toks[q].s}\"" } }
+    .Some(rows)
 }
 
 /// A definition over many lines is one change.
@@ -140,11 +437,11 @@ priv fn read_line(k: Sheaf, text: str, no: u64, kind: Option<LineKind>) -> SpecL
     let t = text.trim()
     let l = SpecLine { text: text.clone(), no, kind: .Layer }
     if kind is .Some(q) { l.kind = q } else {
-        if t == "" || t.starts_with("#") || t.starts_with("```") { l.kind = .Blank; return l }
+        if t == "" || t.starts_with("#") || t.starts_with("```") || t.starts_with("<svg #") { l.kind = .Blank; return l }
         if t.starts_with("---") { l.kind = .Tab; return l }
         if is_step(t) { l.kind = .Step }
     }
-    if l.kind == .Layer { let toks = try { lex(text, k.odd, k.values)? } catch { Fault.Say { .. } => [] }; if is_style(toks, k.sets) { l.kind = .Look; return l } }
+    if l.kind == .Layer { let toks = try { lex(text, k.odd, k.values)? } catch { Fault.Say { .. } => [] }; let whole = whole_names(toks); if whole.len() != toks.len() { l.text = "style ${std.text.join([if q.t == .Quote { "\"${q.s}\" " } else { "${q.s} " } for q in whole], "").replace(" = ", "=")}".trim().clone(); l.kind = .Look; return l }; if is_tints(toks) { l.text = "style $t" }; if is_tints(toks) || is_style(toks, k.sets) { l.kind = .Look; return l } }
     let (from, to) = inner_of(text, l.kind)
     l.bits = try { bits_of(k, text, from, to, l.kind, false)? } catch { Fault.Say { .. } => { l.lost = true; [] } }
     if l.kind == .Layer && !l.lost {
@@ -179,7 +476,12 @@ priv fn inner_of(text: str, kind: LineKind) -> (u64, u64) {
 /// Where a word ends in the text it was read from.
 priv fn end_of(s: str, t: Tok) -> u64 {
     let b = s.byte(t.at)
-    if b == 34 || b == 39 || b == 96 { return (std.text.find_byte_from(s, t.at + 1, { c => c == b }) ?? s.len() - 1) + 1 }
+    if b == 34 || b == 39 || b == 96 {
+        let e = std.text.find_byte_from(s, t.at + 1, { c => c == b }) ?? s.len() - 1
+        // A quote inside braces belongs to the formula there, as it does for `lex`.
+        while in_open_brace(s, t.at + 1, e) { e = std.text.find_byte_from(s, e + 1, { c => c == b }) ?? break }
+        return e + 1
+    }
     if t.t == .Sym && t.s == "=" && t.at + 1 < s.len() && s.byte(t.at + 1) == 61 { return t.at + 2 }
     std.num.min(t.at + t.s.len(), s.len())
 }
@@ -218,6 +520,13 @@ priv fn one_bit(k: Sheaf, mut f: Feed, kind: LineKind, change: bool) -> Option<(
     let w = lower(raw)
     let next: str = if i + 1 < f.toks.len() && f.toks[i + 1].t == .Sym { f.toks[i + 1].s.clone() } else { "" }
     let eq = t != .Sym && next == "="
+    // Behind `part` stand its place and its sizes.
+    let on_part = k.parted || i > 0 && page_word(f.toks, k.sets) == "part"
+    if on_part && eq && t == .Word && one_of(w, ["wide", "width", "high", "height", "at", "x", "y"]) {
+        f.i = past_value(f.toks, i)
+        if i + 2 >= f.toks.len() { fail .Say { text: "`$raw=` has nothing after it; `-$raw` takes it away" } }
+        return .Some((Is.Key, match w { "width" => "wide", "height" => "high", _ => w.clone() }))
+    }
     if t == .Sym && (kind != .Table || one_of(raw, [",", ";"])) {
         if change && !one_of(raw, [",", ";"]) { fail .Say { text: "didn't expect `$raw`; a change is `key=value` pairs, words, `where …` and `-WORD` to take something away" } }
         f.i += 1
@@ -242,12 +551,18 @@ priv fn one_bit(k: Sheaf, mut f: Feed, kind: LineKind, change: bool) -> Option<(
         if w == "polar" || w == "spiral" { let _ = plus(mut f)?; return .Some((Is.Key, "wind")) }
         let wear = Wear {}
         f.i = i
+        // On the shapes of a drawing it may go by the data.
+        if one_of(w, ["opacity", "alpha", "fade"]) && !lone_number(f.toks, i + 2) && k.lines.any({ l => lower(l.text).contains("at=") }) { f.i = i + 2; let _ = plus(mut f)?; return .Some((Is.Key, "opacity")) }
         if wear_key(f.toks, mut f.i, mut wear)? { return .Some((Is.Key, if wear.round >= 0.0 { "round" } else { if wear.thick > 0.0 { "thick" } else { "opacity" } })) }
         f.i = i + 2
+        if kind != .Table && one_of(w, ["ramp", "poles", "colors", "colours", "palette"]) { let _ = colours_at(f.toks, mut f.i, w)?; return .Some((Is.Key, w)) }
+        // `busy=red` gives one name its colour.
+        if change && !means_fill(w) && f.i < f.toks.len() && name_tint(f.toks[f.i].s).is_some() { f.i += 1; return .Some((Is.Key, w)) }
         let _ = read_field(mut f, raw)?
+        if change && one_of(w, COMING) && f.toks.count({ q => lower(q.s) == w }) < 2 && !k.lines.any({ l => lower(l.text).contains("$w=") }) && !one_name(w, k.names) { fail .Say { text: coming_yet("$raw=") } }
         // A name of the picture's own, such as `k=1..5`, stands somewhere else in it too.
-        if change && w.len() > 2 && w != "level" && w != "smooth" && !k.pieces.any({ p => p.args.any({ a => a.name == w }) }) && !k.lines.any({ l => lower(l.text).contains(w) }) && f.toks.count({ q => lower(q.s).contains(w) }) < 2 {
-            fail .Say { text: "no key `$raw=`. ${nearest(w, ["color", "size", "label", "sort", "each", "focus", "from", "play", "align", "moving", "round", "thick", "opacity", "vs"])}Keys: x y color size label by sort in each focus from to play dx dy t tip z align moving round thick opacity" }
+        if change && w.len() > 2 && w != "full" && w != "high" && w != "wide" && w != "level" && w != "smooth" && !k.pieces.any({ p => p.args.any({ a => a.name == w }) }) && !k.lines.any({ l => lower(l.text).contains(w) }) && f.toks.count({ q => lower(q.s).contains(w) }) < 2 {
+            fail .Say { text: "no key `$raw=`. ${nearest(w, ["color", "size", "label", "sort", "each", "focus", "from", "play", "align", "moving", "round", "thick", "wide", "opacity", "vs"])}Keys: x y color size label by sort in each focus from to play dx dy t tip z align moving round thick wide opacity high" }
         }
         return .Some((Is.Key, w))
     }
@@ -267,6 +582,12 @@ priv fn one_bit(k: Sheaf, mut f: Feed, kind: LineKind, change: bool) -> Option<(
         if mark_of(after).is_some() || i == 0 && starts_note(f.toks, k.sets) || k.pieces.any({ p => p.drawn && p.name == after }) { f.i += 1; return .Some((Is.Set, w)) }
     }
     if w == "note" && (i < 2 && starts_note(f.toks, k.sets) || kind == .Step && i == 1 && f.toks[0].t == .Quote && starts_note(f.toks[1..f.toks.len()], k.sets)) { f.i += 1; return .Some((Is.Head, "note")) }
+    // The parts of a page: `stat "…"`, `part "…"` and `foot "…"`.
+    if i == 0 && kind == .Layer { let word = page_word(f.toks, k.sets); if word != "" { f.i = if one_of(word, ["stat", "column"]) && w != word { 2 } else { 1 }; return .Some((Is.Head, word)) } }
+    if i > 0 && i < 3 && i + 1 < f.toks.len() && f.toks[i + 1].t == .Quote && colour_of(raw).is_some() && starts_note(f.toks, k.sets) { f.i += 1; return .Some((Is.Word, "hue")) }
+    if i > 0 && i < 6 && f.toks[i].t == .Word && column_word(w) && page_word(f.toks, k.sets) == "column" { f.i += 1; return .Some((Is.Word, if one_of(w, ["left", "right"]) { "side" } else if w.starts_with("bar") { "barred" } else { "best" })) }
+    if on_part { if stand_of(w).is_some() { f.i += 1; return .Some((Is.Word, "spot")) } }
+    if on_part && colour_of(raw).is_some() { f.i += 1; return .Some((Is.Word, "hue")) }
     // Behind `note`, `box` and `arrow` are what it draws, and `to` starts a test.
     if k.asks || i > 0 && f.toks[0..i].any({ q => q.t == .Word && lower(q.s) == "note" }) {
         if markup(w) != "" { f.i += 1; return .Some((Is.Word, markup(w))) }
@@ -299,7 +620,7 @@ priv fn read_top(k: Sheaf, mut f: Feed) -> str fails { Fault } {
 }
 
 priv fn key_word(k: Key) -> str {
-    match k { .X => "x", .Y => "y", .Color => "color", .Size => "size", .Label => "label", .By => "by", .Sort => "sort", .In => "in", .Each => "each", .Focus => "focus", .From => "from", .To => "to", .Play => "play", .Dx => "dx", .Dy => "dy", .T => "t", .Tip => "tip", .Z => "z", .Lap => "moving", .Level => "level" }
+    match k { .Wide => "wide", .X => "x", .Y => "y", .Color => "color", .Size => "size", .Label => "label", .By => "by", .Sort => "sort", .In => "in", .Each => "each", .Focus => "focus", .From => "from", .To => "to", .Play => "play", .Dx => "dx", .Dy => "dy", .T => "t", .Tip => "tip", .Z => "z", .Lap => "moving", .Level => "level" }
 }
 priv fn mark_word(m: Mark) -> str {
     match m { .Dot => "dot", .Bar => "bar", .Line => "line", .Area => "area", .Box => "box", .Cell => "cell", .Arrow => "arrow", .Text => "text", .Rule => "rule", .Path | .Level => "path" }
@@ -325,7 +646,7 @@ priv fn group_of(name: str) -> str {
         _ => name.clone()
     }
 }
-priv fn canon(w: str) -> str { if key_of(w) is .Some(q) { return key_word(q) }; if feel(w) != "" { return feel(w) }; if plain_flag(w) != "" { return plain_flag(w) }; w.clone() }
+priv fn canon(w: str) -> str { if stand_of(w).is_some() { return "spot" }; if key_of(w) is .Some(q) { return key_word(q) }; if feel(w) != "" { return feel(w) }; if plain_flag(w) != "" { return plain_flag(w) }; w.clone() }
 
 // ---- Finding lines
 
@@ -345,7 +666,15 @@ priv fn here(k: Sheaf, v: u64, kinds: [LineKind]) -> Vec<u64> {
     [i for i in 0..k.lines.len() if at[i] == v && !k.lines[i].gone && one_kind(k.lines[i].kind, kinds)]
 }
 priv fn head_of(l: SpecLine) -> str { for b in l.bits { if b.is == .Head { return b.name.clone() } }; "" }
-priv fn is_note(l: SpecLine) -> bool { one_of(head_of(l), ["rule", "text", "note"]) }
+priv fn is_note(l: SpecLine) -> bool { one_of(head_of(l), ["rule", "text", "note", "stat", "column", "part", "foot"]) }
+/// `stat`, `column`, `part` or `foot` when that is what the line is.
+priv fn page_word(toks: [Tok], sets: [str]) -> str {
+    if toks.len() == 0 { return "" }
+    if is_part(toks) { return "part" }
+    if is_small_print(toks, sets) { return "foot" }
+    let at: u64 = if toks[0].t == .Word && one_of(lower(toks[0].s), ["stat", "column"]) { 0 } else { 1 }
+    if starts_note(toks, sets) && at < toks.len() && toks[at].t == .Word && one_of(lower(toks[at].s), ["stat", "column"]) { lower(toks[at].s) } else { "" }
+}
 priv fn inset(l: SpecLine) -> bool { indent_of(l.text) > 0 }
 /// The line that a change without a number is about.
 priv fn main_of(k: Sheaf, v: u64) -> Option<u64> {
@@ -361,29 +690,61 @@ priv fn foot_of(k: Sheaf, v: u64, steps: bool) -> u64 {
     for i in 0..k.lines.len() {
         if at[i] != v { continue }
         let l = k.lines[i]
-        if l.kind == .Step && !steps { done = true }
-        if !done && !l.gone && l.kind != .Blank { out = i + 1 }
+        // What comes behind a `part` belongs to that part.
+        if l.kind == .Step && !steps || head_of(l) == "part" && !l.gone { done = true }
+        if !done && l.stands() { out = i + 1 }
     }
     out
 }
 
 // ---- Putting changes in
 
+/// An empty line of the picture as it was, such as those that stand in for the rest of a drawing.
+priv fn filler(l: SpecLine) -> bool { l.kind == .Blank && l.no > 0 && l.text.trim() == "" }
+/// The drawing that goes on over the place before line `i`.
+priv fn drawing_over(k: Sheaf, i: u64) -> Option<u64> {
+    let j = i
+    while j > 0 && filler(k.lines[j - 1]) { j -= 1 }
+    if j > 0 && k.lines[j - 1].text.contains("<svg #") { .Some(j - 1) } else { .None }
+}
 priv fn put_in(mut k: Sheaf, at: u64, text: str, mut now: Spot) {
     let l = read_line(k, text, 0, if is_set_line(text) { .Some(LineKind.Table) } else { if is_def(text) { .Some(LineKind.Piece) } else { .None } })
     l.touched = true
+    // A table made here has a name that the lines after it can begin with.
+    if l.kind == .Table { let name = first_word(text.trim()[4..text.trim().len()].trim()); if name != "" && set_of(name, k.sets).is_none() && k.sets.len() == k.d.sets.len() { k.sets.push(name.clone()); k.d.sets.push(data.Set { name, rows: 0, cols: [], up: .None, link: .None, made: true }) } }
     if l.kind == .Layer { for sh in parse(text, k.sets, k.names, mut Vec<str>.new(), k.values) { for q in sh.layers { l.home = .Some(set_for(k.d, q, .None)) } } }
     let i = std.num.min(at, k.lines.len())
+    // Behind a drawing is behind its last line.
+    if drawing_over(k, i).is_some() { while i < k.lines.len() && filler(k.lines[i]) { i += 1 } }
     let _ = try k.lines.insert(i, move l)
     if now.behind is .Some(b) { if b >= i { now.behind = .Some(b + 1) } }
     now.last = .Some(i)
 }
 /// `text` as a line of its own at the foot of the view, or behind the step or the line that was just put in.
 priv fn put_line(mut k: Sheaf, text: str, mut now: Spot) {
-    if now.behind is .Some(b) { put_in(mut k, b + 1, text, mut now); now.behind = .Some(b + 1); return }
+    if now.behind is .Some(b) { put_in(mut k, b + 1, text, mut now); now.behind = now.last; return }
     let at = if indent_of(text) > 0 && now.last.is_some() { (now.last ?? 0) + 1 } else { foot_of(k, now.view ?? 0, false) }
     put_in(mut k, at, text, mut now)
 }
+
+/// `4+ column "…"`: a new line behind line 4.
+priv fn behind_no(t: str) -> Option<(u64, str)> {
+    let s = if lower(t).starts_with("line ") { t[5..t.len()].trim().clone() } else { t.clone() }
+    let i: u64 = 0
+    while i < s.len() && digit(s.byte(i)) { i += 1 }
+    if i == 0 || i > 6 || i >= s.len() || s.byte(i) != 43 || s[i + 1..s.len()].trim() == "" { return .None }
+    .Some((std.num.parse_u64(s[0..i]) ?? 0, s[i + 1..s.len()].trim().clone()))
+}
+/// The end of the part that the last change was in, unless that is the picture itself.
+priv fn end_of_part(k: Sheaf, at: u64) -> Option<u64> {
+    let head: Option<u64> = .None
+    for i in 0..std.num.min(at + 1, k.lines.len()) { let l = k.lines[i]; if l.gone { continue }; if l.kind == .Tab || l.kind == .Step { head = .None } else { if head_of(l) == "part" { head = .Some(i) } } }
+    let .Some(h) = head else { return .None }
+    let out = h + 1
+    for i in h + 1..k.lines.len() { let l = k.lines[i]; if l.gone { continue }; if l.kind == .Tab || l.kind == .Step || one_of(head_of(l), ["part", "foot"]) { break }; if l.stands() { out = i + 1 } }
+    .Some(out)
+}
+priv fn names_line(t: str) -> bool { with_number(t).is_some() || behind_no(t).is_some() }
 
 /// `2,3:` in front of a change, and the change.
 priv fn with_number(t: str) -> Option<(Vec<u64>, str)> {
@@ -415,31 +776,73 @@ priv fn taken_out(t: str) -> Vec<u64> {
     }
     out
 }
-priv fn line_no(k: Sheaf, n: u64) -> u64 fails { Fault } {
-    for i in 0..k.lines.len() { if k.lines[i].no == n && n > 0 && !k.lines[i].gone && k.lines[i].kind != .Blank { return i } }
+priv fn line_no(k: Sheaf, n: u64, gap: bool = false) -> u64 fails { Fault } {
+    for i in 0..k.lines.len() { if k.lines[i].no == n && n > 0 && !k.lines[i].gone && (gap || k.lines[i].kind != .Blank) { return i } }
     let last: u64 = 0
     for l in k.lines { if l.kind != .Blank { last = std.num.max(last, l.no) } }
     fail .Say { text: "there is no line $n; the picture has lines 1 to $last" }
 }
 
+/// Whether line `n` is there and says nothing. The lines inside a drawing are no lines of their own.
+priv fn spare_line(k: Sheaf, n: u64) -> bool fails { Fault } {
+    for i in 0..k.lines.len() { if k.lines[i].no == n && n > 0 && filler(k.lines[i]) {
+        if drawing_over(k, i + 1) is .Some(j) { fail .Say { text: "line $n is inside the drawing that begins on line ${k.lines[j].no}; `-${k.lines[j].no}` takes out all of it, and `change \"…\" to \"…\"` a piece" } }
+        return true
+    } }
+    false
+}
+
 priv fn apply(mut k: Sheaf, line: str, mut now: Spot) fails { Fault } {
     let t = line.trim().clone()
     if t == "" || t.starts_with("# ") || t.starts_with("```") { return }
+    if t.starts_with("<svg #") { put_line(mut k, t, mut now); return }
     if t.starts_with("---") { to_tab(mut k, t, mut now); return }
     if now.raw { put_in(mut k, k.lines.len(), line.trim_end().clone(), mut now); return }
     let out = taken_out(t)
-    if out.len() > 0 { let rows: Vec<u64> = []; for n in out { rows.push(line_no(k, n)?) }; for i in rows { take_line(mut k, i) }; return }
-    if with_number(t) is .Some(q) { for n in q.0 { let i = line_no(k, n)?; change_line(mut k, i, q.1, mut now)? }; return }
+    if out.len() > 0 { let rows: Vec<u64> = []; for n in out { if spare_line(k, n)? { k.took.push("line $n is empty already") } else { rows.push(line_no(k, n, true)?) } }; for i in rows { take_line(mut k, i) }; return }
+    if behind_no(t) is .Some(q) {
+        let at = line_no(k, q.0, true)? + 1
+        while at < k.lines.len() && k.lines[at].no == 0 && k.lines[at].kind != .Blank { at += 1 }
+        put_in(mut k, at, q.1, mut now)
+        return
+    }
+    if with_number(t) is .Some(q) { if q.1 == "" { for n in q.0 { if spare_line(k, n)? { k.took.push("line $n is empty already"); continue }; let i = line_no(k, n, true)?; take_line(mut k, i); k.took.push("`$n:` with nothing behind it takes line $n out") }; return }; for n in q.0 { let _ = spare_line(k, n)?; let i = line_no(k, n)?; change_line(mut k, i, q.1, mut now)? }; return }
+    if t.starts_with("-") { if pointed_at(k, now.view ?? 0, t[1..t.len()].trim())? is .Some(rows) { for i in rows { if !k.lines[i].gone { take_words(mut k, i, t[1..t.len()].trim()) } }; return } }
     let plus = t.starts_with("+")
     // Spaces behind the plus put the line inside the one above it, as they do in a spec.
     let body = if plus { let r = t[1..t.len()].trim_end().clone(); if indent_of(r) > 1 { r } else { r.trim().clone() } } else { if indent_of(line) > 1 { line.trim_end().clone() } else { t.clone() } }
     if body.trim() == "" { fail .Say { text: "`+` is followed by the line to add, as in `+ rule x=2008-09-15`" } }
-    if is_step(body) { let at = foot_of(k, now.view ?? 0, true); put_in(mut k, at, body, mut now); now.behind = .Some(at); return }
+    if is_step(body) { let at = foot_of(k, now.view ?? 0, true); put_in(mut k, at, body, mut now); now.behind = now.last; return }
     if is_def(body) { put_piece(mut k, body, mut now); return }
     if is_set_line(body) { put_table(mut k, body, mut now); return }
     if is_style(lex(body, k.odd, k.values)?, k.sets) { put_look(mut k, body, mut now); return }
     let bits = bits_of(k, body, 0, body.len(), .Layer, !plus)?
+    // Something with the same words is there already, so this is what it says now.
+    if !plus && now.behind.is_none() { let same = same_words(k, now.view ?? 0, body, bits); let first: u64 = 1; if same.is_none() && !now.more && bits.len() > 0 && bits[0].is == .Head && bits[0].name == "part" { same = part_renamed(k, now.view ?? 0, body, bits)?; first = 0 }; if same is .Some(i) {
+        if head_of(k.lines[i]) == "note" { k.lines[i].gone = true; put_in(mut k, i, body, mut now); return }
+        let own: Vec<(u64, u64)> = [(b.from, b.to) for b in k.lines[i].bits if b.is == .Quote]
+        let says: Vec<str> = [body[b.from..b.to].clone() for b in bits if b.is == .Quote]
+        let cuts: Vec<(u64, u64, str)> = []
+        for n in first..says.len() { if n < own.len() { cuts.push((own[n].0, own[n].1, says[n].clone())) } else { cuts.push((own[own.len() - 1].1, own[own.len() - 1].1, " ${says[n]}")) } }
+        cut_line(mut k, i, cuts)
+        lay(mut k, i, body, [b.clone() for b in bits if b.is == .Key || b.is == .Word])?
+        // What follows belongs to this part. A picture among it takes the place of the one that was there.
+        let end = i + 1
+        while end < k.lines.len() && !(k.lines[end].stands() && (k.lines[end].kind == .Tab || k.lines[end].kind == .Step || one_of(head_of(k.lines[end]), ["part", "foot"]))) { end += 1 }
+        if now.draws { for j in i + 1..end { if k.lines[j].stands() { k.lines[j].gone = true } } }
+        let last = i
+        for j in i + 1..end { if k.lines[j].stands() { last = j } }
+        if now.more { now.behind = .Some(last) }
+        return
+    } }
     if bits.len() > 0 && bits.all({ b => b.is == .Quote }) && now.behind.is_none() { set_titles(mut k, now.view ?? 0, [body[b.from..b.to].clone() for b in bits], mut now); return }
+    if bits.len() > 0 && bits[0].is == .Head && one_of(bits[0].name, ["part", "foot"]) { put_page(mut k, now.view ?? 0, bits[0].name, body, mut now); return }
+    // `3: part "…"` and then `+ column "…"`: both are about that part.
+    if plus && indent_of(body) == 0 && now.behind.is_none() && now.last is .Some(j) { if j < k.lines.len() { if end_of_part(k, j) is .Some(at) {
+        k.took.push("`+ ${first_word(body)}` goes into the part changed just before it; `N+ …` puts a line behind line N")
+        put_in(mut k, at, body, mut now)
+        return
+    } } }
     if plus || indent_of(body) > 0 || now.behind.is_some() && bits.any({ b => b.is == .Head }) { put_line(mut k, body, mut now); return }
     if bits.any({ b => b.is == .Head }) { on_mark(mut k, body, bits, mut now)? } else { on_view(mut k, body, bits, mut now)? }
 }
@@ -466,9 +869,13 @@ priv fn to_tab(mut k: Sheaf, t: str, mut now: Spot) {
 priv fn take_line(mut k: Sheaf, i: u64) {
     let was = k.lines[i].clone()
     k.lines[i].gone = true
+    // A drawing goes with the lines that stand in for the rest of it.
+    if was.kind == .Blank && was.text.contains("<svg #") { for j in i + 1..k.lines.len() { if !filler(k.lines[j]) { return }; k.lines[j].gone = true }; return }
     for j in i + 1..k.lines.len() {
         let l = k.lines[j]
         if l.gone || l.kind == .Blank && was.kind != .Tab { continue }
+        // A part goes with everything in it, and the small print of the page stays.
+        if head_of(was) == "part" { if l.kind == .Tab || l.kind == .Step || head_of(l) == "part" { return }; if head_of(l) != "foot" { k.lines[j].gone = true }; continue }
         let under = match was.kind { .Tab => l.kind != .Tab, .Piece => is_def(was.text) && l.kind == .Piece && !is_def(l.text), .Layer => (l.kind == .Layer || l.kind == .Title) && indent_of(l.text) > indent_of(was.text), _ => false }
         if !under { return }
         k.lines[j].gone = true
@@ -542,6 +949,21 @@ priv fn set_titles(mut k: Sheaf, v: u64, quotes: [str], mut now: Spot) {
     // From the back, so that places further up stay where they are.
     if quotes.len() > 1 { if had.len() > 1 { cut_line(mut k, had[1].0, [(had[1].1, had[1].2, quotes[1].clone())]) } else { cut_line(mut k, had[0].0, [(had[0].2, had[0].2, " ${quotes[1]}")]) } }
     cut_line(mut k, had[0].0, [(had[0].1, had[0].2, quotes[0].clone())])
+}
+
+/// Quotes that came with a changed line name what that line draws. They are the title of the page only where the line's own words were.
+priv fn name_line(mut k: Sheaf, v: u64, i: u64, quotes: [str], mut now: Spot) {
+    let own: Vec<(u64, u64)> = [(b.from, b.to) for b in k.lines[i].bits if b.is == .Quote]
+    let titled = title_slots(k, v).any({ q => q.0 == i })
+    if titled || own.len() == 0 && here(k, v, [.Title]).len() == 0 { set_titles(mut k, v, quotes, mut now); return }
+    let at = k.lines[i].text.len()
+    for b in k.lines[i].bits { if b.is == .Where || b.is == .Top { at = std.num.min(at, b.from) } }
+    let last = own.len() - std.num.min(own.len(), 2)
+    let cuts: Vec<(u64, u64, str)> = []
+    for n in 0..quotes.len() {
+        if last + n < own.len() { cuts.push((own[last + n].0, own[last + n].1, quotes[n].clone())) } else { let e = if own.len() > 0 { own[own.len() - 1].1 } else { at }; cuts.push((e, e, if e > 0 && !blank(k.lines[i].text.byte(e - 1)) { " ${quotes[n]}" } else { "${quotes[n]} " })) }
+    }
+    cut_line(mut k, i, cuts)
 }
 
 /// Puts other words in place of parts of a line. What is replaced with nothing takes the space beside it along.
@@ -710,11 +1132,41 @@ priv fn lay(mut k: Sheaf, i: u64, text: str, bits: [Chunk]) fails { Fault } {
     if cuts.len() > 0 { cut_line(mut k, i, cuts) }
 }
 
+/// The first words of a line that is a note.
+priv fn note_title(line: str) -> Option<str> {
+    let t = line.trim()
+    if lower(word_at(t, 0)) != "note" { return .None }
+    let a = t.find("\"") ?? return .None
+    let b = t[a + 1..t.len()].find("\"") ?? return .None
+    if b == 0 { return .None }
+    .Some(t[a..a + b + 2].clone())
+}
+
 /// A change behind a line's number.
 priv fn change_line(mut k: Sheaf, i: u64, by: str, mut now: Spot) fails { Fault } {
     let l = k.lines[i].clone()
+    // A note sent whole under the number of another line: it goes where its title stands.
+    if note_title(by) is .Some(q) { if (note_title(l.text) ?? "") != q {
+        let same = [j for j in 0..k.lines.len() if !k.lines[j].gone && (note_title(k.lines[j].text) ?? "") == q]
+        if same.len() == 1 { k.took.push("the note $q is line ${k.lines[same[0]].no}, not ${l.no}"); change_line(mut k, same[0], by, mut now)?; return }
+    } }
     now.last = .Some(i)
-    if by == "" { fail .Say { text: "nothing stands behind the colon; `-${l.no}` takes the line out" } }
+    // `3: bar x=a y=b` is the whole new line 3, `3: color=a` a change to it. One that can't be read goes in as it is, and is told of when it is drawn.
+    if l.kind != .Tab && l.kind != .Table && l.kind != .Piece && l.kind != .Title && l.kind != .Blank && !(l.kind == .Step && !is_step(by)) && whole_line(if is_step(by) { by[1..by.len()] } else { by }, if l.kind == .Step { l.text.trim()[1..l.text.trim().len()] } else { l.text }, k.sets) {
+        let fresh = read_line(k, "${l.text[0..l.text.len() - l.text.trim_start().len()]}$by", l.no, .None)
+        fresh.touched = true
+        // A number that was one off takes out something nobody spoke of, so what stood there is told.
+        let words = words_said(l.text, l.bits)
+        let alike = head_of(l) == head_of(fresh) && (["x", "y", "from", "to"].any({ q => value_on(l.text, q) != "" && value_on(l.text, q) == value_on(by, q) }) || words_said(fresh.text, fresh.bits).any({ w => words.contains(w) }))
+        if !alike { let t = l.text.trim().clone(); k.swaps.push("Line ${l.no} was `${if place.long_as(t) > 160 { "${place.start_of(t, 150)}…" } else { t }}`, which is gone now.\n") }
+        k.lines[i] = move fresh
+        return
+    }
+    // One number off: another line is drawn just so, and this one can't be.
+    if (l.kind == .Title || one_of(head_of(l), ["part", "step", "foot"])) && whole_line(by, by, k.sets) {
+        let same = [j for j in 0..k.lines.len() if k.lines[j].kind == .Layer && !k.lines[j].gone && same_spot(by, k.lines[j].text, k.sets)]
+        if same.len() == 1 { k.took.push("line ${l.no} is ${if l.kind == .Title { "the title" } else { "`${head_of(l)}`" }}, so this is line ${k.lines[same[0]].no}"); change_line(mut k, same[0], by, mut now)?; return }
+    }
     if l.kind == .Tab { k.lines[i].text = if by.starts_with("---") { by.clone() } else { "--- $by" }; k.lines[i].touched = true; return }
     if l.kind == .Look { let more = if lower(by).starts_with("style ") { by[6..by.len()].clone() } else { by.clone() }; k.lines[i].text = "${l.text.trim_end()} $more"; k.lines[i].touched = true; return }
     if is_def(by) && l.kind == .Piece { let n = l.no; for j in 0..i + 1 { if k.lines[i - j].kind == .Piece && is_def(k.lines[i - j].text) { take_line(mut k, i - j); put_in(mut k, i - j, by, mut now); k.lines[i - j].kind = .Piece; return } }; fail .Say { text: "line $n isn't part of a definition" } }
@@ -728,13 +1180,23 @@ priv fn change_line(mut k: Sheaf, i: u64, by: str, mut now: Spot) fails { Fault 
         return
     }
     k.asks = head_of(l) == "note"
-    let read = try { Option<Vec<Chunk>>.Some(bits_of(k, words, 0, words.len(), l.kind, true)?) } catch { Fault.Say { text: why } => { k.asks = false; fail Fault.Say { text: why } } }
+    k.parted = head_of(l) == "part"
+    let read = try { Option<Vec<Chunk>>.Some(bits_of(k, words, 0, words.len(), l.kind, true)?) } catch { Fault.Say { text: why } => { k.asks = false; k.parted = false; fail Fault.Say { text: why } } }
     k.asks = false
+    k.parted = false
     let bits = read ?? []
+    let what = if l.kind == .Title { "the title" } else if one_of(head_of(l), ["part", "foot"]) { "`${head_of(l)}`" } else { "" }
+    if what != "" { for b in bits {
+        let fits = l.kind != .Title && (b.is == .Word || b.is == .Key && one_of(b.name, ["wide", "high", "at", "x", "y", "align"]))
+        // Whoever repeats the word that the line begins with means the same line.
+        let again = b.is == .Head && b.name == head_of(l) && b.from == 0
+        if b.is == .Quote || b.is == .Drop || fits || again { continue }
+        fail .Say { text: "line ${l.no} is $what, which can't take `${words[b.from..b.to]}`" }
+    } }
     let titled = l.kind == .Layer && !is_note(l) && !inset(l)
     let v = views_of(k)[i]
     lay(mut k, i, words, [b.clone() for b in bits if !(titled && b.is == .Quote)])?
-    if titled { let q: Vec<str> = [words[b.from..b.to].clone() for b in bits if b.is == .Quote]; if q.len() > 0 { set_titles(mut k, v, q, mut now) } }
+    if titled { let q: Vec<str> = [words[b.from..b.to].clone() for b in bits if b.is == .Quote]; if q.len() > 0 { name_line(mut k, v, i, q, mut now) } }
 }
 
 priv fn lines_named(k: Sheaf, rows: [u64]) -> str {
@@ -746,10 +1208,21 @@ priv fn lines_named(k: Sheaf, rows: [u64]) -> str {
 /// A change that names a mark goes to the line with that mark. When there is none, the main line gets the mark.
 priv fn on_mark(mut k: Sheaf, text: str, bits: [Chunk], mut now: Spot) fails { Fault } {
     let v = now.view ?? 0
+    // A whole line takes the place of the one that couldn't be read.
+    let lost = [i for i in here(k, v, [.Layer]) if k.lines[i].lost]
+    let same_lost = [i for i in lost if head_word(k.lines[i].text.trim(), k.sets) == head_word(text.trim(), k.sets)]
+    let spot = if same_lost.len() > 0 { same_lost[0] } else if lost.len() == 1 { lost[0] } else { k.lines.len() }
+    if spot < k.lines.len() && whole_line(text, text, k.sets) {
+        let fresh = read_line(k, text, k.lines[spot].no, .None)
+        fresh.touched = true
+        k.lines[spot] = move fresh
+        now.last = .Some(spot)
+        return
+    }
     let (name, set, said) = ("", "", "")
     for b in bits { if b.is == .Head && name == "" { name = b.name.clone(); said = text[b.from..b.to].clone(); if (try std.text.find(said, "(")) is .Ok(c) { said = said[0..c].clone() } }; if b.is == .Set { set = b.name.clone() } }
     // One answer may need several notes.
-    if name == "note" { put_line(mut k, text, mut now); return }
+    if one_of(name, ["note", "stat", "column"]) { put_line(mut k, text, mut now); return }
     let rows: Vec<u64> = []
     for i in here(k, v, [.Layer]) {
         let l = k.lines[i]
@@ -761,6 +1234,8 @@ priv fn on_mark(mut k: Sheaf, text: str, bits: [Chunk], mut now: Spot) fails { F
     let (at_x, at_y) = (bits.any({ b => b.is == .Key && b.name == "x" }), bits.any({ b => b.is == .Key && b.name == "y" }))
     if one_of(name, ["rule", "text", "arrow"]) {
         if rows.len() == 0 { put_line(mut k, text, mut now); return }
+        // The same thing in the same place is what stands there, said anew.
+        if rows.len() == 1 && same_spot(text, k.lines[rows[0]].text, k.sets) { change_line(mut k, rows[0], text, mut now)?; return }
         if at_x || at_y || placed { fail .Say { text: "line ${lines_named(k, rows)} ${if rows.len() > 1 { "are" } else { "is" }} `$said` already: `+ $text` adds one, `${lines_named(k, rows[0..1])}: …` changes it" } }
     }
     if rows.len() > 1 { fail .Say { text: "lines ${lines_named(k, rows)} are all `$said`; say which by its number, as in `${lines_named(k, rows[0..1])}: …`" } }
@@ -772,7 +1247,7 @@ priv fn on_mark(mut k: Sheaf, text: str, bits: [Chunk], mut now: Spot) fails { F
     let quotes: Vec<str> = [text[b.from..b.to].clone() for b in bits if b.is == .Quote && !note]
     lay(mut k, i, text, [b.clone() for b in bits if note || b.is != .Quote])?
     now.last = .Some(i)
-    if quotes.len() > 0 { set_titles(mut k, v, quotes, mut now) }
+    if quotes.len() > 0 { name_line(mut k, v, i, quotes, mut now) }
 }
 
 /// A change without a mark goes to the main line, and a filter to the whole view, or to every view when no tab was named.
@@ -813,16 +1288,28 @@ priv fn on_view(mut k: Sheaf, text: str, bits: [Chunk], mut now: Spot) fails { F
         }
         let was = cut_text(k, i, b.name)
         lay(mut k, i, text, one)?
+        if b.name == "color" { stay_apart(mut k, i, was) }
         if set != "" || b.is != .Key { continue }
         for j in here(k, v, [.Layer]) {
             if j == i { continue }
             // What said the same as the main line goes on saying the same.
             let same = was != "" && cut_text(k, j, b.name) == was
             let named = b.name == "focus" && ["color", "by"].any({ q => cut_text(k, j, q) != "" && value_of(cut_text(k, j, q)) == value_of(cut_text_of(old, q)) })
-            if same || named { lay(mut k, j, text, one)? }
+            if same || named { lay(mut k, j, text, one)?; if b.name == "color" { stay_apart(mut k, j, was) } }
         }
     }
     now.last = .Some(i)
+}
+/// Several lines told apart by colour alone stay several when all of them get one colour: what told them apart becomes their `by=`.
+priv fn stay_apart(mut k: Sheaf, i: u64, was: str) {
+    let l = k.lines[i].clone()
+    let now = value_of(cut_text(k, i, "color")).replace("=", "").trim().clone()
+    if head_of(l) != "line" || was == "" || cut_text(k, i, "by") != "" || one_name(now, k.names) || colour_of(now).is_none() { return }
+    let name = value_of(was).replace("=", "").trim().clone()
+    let text = false
+    for q in k.d.sets { for c in q.cols { if lower(c.name) == lower(name.replace("`", "")) && (c.kind == .Text || c.kind == .Flag) { text = true } } }
+    if !text { return }
+    for b in l.bits { if b.is == .Key && b.name == "color" { cut_line(mut k, i, [(b.to, b.to, " by=$name")]); return } }
 }
 priv fn in_views(views: [u64], v: u64) -> bool { for q in views { if q == v { return true } }; false }
 priv fn value_of(t: str) -> str { let e = std.text.find_byte_from(t, 0, { c => c == 61 }) ?? 0; t[e..t.len()].trim().clone() }
@@ -915,6 +1402,43 @@ priv fn drop_notes(mut k: Sheaf, v: u64) {
     }
 }
 
+/// What `-where` or `-top` cuts from each line of one chart: the filters of its main line and of the whole chart, and the same ones on other lines.
+/// What another line picks for itself stays, or a dot on the highest value would become a dot on every value.
+priv fn drop_tests(k: Sheaf, v: u64, name: str) -> Vec<(u64, Vec<(u64, u64, str)>)> fails { Fault } {
+    let rows = having(k, v, [.Layer, .View], name)
+    let main = main_of(k, v)
+    let told: Vec<str> = []
+    for i in rows { if main == .Some(i) || k.lines[i].kind == .View { for t in picks(k, i, name)? { told.push(t.clone()) } } }
+    if told.len() == 0 && rows.len() > 0 {
+        told = picks(k, rows[0], name)?
+        for i in rows { if picks(k, i, name)? != told { fail .Say { text: "lines ${lines_named(k, rows)} each have a `$name`; say which by its number, as in `${lines_named(k, rows[0..1])}: -$name`" } } }
+    }
+    let out: Vec<(u64, Vec<(u64, u64, str)>)> = []
+    for i in rows {
+        let l = k.lines[i]
+        let cuts: Vec<(u64, u64, str)> = []
+        for b in l.bits {
+            if b.is == .Top && name == "top" && told.contains(l.text[b.from..b.to].trim()) { cuts.push((b.from, b.to, "")) }
+            if b.is != .Where || name != "where" { continue }
+            let all = tests_in(k, where_text(l.text, b))?
+            let kept: Vec<Test> = [t.clone() for t in all if !told.contains(t.text)]
+            if kept.len() < all.len() { cuts.push((b.from, b.to, if kept.len() == 0 { "" } else { tests_text(kept) })) }
+        }
+        if cuts.len() > 0 { out.push((i, cuts)) }
+    }
+    out
+}
+/// The tests of a line one by one, or its `top` cuts.
+priv fn picks(k: Sheaf, i: u64, name: str) -> Vec<str> fails { Fault } {
+    let l = k.lines[i]
+    let out: Vec<str> = []
+    for b in l.bits {
+        if b.is == .Top && name == "top" { out.push(l.text[b.from..b.to].trim().clone()) }
+        if b.is == .Where && name == "where" { for t in tests_in(k, where_text(l.text, b))? { out.push(t.text.clone()) } }
+    }
+    out
+}
+
 priv fn drop_it(mut k: Sheaf, v: u64, views: [u64], name: str, mut now: Spot) fails { Fault } {
     if name == "note" { drop_notes(mut k, v); return }
     if name == "title" || name == "subtitle" {
@@ -945,7 +1469,11 @@ priv fn drop_it(mut k: Sheaf, v: u64, views: [u64], name: str, mut now: Spot) fa
     let tests = name == "where" || name == "top" || one_name(name, k.names) && key_of(name).is_none()
     if tests {
         let rows: Vec<u64> = []
-        for q in views { for i in having(k, q, [.Layer, .View], name) { rows.push(i) } }
+        if name == "where" || name == "top" {
+            let any = false
+            for q in views { for c in drop_tests(k, q, name)? { cut_line(mut k, c.0, c.1); any = true } }
+            if any { return }
+        } else { for q in views { for i in having(k, q, [.Layer, .View], name) { rows.push(i) } } }
         if rows.len() == 0 { for i in 0..k.lines.len() { if k.lines[i].kind == .Table && !k.lines[i].gone && k.lines[i].bits.any({ b => b.is == .Where || b.is == .Top }) { let c = cuts_for(k, k.lines[i], name); if c.len() > 0 && !(name != "where" && name != "top" && k.lines[i].bits.any({ b => b.is == .Key && b.name == name })) { rows.push(i) } } } }
         if rows.len() > 0 { for i in rows { cut_line(mut k, i, cuts_for(k, k.lines[i], name)) }; return }
     }
@@ -978,4 +1506,19 @@ priv fn drop_it(mut k: Sheaf, v: u64, views: [u64], name: str, mut now: Spot) fa
         if kept.len() < 2 { k.lines[i].gone = true } else { k.lines[i].text = std.text.join(kept, " ") }
     }
     if !any { fail .Say { text: "there is no `$name` in this picture to take away" } }
+}
+
+/// Another part goes to the end of the page and takes the lines that follow with it; small print takes the place of what stood there.
+priv fn put_page(mut k: Sheaf, v: u64, name: str, text: str, mut now: Spot) {
+    if name == "foot" {
+        now.behind = .None
+        for i in here(k, v, [.Layer]) { if head_of(k.lines[i]) == "part" { break }; if head_of(k.lines[i]) == "foot" { k.lines[i].gone = true; put_in(mut k, i, text, mut now); return } }
+        put_in(mut k, foot_of(k, v, false), text, mut now)
+        return
+    }
+    let at = views_of(k)
+    let end: u64 = 0
+    for i in 0..k.lines.len() { if at[i] == v && k.lines[i].stands() { end = i + 1 } }
+    put_in(mut k, end, text, mut now)
+    now.behind = .Some(end)
 }

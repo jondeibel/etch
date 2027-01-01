@@ -1,0 +1,77 @@
+/// Neighbours on a page that share an axis.
+namespace core
+
+priv const CASKS: str = "keg,cellar,litres,days,room\nk1,Deep,12,30,A\nk2,Deep,18,41,B\nk3,Deep,22,44,A\nk4,High,31,52,B\nk5,High,36,75,A\nk6,High,44,71,B\nk7,Low,27,60,A\nk8,Low,39,80,B\nk9,Low,48,88,A\n"
+priv fn cask_page(spec: str, w: f64 = 720.0) -> str { let a = reply_at(CASKS, spec, w); if a.ok { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+priv fn reply_at(t: str, spec: str, w: f64) -> Answer { draw(try { data.read(t, "kegs")? } catch { _ => data.Data { sets: [], notes: [] } }, spec, w, "") }
+/// The plots of a page: where each begins and ends along x and y, as the page is told for its hover line.
+priv fn plots_in(s: str) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for q in s.split("\"box\":[") {
+        if out.len() == 0 && !s.starts_with("\"box\"") { out.push([]); continue }
+        let words = q[0..std.text.find(q, "]") ?? 0].clone()
+        let row: Vec<f64> = []
+        for t in words.split(",") { row.push(std.num.parse_f64(t) ?? 0.0) }
+        out.push(row)
+    }
+    [out[k].clone() for k in 1..out.len()]
+}
+
+test "a scatter has its counts along two edges, on its own axes" {
+    let s = cask_page("dot x=litres y=days\npart above\nbar x=bin(litres) y=count()\npart beside\nbar y=bin(days) x=count()")
+    let b = plots_in(s)
+    assert b.len() == 3
+    // The picture is drawn first, then the edge over it and the one at its side.
+    let (main, over, side) = (b[0].clone(), b[1].clone(), b[2].clone())
+    assert std.f64.abs(main[0] - over[0]) < 0.2 && std.f64.abs(main[2] - over[2]) < 0.2 && over[3] < main[1]
+    assert std.f64.abs(main[1] - side[1]) < 0.2 && std.f64.abs(main[3] - side[3]) < 0.2 && side[0] > main[2]
+    assert over[3] - over[1] < (main[3] - main[1]) * 0.3 && side[2] - side[0] < (main[2] - main[0]) * 0.3
+    // The name of the shared x is written once, under the picture.
+    assert times_in(s, "\"t\":\"Litres\"") == 1 && times_in(s, "\"t\":\"Days\"") == 1
+}
+test "above and under a picture with the same x there is one set of labels, at the foot of the last" {
+    for words in ["part above", "part under"] {
+        let s = cask_page("dot x=litres y=days\n$words\ndot x=litres y=keg")
+        assert times_in(s, "\"t\":\"Litres\"") == 1
+        assert times_in(cask_page("dot x=litres y=days\n$words free\ndot x=litres y=keg"), "\"t\":\"Litres\"") == 2
+    }
+}
+test "beside each other the same names are written once and stand in the same order" {
+    let s = cask_page("bar y=cellar x=avg(days)\npart beside \"Litres\"\nbar y=cellar x=avg(litres)")
+    assert times_in(s, "\"t\":\"Deep\"") == 1 && times_in(s, "\"t\":\"High\"") == 1
+    let b = plots_in(s)
+    assert b.len() == 2 && std.f64.abs(b[0][1] - b[1][1]) < 0.2 && std.f64.abs(b[0][3] - b[1][3]) < 0.2
+    // An order of its own, or `free`, keeps them apart.
+    assert times_in(cask_page("bar y=cellar x=avg(days)\npart beside \"Litres\"\nbar y=cellar x=avg(litres) sort=cellar"), "\"t\":\"Deep\"") == 2
+    assert times_in(cask_page("bar y=cellar x=avg(days)\npart beside free \"Litres\"\nbar y=cellar x=avg(litres)"), "\"t\":\"Deep\"") == 2
+}
+test "an edge left of a picture grows away from it, and the names stay between them" {
+    let s = cask_page("cell x=room y=cellar color=sum(litres)\npart left\nbar y=cellar x=sum(litres)")
+    let b = plots_in(s)
+    assert b.len() == 2 && b[1][2] < b[0][0] && times_in(s, "\"t\":\"Deep\"") == 1
+    assert text_at(s, "Deep").0 > b[1][2]
+}
+test "on a phone what stands over a picture stays there, and an edge at its side goes under it" {
+    for side in ["beside", "left"] {
+        let s = cask_page("dot x=litres y=days\npart above\nbar x=bin(litres) y=count()\npart $side\nbar y=bin(days) x=count()", 340.0)
+        let b = plots_in(s)
+        assert b.len() == 3 && b[1][3] < b[0][1] && std.f64.abs(b[0][0] - b[1][0]) < 0.2 && b[2][1] > b[0][3]
+        // Under it there is nothing to take its scale from, so it has its own.
+        assert times_in(s, "\"t\":\"Days\"") == 2
+    }
+}
+test "every part of a page is there on a phone" {
+    let four = "dot x=litres y=days\npart above \"Up\"\nbar x=bin(litres) y=count()\npart beside \"By\"\nbar y=bin(days) x=count()\npart left \"Le\"\nbar y=bin(days) x=sum(litres)\npart \"Row\"\nbar y=keg x=litres\npart inset \"In\"\nbar x=bin(days) y=count()"
+    for w in [320.0f64, 340.0, 400.0, 470.0, 720.0] { let s = cask_page(four, w); for t in ["Up", "By", "Le", "Row", "In"] { assert s.contains("\"t\":\"$t\"") } }
+}
+test "axes that have little in common stay apart, and so do those of other columns" {
+    assert times_in(cask_page("dot x=litres y=days\npart under\ndot x=litres y=keg where litres>35"), "\"t\":\"Litres\"") == 2
+    assert times_in(cask_page("dot x=litres y=days\npart under\ndot x=days y=keg"), "\"t\":\"Litres\"") == 1
+}
+test "a line and bars stand on the names of the cells between them" {
+    let d = "hour,lamp,lux\n6,a,10\n7,a,30\n8,a,50\n9,a,40\n6,b,20\n7,b,60\n8,b,80\n9,b,90\n"
+    let a = reply_at(d, "cell x=hour y=lamp color=lux\npart above \"All\"\nbar x=hour y=max(lux)\npart under \"One by one\"\nline x=hour y=lux color=lamp", 720.0)
+    assert a.ok
+    let b = plots_in(a.views[0].scene)
+    assert b.len() == 3 && b.all({ q => std.f64.abs(q[0] - b[0][0]) < 0.2 && std.f64.abs(q[2] - b[0][2]) < 0.2 })
+}

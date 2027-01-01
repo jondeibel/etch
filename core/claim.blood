@@ -1,0 +1,185 @@
+/// A title that names a winner on another measure than its chart: "Apple gained the most" over dollars, where it is true in percent only.
+/// Only short plain claims are read, and only those that the chart itself can settle. Everything else is left alone.
+namespace core
+
+/// Words that make a claim about something else than the whole chart: a stretch of it, a share, a second place, a doubt.
+priv const ELSEWHERE: str = " % percent percentage percentages relative relatively proportion proportionally share rate per not never no nobody none neither nor almost nearly second third than after until before since between during from once would could if when where except without besides behind next again now today still per-capita each every all both together combined what who which "
+
+priv fn plain_words(t: str) -> Vec<str> {
+    [w.clone() for w in std.text.split_whitespace(std.text.from_utf8_lossy([if b >= 97 && b <= 122 || b >= 48 && b <= 57 || b >= 128 || b == 37 || b == 45 || b == 95 { b } else { 32 } for b in std.bytes.of_str(lower(t))]))]
+}
+
+/// The claims in a text, one for each stretch between marks: of a list of names the last one isn't a claim about it alone.
+priv fn claims_in(t: str) -> Vec<str> {
+    let flat = t.replace("**", "").replace(" but ", ", ").replace(" while ", ", ").replace(" though ", ", ").replace(" yet ", ", ")
+    for m in [". ", "; ", ": ", " – ", " — ", " - ", "! ", "? ", "\n"] { flat = flat.replace(m, ", ") }
+    let out: Vec<str> = []
+    let before: u64 = 9
+    for p in flat.split(", ") {
+        let q = p.trim()
+        for m in [".", "!", ","] { if q.ends_with(m) { q = q[0..q.len() - 1].trim() } }
+        let n = plain_words(q).len()
+        if before > 2 && n > 0 && !q.contains("?") && !q.contains("{") && !q.contains("\"") { out.push(q.clone()) }
+        before = n
+    }
+    out
+}
+
+/// What a claim says of its winner: 1 gained the most, -1 lost the most, and whether by speed, which people mean in percent.
+priv fn moved_most(ws: [str]) -> Option<(f64, bool, u64)> {
+    let n = ws.len()
+    if n < 3 { return .None }
+    let most = ws[n - 1] == "most"
+    let quick = ws[n - 1] == "fastest" || ws[n - 1] == "quickest"
+    if !most && !quick { return .None }
+    let at = if most && ws[n - 2] == "the" || quick && ws[n - 2] == "the" { n - 3 } else { n - 2 }
+    if at == 0 { return .None }
+    let w = ws[at].clone()
+    if ["gained", "grew", "rose", "climbed", "increased", "advanced"].any({ q => q == w }) { return .Some((1.0, quick, at)) }
+    if ["lost", "fell", "dropped", "declined", "shrank", "decreased", "sank"].any({ q => q == w }) { return .Some((-1.0, quick, at)) }
+    .None
+}
+
+/// Where each line of the chart begins and ends, when all of them run over the same time.
+priv fn line_ends(d: data.Data, r: Ready, x: Vals, y: Vals) -> Vec<(str, f64, f64)> {
+    let runs = series_of(r, true)
+    let m: u64 = 0
+    for k in runs { m = std.num.max(m, k.to_u64() + 1) }
+    let ends: Vec<(u64, u64)> = Vec.filled(m, (r.n, r.n))
+    for i in 0..r.n {
+        if std.f64.is_nan(x.nums[i]) || std.f64.is_nan(y.nums[i]) { continue }
+        let k = runs[i].to_u64()
+        let (a, z) = ends[k]
+        ends[k] = (if a == r.n || x.nums[i] < x.nums[a] { i } else { a }, if z == r.n || x.nums[i] > x.nums[z] { i } else { z })
+    }
+    let list = [e for e in ends if e.0 < r.n]
+    if list.len() < 2 { return [] }
+    if list.any({ e => x.nums[e.0] != x.nums[list[0].0] || x.nums[e.1] != x.nums[list[0].1] || e.0 == e.1 }) { return [] }
+    [(run_name(d, r, e.0, x.title), y.nums[e.0], y.nums[e.1]) for e in list]
+}
+
+/// Which of the amounts is the most in one direction, or none where two share it.
+priv fn first_by(of: [f64], way: f64) -> Option<u64> {
+    let top: u64 = 0
+    for k in 1..of.len() { if of[k] * way > of[top] * way { top = k } }
+    if of[top] * way <= 0.0 || [k for k in 0..of.len() if of[k] == of[top]].len() > 1 { return .None }
+    .Some(top)
+}
+
+priv fn signed(y: Vals, v: f64) -> str { "${if v > 0.0 { "+" } else { "" }}${say(y, v)}" }
+priv fn percent_moved(a: f64, z: f64) -> str { let p = (z / a - 1.0) * 100.0; "${if p > 0.0 { "+" } else { "" }}${data.percent_text(p)}" }
+
+/// Reads the words over a chart and tells where they name another winner than its axis does.
+pub fn title_fits(d: data.Data, title: str, sub: str, notes: [Layer], rs: [Ready], mut s: Said) {
+    let texts: Vec<(str, str)> = [("title", title.clone()), ("title", sub.clone())]
+    // A note about one name speaks of its whole line; one about a stretch or a day has a reading of its own.
+    for l in notes {
+        if l.tops.len() > 0 || l.has(.X) || l.has(.Y) || l.has(.To) || l.span.len() > 0 || l.goal.is_some() { continue }
+        let about: Vec<str> = []
+        if l.filter is .Some(f) { names_in(f, mut about) }
+        if about.all({ n => rs.all({ r => [r.color.clone(), r.x.clone(), r.y.clone()].any({ v => if v is .Some(q) { q.kind == .Text && lower(q.title) == lower(pretty(n)) } else { false } }) }) }) { texts.push(("note", l.quote.clone())) }
+    }
+    let drawn = [r.clone() for r in rs if r.n > 0 && !r.table && r.about.is_none() && (r.mark == .Line || r.mark == .Bar || r.mark == .Dot || r.mark == .Area)]
+    if drawn.len() != 1 { return }
+    let r = drawn[0].clone()
+    if r.polar || r.x2.is_some() || r.y2.is_some() || r.focus.len() > 0 && r.n == 0 { return }
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return }
+    if r.mark == .Line { if y.kind == .Num && by_time(.None, r.x) && !y.log { rivals(d, texts, r, x, y, mut s) } }
+    else if r.mark == .Bar || r.mark == .Dot {
+        if x.kind == .Num && y.kind == .Text { tallest(texts, r, y, x, mut s) } else if y.kind == .Num && x.kind == .Text { tallest(texts, r, x, y, mut s) }
+    }
+}
+
+/// "Hill ends highest" where another line does.
+priv fn ends_wrong(c: str, list: [(str, f64, f64)], y: Vals) -> Option<str> {
+    let (low, ws) = (lower(c), plain_words(c))
+    let said = [k for k in 0..list.len() if low.starts_with("${lower(list[k].0)} ")]
+    if said.len() != 1 { return .None }
+    let rest = plain_words(low[list[said[0]].0.len()..low.len()])
+    if rest.len() < 2 || rest.len() > 5 || ws.any({ w => one_of(w, ["not", "never", "almost", "nearly", "second", "than"]) }) { return .None }
+    if !one_of(rest[0], ["ends", "ended", "end", "finishes", "finished", "finish"]) { return .None }
+    let place = [w.clone() for w in rest.slice(1, rest.len()) if !one_of(w, ["the", "up", "at", "in", "on", "as"])]
+    if place.len() != 1 { return .None }
+    let first = one_of(place[0], ["highest", "first", "top"])
+    if !first && !one_of(place[0], ["lowest", "last", "bottom"]) { return .None }
+    // The first rank is the highest there is.
+    let way: f64 = if first != is_ranking(y) { 1.0 } else { -1.0 }
+    let (k, best) = (said[0], said[0])
+    for i in 0..list.len() { if list[i].2 * way > list[best].2 * way { best = i } }
+    if best == k { return .None }
+    .Some("on this chart ${list[best].0} ends ${if is_ranking(y) { if first { "first" } else { "last" } } else if first { "highest" } else { "lowest" }}: ${say(y, list[best].2)} against ${say(y, list[k].2)}")
+}
+
+priv fn rivals(d: data.Data, texts: [(str, str)], r: Ready, x: Vals, y: Vals, mut s: Said) {
+    let list = line_ends(d, r, x, y)
+    if list.len() < 2 { return }
+    for t in texts { for c in claims_in(t.1) { if ends_wrong(c, list, y) is .Some(q) { add(mut s.look, "the ${t.0} says \"$c\", but $q") } } }
+    if is_ranking(y) { return }
+    let by = [q.2 - q.1 for q in list]
+    // A percentage of something at or below nothing, or of a percentage, says nothing.
+    let whole = y.unit != .Percent && list.all({ q => q.1 > 0.0 && q.2 >= 0.0 }) && !in_degrees(y)
+    for t in texts {
+        for c in claims_in(t.1) {
+            let ws = plain_words(c)
+            if ws.any({ w => ELSEWHERE.contains(" $w ") || std.bytes.of_str(w).any({ b => b >= 48 && b <= 57 }) && !list.any({ q => has_word(lower(q.0), w) }) }) { continue }
+            let Option.Some((way, quick, at)) = moved_most(ws) else { continue }
+            let low = lower(c)
+            let said = [k for k in 0..list.len() if has_word(low, lower(list[k].0))]
+            // Whoever fell didn't rise the most, even where nobody rose at all.
+            if said.len() == 1 && by.all({ q => q * way <= 0.0 }) {
+                let k = said[0]
+                let q = list[k]
+                let went = if way > 0.0 { "fell" } else { "rose" }
+                add(mut s.look, "the ${t.0} says \"$c\", but on this chart ${if by[k] == 0.0 { "${q.0} ends where it began" } else { "${q.0} $went: ${signed(y, by[k])}" }}${if by.all({ v => v * way < 0.0 }) { ", as did all the others" } else { ", and no line ${if way > 0.0 { "rose" } else { "fell" }}" }}")
+                continue
+            }
+            let Option.Some(first) = first_by(by, way) else { continue }
+            if said.len() > 1 || said.len() == 0 && at > 2 { continue }
+            let share: Option<u64> = if whole { first_by([q.2 / q.1 - 1.0 for q in list], way) } else { .None }
+            let word = if way > 0.0 { "gained" } else { "lost" }
+            let best = list[first]
+            if said.len() == 1 {
+                let k = said[0]
+                if k == first || by[k] == by[first] { continue }
+                let q = list[k]
+                if share is .Some(p) { if p == k {
+                    if quick { continue }
+                    add(mut s.look, "\"$c\" is true in percent (${percent_moved(q.1, q.2)}), but the chart shows ${soft(y.title)}, where ${best.0} $word more: ${signed(y, by[first])} against ${signed(y, by[k])}. So say \"in percent\" in the ${t.0}")
+                    continue
+                } }
+                add(mut s.look, "the ${t.0} says \"$c\", but on this chart ${best.0} $word the most: ${signed(y, by[first])}, and ${q.0} ${signed(y, by[k])}")
+            } else if share is .Some(p) {
+                // A name the data writes in another way: which of the two is meant can't be told, but that they differ can.
+                if p != first && !quick { add(mut s.look, "\"$c\": on this chart ${best.0} $word the most (${signed(y, by[first])}), in percent it is ${list[p].0} (${percent_moved(list[p].1, list[p].2)}); a title speaks in the measure of its chart, so say \"in percent\" if that is meant") }
+            }
+        }
+    }
+}
+
+/// "Harbour has the highest rent" over one bar for each name.
+priv fn tallest(texts: [(str, str)], r: Ready, names: Vals, v: Vals, mut s: Said) {
+    if r.each.is_some() || r.by.is_some() || r.n != distinct(names) || r.n < 2 { return }
+    let what = [w.clone() for w in plain_words(v.title) if !["average", "total", "median", "number", "of", "the", "highest", "lowest"].any({ q => q == w })]
+    if what.len() == 0 { return }
+    let called = [lower(say_at(names, i)) for i in 0..r.n]
+    for t in texts {
+        for c in claims_in(t.1) {
+            let ws = plain_words(c)
+            if ws.any({ w => ELSEWHERE.contains(" $w ") }) || ws.len() < what.len() + 3 { continue }
+            // The measure stands at the very end, with the word for the most right before it.
+            let from = ws.len() - what.len()
+            if [k for k in 0..what.len() if ws[from + k] != what[k]].len() > 0 { continue }
+            let end = if ["average", "total", "median"].any({ q => q == ws[from - 1] }) { from - 2 } else { from - 1 }
+            if from < 2 || end == 0 { continue }
+            let way: f64 = if ["highest", "largest", "most", "biggest"].any({ q => q == ws[end] }) { 1.0 } else if ["lowest", "smallest", "least", "fewest"].any({ q => q == ws[end] }) { -1.0 } else { continue }
+            let low = lower(c)
+            let said = [k for k in 0..r.n if has_word(low, called[k])]
+            if said.len() != 1 || !low.starts_with(called[said[0]]) || ws.contains("and") { continue }
+            let k = said[0]
+            let best = k
+            for i in 0..r.n { if v.nums[i] * way > v.nums[best] * way { best = i } }
+            if best == k || std.f64.is_nan(v.nums[k]) { continue }
+            add(mut s.look, "the ${t.0} says \"$c\", but on this chart it is ${say_at(names, best)}: ${say_at(v, best)} against ${say_at(v, k)}")
+        }
+    }
+}

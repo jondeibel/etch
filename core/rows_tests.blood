@@ -1,0 +1,116 @@
+/// Which rows a figure counts, wherever it stands: every place, `where` of the picture, `where` of its own and `top`.
+///
+/// The rule: a figure goes over the rows that its picture's `where` keeps. A `where` in its braces holds beside that, and only where no row passes both does it take the place of the picture's test on the same column.
+/// A `where` at the end of the line of a `stat` or a `column` holds alone. `page/check/rows_table.mjs` works every cell out again from the rows and fails when a line here is another one.
+namespace core
+
+/// `n` is another power of two in each row, so a sum says which rows went into it.
+priv const CELL_ROWS: str = "date,town,sev,n\n2025-07-03,Hill,S1,1\n2025-08-03,Vale,S2,2\n2026-06-03,Hill,S1,4\n2026-07-03,Hill,S1,8\n2026-07-20,Vale,S2,16\n2026-08-03,Vale,S2,32\n2026-08-05,Dale,S3,64\n2026-09-01,Hill,S2,128\n2025-07-09,Dale,S3,256\n2024-05-05,Vale,S4,512\n"
+/// What each column of the table below asks: nothing, the same column as the picture and some row passes both, the same and none does, another column, another and no row has both, two that no row has both of, a value that isn't there, every row, those shown.
+priv const CELL_WHERES: [str; 12] = ["", "month(date)=7", "year(date)=2025", "sev=S1", "sev=S4", "town=Hill and sev=S4", "sev=S9", "all", "all and sev=S1", "sev=S1 and all", "shown", "shown and sev=S1"]
+/// Where it stands, the picture's `where`, its `top`, and what it comes to under each of those: `x` is refused, `13/0/0` is for Hill, Vale and Dale, or for the one that `top` leaves.
+/// Behind it what the reply says: `r` its test replaces one of the picture's, `a` it goes by its own line alone, `z` no row has both, `s` nothing shown has it, `e` it goes over every row. Without a letter none of that is said.
+priv const CELL_TABLE: str = "
+stat, its own line | - | - | 1023 | 281 | 259 | 13 | 512 | 0z | x | 1023 | 13 | 13 | 1023 | 13
+stat, its own line | - | top 1 | 1023 | 281 | 259 | 13 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+stat, its own line | date>=2026-07-01 | - | 248 | 281a | 259 | 13a | 512 | 0z | x | 1023 | 13 | 13 | 248 | 8
+stat, its own line | date>=2026-07-01 | top 1 | 248 | 281a | 259 | 13a | 512 | 0z | x | 1023 | 13 | 13 | 136 | 8
+stat, in braces | - | - | 1023 | 281 | 259 | 13 | 512 | 0z | x | 1023 | 13 | 13 | 1023 | 13
+stat, in braces | - | top 1 | 1023 | 281 | 259 | 13 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+stat, in braces | date>=2026-07-01 | - | 248 | 24 | 259r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 248 | 8
+stat, in braces | date>=2026-07-01 | top 1 | 248 | 24 | 259r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+title | - | - | 1023 | 281 | 259 | 13 | 512 | 0z | x | 1023 | 13 | 13 | 1023 | 13
+title | - | top 1 | 1023 | 281 | 259 | 13 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+title | date>=2026-07-01 | - | 248 | 24 | 259r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 248 | 8
+title | date>=2026-07-01 | top 1 | 248 | 24 | 259r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+note about Hill | - | - | 141 | 9 | 1 | 13 | 0z | 0z | x | 1023e | 13 | 13 | 141 | 13
+note about Hill | - | top 1 | x | x | x | x | x | x | x | x | x | x | x | x
+note about Hill | date>=2026-07-01 | - | 136 | 8 | 1r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+note about Hill | date>=2026-07-01 | top 1 | 136 | 8 | 1r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+column, its own line | - | - | 141/562/320 | 9/16/256 | 1/2/256 | 13/0/0 | 0/512/0 | 0/0/0z | x | 141/562/320 | 13/0/0 | 13/0/0 | 141/562/320 | 13/0/0
+column, its own line | - | top 1 | 562 | 16 | 2 | 0 | 512 | 0z | x | 562 | 0 | 0 | 562 | 0s
+column, its own line | date>=2026-07-01 | - | 136/48/64 | 9/16/256a | 1/2/256 | 13/0/0a | 0/512/0 | 0/0/0z | x | 141/562/320 | 13/0/0 | 13/0/0 | 136/48/64 | 8/0/0
+column, its own line | date>=2026-07-01 | top 1 | 136 | 9a | 1 | 13a | 0 | 0z | x | 141 | 13 | 13 | 136 | 8
+column, in braces | - | - | 141/562/320 | 9/16/256 | 1/2/256 | 13/0/0 | 0/512/0 | 0/0/0z | x | 1023/1023/1023 | 13/13/13 | 13/13/13 | 1023/1023/1023 | 13/13/13
+column, in braces | - | top 1 | 562 | 16 | 2 | 0 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+column, in braces | date>=2026-07-01 | - | 136/48/64 | 8/16/0 | 1/2/256r | 8/0/0 | 0/0/0z | 0/0/0z | x | 1023/1023/1023e | 13/13/13e | 13/13/13e | 248/248/248 | 8/8/8
+column, in braces | date>=2026-07-01 | top 1 | 136 | 8 | 1r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+axis | - | - | . | 9/16/256 | 1/2/256 | 13/0/0 | 0/512/0 | 0/0/0z | x | 1023/1023/1023 | 13/13/13 | 13/13/13 | 1023/1023/1023 | 13/13/13
+axis | - | top 1 | . | 16 | 2 | 0 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+axis | date>=2026-07-01 | - | . | 8/16/0 | 1/2/256r | 8/0/0 | 0/0/0z | 0/0/0z | x | 1023/1023/1023e | 13/13/13e | 13/13/13e | 248/248/248 | 8/8/8
+axis | date>=2026-07-01 | top 1 | . | 8 | 1r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+label | - | - | 141/562/320 | 9/16/256 | 1/2/256 | 13/0/0 | 0/512/0 | 0/0/0z | x | 1023/1023/1023 | 13/13/13 | 13/13/13 | 1023/1023/1023 | 13/13/13
+label | - | top 1 | 562 | 16 | 2 | 0 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+label | date>=2026-07-01 | - | 136/48/64 | 8/16/0 | 1/2/256r | 8/0/0 | 0/0/0z | 0/0/0z | x | 1023/1023/1023e | 13/13/13e | 13/13/13e | 248/248/248 | 8/8/8
+label | date>=2026-07-01 | top 1 | 136 | 8 | 1r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+hover | - | - | 141/562/320 | 9/16/256 | 1/2/256 | 13/0/0 | 0/512/0 | 0/0/0z | x | 1023/1023/1023 | 13/13/13 | 13/13/13 | 1023/1023/1023 | 13/13/13
+hover | - | top 1 | 562 | 16 | 2 | 0 | 512 | 0z | x | 1023 | 13 | 13 | 562 | 0s
+hover | date>=2026-07-01 | - | 136/48/64 | 8/16/0 | 1/2/256r | 8/0/0 | 0/0/0z | 0/0/0z | x | 1023/1023/1023e | 13/13/13e | 13/13/13e | 248/248/248 | 8/8/8
+hover | date>=2026-07-01 | top 1 | 136 | 8 | 1r | 8 | 0z | 0z | x | 1023e | 13e | 13e | 136 | 8
+"
+priv const CELL_SAYS: [(str, str); 5] = [("r", "in place of the picture's"), ("a", "goes by its own `where"), ("z", "no row of s has"), ("s", "nothing that is shown has"), ("e", "goes over every row")]
+
+priv fn cell_page(place: str, bars: str, asked: str) -> str {
+    let (end, braces) = (if asked == "" { "" } else { " where $asked" }, if asked == "" { "{sum(n)}" } else { "{sum(n where $asked)}" })
+    match place {
+        "stat, its own line" => "stat \"{sum(n)}\" \"Now\"$end\n$bars"
+        "stat, in braces" => "stat \"$braces\" \"Now\"\n$bars"
+        "title" => "\"It is $braces there\"\n$bars"
+        "note about Hill" => "$bars\nnote \"It is $braces there\" where town=Hill"
+        "column, its own line" => "$bars\ncolumn \"{sum(n)}\" \"Now\"$end"
+        "column, in braces" => "$bars\ncolumn \"$braces\" \"Now\""
+        "axis" => bars.replace("x=sum(n)", "x=${braces[1..braces.len() - 1]}")
+        "label" => bars.replace("x=sum(n)", "x=sum(n) label=${braces[1..braces.len() - 1]}")
+        _ => bars.replace("x=sum(n)", "x=sum(n) tip=${braces[1..braces.len() - 1]}")
+    }
+}
+/// What of `all` stands behind `from`, up to `to`.
+priv fn between_marks(all: str, from: str, to: str) -> str {
+    let at = all.find(from) ?? return ""
+    let rest = all[at + from.len()..all.len()].clone()
+    rest[0..rest.find(to) ?? rest.len()].clone()
+}
+priv fn with_comma(t: str) -> str { if t.len() > 3 { "${t[0..t.len() - 3]},${t[t.len() - 3..t.len()]}" } else { t.clone() } }
+
+test "a figure counts the rows of the table of cells, and the reply says why" {
+    let d = data.read(CELL_ROWS, "s.csv") ?? data.Data { sets: [], notes: [] }
+    let (cells, wrong): (u64, Vec<str>) = (0, [])
+    for line in CELL_TABLE.trim().lines() {
+        let parts: Vec<str> = [p.trim().clone() for p in line.split(" | ")]
+        assert parts.len() == 15
+        let place = parts[0].clone()
+        let bars = "bar y=town x=sum(n)${if parts[1] == "-" { "" } else { " where ${parts[1]}" }}${if parts[2] == "-" { "" } else { " ${parts[2]} town by sum(n)" }}"
+        let names: Vec<str> = if parts[2] == "-" { ["Hill", "Vale", "Dale"] } else if parts[1] == "-" { ["Vale"] } else { ["Hill"] }
+        for i in 0..12 {
+            if parts[i + 3] == "." { continue }
+            cells += 1
+            let want = parts[i + 3].clone()
+            let spec = cell_page(place, bars, CELL_WHERES[i])
+            let a = draw(d, spec, 660.0)
+            let where_ = "$place, ${parts[1]}, ${parts[2]}, ${CELL_WHERES[i]}: $want"
+            if want == "x" { if a.ok { wrong.push("$where_ is drawn") }; continue }
+            if !a.ok { wrong.push("$where_ is refused: ${a.check}"); continue }
+            let letter = want[want.len() - 1..want.len()].clone()
+            if !CELL_SAYS.any({ q => q.0 == letter }) { letter = "" } else { want = want[0..want.len() - 1].clone() }
+            for q in CELL_SAYS { if a.check.contains(q.1) != (q.0 == letter) { wrong.push("$where_ says or lacks: ${q.1}") } }
+            let figures: Vec<str> = [with_comma(t) for t in want.split("/")]
+            let scene = a.views[0].scene.clone()
+            for k in 0..figures.len() {
+                let (name, x) = (names[if figures.len() == 1 && place != "axis" && !place.starts_with("column") && place != "label" && place != "hover" { 0 } else { k }].clone(), figures[k].clone())
+                let fine = match place {
+                    "stat, its own line" => [".", " (all rows)."].any({ e => a.check.contains("Figures: Now $x$e") })
+                    "stat, in braces" => [".", " (all rows)."].any({ e => a.check.contains("Figures: Now $x$e") })
+                    "title" => a.check.contains("It is $x there")
+                    "note about Hill" => a.check.contains("It is $x there")
+                    "axis" => between_marks(scene, "[\"$name\",[", "]").ends_with(",\"$x\"")
+                    "label" => scene.contains("\"t\":\"$x\",\"s\":\"label\",\"id\":\"s/$name\"")
+                    "hover" => between_marks(scene, "[\"$name\",[", "]]").contains(",\"$x\"")
+                    _ => { let l = between_marks(a.check, "Column Now: ", "\n"); l.contains("$name $x") || x == "0" && !l.contains("$name ") }
+                }
+                if !fine { wrong.push("$where_ is another for $name: ${between_marks(a.check, "OK\n", "\ndrew")}") }
+            }
+        }
+    }
+    assert cells == 428
+    assert std.text.join(wrong, "\n") == ""
+}

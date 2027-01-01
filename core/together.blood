@@ -1,0 +1,235 @@
+/// Pictures one under the other that share what runs along them: one axis at the foot of the last, the same edges, and a marked stretch that goes through them all.
+namespace core
+
+/// What one of them needs, as found by drawing it once without keeping it.
+pub struct Edge { pub fits: bool, pub kind: Along, pub names: Vec<str>, pub lo: f64, pub hi: f64, pub left: f64, pub right: f64, pub in_l: f64, pub in_r: f64 }
+/// A stretch of `x` that a coloured note marks. One that is `open` ends where the next bar begins, so what stands at its end lies outside of it.
+pub struct Lit { pub lo: f64, pub hi: f64, pub tint: str, pub open: bool = false }
+pub struct Joined { pub looking: bool = true, pub edges: Vec<Edge> = [], pub all: Option<Edge> = .None,
+    /// Whether this one stands under the first, and whether it is the last, which has the axis.
+    pub low: bool = false, pub last: bool = false, pub lit: Vec<Lit> = [], pub foot: f64 = 0.0,
+    /// Stretches with their words over them, from edge to edge and with their colour.
+    pub wash: Vec<(f64, f64, str)> = [] }
+
+priv const LOW_HIGH: f64 = 84.0
+/// Above and below the line that parts two of them.
+priv const SEAM: f64 = 10.0
+
+priv fn is_low(o: Out) -> bool { if o.joined is .Some(j) { j.low } else { false } }
+priv fn is_foot(o: Out) -> bool { if o.joined is .Some(j) { j.looking || j.last } else { true } }
+
+/// What runs along a picture and what is measured in it, when it is a plain chart of one thing measured upwards.
+priv fn runs_along(c: Cast) -> Option<(str, Vec<str>)> {
+    if c.step || c.told || c.art.is_some() || c.rows.len() > 0 || c.layers.len() == 0 { return .None }
+    let along = ""
+    let up: Vec<str> = []
+    for l in c.layers {
+        if l.mark == .Rule || l.mark == .Text { continue }
+        if l.mark != .Line && l.mark != .Area && l.mark != .Bar && l.mark != .Dot { return .None }
+        if l.polar || l.place != .Free || l.has(.Each) || l.has(.Z) || l.has(.Play) { return .None }
+        let .Some(x) = l.chan(.X) else { return .None }
+        let .Some(y) = l.chan(.Y) else { return .None }
+        if x.vals.len() != 1 || x.to.is_some() { return .None }
+        let name = lower(expr_name(x.vals[0]))
+        if along != "" && along != name { return .None }
+        along = name
+        for v in y.vals { up.push(lower(expr_name(v))) }
+    }
+    if along == "" || !c.layers.any({ l => l.mark == .Line || l.mark == .Area || l.mark == .Bar }) { return .None }
+    .Some((along, up))
+}
+
+/// How many of the pictures after the first can stand under it on its axis: they show something else along the same stretch.
+priv fn joins(d: data.Data, c: Cast, w: f64, pal: Palette, mut o: Out) -> u64 {
+    let .Some(first) = runs_along(c) else { return 0 }
+    if c.columns.len() > 0 { return 0 }
+    // Places that were asked for are kept, and there each finds its axis by itself.
+    for q in c.more { if q.step || q.seat.spot == "" { break }; if q.seat.spot != "beside" { return 0 } }
+    let n: u64 = 0
+    let seen: Vec<str> = first.1.clone()
+    while n < c.more.len() && n < 6 {
+        let q = c.more[n]
+        let .Some(own) = runs_along(q) else { break }
+        if q.seat.free || !one_of(q.seat.spot, ["", "beside"]) || own.0 != first.0 || q.stats.len() > 0 || q.columns.len() > 0 || own.1.any({ t => seen.contains(t) }) { break }
+        if n > 0 && c.more[n - 1].foot != "" { break }
+        for t in own.1 { seen.push(t.clone()) }
+        n += 1
+    }
+    if n == 0 { return 0 }
+    let trial = pal.clone()
+    let one = Out.new(w)
+    one.joined = .Some(Joined {})
+    let fit: u64 = 0
+    for k in 0..n + 1 {
+        let quiet = Said.new()
+        if one.joined is .Some(j) { let q = j.clone(); q.low = k > 0; one.joined = .Some(move q) }
+        one.pre = if k == 0 { "" } else { "$k:" }
+        let _ = laid(d, if k == 0 { c } else { c.more[k - 1] }, place.Rect { x: 0.0, y: 1.0, w, h: 0.0 }, false, mut one, mut quiet, mut trial)
+        let .Some(j) = one.joined else { break }
+        if j.edges.len() != k + 1 || !j.edges[k].fits || quiet.wrong.len() > 0 { break }
+        if k > 0 && !alike_edges(j.edges[0], j.edges[k]) { break }
+        fit = k + 1
+    }
+    if fit < 2 { return 0 }
+    let .Some(j) = one.joined else { return 0 }
+    let all = j.edges[0].clone()
+    for e in j.edges.slice(1, fit) { all.lo = std.f64.min(all.lo, e.lo); all.hi = std.f64.max(all.hi, e.hi); all.left = std.f64.max(all.left, e.left); all.right = std.f64.max(all.right, e.right); all.in_l = std.f64.max(all.in_l, e.in_l); all.in_r = std.f64.max(all.in_r, e.in_r) }
+    o.joined = .Some(Joined { looking: false, all: .Some(all) })
+    fit - 1
+}
+/// Two that run along the same names, or along stretches that mostly are the same.
+priv fn alike_edges(a: Edge, b: Edge) -> bool {
+    if a.kind != b.kind { return false }
+    if a.kind == .Band { return a.names == b.names }
+    let both = std.f64.min(a.hi, b.hi) - std.f64.max(a.lo, b.lo)
+    both >= 0.7 * std.f64.max(a.hi - a.lo, b.hi - b.lo)
+}
+
+/// The line between two of them and the heading of the next: its name and, quietly after it, what is said about it.
+priv fn seam(c: Cast, w: f64, low: f64, mut o: Out) -> f64 {
+    let y = low + SEAM
+    o.rect(place.Rect { x: 0.0, y, w, h: 1.0 }, Look { c: "grid" })
+    y += SEAM + 1.0
+    y + chart_head(c.title, c.sub, 0.0, y, w, mut o)
+}
+/// The name of a chart and its unit without what the words right over it say already.
+priv fn unsaid_name(name: str, unit: str, c: Cast) -> (str, str) {
+    if c.title == "" && c.sub == "" { return (name.clone(), unit.clone()) }
+    let known = "${c.title} ${c.sub}"
+    // The unit has to be somewhere, so the name goes only when nothing is lost with it.
+    if !said_above(known, name) { return (name.clone(), unit.clone()) }
+    if unit == "" || said_above(known, unit) { ("", "") } else { ("", unit.clone()) }
+}
+/// What a chart is called and, quietly after it, its unit or what is said about it. Gives back how tall that is.
+priv fn chart_head(name: str, more: str, x: f64, top: f64, w: f64, mut o: Out) -> f64 {
+    if name == "" && more == "" { return 0.0 }
+    let long = place.text_w(name, 13.0, true)
+    let y = top
+    if name != "" && more != "" && long + 6.0 + place.text_w(more, 12.0, false) <= w {
+        o.text(x, y + 8.0, name, "start", "F13", "", "")
+        o.text(x + long + 6.0, y + 8.0, more, "after", "quiet", "", "")
+        return 19.0
+    }
+    if name != "" { for t in place.wrap_even(name, w, 13.0, true, 2) { o.text(x, y + 8.0, t, "start", "F13", "", ""); y += 17.0 } }
+    if more != "" { for t in place.wrap_even(more, w, 12.0, false, 2) { o.text(x, y + 8.0, t, "start", "quiet", "", ""); y += 16.0 } }
+    y - top + 3.0
+}
+
+/// Draws those under the first and lets its marked stretches run down through them.
+priv fn lay_joined(d: data.Data, under: [Cast], w: f64, low: f64, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let y = low
+    for k in 0..under.len() {
+        if o.joined is .Some(j) { let q = j.clone(); q.low = true; q.last = k + 1 == under.len(); o.joined = .Some(move q) }
+        y = seam(under[k], w, y, mut o)
+        y = part_of(d, under[k], k + 1, place.Rect { x: 0.0, y, w, h: 0.0 }, 0.0, mut o, mut s, mut pal)
+    }
+    let foot = if o.joined is .Some(j) { j.foot } else { 0.0 }
+    for n in mut o.notes { if n.pre == "" && n.zone && n.spans.len() > 0 { n.run = foot } }
+    o.joined = .None
+    add(mut s.guess, "the ${if under.len() == 1 { "part" } else { "${under.len()} parts" }} with the same x ${if under.len() == 1 { "stands" } else { "stand" }} under the first picture on one axis")
+    y
+}
+
+/// The stretches that coloured notes of this picture mark, or those of the picture it stands under.
+priv fn lit_stretches(ws: [Drawn], o: Out) -> Vec<Lit> {
+    let out: Vec<Lit> = []
+    for w in ws {
+        let .Some(k) = w.r.about else { continue }
+        for n in o.notes { if n.pre == o.pre && n.line == k && n.zone && n.c != "" && w.y.len() == 0 && w.x.len() > 0 && w.x2.len() > 0 { out.push(lit_of(w, n.c)) } }
+    }
+    if out.len() == 0 { if o.joined is .Some(j) { if j.low { return j.lit.clone() } } }
+    out
+}
+/// The stretch of `x` that the section `w` of a note takes in, in the colour of the note.
+priv fn lit_of(w: Drawn, tint: str) -> Lit { Lit { lo: std.f64.min(w.x[0], w.x2[0]), hi: std.f64.max(w.x[0], w.x2[0]), tint: tint.clone(), open: w.r.full_x } }
+/// Whether a mark lies in it, wherever within its own day it is drawn.
+priv fn in_lit(q: Lit, w: Drawn, i: u64) -> bool { let x = w.x[i] - w.nudge; x >= q.lo && (if q.open { x < q.hi } else { x <= q.hi }) }
+/// A mark that says nothing by its colour yet.
+priv fn uncoloured(w: Drawn) -> bool { w.r.color.is_none() && (w.r.glow.len() == 0 || w.r.signed) && w.r.focus.len() == 0 && w.r.wear.tint == "" && w.r.about.is_none() && w.x.len() == w.r.n }
+/// Bars and dots inside a marked stretch take its colour and the rest steps back.
+priv fn tint_by_lit(mut ws: Vec<Drawn>, all: [Lit]) {
+    for w in mut ws {
+        if w.r.mark != .Dot && w.r.mark != .Bar || !uncoloured(w) || w.runs > 1 { continue }
+        let glow: Vec<str> = [lit_at(all, w, i) for i in 0..w.r.n]
+        if glow.any({ t => t != "" }) { w.r.glow = [if t == "" { "other" } else { t.clone() } for t in glow] }
+    }
+}
+priv fn lit_at(all: [Lit], w: Drawn, i: u64) -> str { for q in all { if in_lit(q, w, i) { return q.tint.clone() } }; "" }
+/// Whether a line is drawn quietly with its marked stretches in colour.
+priv fn lit_line(w: Drawn, o: Out) -> bool { o.lit.len() > 0 && w.r.mark == .Line && w.runs == 1 && !w.r.smooth && !w.r.behind && uncoloured(w) && [lit_at(o.lit, w, i) for i in 0..w.x.len()].any({ t => t != "" }) }
+
+/// A low picture of one line needs no scale: it says its first and last value, and one between them that lies well beyond both.
+priv fn is_spark(ws: [Drawn], f: Frame, o: Out) -> bool {
+    if !is_low(o) || f.y.kind != .Amount || f.x.kind == .Band { return false }
+    let lines = [1u64 for w in ws if w.r.mark == .Line].len()
+    lines == 1 && ws.all({ w => w.r.about.is_some() || w.r.mark == .Line && w.runs == 1 && w.r.n > 2 && !w.r.smooth && w.r.color.is_none() && w.r.label.is_none() })
+}
+priv fn spark_room(ws: [Drawn]) -> f64 {
+    for w in ws { if w.r.mark == .Line { if w.r.y is .Some(y) { let (_, z) = spark_ends(w); return width_of(say(y, rounded_in(y, y.nums[z])), "strong") + 13.0 } } }
+    0.0
+}
+priv fn spark_ends(w: Drawn) -> (u64, u64) {
+    let (a, z): (u64, u64) = (w.r.n, w.r.n)
+    for i in 0..w.r.n { if std.f64.is_nan(w.x[i]) || std.f64.is_nan(w.y[i]) { continue }; if a == w.r.n || w.x[i] < w.x[a] { a = i }; if z == w.r.n || w.x[i] > w.x[z] { z = i } }
+    if a == w.r.n { (0, 0) } else { (a, z) }
+}
+priv fn spark_words(ws: [Drawn], p: Panel, mut o: Out) {
+    for w in ws {
+        if w.r.mark != .Line { continue }
+        let .Some(y) = w.r.y else { continue }
+        let (a, z) = spark_ends(w)
+        let (lo, hi) = range_of(w.y)
+        let marks: Vec<(u64, str)> = [(a, "start"), (z, "end")]
+        // The highest and the lowest are worth a word when they lie well outside what the ends say.
+        let (top, foot) = (a, a)
+        for i in 0..w.r.n { if std.f64.is_nan(w.y[i]) { continue }; if w.y[i] > w.y[top] { top = i }; if w.y[i] < w.y[foot] { foot = i } }
+        if w.y[top] - std.f64.max(w.y[a], w.y[z]) > (hi - lo) * 0.2 && off_ends(w, p, top, a, z) { marks.push((top, "top")) }
+        if std.f64.min(w.y[a], w.y[z]) - w.y[foot] > (hi - lo) * 0.2 && off_ends(w, p, foot, a, z) { marks.push((foot, "foot")) }
+        for m in marks {
+            let i = m.0
+            let (x, at) = (p.x.pos(w.x[i]), p.y.pos(w.y[i]))
+            let t = say(y, rounded_in(y, y.nums[i]))
+            let c = spark_tone(w, i, o)
+            o.dot(x, at, 3.5, Look { c: c.clone(), id: w.r.ids[i].clone(), tip: 0 })
+            // Beside the start the words go to the side the line leaves free.
+            let above = if m.1 == "top" { true } else if m.1 == "foot" { false } else { starts_down(w, p, a) }
+            o.ink = if one_of(c, ["base", "other"]) { "" } else { c.clone() }
+            if m.1 == "end" { o.text(x + 8.0, at, t, "start", "strong", "", "") } else {
+                let wide = width_of(t, "strong")
+                let mid = if m.1 == "start" { std.f64.max(x + wide / 2.0 - 4.0, wide / 2.0) } else { x }
+                let ty = if above { at - 12.0 } else { at + 13.0 }
+                o.text(mid, ty, t, "middle", "strong", "", "")
+                o.solid.push(place.Rect { x: mid - wide / 2.0, y: ty - 7.0, w: wide, h: 14.0 })
+            }
+            o.ink = ""
+        }
+    }
+}
+/// Whether the line keeps below its first point for as long as a word there is wide.
+priv fn starts_down(w: Drawn, p: Panel, a: u64) -> bool {
+    let x = p.x.pos(w.x[a])
+    let y = p.y.pos(w.y[a])
+    let (above, below): (f64, f64) = (0.0, 0.0)
+    for i in 0..w.r.n { let q = p.x.pos(w.x[i]); if q > x && q < x + 34.0 { above = std.f64.max(above, y - p.y.pos(w.y[i])); below = std.f64.max(below, p.y.pos(w.y[i]) - y) } }
+    above <= below || y - p.box.y > 24.0 && above < 3.0
+}
+priv fn spark_tone(w: Drawn, i: u64, o: Out) -> str { let t = lit_at(o.lit, w, i); if t != "" { t } else if lit_line(w, o) { "base" } else { hue(w, i) } }
+priv fn off_ends(w: Drawn, p: Panel, i: u64, a: u64, z: u64) -> bool { std.f64.abs(p.x.pos(w.x[i]) - p.x.pos(w.x[a])) > 46.0 && std.f64.abs(p.x.pos(w.x[i]) - p.x.pos(w.x[z])) > 40.0 }
+
+/// Notes what this picture needs while the first round goes on.
+priv fn note_edge(mut o: Out, e: Edge) { if o.joined is .Some(j) { if j.looking { let q = j.clone(); q.edges.push(e.clone()); o.joined = .Some(move q) } } }
+/// The edges that all of them share, once they are known.
+priv fn shared_edge(o: Out) -> Option<Edge> { if o.joined is .Some(j) { if j.looking { .None } else { j.all.clone() } } else { .None } }
+/// The pieces of a line that lie in marked stretches, each as a path with its colour.
+priv fn lit_parts(w: Drawn, p: Panel, l: [u64], o: Out) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let (part, was) = ("", "")
+    for i in l {
+        let t = lit_at(o.lit, w, i)
+        let (x, y) = (p.x.pos(w.x[i]), p.y.pos(w.y[i]))
+        if t != was || !std.f64.is_finite(x + y) { if part.contains("L") { out.push((part.clone(), was.clone())) }; part = ""; was = t.clone() }
+        if t != "" && std.f64.is_finite(x + y) { part.push("${if part == "" { "M" } else { "L" }}${px(x)} ${px(y)}") }
+    }
+    if part.contains("L") { out.push((part.clone(), was.clone())) }
+    out
+}

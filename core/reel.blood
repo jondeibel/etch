@@ -1,0 +1,81 @@
+/// One drawing in several states: a step that goes on with the drawing before it, and `play=` on its shapes and marks.
+namespace core
+
+/// A drawing at every moment that `play=` runs through, all on the same paper.
+pub struct Reel { pub clock: Vec<Moment>, pub arts: Vec<Art>, pub notes: Vec<Vec<Layer>> }
+
+// ---- A drawing that goes on
+
+/// Whether a picture has something that can only stand on a drawing.
+priv fn needs_drawing(q: Sheet) -> bool { q.layers.any({ l => l.on.is_some() || l.moved.len() > 0 }) || q.notes.any({ n => n.on.is_some() }) }
+
+/// Gives every step and part that goes on with the last drawing of its page that drawing, and says which it is.
+/// One that repeats a mark of it without saying so is a chart, and the reply asks whether that was meant.
+priv fn carried_on(d: data.Data, mut sheets: Vec<Sheet>, mut wrong: Vec<str>) {
+    let last: Option<u64> = .None
+    let (steps, parts): (u64, u64) = (0, 0)
+    for i in 0..sheets.len() {
+        if !sheets[i].part { last = .None; steps = 0; parts = 0 }
+        if sheets[i].part && sheets[i].layers.any({ l => l.has(.Play) }) { wrong.push("${if sheets[i].step { "step" } else { "part" }} \"${sheets[i].title}\": `play=` runs the first picture of a page; put this one first, or under `---`") }
+        if sheets[i].step { steps += 1 } else { parts += 1 }
+        sheets[i].place = if sheets[i].step { "step $steps" } else if parts == 1 { "the first picture" } else { "part \"${sheets[i].title}\"" }
+        if sheets[i].part && !sheets[i].step && !sheets[i].again && sheets[i].art == "" && [sheets[i].layers.len(), sheets[i].shots.len(), sheets[i].stats.len(), sheets[i].columns.len()].all({ n => n == 0 }) && sheets[i].sub == "" && sheets[i].foot == "" && !needs_drawing(sheets[i]) && !(i + 1 < sheets.len() && sheets[i + 1].part && sheets[i + 1].step) { wrong.push("part \"${sheets[i].title}\" has nothing to draw; put its chart on the line under it") }
+        if sheets[i].art != "" { last = .Some(i); continue }
+        let word = if sheets[i].step { "step" } else { "part" }
+        let .Some(j) = last else {
+            if sheets[i].again { wrong.push("`$word again \"${sheets[i].title}\"` goes on with the last drawing of the page, and no `<svg>` stands before it") }
+            continue
+        }
+        if sheets[i].again || needs_drawing(sheets[i]) {
+            sheets[i].art = sheets[j].art.clone()
+            sheets[i].goes_on = .Some(j)
+            continue
+        }
+        let repeats = Vec.from_fn(sheets.len(), { k => k }).any({ k => (k == j || sheets[k].goes_on == .Some(j)) && sheets[k].layers.any({ a => a.on.is_none() && sheets[i].layers.any({ b => a.mark == b.mark && set_for(d, a, .None) == set_for(d, b, .None) }) }) })
+        if repeats { sheets[i].asks = "$word \"${sheets[i].title}\" is a chart with axes; `$word again` puts it on the drawing" }
+    }
+}
+
+// ---- `play=` on a drawing
+
+/// The column that says in which moment a row comes up. Nothing in the picture shows it.
+priv fn moment_col(k: u64) -> str { " moment$k" }
+
+/// The lines of a drawing without their clock, and the moments they run through. Each row knows its moment from then on.
+priv struct Clocked { priv lines: Vec<Layer>, priv clock: Vec<Moment>, priv grows: Vec<bool>, priv cols: Vec<str> }
+priv fn clocked_lines(mut d: data.Data, given: [Layer]) -> Clocked fails { Fault } {
+    let c = Clocked { lines: stopped(d, given), clock: moments(d, given)?, grows: [], cols: [] }
+    for j in 0..given.len() {
+        c.grows.push(false)
+        c.cols.push("")
+        if c.clock.len() < 2 || !given[j].has(.Play) { continue }
+        let .Some(set) = c.lines[j].set else { continue }
+        let when: Vec<f64> = Vec.filled(d.sets[set].rows, std.f64.NAN)
+        for k in 0..c.clock.len() { if c.clock[k].rows[j] is .Some(rows) { for r in rows { let i = r.to_u64(); if std.f64.is_nan(when[i]) { when[i] = k.to_f64() } else { c.grows[j] = true } } } }
+        c.cols[j] = moment_col(j)
+        put_col(mut d.sets[set], data.Col { name: c.cols[j].clone(), kind: .Num, nums: move when, texts: [] })
+    }
+    for m in mut c.clock { m.rows = [] }
+    c
+}
+/// The lines as they are at one moment.
+priv fn lines_at(c: Clocked, k: u64) -> Vec<Layer> {
+    Vec.from_fn(c.lines.len(), { j =>
+        let l = c.lines[j].clone()
+        if c.cols[j] != "" {
+            let now = Expr.Two { op: if c.grows[j] { .Le } else { .Eq }, a: Box.new(Expr.Name(c.cols[j].clone())), b: Box.new(Expr.Num(k.to_f64())) }
+            l.filter = .Some(both(l.filter, now))
+        }
+        l
+    })
+}
+/// Whether a test has nothing but the moment in it, so that nothing was left out by whoever asked for the picture.
+priv fn only_moment(e: Expr) -> bool { match e { .Two { op: _, a, b: _ } => (if a.view() is .Name(n) { n.starts_with(" moment") } else { false }), _ => false } }
+priv fn without_moment(e: Option<Expr>) -> Option<Expr> {
+    let .Some(f) = e else { return .None }
+    if only_moment(f) { return .None }
+    if f is .Two { op, a, b } { if op == .And && only_moment(b.view()) { return .Some(a.view().to_owned()) } }
+    .Some(f.clone())
+}
+/// Whether a part of the page shows data, on axes or on a drawing.
+priv fn with_data(c: Cast) -> bool { c.layers.len() > 0 || (if c.art is .Some(a) { a.binds.len() > 0 || a.stamps.len() > 0 } else { false }) }

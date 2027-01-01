@@ -1,0 +1,76 @@
+/// A drawing that comes back in every step or moment goes to the page once. The others say which one they are like and what is different.
+namespace core
+
+/// Of one drawing everything but what its tags say, and what each of them says, in order.
+priv struct Cut { priv form: str, priv says: Vec<Vec<(str, str)>> }
+/// The drawings a page has been sent so far.
+pub struct Once { priv had: Vec<Cut> }
+pub fn Once.new() -> Once { Once { had: [] } }
+
+/// Where a string in quotes that begins at `i` ends.
+priv fn past_quote(t: str, i: u64) -> u64 {
+    let k = i + 1
+    while k < t.len() { let b = t.byte(k); if b == 92 { k += 2; continue }; if b == 34 { return k + 1 }; k += 1 }
+    t.len()
+}
+/// Reads the drawing that begins at `i`, and says where it ends.
+priv fn cut_apart(t: str, from: u64) -> (Cut, u64) {
+    let c = Cut { form: "", says: [] }
+    let (i, deep, kept): (u64, u64, u64) = (from, 0, from)
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == 34 { i = past_quote(t, i); continue }
+        if b == 123 {
+            c.form.push(t[kept..i])
+            let one: Vec<(str, str)> = []
+            i += 1
+            while i < t.len() && t.byte(i) != 125 {
+                let a = past_quote(t, i)
+                let z = past_quote(t, a + 1)
+                one.push((t[i..a].clone(), t[a + 1..z].clone()))
+                i = z
+                if i < t.len() && t.byte(i) == 44 { i += 1 }
+            }
+            c.says.push(move one)
+            i += 1
+            kept = i
+            continue
+        }
+        if b == 91 { deep += 1 }
+        i += 1
+        if b == 93 { deep -= 1; if deep == 0 { break } }
+    }
+    c.form.push(t[kept..i])
+    (move c, i)
+}
+/// What the tags of `b` say that those of `a` don't: `[[3,{"fill":"s2","d":null}]]`, by the place of the tag.
+priv fn changes(a: Cut, b: Cut) -> str {
+    let out: Vec<str> = []
+    for k in 0..b.says.len() {
+        if a.says[k] == b.says[k] { continue }
+        let one: Vec<str> = [("${q.0}:${q.1}") for q in b.says[k] if !a.says[k].any({ p => p.0 == q.0 && p.1 == q.1 })]
+        for p in a.says[k] { if !b.says[k].any({ q => q.0 == p.0 }) { one.push("${p.0}:null") } }
+        if one.len() > 0 { out.push("[$k,{${std.text.join(one, ",")}}]") }
+    }
+    "[${std.text.join(out, ",")}]"
+}
+/// The same scene with every drawing that is like an earlier one told by what is different.
+pub fn Once.pass(mut o: Once, scene: str) -> str {
+    let mark = "\"art\":["
+    if !scene.contains(mark) { return scene.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < scene.len() {
+        let a = next_at(scene, mark, i)
+        if a >= scene.len() { break }
+        let (c, z) = cut_apart(scene, a + 6)
+        out.push(scene[i..a])
+        let like = o.had.len()
+        for k in 0..o.had.len() { if o.had[k].says.len() == c.says.len() && o.had[k].form == c.form { like = k; break } }
+        let less = if like < o.had.len() { "\"same\":$like,\"set\":${changes(o.had[like], c)}" } else { "" }
+        if less != "" && less.len() < z - a { out.push(less) } else { out.push(scene[a..z]); o.had.push(move c) }
+        i = z
+    }
+    out.push(scene[i..scene.len()])
+    out
+}

@@ -1,0 +1,53 @@
+/// `cell x=hour color=nurses` in a chart: what else went on at each place along the axis, as a row of cells under it.
+namespace core
+
+priv const STRIP_HIGH: f64 = 21.0
+priv const STRIP_THIN: f64 = 11.0
+
+priv fn lies_under(r: Ready) -> bool { r.mark == .Cell && r.x.is_some() && r.y.is_none() && r.x2.is_none() && r.y2.is_none() && r.color.is_some() && r.each.is_none() && !r.polar && !r.canvas && !r.table && r.place == .Free }
+
+/// A point of a line stands in the middle of its cell, not where it begins, unless bars say otherwise.
+priv fn centre_strips(mut rs: Vec<Ready>) {
+    if !rs.any({ r => lies_under(r) }) || rs.any({ r => r.mark == .Bar }) || !rs.any({ r => r.y.is_some() }) { return }
+    for r in mut rs { if lies_under(r) { if r.x.clone() is .Some(x) { r.x = .Some(Vals { mid: true, ..x }) } } }
+}
+
+/// Takes the strips out of what is drawn in the plot. Only something measured upwards can have one under it.
+priv fn take_strips(mut ws: Vec<Drawn>, f: Frame) -> Vec<Drawn> {
+    if f.x.kind == .Nothing || f.y.kind != .Amount && f.y.kind != .Time { return [] }
+    if !ws.any({ w => w.y.len() > 0 && w.r.mark != .Cell && w.r.about.is_none() }) { return [] }
+    let out: Vec<Drawn> = [w.clone() for w in ws if lies_under(w.r)]
+    if out.len() == 0 { return out }
+    ws.retain({ w => !lies_under(w.r) })
+    for w in mut out { w.paint.warm = true }
+    out
+}
+
+/// Draws the strips one under the other and gives back how tall they are. `x0` is where the page begins, `p` a panel of the chart above.
+priv fn draw_strips(d: data.Data, all: [Drawn], p: Panel, x0: f64, top: f64, mut o: Out) -> f64 {
+    let y = top
+    for given in all {
+        let w = given.clone()
+        let .Some(c) = w.r.color.clone() else { continue }
+        let q = Panel { ..p.clone() }
+        q.y = Axis { kind: .Nothing, ..p.y.clone() }
+        q.level = -1.0
+        q.flags = []
+        let wide = if q.x.kind == .Band { q.x.slot() } else { std.f64.abs(q.x.pos(q.x.lo + step_of(w.r.x, w.x)) - q.x.pos(q.x.lo)) }
+        // Its values are written in the cells when every one of them has room, and looked up in the key otherwise.
+        let words = if w.r.label.clone() is .Some(l) { l } else { c.clone() }
+        let fits = true
+        for i in 0..w.r.n { if !std.f64.is_nan(words.nums[i]) && width_of(label_at(words, i), "inside") + 5.0 > wide - 2.0 { fits = false; break } }
+        let high = if fits { STRIP_HIGH } else { STRIP_THIN }
+        if fits { w.r.label = .Some(words) } else { w.r.label = .None }
+        let name = if c.title != "" { c.title.clone() } else { c.base.clone() }
+        if name != "" {
+            if width_of(name, "quiet") + 8.0 <= p.box.x - x0 { o.text(x0, y + high / 2.0, name, "start", "quiet", "", "") } else { o.text(p.box.x, y + 6.0, name, "start", "quiet", "", ""); y += 15.0 }
+        }
+        q.box = place.Rect { x: p.box.x, y, w: p.box.w, h: high }
+        draw_cells(d, w, q, Vec.from_fn(w.r.n, { i => i }), mut o)
+        if !fits { if c.kind == .Num { o.key(w.paint, c, []) } else { o.key(w.paint, c, present(c)) } }
+        y += high + 7.0
+    }
+    y - top
+}

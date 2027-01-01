@@ -44,8 +44,9 @@ pub fn profile_title(d: data.Data, r: Ready) -> str { "Where ${spent(d, r, profi
 pub fn profile_facts(d: data.Data, r: Ready, mut s: Said) {
     let set = d.sets[r.set]
     let (Option.Some(name), Option.Some(own)) = (find_col(set, "name"), find_col(set, "own")) else { return }
+    let spent_by = if set.cols[own].hid { set.cols[own].true_nums.view_of() } else { set.cols[own].nums.view_of() }
     let of: Map<str, f64> = Map.new()
-    for k in r.row { let i = k.to_u64(); if set.cols[own].nums[i] > 0.0 { add_to(mut of, cell(set.cols[name], i), set.cols[own].nums[i]) } }
+    for k in r.row { let i = k.to_u64(); if spent_by[i] > 0.0 { add_to(mut of, cell(set.cols[name], i), spent_by[i]) } }
     let all = profile_whole(d, r)
     if all <= 0.0 { return }
     s.lead("Busiest by itself: ${largest(of, all, 3)}")
@@ -68,13 +69,41 @@ priv fn shown_in(d: data.Data, set: u64, e: Expr) -> Vec<str> {
 }
 /// The columns in `e` that `set` doesn't have, words that a test compares with left out.
 priv fn strangers(d: data.Data, set: u64, l: Layer) -> bool {
+    let cols = asked_columns(l)
+    cols.any({ c => reach(d, set, c).is_none() && many_to(d, set, c).is_none() }) || l.words.any({ e => torn(d, set, e) }) || elsewhere(d, set, cols).is_some()
+}
+/// The other table that has every column asked for, where this one leads to one of them only by a name that stands there several times and the page draws that table too: a figure of it by itself. Of a table that isn't drawn nobody can tell, as with `sum(price)` over sales beside a list with every price there was.
+priv fn elsewhere(d: data.Data, set: u64, cols: [str]) -> Option<u64> {
+    let to: Option<u64> = .None
+    for c in cols { if to.is_none() { if many_to(d, set, c) is .Some(m) { if !m.sure { to = .Some(m.set) } } } }
+    let k = to ?? return .None
+    if !d.sets[k].on_page { return .None }
+    if cols.all({ c => if reach(d, k, c) is .Some(r) { r.set == k } else { false } }) { .Some(k) } else { .None }
+}
+priv fn asked_columns(l: Layer) -> Vec<str> {
     let cols: Vec<str> = []
     if l.filter is .Some(f) { tested_in(f, mut cols) }
     for t in l.tops { if t.by is .Some(b) { names_in(b, mut cols) }; if t.of is .Some(b) { names_in(b, mut cols) } }
     if l.chan(.By) is .Some(c) { for v in c.vals { names_in(v, mut cols) } }
     for e in l.words { names_in(e, mut cols) }
     if l.chan(.Label) is .Some(c) { for v in c.vals { names_in(v, mut cols) } }
-    cols.any({ c => !one_of(lower(c), ["x", "y", "size", "color", "z", "label", "pi", "tau", "null", "none"]) && reach(d, set, c).is_none() })
+    [c.clone() for c in cols if !one_of(lower(c), ["x", "y", "size", "color", "z", "label", "pi", "tau", "null", "none"])]
+}
+/// A total of one table with a test on one that has many rows for each of it: `sum(yearly.n where orders.date>…)` has no rows to go over, and the table with both has.
+priv fn torn(d: data.Data, set: u64, e: Expr) -> bool {
+    match e {
+        .Call { f, args } => {
+            if f == "among" && args.len() == 2 && has_agg(args[0]) {
+                let (of, by): (Vec<str>, Vec<str>) = ([], [])
+                names_in(args[0], mut of)
+                tested_in(args[1], mut by)
+                if of.len() > 0 && of.all({ n => reach(d, set, n).is_some() }) && by.any({ n => reach(d, set, n).is_none() && many_to(d, set, n).is_some() }) { return true }
+            }
+            args.any({ a => torn(d, set, a) })
+        }
+        .Two { op: _, a, b } => torn(d, set, a.view()) || torn(d, set, b.view())
+        _ => false
+    }
 }
 /// As `tested`, with what stands inside a formula.
 priv fn tested_in(e: Expr, mut out: Vec<str>) {
@@ -154,6 +183,22 @@ priv fn passing_these(d: data.Data, r: Ready, tests: [Expr], idx: [u64]) -> Vec<
     [idx[k] for k in 0..idx.len() if ok[k] && some[k]]
 }
 
+/// The rows behind these things that a test means. Where a bar stands for all shops and the test asks for one, a figure in the words is of that one.
+priv fn rows_meant_by(d: data.Data, r: Ready, f: Expr, idx: [u64]) -> Vec<u32> fails { Fault } {
+    let b = bunch(r, idx)
+    let row = b.sc.items.row.clone()
+    let ok: Vec<bool> = Vec.filled(row.len(), true)
+    let tests: Vec<Expr> = []
+    each_test(meant(d, r.set, f)?, mut tests)
+    for t in tests {
+        if has_agg(t) || has_own_window(t) || shown_in(d, r.set, t).len() > 0 { continue }
+        let v = eval(d, Scope { shown: [], ..b.sc.clone() }, t, .None, still())?
+        for k in 0..row.len() { if !holds_at(v, k) { ok[k] = false } }
+    }
+    let out: Vec<u32> = [row[k] for k in 0..row.len() if ok[k]]
+    if out.len() > 0 { out } else { row }
+}
+
 /// `top 3 by …` among the things that are drawn, largest first; `top 3 team by …` among the teams.
 priv fn topmost(d: data.Data, r: Ready, t: Top, idx: [u64]) -> Vec<u64> fails { Fault } {
     if idx.len() == 0 { return [] }
@@ -196,21 +241,40 @@ priv fn first_few(v: Vals, n: u64) -> Vec<u64> {
     idx.truncate(n)
     idx
 }
-/// The key that holds the figure of each thing.
+/// The key that holds the figure of each thing. The hour of a cell and the year of a bar are numbers too, but they say where it stands and not how much it is.
 priv fn main_value(r: Ready) -> Option<str> {
-    for p in shown_by(r) { if p.0 == "size" && p.1.kind == .Num { return .Some("size") } }
-    let (x, y) = (r.on(true), r.on(false))
-    let (nx, ny) = (if x is .Some(v) { v.kind == .Num } else { false }, if y is .Some(v) { v.kind == .Num } else { false })
-    if ny && !(nx && r.mark == .Dot) { return .Some("y") }
-    if nx && !ny { return .Some("x") }
-    if r.color is .Some(c) { if c.kind == .Num { return .Some("color") } }
+    if is_amount(r.size.clone(), r.n) { return .Some("size") }
+    if r.mark != .Cell {
+        let grid = is_grid(r)
+        let (nx, ny) = (measures_on(r, true) && !grid, measures_on(r, false) && !grid)
+        if nx && ny {
+            if r.mark == .Bar || r.mark == .Area { return .Some(if grows_up(r) { "y" } else { "x" }) }
+            if r.mark == .Line { return .Some("y") }
+        } else if ny { return .Some("y") } else if nx { return .Some("x") }
+        if nx && ny { return if is_amount(r.color.clone(), r.n) { .Some("color") } else { .None } }
+    }
+    if is_amount(r.color.clone(), r.n) { return .Some("color") }
+    if is_amount(r.label.clone(), r.n) { return .Some("label") }
     .None
 }
+priv fn is_amount(v: Option<Vals>, n: u64) -> bool { if v is .Some(q) { q.kind == .Num && q.nums.len() == n } else { false } }
+/// Whether what stands on this side is an amount of the thing itself.
+priv fn measures_on(r: Ready, side_x: bool) -> bool { if r.on(side_x) is .Some(v) { v.kind == .Num && !v.key && !(v.step > 0.0) && v.nums.len() == r.n } else { false } }
+/// One mark for every pair of what stands along the two sides, shaded by an amount: a heatmap drawn with dots.
+priv fn is_grid(r: Ready) -> bool {
+    if r.mark == .Bar || r.mark == .Line || r.mark == .Area { return false }
+    let (.Some(x), .Some(y)) = (r.x.clone(), r.y.clone()) else { return false }
+    if !(if r.color is .Some(c) { c.kind == .Num } else { false }) && !(if r.label is .Some(l) { l.kind == .Num } else { false }) { return false }
+    let (a, b) = (distinct(x), distinct(y))
+    a > 1 && b > 1 && a * b == r.n
+}
+/// The values under one of the names a line gives them.
+priv fn values_under(r: Ready, key: str) -> Option<Vals> { for p in shown_by(r) { if p.0 == key { return .Some(p.1.clone()) } }; .None }
 
 /// What one note is about in one layer: `of` is the value of `by=` it stands for.
 priv struct Find { priv r: u64, priv hit: Vec<u64> }
 /// One note: its finds and the rows behind them. `set` is where its own words look things up.
-priv struct Told { priv of: str, priv finds: Vec<Find>, priv set: u64, priv rows: Vec<u32>, priv place: f64 = 0.0 }
+priv struct Told { priv of: str, priv finds: Vec<Find>, priv set: u64, priv rows: Vec<u32>, priv place: f64 = 0.0, priv like: Vec<Vec<u32>> = [], priv about: Option<About> = .None }
 
 priv const MOST_NOTES: u64 = 12
 
@@ -226,6 +290,9 @@ priv fn found_here(d: data.Data, l: Layer, rs: [Ready], set: u64) -> Vec<Told> f
     for k in 0..rs.len() {
         let r = rs[k]
         if r.set != set || r.mark == .Rule || r.n == 0 { continue }
+        // A trend through the dots is not the reading a note is about.
+        if r.echo && k > 0 && rs[k - 1].mark == .Dot { continue }
+        if l.span.len() == 0 && r.mark == .Line && !r.behind && rs.any({ q => q.set == set && q.n > 0 && q.behind }) { continue }
         // What x is differs between layers, so the first that shows it decides, with those that show the same.
         let own = shown_by(r)
         let miss = [n.clone() for n in shown if !own.any({ p => p.0 == n })]
@@ -257,8 +324,8 @@ priv fn found_here(d: data.Data, l: Layer, rs: [Ready], set: u64) -> Vec<Told> f
             let place = if p.2 != 0.0 || l.chan(.By).is_none() { p.2 } else { let b = bunch(r, p.1); let s: f64 = 0.0; if main_value(r) is .Some(m) { for q in b.sc.shown { if q.0 == m { for x in q.1.nums { if std.f64.is_finite(x) { s -= x } } } } }; s }
             let at = out.len()
             for q in 0..out.len() { if out[q].of == p.0 { at = q } }
-            if at == out.len() { out.push(Told { of: p.0.clone(), finds: [], set, rows: [], place }) }
-            if out[at].finds.len() == 0 { for i in p.1 { for q in rows_at(r, i) { out[at].rows.push(q) } } }
+            if at == out.len() { out.push(Told { of: p.0.clone(), finds: [], set, rows: [], place, about: .Some(about_drawn(d, r, l)) }) }
+            if out[at].finds.len() == 0 { out[at].rows = if l.filter is .Some(f) { rows_meant_by(d, r, f, p.1)? } else { bunch(r, p.1).sc.items.row.clone() } }
             out[at].finds.push(Find { r: k, hit: p.1.clone() })
         }
     }
@@ -285,7 +352,7 @@ priv fn found_there(d: data.Data, l: Layer, rs: [Ready], set: u64, mut quiet: Sa
         let finds: Vec<Find> = []
         for k in 0..rs.len() {
             let r = rs[k]
-            if r.mark == .Rule || r.n == 0 { continue }
+            if r.mark == .Rule || r.n == 0 || r.echo && k > 0 && rs[k - 1].mark == .Dot { continue }
             let want: Vec<u32> = same_things(d, set, p.1, r.set)
             if want.len() == 0 { continue }
             let own: Set<u32> = Set.new()
@@ -313,11 +380,11 @@ priv fn same_things(d: data.Data, set: u64, rows: [u32], of: u64) -> Vec<u32> {
     }
     if keys.len() > 0 {
         let want: Set<str> = Set.new()
-        for q in rows { let t = ""; for k in keys { t.push(cell(d.sets[set].cols[k.0], q.to_u64())); t.push("\n") }; want.insert(t) }
+        for q in rows { let t = ""; for k in keys { t.push(true_cell(d.sets[set].cols[k.0], q.to_u64())); t.push("\n") }; want.insert(t) }
         let out: Vec<u32> = []
         for i in 0..d.sets[of].rows {
             let t = ""
-            for k in keys { let at = if k.1.rows is .Some(m) { m[i] } else { i.to_u32() }; if at != NONE { t.push(cell(d.sets[k.1.set].cols[k.1.col], at.to_u64())) }; t.push("\n") }
+            for k in keys { let at = if k.1.rows is .Some(m) { m[i] } else { i.to_u32() }; if at != NONE { t.push(true_cell(d.sets[k.1.set].cols[k.1.col], at.to_u64())) }; t.push("\n") }
             if want.contains(t) { out.push(i.to_u32()) }
         }
         return out
@@ -342,21 +409,73 @@ priv fn ups(d: data.Data, set: u64, top: u64) -> Option<Vec<u32>> {
 }
 
 /// The words of a note with its formulas worked out over what it is about.
-priv fn told_words(d: data.Data, words: [Expr], t: Told, rs: [Ready]) -> str fails { Fault } {
+/// With `must` a figure that has nothing to say is a fault, since the sentence around it would go on without it.
+priv fn told_words(d: data.Data, words: [Expr], t: Told, rs: [Ready], must: bool = true) -> str fails { Fault } {
     let out = ""
     for k in 0..words.len() {
         if words[k] is .Quote(s) { out.push(s); continue }
-        let text = one_saying(d, words[k], t, rs)?
+        let word = in_hundredths(d, t.set, words[k])
+        let text = one_saying(d, word, t, rs)?
+        if text == "" && must && has_agg(words[k]) { fail .Say { text: "this figure ${no_figure(d, words[k], t, rs)}" } }
         let next = if k + 1 < words.len() { if words[k + 1] is .Quote(s) { s.trim().clone() } else { "" } } else { "" }
-        let unit = unit_told(d, t.set, words[k])
+        let unit = unit_told(d, t.set, word)
         // The unit goes with it unless the words say it themselves.
-        if unit != "" && is_number(text.replace(",", "")) && !lower(next).starts_with(lower(unit)) {
+        if unit != "" && is_number(text.replace(",", "")) && !lower(next).starts_with(lower(unit)) && !(coin_named(unit) != "" && coin_after(next, 0) != "") {
             let x = std.num.parse_f64(text.replace(",", "")) ?? std.f64.NAN
-            text = if unit == "ms" { let v = amount_of(d, words[k], t, rs)?; data.lasted_text(if std.f64.is_nan(v) { x } else { v }, "ms") } else { "$text $unit" }
+            text = if unit == "ms" { let v = amount_of(d, words[k], t, rs)?; data.lasted_text(if std.f64.is_nan(v) { x } else { v }, "ms") } else { if unit == "¢" { "$text¢" } else { "$text $unit" } }
         }
-        out.push(text)
+        if next.starts_with("%") { if text.ends_with("%") { text = text[0..text.len() - 1].clone() }; if !as_asked(words[k]) { text = tidy_share(text) } }
+        // A sign written before a formula whose figure has it already is written once.
+        out = less_sign(out, text)
+        out.push(if about_so(words[k]) && !as_asked(words[k]) { without_cents(text, try { amount_of(d, words[k], t, rs)? } catch { _ => std.f64.NAN }) } else { text })
     }
     out.trim().clone()
+}
+/// Why a figure is empty.
+priv fn no_figure(d: data.Data, e: Expr, t: Told, rs: [Ready]) -> str {
+    let tests: Vec<Expr> = []
+    tests_of(e, mut tests)
+    for q in tests { let n = try { amount_of(d, .Call { f: "among", args: [Expr.Call { f: "count", args: [] }, q.clone()] }, t, rs)? } catch { _ => std.f64.NAN }; if n == 0.0 { return "is empty: no row it is about passes ${if tests.len() > 1 { "one of its tests" } else { "its `where`" }}" } }
+    "is empty: ${if t.rows.len() == 0 { "it is about no rows" } else { "the values are missing, or it divides by zero" }}"
+}
+priv fn tests_of(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Call { f, args } => { if f == "among" && args.len() == 2 { out.push(args[1].clone()); tests_of(args[0], mut out) } else { for a in args { tests_of(a, mut out) } } }
+        .Two { op: _, a, b } => { tests_of(a.view(), mut out); tests_of(b.view(), mut out) }
+        _ => {}
+    }
+}
+/// Whether its decimals were asked for, as in `{x:.1f}`.
+priv fn as_asked(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => f == "round" && args.len() > 1 && is_format(args[1])
+        .Two { op, a, b } => op == .Add && (as_asked(a.view()) || as_asked(b.view()))
+        _ => false
+    }
+}
+/// Whether a figure was worked out, as an average is, and is nothing that anybody paid.
+priv fn about_so(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => one_of(f, ["avg", "median", "p10", "p25", "p75", "p90", "sd"]) || args.any({ a => about_so(a) })
+        .Two { op, a, b } => op == .Div || about_so(a.view()) || about_so(b.view())
+        _ => false
+    }
+}
+/// $257.80 as $258. Below a hundred the cents still tell something.
+/// The value itself where `x` was read back from a text of it, so that 282.46, written 282.5, isn't rounded to 283.
+priv fn unrounded(x: f64, exact: f64) -> f64 { if std.f64.is_finite(exact) && std.f64.abs(std.f64.abs(exact) - std.f64.abs(x)) <= 0.5 && (x < 0.0) == (exact < 0.0) { exact } else { x } }
+priv fn without_cents(t: str, exact: f64) -> str {
+    let sign = if t.starts_with("-") { "-" } else { "" }
+    let bare = t[sign.len()..t.len()].clone()
+    if !bare.starts_with("$") || !bare.contains(".") { return t.clone() }
+    let digits = std.text.from_utf8_lossy([b for b in std.bytes.of_str(bare) if b != 36 && b != 44])
+    if !is_number(digits) { return t.clone() }
+    let x = std.num.parse_f64(digits) ?? 0.0
+    if x < 100.0 { return t.clone() }
+    let whole = "${std.f64.round(std.f64.abs(unrounded(if sign == "" { x } else { -x }, exact))).to_u64()}"
+    let out = ""
+    for k in 0..whole.len() { if k > 0 && (whole.len() - k) % 3 == 0 { out.push(",") }; out.push(whole[k..k + 1]) }
+    "$sign$$$out"
 }
 
 /// What the column behind an amount is measured in.
@@ -369,17 +488,28 @@ priv fn unit_told(d: data.Data, set: u64, e: Expr) -> str {
     let c = d.sets[q.set].cols[q.col]
     if c.kind != .Num { return "" }
     if c.unit == "" && d.brief.contains(" samples in all") && one_of(lower(c.name), ["own", "total"]) { return "samples" }
-    if one_of(c.unit, ["$", "%"]) { "" } else { c.unit.clone() }
+    if signed_unit(c.unit) != .Plain { "" } else { c.unit.clone() }
 }
 
 /// `share(sales)`: which part of all of it this is.
 priv fn shares_out(d: data.Data, e: Expr, t: Told, rs: [Ready]) -> Expr fails { Fault } {
     match e {
         .Call { f, args } => {
+            if f == "rank" && args.len() == 1 { return .Num(place_among(d, args[0], t, rs)?) }
+            if changed_over(e) is .Some(q) { return ends_over(d, q, t)?.0 }
+            if one_of(f, ["cum", "change", "prev", "next", "norm"]) && args.len() > 0 && has_agg(args[0]) { fail .Say { text: "`$f()` goes along an axis, and words stand for one thing; ${match f { "change" => "say along what, as in `{change(sum(VALUE),year(DATE))}`, which is the last year over the first", "cum" => "the total of it is `{sum(VALUE)}`", _ => "draw it, as in `y=$f(sum(VALUE))`" }}" } }
+            // The share of some rows is taken of all of them.
+            if f == "among" && args.len() == 2 {
+                if share_tested(args[0], args[1]) is .Some(e2) { return shares_out(d, e2, t, rs)? }
+                if ranks_in(args[0]) { fail .Say { text: "`rank()` with a `where` in one figure doesn't say among what; give the note or column the `where`" } }
+                if steps_in(args[0]) { return shares_out(d, args[0], t, rs)? }
+                return e.clone()
+            }
             if f != "share" { return .Call { f: f.clone(), args: [shares_out(d, a, t, rs)? for a in args] } }
             let of = if args.len() > 0 { args[0].clone() } else { if t.finds.len() > 0 { if main_value(rs[t.finds[0].r]) is .Some(k) { Expr.Name(k) } else { Expr.Call { f: "count", args: [] } } } else { Expr.Call { f: "count", args: [] } } }
-            let arg = if has_agg(of) { of } else { Expr.Call { f: "sum", args: [of] } }
-            let part = amount_of(d, arg, t, rs)?
+            let (bare, only): (Expr, Option<Expr>) = if of is .Call { f: g, args: q } { if g == "among" && q.len() == 2 { (q[0].clone(), .Some(q[1].clone())) } else { (of.clone(), .None) } } else { (of.clone(), .None) }
+            let arg = if has_agg(bare) { bare } else { Expr.Call { f: "sum", args: [bare] } }
+            let part = amount_of(d, if only is .Some(p) { Expr.Call { f: "among", args: [arg.clone(), p] } } else { arg.clone() }, t, rs)?
             let whole = if t.finds.len() > 0 && rs[t.finds[0].r].set == t.set {
                 let r = rs[t.finds[0].r]
                 let all: Vec<u64> = Vec.from_fn(r.n, { i => i })
@@ -393,6 +523,175 @@ priv fn shares_out(d: data.Data, e: Expr, t: Told, rs: [Ready]) -> Expr fails { 
         .Two { op, a, b } => .Two { op, a: Box.new(shares_out(d, a.view(), t, rs)?), b: Box.new(shares_out(d, b.view(), t, rs)?) }
         _ => e.clone()
     }
+}
+/// Whether something in it goes from step to step along an axis.
+priv fn steps_in(e: Expr) -> bool { match e { .Call { f, args } => one_of(f, ["cum", "change", "prev", "next", "norm"]) && args.len() > 0 && has_agg(args[0]) || args.any({ a => steps_in(a) }), .Two { op: _, a, b } => steps_in(a.view()) || steps_in(b.view()), _ => false } }
+/// `change(sum(v),year(date))`: a total, what it goes along, and a test behind it.
+priv fn changed_over(e: Expr) -> Option<(Expr, Expr, Option<Expr>)> {
+    let .Call { f, args } = e else { return .None }
+    if f == "among" && args.len() == 2 { if changed_over(args[0]) is .Some(q) { return .Some((q.0.clone(), q.1.clone(), Option<Expr>.Some(both(q.2.clone(), args[1])))) } }
+    if f == "change" && args.len() == 2 && has_agg(args[0]) && !has_agg(args[1]) { return .Some((args[0].clone(), args[1].clone(), Option<Expr>.None)) }
+    .None
+}
+/// In words a change goes from the first value to the last: the total of the last year over that of the first, minus 1. Beside rows the years are those of all rows, so that every row compares the same two.
+priv fn ends_over(d: data.Data, q: (Expr, Expr, Option<Expr>), t: Told) -> (Expr, str) fails { Fault } {
+    let rows: Vec<u32> = []
+    for q in t.like { for k in q { rows.push(k) } }
+    if rows.len() == 0 { rows = t.rows.clone() }
+    let fr = t.about ?? About {}
+    if t.like.len() > 0 { fr.within = fr.names.clone() }
+    let (e, new, old, less) = ends_among(d, t.set, rows, q, fr)?
+    (move e, "`${change_text(q)}` is $new over $old$less")
+}
+priv fn change_text(q: (Expr, Expr, Option<Expr>)) -> str { copyable(Expr.Call { f: "change", args: [q.0.clone(), q.1.clone()] }) }
+/// The rows that a figure with the test `own` goes over, out of `rows`, which its picture has, or of those its test brings back.
+priv fn rows_asked(d: data.Data, set: u64, rows: [u32], fr: About, own: Expr) -> Vec<u32> {
+    if own_rows(d, Scope { set, items: Items { fld: Vec.filled(rows.len(), 0), row: rows.to_vec() }, fields: [] }, fr, own) is .Some(q) { return q }
+    let .Some(pass) = rows_under(d, set, .Some(own.clone())) else { return rows.to_vec() }
+    let on: Set<u32> = Set.new()
+    for k in pass { on.insert(k) }
+    [k for k in rows if on.contains(k)]
+}
+priv fn step_named(v: Vals, x: f64) -> str { if v.kind == .Text { v.levels[x.to_u64()].clone() } else { plain(x) } }
+/// The change written out as two totals, which two values they are of, and what to say of an end of the picture that its own test leaves no row of.
+priv fn ends_among(d: data.Data, set: u64, rows: [u32], q: (Expr, Expr, Option<Expr>), fr: About) -> (Expr, str, str, str) fails { Fault } {
+    let (of, key, pass) = (q.0.clone(), q.1.clone(), q.2.clone())
+    // Two tests one inside the other hold together.
+    if q.0 is .Call { f, args } { if f == "among" && args.len() == 2 { of = args[0].clone(); pass = .Some(both(pass, args[1])) } }
+    // The first and the last are those of the rows that its own test keeps, as with a `where` at the end of a line.
+    let mine = if pass is .Some(p) { rows_asked(d, set, rows, fr, p) } else { rows.to_vec() }
+    let along = meant(d, set, key)?
+    // Months that run over New Year have their order from the rows they are of, so these are looked up by themselves.
+    let v = eval(d, Scope { set, items: Items { fld: Vec.filled(mine.len(), 0), row: move mine }, fields: [] }, along, .None, still())?
+    let all = eval(d, Scope { set, items: Items { fld: Vec.filled(rows.len(), 0), row: rows.to_vec() }, fields: [] }, along, .None, still())?
+    if all.kind == .Time && all.grain == .Year { all = Vals { kind: .Num, nums: [if std.f64.is_nan(x) { x } else { civil(x).y.to_f64() } for x in all.nums], levels: [], adds: false } }
+    if v.kind == .Time && v.grain == .Year { v = Vals { kind: .Num, nums: [if std.f64.is_nan(x) { x } else { civil(x).y.to_f64() } for x in v.nums], levels: [], adds: false } }
+    let said = change_text(q)
+    if v.kind == .Time || v.kind == .Text && !v.ordered { fail .Say { text: "`$said` needs steps that have an order, such as `year(DATE)`; two values are compared by `{sum(V where KIND=A)/sum(V where KIND=B)-1}`" } }
+    let there = [x for x in v.nums if std.f64.is_finite(x)]
+    let every = [x for x in all.nums if std.f64.is_finite(x)]
+    let (lo, hi): (f64, f64) = if there.len() > 0 { range_of(there) } else { (0.0, 0.0) }
+    let (from, till): (f64, f64) = if every.len() > 0 { range_of(every) } else { (0.0, 0.0) }
+    let own_ = if pass is .Some(p) { copyable(p) } else { "" }
+    let whole = if q.2 is .Some(p) { "$said where ${copyable(p)}" } else { said.clone() }
+    if own_ != "" && there.len() == 0 { fail .Say { text: "`$whole` has nothing to compare: no row of the picture passes `$own_`" } }
+    let ends: Vec<str> = []
+    if own_ != "" && every.len() > 0 {
+        let has: Set<str> = Set.new()
+        for x in there { has.insert(step_named(v, x)) }
+        for x in [from, till] { let t = step_named(all, x); if !has.contains(t) && !ends.contains(t) { ends.push(t) } }
+    }
+    if lo == hi { fail .Say { text: "`$whole` compares the last with the first, and there is only one here${if ends.len() == 0 { "" } else { ", ${step_named(v, lo)}: ${in_list(ends)} ${if ends.len() == 1 { "has" } else { "have" }} no row with `$own_`" }}" } }
+    let less = if ends.len() == 0 { "" } else { ", since ${in_list(ends)} ${if ends.len() == 1 { "has" } else { "have" }} no row with `$own_`" }
+    // These two tests stand beside the picture's own on the same column, and never in place of it: a picture from December on compares that December.
+    let (new, old): (Expr, Expr) = if v.kind == .Text { (.Quote(v.levels[hi.to_u64()].clone()), .Quote(v.levels[lo.to_u64()].clone())) } else { (.Num(hi), .Num(lo)) }
+    (Expr.Two { op: .Sub, a: Box.new(Expr.Two { op: .Div, a: Box.new(tested_by(of, both(pass.clone(), still_there(against(key, .Eq, new))))), b: Box.new(tested_by(of, both(pass.clone(), still_there(against(key, .Eq, old))))) }), b: Box.new(Expr.Num(1.0)) }, step_named(v, hi), step_named(v, lo), less)
+}
+priv fn still_there(e: Expr) -> Expr { .Call { f: "named", args: [.Quote(""), e.clone()] } }
+/// The same in a chart, where every bar compares the same two.
+priv fn ends_laid(d: data.Data, l: Layer, mut wrong: Vec<str>) -> Layer {
+    if !l.chans.any({ c => c.vals.any({ e => changes_in(e) }) }) && !l.tops.any({ t => if t.by is .Some(e) { changes_in(e) } else { false } }) && !(if l.vs is .Some(e) { changes_in(e) } else { false }) { return l.clone() }
+    let out = l.clone()
+    let set = l.set ?? set_for(d, l, .None)
+    let rows = rows_under(d, set, l.filter) ?? []
+    let fr = About { filter: l.filter.clone(), keys: .Some([]) }
+    try {
+        let chans: Vec<Chan> = []
+        for c in l.chans { let (n, all): (Chan, Vec<Expr>) = (c.clone(), []); for e in c.vals { all.push(ends_put(d, set, rows, e, true, fr)?) }; n.vals = move all; chans.push(move n) }
+        let tops: Vec<Top> = []
+        for t in l.tops { let n = t.clone(); if t.by is .Some(e) { n.by = .Some(ends_put(d, set, rows, e, true, fr)?) }; tops.push(move n) }
+        out.chans = move chans
+        out.tops = move tops
+        if l.vs is .Some(e) { out.vs = .Some(ends_put(d, set, rows, e, true, fr)?) }
+    } catch { Fault.Say { text: why } => { wrong.push("line ${l.at}: $why"); return l.clone() } }
+    out
+}
+priv fn changes_in(e: Expr) -> bool { match e { .Call { f: _, args } => changed_over(e).is_some() || args.any({ a => changes_in(a) }), .Two { op: _, a, b } => changes_in(a.view()) || changes_in(b.view()), .Not(a) => changes_in(a.view()), _ => false } }
+priv fn ends_put(d: data.Data, set: u64, rows: [u32], e: Expr, alone: bool, fr: About) -> Expr fails { Fault } {
+    if changed_over(e) is .Some(q) {
+        let (x, new, old, _) = ends_among(d, set, rows, q, fr)?
+        if !alone { return x }
+        // The name of the total says which rows it is of.
+        let one = Scope { set, items: Items { fld: Vec.filled(rows.len(), 0), row: rows.to_vec() }, fields: [], frame: .Some(About { keys: .Some([]), ..fr.clone() }) }
+        let t = eval(d, one, meant(d, set, if q.2 is .Some(p) { tested_by(q.0, p) } else { q.0.clone() })?, .Some(Groups { of: Vec.filled(rows.len(), 0), first: [0] }), still())?.title
+        return .Call { f: "named", args: [.Quote("Change in ${soft(if t == "" { expr_name(q.0) } else { t })}, $new over $old"), if d.fractions { x } else { Expr.Two { op: .Mul, a: Box.new(move x), b: Box.new(Expr.Num(100.0)) } }] }
+    }
+    match e {
+        .Call { f, args } => { let all: Vec<Expr> = []; for a in args { all.push(ends_put(d, set, rows, a, false, fr)?) }; .Call { f: f.clone(), args: move all } }
+        .Two { op, a, b } => .Two { op, a: Box.new(ends_put(d, set, rows, a.view(), false, fr)?), b: Box.new(ends_put(d, set, rows, b.view(), false, fr)?) }
+        .Not(a) => .Not(Box.new(ends_put(d, set, rows, a.view(), false, fr)?))
+        _ => e.clone()
+    }
+}
+/// `share(x) where a=b` with the test at the shares in it, and at every other figure.
+priv fn share_tested(e: Expr, pass: Expr) -> Option<Expr> {
+    if !shares_in(e) { return .None }
+    match e {
+        .Call { f, args } => {
+            if f == "share" { let of = if args.len() > 0 { args[0].clone() } else { Expr.Call { f: "count", args: [] } }; return .Some(.Call { f: "share", args: [Expr.Call { f: "among", args: [of, pass.clone()] }] }) }
+            .Some(.Call { f: f.clone(), args: [share_tested(a, pass) ?? a.clone() for a in args] })
+        }
+        .Two { op, a, b } => .Some(.Two { op, a: Box.new(share_tested(a.view(), pass) ?? tested_by(a.view(), pass)), b: Box.new(share_tested(b.view(), pass) ?? tested_by(b.view(), pass)) })
+        _ => .None
+    }
+}
+priv fn tested_by(e: Expr, pass: Expr) -> Expr { if has_agg(e) { .Call { f: "among", args: [e.clone(), pass.clone()] } } else { e.clone() } }
+priv fn shares_in(e: Expr) -> bool { match e { .Call { f, args } => f == "share" || args.any({ a => shares_in(a) }), .Two { op: _, a, b } => shares_in(a.view()) || shares_in(b.view()), _ => false } }
+priv fn ranks_in(e: Expr) -> bool { match e { .Call { f, args } => f == "rank" || args.any({ a => ranks_in(a) }), .Two { op: _, a, b } => ranks_in(a.view()) || ranks_in(b.view()), _ => false } }
+priv fn ranked_by(d: data.Data, of: Expr, t: Told) -> Expr fails { Fault } {
+    if has_agg(of) { return of.clone() }
+    let probe = eval(d, Scope { set: t.set, items: Items { row: t.rows.clone(), fld: Vec.filled(t.rows.len(), 0) }, fields: [] }, of, .None, still())?
+    Expr.Call { f: if probe.adds { "sum" } else { "avg" }, args: [of.clone()] }
+}
+/// `rank(sales)` in words: the place of what they are about among its like, at the same time where it is one time.
+priv fn place_among(d: data.Data, of: Expr, t: Told, rs: [Ready]) -> f64 fails { Fault } {
+    let wrong = "`rank()` needs others to compare with: it works in a chart, in a `column` beside the names, and in a `note` on one thing in the picture. Elsewhere write the place itself"
+    if t.finds.len() == 0 && t.like.len() > 1 {
+        // A column beside the names: each row among the rows above and below it.
+        let arg = ranked_by(d, of, t)?
+        let mine = amount_of(d, arg, Told { of: "", finds: [], set: t.set, rows: t.rows.clone() }, rs)?
+        if std.f64.is_nan(mine) { return mine }
+        let ahead: u64 = 1
+        for q in t.like { if amount_of(d, arg, Told { of: "", finds: [], set: t.set, rows: q.clone() }, rs)? > mine { ahead += 1 } }
+        return ahead.to_f64()
+    }
+    let near = if t.finds.len() > 0 { t.finds[0].r } else { rs.len() }
+    if near == rs.len() { for k in 0..rs.len() { if near == rs.len() && rs[k].set == t.set && rs[k].n > 1 { near = k } } }
+    if near == rs.len() || rs[near].set != t.set { fail .Say { text: wrong } }
+    let r = rs[near]
+    let hit: Vec<u64> = []
+    if t.finds.len() > 0 { hit = t.finds[0].hit.clone() } else {
+        let own: Set<u32> = Set.new()
+        for q in t.rows { own.insert(q) }
+        for i in 0..r.n { let q = rows_at(r, i); if q.len() > 0 && q.all({ k => own.contains(k) }) { hit.push(i) } }
+    }
+    if hit.len() == 0 { fail .Say { text: wrong } }
+    let like: Vec<bool> = Vec.filled(r.n, true)
+    let own: Option<Vals> = .None
+    for v in [r.color.clone(), r.by.clone(), r.each.clone(), r.y.clone(), r.x.clone(), r.label.clone()] {
+        let .Some(w) = v else { continue }
+        if own.is_none() && w.kind == .Text && !w.ordered && distinct(w) > 1 && hit.all({ i => w.nums[i] == w.nums[hit[0]] }) { own = .Some(w.clone()) }
+    }
+    let .Some(who) = own else { fail .Say { text: wrong } }
+    for v in [r.x.clone(), r.y.clone()] {
+        let .Some(w) = v else { continue }
+        // At one time it is ranked among what stands there at that time.
+        if (w.kind == .Time || w.unit == .Year || w.ordered) && distinct(w) > 1 && hit.all({ i => w.nums[i] == w.nums[hit[0]] }) { for i in 0..r.n { if w.nums[i] != w.nums[hit[0]] { like[i] = false } } }
+    }
+    let arg = ranked_by(d, of, t)?
+    let mine = std.f64.NAN
+    let all: Vec<f64> = []
+    let done: Set<u64> = Set.new()
+    for i in 0..r.n {
+        if !like[i] || std.f64.is_nan(who.nums[i]) || !done.insert(who.nums[i].to_bits()) { continue }
+        let rows: Vec<u32> = []
+        for k in 0..r.n { if like[k] && who.nums[k] == who.nums[i] { for q in rows_at(r, k) { rows.push(q) } } }
+        let x = amount_of(d, arg, Told { of: "", finds: [], set: t.set, rows }, rs)?
+        if who.nums[i] == who.nums[hit[0]] { mine = x }
+        all.push(x)
+    }
+    if std.f64.is_nan(mine) { return mine }
+    (all.count({ x => x > mine }) + 1).to_f64()
 }
 /// The rows that `e` adds up. In a flame graph the time of a call holds what it calls, so only the outermost count.
 priv fn rows_for(d: data.Data, e: Expr, t: Told, rs: [Ready]) -> Vec<u32> {
@@ -414,6 +713,7 @@ priv fn outermost(r: Ready, up: [u64], list: [u64]) -> Vec<u64> {
 }
 priv fn valued(d: data.Data, e: Expr, t: Told, rs: [Ready]) -> Vals fails { Fault } {
     if shown_in(d, t.set, e).len() > 0 {
+        if t.finds.len() == 0 { for q in shown_in(d, t.set, e) { if many_to(d, t.set, q).is_some() { fail missing(d, Scope { set: t.set, items: Items { row: [], fld: [] }, fields: [] }, q) } } }
         if t.finds.len() == 0 { fail .Say { text: "nothing drawn here goes with this note, so there is no `${shown_in(d, t.set, e)[0]}`" } }
         let r = rs[t.finds[0].r]
         let hit = t.finds[0].hit.clone()
@@ -426,7 +726,8 @@ priv fn valued(d: data.Data, e: Expr, t: Told, rs: [Ready]) -> Vals fails { Faul
         return v
     }
     let rows = rows_for(d, e, t, rs)
-    let sc = Scope { set: t.set, items: Items { fld: Vec.filled(rows.len(), 0), row: move rows }, fields: [] }
+    if has_window(e) { rows = in_time_order(d, t.set, rows) }
+    let sc = Scope { set: t.set, items: Items { fld: Vec.filled(rows.len(), 0), row: move rows }, fields: [], frame: t.about.clone() }
     let q = meant(d, t.set, e)?
     if has_agg(q) || !uses_rows_of(q) { let gs = Groups { of: Vec.filled(sc.items.row.len(), 0), first: [0] }; return eval(d, sc, q, .Some(gs), still())? }
     eval(d, sc, q, .None, still())?
@@ -435,7 +736,7 @@ priv fn uses_rows_of(e: Expr) -> bool { let n: Vec<str> = []; names_in(e, mut n)
 priv fn keeps_unit(e: Expr) -> bool {
     match e {
         .Name(_) => true
-        .Call { f, args } => one_of(f, ["max", "min", "sum", "avg", "median", "first", "last", "sd", "p10", "p25", "p75", "p90", "abs", "round"]) && args.len() > 0 && keeps_unit(args[0])
+        .Call { f, args } => (one_of(f, ["max", "min", "sum", "avg", "median", "first", "last", "sd", "p10", "p25", "p75", "p90", "abs", "round", "among"])) && args.len() > 0 && keeps_unit(args[0])
         .Two { op, a, b } => (op == .Add || op == .Sub) && keeps_unit(a.view()) && keeps_unit(b.view())
         _ => false
     }
@@ -448,11 +749,15 @@ priv fn one_saying(d: data.Data, given: Expr, t: Told, rs: [Ready]) -> str fails
     if e is .Call { f, args } { if f == "pct" && given is .Call { .. } { if args[0] is .Num(x) { return data.percent_text(x * 100.0) } } }
     let v = valued(d, e, t, rs)?
     let texts: Vec<str> = []
-    for i in 0..v.nums.len() { if std.f64.is_nan(v.nums[i]) { continue }; let s = say_at(v, i); if !texts.contains(s) { texts.push(s); if texts.len() > 400 { break } } }
+    let had: Set<str> = Set.new()
+    for i in 0..v.nums.len() { if !std.f64.is_finite(v.nums[i]) { continue }; let s = say_at(v, i); if had.insert(s.clone()) { texts.push(s) } }
     if texts.len() == 0 { return "" }
-    if texts.len() == 1 { return texts[0].clone() }
+    if texts.len() == 1 {
+        if v.kind == .Num && (if e is .Call { f, args } { one_of(f, ["avg", "mean", "average", "median"]) } else { false }) { return say(v, rounded_in(v, v.nums[0])) }
+        return texts[0].clone()
+    }
     if v.kind == .Text || v.levels.len() > 0 { return few_names(texts, soft(several(if v.title == "" { "value" } else { v.title }))) }
-    let (lo, hi) = range_of([x for x in v.nums if !std.f64.is_nan(x)])
+    let (lo, hi) = range_of([x for x in v.nums if std.f64.is_finite(x)])
     "${say(v, lo)} to ${say(v, hi)}"
 }
 
@@ -471,10 +776,37 @@ priv fn looked_up(d: data.Data, l: Layer, rs: [Ready], near: u64) -> (u64, Vec<T
 }
 
 priv fn against(a: Expr, op: Op, b: Expr) -> Expr { .Two { op, a: Box.new(a.clone()), b: Box.new(b.clone()) } }
+/// Which of the names on an axis is meant.
+priv fn level_at(v: Vals, e: Expr) -> Option<u64> {
+    let t = match e { .Num(x) => if x == std.f64.floor(x) { "${x.to_i64()}" } else { "$x" }, .Name(n) => n.clone(), .Quote(s) => s.clone(), _ => return .None }
+    for k in 0..v.levels.len() { if lower(v.levels[k]) == lower(t) { return .Some(k) } }
+    // An axis writes 2,018 for 2018.
+    if e is .Num(_) { for k in 0..v.levels.len() { if v.levels[k].replace(",", "") == t { return .Some(k) } } }
+    .None
+}
 /// A section picks what lies in it, as `where x=A..B` would.
-priv fn in_span(l: Layer) -> Layer {
+priv fn in_span(given: Layer, k: u64, rs: [Ready]) -> Layer {
+    if given.span.len() == 0 { return given.clone() }
+    let main: Option<u64> = .None
+    for i in 0..rs.len() { if main.is_none() && rs[i].about.is_none() && rs[i].mark != .Rule && rs[i].mark != .Text && rs[i].mark != .Arrow { main = .Some(i) } }
+    let l = if main is .Some(i) { by_name(given, rs[i]) } else { given.clone() }
     let q = l.clone()
     for c in l.span {
+        // Between names what counts is their order on the axis: 7 to 11 are the hours in between, and not what comes between them in a dictionary.
+        if main is .Some(i) { if rs[i].on(c.key == .X) is .Some(v0) { if v0.kind == .Text { if c.to is .Some(t) {
+            let drawn = names_along(rs, c.key == .X)
+            let v = Vals { levels: if drawn.len() > 0 { drawn } else { v0.levels.clone() }, ..v0.to_owned() }
+            let (a, b) = (level_at(v, c.vals[0]), level_at(v, t))
+            if a is .Some(p) { if b is .Some(e) {
+                let any: Option<Expr> = .None
+                for k in std.num.min(p, e)..std.num.max(p, e) + 1 { let one = against(Expr.Name(if c.key == .X { "x" } else { "y" }), .Eq, Expr.Quote(v.levels[k].clone())); any = .Some(if any is .Some(had) { against(had, .Or, one) } else { one }) }
+                if any is .Some(q0) { q.filter = .Some(both(q.filter, q0)); continue }
+            } }
+        } } } }
+        // What is shaded and what is told are the same bars.
+        let laid: Option<Expr> = .None
+        for r in rs { if r.about == .Some(k) { laid = within_edges(r, c.key == .X) } }
+        if laid is .Some(e) { q.filter = .Some(both(q.filter, e)); continue }
         let axis = Expr.Name(if c.key == .X { "x" } else { "y" })
         q.filter = .Some(both(q.filter, if c.to is .Some(t) { Expr.Two { op: .And, a: Box.new(against(axis, .Ge, c.vals[0])), b: Box.new(against(axis, .Le, t)) } } else { against(axis, .Eq, c.vals[0]) }))
     }
@@ -509,7 +841,7 @@ priv fn went(m: Vals, a: f64, b: f64) -> str {
 pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o: Out, mut s: Said) {
     let lines: Vec<(str, str)> = []
     for line in 0..notes.len() {
-        let l = in_span(notes[line])
+        let l = in_span(notes[line], line, rs)
         let spanned = l.span.len() > 0
         let around: Option<u64> = .None
         for r in rs { if around.is_none() && r.mark != .Arrow && r.mark != .Rule && r.mark != .Text { around = .Some(r.set) } }
@@ -520,11 +852,12 @@ pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o:
                 // About nothing in particular, though its figures may be about all of it.
                 let rows: Vec<u32> = []
                 let all: Vec<Find> = []
-                for k in 0..rs.len() { if all.len() == 0 && rs[k].set == near && rs[k].mark != .Rule { all.push(Find { r: k, hit: Vec.from_fn(rs[k].n, { i => i }) }); for i in 0..rs[k].n { for q in rows_at(rs[k], i) { rows.push(q) } } } }
-                let t = Told { of: "", finds: move all, set: near, rows }
+                for k in 0..rs.len() { if all.len() == 0 && rs[k].set == near && rs[k].mark != .Rule { all.push(Find { r: k, hit: Vec.from_fn(rs[k].n, { i => i }) }); if rs[k].pool.len() > 0 { rows = rs[k].pool.clone() } else { for i in 0..rs[k].n { for q in rows_at(rs[k], i) { rows.push(q) } } } } }
+                let of = if all.len() > 0 { Option<About>.Some(about_drawn(d, rs[all[0].r], l)) } else { Option<About>.None }
+                let t = Told { of: "", finds: move all, set: near, rows, about: of }
                 let words = told_words(d, l.words, t, rs)?
                 let side = if l.chan(.Label) is .Some(c) { told_words(d, c.vals, t, rs)? } else { "" }
-                o.notes.push(Noted { t: words.clone(), say: side.clone(), c: l.wear.tint.clone() })
+                o.notes.push(Noted { t: words.clone(), say: side.clone(), c: l.wear.tint.clone(), pre: o.pre.clone() })
                 if side != "" || l.words.any({ e => !(e is .Quote(_)) }) { lines.push((words, side)) }
                 continue
             }
@@ -533,7 +866,7 @@ pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o:
             if spanned && notes[line].filter.is_none() && l.tops.len() == 0 && told.all({ t => t.finds.len() == 0 }) {
                 let none = Told { of: "", finds: [], set, rows: [] }
                 let words = if l.words.all({ e => e is .Quote(_) }) { told_words(d, l.words, none, rs)? } else { "" }
-                o.notes.push(Noted { t: words.clone(), c: l.wear.tint.clone(), line, drawn: l.drawn.clone() })
+                o.notes.push(Noted { t: words.clone(), say: if l.more.len() > 0 { told_words(d, l.more[0], none, rs)? } else { "" }, c: l.wear.tint.clone(), pre: o.pre.clone(), line, drawn: l.drawn.clone(), zone: whole_stretch(notes[line], rs) })
                 lines.push((words, "nothing that is drawn lies in this section"))
                 continue
             }
@@ -558,8 +891,9 @@ pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o:
             if told.len() > MOST_NOTES { fail Fault.Say { text: "`by=` would write ${told.len()} notes; keep the ones that matter with `top 3 ${if l.chan(.By) is .Some(c) { expr_name(c.vals[0]) } else { "" }} by …`" } }
             for t in told {
                 if t.finds.len() == 0 { continue }
-                let made = Noted { t: if l.words.len() == 0 { t.of.clone() } else { told_words(d, l.words, t, rs)? }, say: "", c: l.wear.tint.clone(), line, drawn: l.drawn.clone() }
+                let made = Noted { t: if l.words.len() == 0 { t.of.clone() } else { told_words(d, l.words, t, rs)? }, say: "", c: l.wear.tint.clone(), pre: o.pre.clone(), line, drawn: l.drawn.clone(), zone: whole_stretch(notes[line], rs) }
                 let (said, full) = ("", "")
+                for f in t.finds { s.hits.push(Hit { r: f.r, at: f.hit.clone(), tint: l.wear.tint.clone(), along: l.span.len() > 0, words: "${made.t} ${if l.more.len() > 0 { told_words(d, l.more[0], t, rs)? } else { "" }}" }) }
                 for f in t.finds {
                     let r = rs[f.r]
                     let hit: Vec<bool> = Vec.filled(r.n, false)
@@ -579,7 +913,7 @@ pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o:
                         continue
                     }
                     // Where a line runs is known once it is drawn.
-                    if r.mark == .Line || r.mark == .Area { for i in f.hit { o.sought.push_entry(r.ids[i].clone(), o.notes.len() * 2) } } else { for i in f.hit { made.on.add(r.ids[i]) } }
+                    if r.mark == .Line || r.mark == .Area { for i in f.hit { o.sought.push_entry(sought_as(r, i), o.notes.len() * 2) } } else { for i in f.hit { made.on.add(r.ids[i]) } }
                     if r.mark == .Bar && (if r.on(false) is .Some(v) { v.kind != .Num } else { false }) { made.flat = true } else { if r.mark == .Bar && !r.polar { made.tall = true } }
                     if said == "" && r.mark != .Text { said = plain_figure(d, r, hit); full = said.clone() }
                 }
@@ -587,20 +921,32 @@ pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o:
                     if a.of != t.of || a.finds.len() == 0 { continue }
                     for f in a.finds {
                         let r = rs[f.r]
-                        if r.mark == .Line || r.mark == .Area { for i in f.hit { o.sought.push_entry(r.ids[i].clone(), o.notes.len() * 2 + 1) } } else { for i in f.hit { made.goal.add(r.ids[i]) } }
+                        if r.mark == .Line || r.mark == .Area { for i in f.hit { o.sought.push_entry(sought_as(r, i), o.notes.len() * 2 + 1) } } else { for i in f.hit { made.goal.add(r.ids[i]) } }
                     }
                     said = way_told(d, rs[t.finds[0].r], t.finds[0].hit, rs[a.finds[0].r], a.finds[0].hit)
                     full = said.clone()
                 }
                 if said == "" { let f = t.finds[0]; said = apart_names(d, rs[f.r], f.hit); full = said.clone() }
                 // Beside what is drawn around it a name alone, or how far several lines reach, says nothing new.
-                if l.drawn.len() > 0 {
+                // Words in the picture stand beside what they name, so the name isn't said again.
+                let stands = o.stand && l.drawn.len() == 0 && place.long_as(made.t) + place.long_as(said) <= 130
+                // On a phone the words stand apart, but where a row makes room for them they are the same as on a wide page.
+                let could = l.drawn.len() == 0 && place.long_as(made.t) + place.long_as(said) <= 130
+                let far = said.clone()
+                if stands { made.drawn.push("mark") }
+                if (could || l.drawn.len() > 0) && t.finds.len() > 0 { let r = rs[t.finds[0].r]; if one_amount(r, t.finds[0].hit) is .Some(q) { let v = say(q.0, q.1); said = if made.t.contains(v) { "" } else { v } } }
+                if could || l.drawn.len() > 0 {
                     let r = rs[t.finds[0].r]
                     let run = if r.mark == .Line || r.mark == .Area { series_of(r, true) } else { [] }
                     if std.text.find_byte_from(said, 0, { b => b >= 48 && b <= 57 }).is_none() || spanned && run.len() > 0 && t.finds[0].hit.any({ i => run[i] != run[t.finds[0].hit[0]] }) { said = "" }
                 }
                 let own = l.words.any({ e => !(e is .Quote(_)) })
-                made.say = if l.chan(.Label) is .Some(c) { told_words(d, c.vals, t, rs)? } else { if own || l.hush { "" } else { said } }
+                // Whoever wrote a number into the words has said the one that counts.
+                if says_number(made.t) { said = "" }
+                let near = said.clone()
+                if could && !stands && !says_number(made.t) { said = far }
+                made.say = if l.more.len() > 0 { std.text.join([told_words(d, q, t, rs)? for q in l.more], " ") } else if l.chan(.Label) is .Some(c) { told_words(d, c.vals, t, rs)? } else { if own || l.hush { "" } else { said.clone() } }
+                made.near = if made.say == said { near } else { made.say.clone() }
                 let side = if l.chan(.Label).is_some() { "shows ${made.say}; $full" } else { full }
                 lines.push((made.t.clone(), side))
                 o.notes.push(move made)
@@ -613,6 +959,10 @@ pub fn read_notes(d: data.Data, notes: [Layer], rs: [Ready], plays: bool, mut o:
         s.notes.push(if lines[k].0 == "" { "$at: ${lines[k].1}$end" } else { if lines[k].1 == "" { "$at, \"${lines[k].0}\"." } else { "$at, \"${lines[k].0}\": ${lines[k].1}$end" } })
     }
 }
+
+/// The readings under their average share their rows with it, so which of the two is meant is said with the row.
+priv fn sought_as(r: Ready, i: u64) -> str { if r.behind { "$UNDER_MEAN${r.ids[i]}" } else { r.ids[i].clone() } }
+priv const UNDER_MEAN: str = "readings/"
 
 priv fn goes_up(e: Expr) -> bool {
     match e { .Call { f, .. } => f == "above", .Two { op, a, b } => (op == .And || op == .Or) && (goes_up(a.view()) || goes_up(b.view())), _ => false }
@@ -655,16 +1005,16 @@ priv fn apart_names(d: data.Data, r: Ready, idx: [u64]) -> str {
     if names.len() > 3 { "${idx.len()} ${if kind.len() < 3 { "rows" } else { kind }}" } else { few_names(names, kind) }
 }
 
+/// Dots for single rows, or several of them in the row of a name, are values beside each other and no parts of a whole.
+priv fn lone_dots(r: Ready) -> bool {
+    if r.mark != .Dot { return false }
+    r.single || [r.x.clone(), r.y.clone()].any({ v => if v is .Some(k) { k.kind == .Text && distinct(k) < r.n } else { false } })
+}
+
 /// What the page says beside a note on ordinary marks: who, how much, and which part of all of it.
 priv fn plain_figure(d: data.Data, r: Ready, hit: [bool]) -> str {
     let idx: Vec<u64> = [i for i in 0..r.n if hit[i]]
-    let v: Option<Vals> = .None
-    let (x, y) = (r.on(true), r.on(false))
-    if r.size is .Some(z) { if z.kind == .Num { v = .Some(z.clone()) } }
-    if v.is_none() { if y is .Some(q) { if q.kind == .Num && !(if x is .Some(p) { p.kind == .Num && r.mark == .Dot } else { false }) { v = .Some(q.to_owned()) } } }
-    if v.is_none() { if x is .Some(q) { if q.kind == .Num && !(if y is .Some(p) { p.kind == .Num } else { false }) { v = .Some(q.to_owned()) } } }
-    if v.is_none() { if r.color is .Some(q) { if q.kind == .Num { v = .Some(q.clone()) } } }
-    if r.mark == .Path && r.size.is_none() { v = .None }
+    let v: Option<Vals> = if r.mark == .Path && r.size.is_none() { .None } else if main_value(r) is .Some(k) { values_under(r, k) } else { .None }
     let lead = apart_names(d, r, idx)
     let .Some(m) = v else { return lead }
     let own: Vec<f64> = [m.nums[i] for i in idx if std.f64.is_finite(m.nums[i])]
@@ -674,7 +1024,7 @@ priv fn plain_figure(d: data.Data, r: Ready, hit: [bool]) -> str {
     for q in m.nums { if std.f64.is_finite(q) { all += q; least = std.f64.min(least, q) } }
     let sum: f64 = 0.0
     for q in own { sum += q }
-    let amount = if (m.adds || m.counted) && m.unit != .Percent && m.unit != .Year && !m.pairs && r.mark != .Line && !holds_children(d, r, m) {
+    let amount = if (m.adds || m.counted) && !(r.whole.is_none() && cut_short(r)) && m.unit != .Percent && m.unit != .Year && !m.pairs && r.mark != .Line && !lone_dots(r) && !holds_children(d, r, m) {
         let whole = std.f64.max(r.whole ?? all, all)
         "${say(m, sum)}${if least >= 0.0 && whole > 0.0 && sum < whole { ", ${data.percent_text(sum / whole * 100.0)} of all" } else { "" }}"
     } else if stretch_of(r, idx, m) is .Some(t) { t } else { let (lo, hi) = range_of(own); if lo == hi { say(m, lo) } else { "${say(m, lo)} to ${say(m, hi)}" } }
@@ -698,7 +1048,10 @@ priv fn stretch_of(r: Ready, idx: [u64], m: Vals) -> Option<str> {
     }
     let gone = went(m, a, b)
     if say(m, a) == say(m, b) { return .None }
-    .Some("${say(m, a)} to ${say(m, b)}$gone")
+    let two: Vec<str> = [say(m, a), say(m, b)]
+    // -0.0585% to -6.28% has more digits than anyone reads.
+    if decimals_of(two[0]) != decimals_of(two[1]) { two = even_said(m, [a, b], two) }
+    .Some("${two[0]} to ${two[1]}$gone")
 }
 
 /// Boxes of a flame graph: only the outermost count, so nothing is added up twice. Gives the page's words, the reply's and the ids.
@@ -735,4 +1088,19 @@ priv fn in_flame(d: data.Data, r: Ready, up: [u64], hit: [bool]) -> (str, str, V
     if from != "" { told.push(". Called from $from") }
     if names.len() > 3 { let each: Map<str, f64> = Map.new(); for i in outer { add_to(mut each, name_of(d, r, i), own[i]) }; told.push(". Largest: ${largest(each, sum, 6)}") }
     (say, told, ids)
+}
+priv fn says_number(t: str) -> bool { t.split(" ").any({ w => let q = w.replace("$", "").replace("%", "").replace(",", "").replace("×", ""); q != "" && is_number(q) }) }
+/// The rows behind what is drawn, where `top` chose it.
+priv fn rows_drawn(r: Ready) -> Option<Vec<u32>> { if r.pool.len() == 0 { return .None }; Option<Vec<u32>>.Some(r.drawn.clone()) }
+/// What the figures of a note are about: the marks it points at, under the `where` of their picture.
+priv fn about_drawn(d: data.Data, r: Ready, l: Layer) -> About {
+    let out = About { filter: r.filter.clone(), keys: .Some([]), shown: rows_drawn(r) }
+    // A mark that is found by its height or its rank is no test that rows the picture leaves out could pass.
+    if l.tops.len() > 0 || l.has(.By) || l.span.len() > 0 { out.keys = .None }
+    if l.filter is .Some(f) {
+        let tests: Vec<Expr> = []
+        each_test(f, mut tests)
+        for t in tests { if has_agg(t) || has_own_window(t) || shown_in(d, r.set, t).len() > 0 { out.keys = .None } else { out.filter = .Some(both(out.filter, t)) } }
+    }
+    out
 }

@@ -1,0 +1,572 @@
+/// A page of several parts: large figures, the picture, more pictures under it or beside it, and small print.
+/// All of it is one drawing, so names keep their colours and the pointer finds everything.
+namespace core
+
+/// Between columns, and above and below the line that parts two rows.
+priv const GUTTER: f64 = 30.0
+priv const BREAK: f64 = 22.0
+/// A picture narrower than this has no room for its axis and goes under the others.
+priv const NARROW: f64 = 230.0
+
+/// Draws everything on the page and gives back what the main picture had to say, with the height of all of it.
+priv fn lay_page(d: data.Data, c: Cast, w: f64, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
+    let alone = c.more.len() == 0 && c.stats.len() == 0 && c.foot == ""
+    o.foot_side = pal.style.foot.clone()
+    if alone && pictured(c) { let one = laid(d, c, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, true, mut o, mut s, mut pal); one.h = small_print(with_foots(c, o.foots), 0.0, w, one.h, mut o); return one }
+    let figures = read_figures(d, c.stats, c.layers, mut s, c.rows, c.clocked)
+    let y = write_figures(figures, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o)
+    o.asked = [(f.name.clone(), f.tint.clone()) for f in figures if f.name != ""]
+    // Charts of other things along the same stretch stand under the first picture on its axis, before anything else.
+    let run = if pictured(c) && c.more.len() > 0 { joins(d, c, w, pal, mut o) } else { 0 }
+    if insets_settled(d, c, run, w, o, pal, mut s) is .Some(q) { return lay_parts(d, q, run, y, figures, w, mut o, mut s, mut pal) }
+    lay_parts(d, c, run, y, figures, w, mut o, mut s, mut pal)
+}
+priv fn lay_parts(d: data.Data, c: Cast, run: u64, y: f64, figures: [Figure], w: f64, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
+    let rows = rows_set(c, rows_written(c, run), w, mut s)
+    let main = Drawing { h: 0.0, title: c.title.clone(), top: "", over: "", shown: [], clocked: false }
+    if !pictured(c) { ink_figures(figures, w, mut o) }
+    let low = y
+    let no: u64 = 1
+    for i in 0..rows.len() {
+        let r = rows[i]
+        // The answer has the most room, and what explains it is lower.
+        if r.lead > 0 {
+            o.minor = pictured(c)
+            if low > 0.0 { low += BREAK; o.rect(place.Rect { x: 0.0, y: low, w, h: 1.0 }, Look { c: "grid" }); low += BREAK - 2.0 }
+        }
+        if r.steps {
+            let ids = r.cols[0].cells.clone()
+            low = lay_steps(d, [disc_apart(c.more[ids[k] - 1], no + k) for k in 0..ids.len()], no, ids[0], w, low, mut o, mut s, mut pal)
+            no += ids.len()
+        } else if r.lead == 0 && run > 0 {
+            let (top, lain_on) = (low, insets_of(c, 0).len() > 0)
+            o.rims = []
+            o.part = 0
+            if lain_on { o.traces = []; o.tracing = true }
+            low += draw_first(d, c, place.Rect { x: 0.0, y: low, w, h: 0.0 }, figures, w, mut main, mut o, mut s, mut pal) - low
+            if lain_on { o.tracing = false; insets_on(d, c, 0, place.Rect { x: 0.0, y: top, w, h: low - top }, mut o, mut s, mut pal) }
+            low = lay_joined(d, c.more.slice(0, run), w, low, mut o, mut s, mut pal)
+        } else { low = lay_row(d, c, r, low, figures, w, mut main, mut o, mut s, mut pal) }
+    }
+    o.minor = false
+    main.h = small_print(with_foots(c, o.foots), 0.0, w, low, mut o)
+    main
+}
+/// Writes the large figures over the first picture, once their names have their colours.
+priv fn ink_figures(all: [Figure], w: f64, mut o: Out) {
+    let own: Vec<Figure> = [f.clone() for f in all]
+    // The figures are the key when they have the names of all colours.
+    if o.legend.len() > 0 && o.legend.all({ l => own.count({ f => same_name(f.name, l.1) }) == 1 }) { o.legend = []; for f in mut own { f.key = key_tone(o.tones, f.name) } }
+    let _ = write_figures(own, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, true, mut o)
+    o.asked = []
+}
+
+/// The title and the lines under it, cut into lines that fit, and how tall they are together.
+priv fn heading(c: Cast, w: f64) -> (Vec<str>, Vec<str>, f64) {
+    let (a, b): (Vec<str>, Vec<str>) = (if c.title == "" { [] } else { place.wrap_even(c.title, w, 15.0, true, 3) }, [])
+    // Where there is no picture the words are what there is to read, each text a paragraph of its own.
+    if only_words(c) {
+        let h = a.len().to_f64() * 20.0
+        for t in paragraphs(c) { h += place.wrap_full(t, w, 13.0, false, 40).len().to_f64() * 18.0 + 7.0 }
+        return (a, b, h)
+    }
+    for t in paragraphs(c) { for l in place.wrap_even(t, w, 12.0, false, 3) { b.push(l.clone()) } }
+    let h = a.len().to_f64() * 20.0 + b.len().to_f64() * 16.0
+    (a, b, if h > 0.0 { h + 10.0 } else { 0.0 })
+}
+priv fn paragraphs(c: Cast) -> Vec<str> { let out: Vec<str> = if c.sub == "" { [] } else { [c.sub.clone()] }; for t in c.seat.more { if t != "" { out.push(t.clone()) } }; out }
+
+/// One more picture on the page; gives back where it ends.
+priv fn part_of(d: data.Data, c: Cast, k: u64, at: place.Rect, least: f64, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    // The words of a step stand beside it already.
+    let (a, b, high): (Vec<str>, Vec<str>, f64) = if c.step || is_low(o) { ([], [], 0.0) } else { heading(c, at.w) }
+    let words = only_words(c) && !c.step && !is_low(o)
+    let y = at.y
+    o.shade_told = tells_shade("${c.title} ${c.sub} ${c.foot}")
+    // On an inset all of it stands a little closer.
+    let step = if o.less { 17.0 } else { 20.0 }
+    if o.less && high > 0.0 { high -= a.len().to_f64() * 3.0 + 5.0 }
+    for t in a { o.text(at.x, y + step / 2.0, t, "start", "F15", "", ""); y += step }
+    for t in b { o.text(at.x, y + 8.0, t, "start", "quiet", "", ""); y += 16.0 }
+    // Words start where the pictures beside them have theirs.
+    if words {
+        if a.len() == 0 { y = at.y + least }
+        y += 2.0
+        for p in paragraphs(c) { for t in place.wrap_full(p, at.w, 13.0, false, 40) { o.text(at.x, y + 9.0, t, "start", "words", "", ""); y += if o.less { 16.0 } else { 18.0 } }; y += 7.0 }
+    } else { y = at.y + std.f64.max(high, least) }
+    let own = Said.new()
+    for t in c.seat.told { add(mut own.guess, t.clone()) }
+    own.keeps_rows = c.notes.len() > 0
+    let was = (o.pre.clone(), o.legend.clone(), o.raws.clone(), o.tint.clone(), o.ramp.clone(), o.unsaid.clone(), o.kin.len(), o.flame.clone())
+    o.pre = "$k:"
+    o.sought = Map.new()
+    o.spots = Map.new()
+    // What the bars above are is no name for these.
+    o.unsaid = ""
+    let figures = read_figures(d, c.stats, c.layers, mut own, [], [])
+    y += write_figures(figures, place.Rect { x: at.x, y, w: at.w, h: 0.0 }, true, mut o)
+    if pictured(c) {
+        // Its key stands over it, once it is known what is in it.
+        o.legend = []
+        o.raws = []
+        let one = laid(d, c, place.Rect { x: at.x, y, w: at.w, h: 0.0 }, false, mut o, mut own, mut pal)
+        if c.layers.any({ l => l.no_key }) { o.legend = []; o.ramp = "" }
+        let new: Vec<(str, str)> = [l.clone() for l in o.legend if !was.1.any({ q => q.0 == l.0 && q.1 == l.1 })]
+        // A neighbour on the same axis has said already which colour is what.
+        if o.less { new.retain({ l => !o.hues.any({ h => h.0 == l.1 && h.1 == l.0 }) && !o.row_keys.any({ q => q.0 == l.0 && q.1 == l.1 }) }) }
+        if o.bond.is_some() { new.retain({ l => !o.row_keys.any({ q => q.0 == l.0 && q.1 == l.1 }) }) }
+        for l in new { o.row_keys.push(l.clone()) }
+        y += one.h
+        if new.len() > 0 && !says_its_key(c, new) { y = key_line(new, place.Rect { x: at.x, y: y + 4.0, w: at.w, h: 0.0 }, mut o) }
+        if o.flame != was.7 { add(mut own.wrong, "a flame graph fills a page of its own; put it under `---`") }
+        if one.shown.len() > 0 { own.facts.reverse(); own.facts.push("drew ${std.text.join(one.shown, "; ")}"); own.facts.reverse() }
+    }
+    if c.foot != "" { y = small_print(c.foot, at.x, at.w, y, mut o) }
+    o.pre = was.0.clone()
+    o.legend = was.1.clone()
+    o.raws = was.2.clone()
+    o.tint = was.3.clone()
+    if was.4 != "" { o.ramp = was.4.clone() }
+    o.unsaid = was.5.clone()
+    o.kin.truncate(was.6)
+    let name = if c.seat.spot == "inset" { if c.title != "" { "Inset \"${c.title}\"" } else { "Inset" } } else if c.title != "" { "${if c.step { "Step" } else { "Part" }} \"${c.title}\"" } else { "Part ${k + 1}" }
+    for t in own.wrong { add(mut s.wrong, t.clone()) }
+    for t in own.notes { s.notes.push("$name: $t") }
+    for t in own.look { add(mut s.look, t.clone()) }
+    for t in own.guess { add(mut s.guess, t.clone()) }
+    if own.facts.len() > 0 { s.after.push("$name: ${std.text.join(own.facts, ". ").replace(".. ", ". ")}") }
+    y
+}
+
+/// The names of colours in a line of their own under a part.
+priv fn key_line(names: [(str, str)], at: place.Rect, mut o: Out) -> f64 {
+    let (x, y) = (at.x, at.y + 8.0)
+    for l in names {
+        let wide = 14.0 + width_of(l.1, "label") + 16.0
+        if x > at.x && x + wide - 16.0 > at.x + at.w { x = at.x; y += 17.0 }
+        o.dot(x + 4.5, y, 4.5, Look { c: l.0.clone() })
+        o.text(x + 14.0, y, l.1, "start", "label", "", "")
+        x += wide
+    }
+    y + 10.0
+}
+
+/// Small print, a little apart from what it is about.
+priv fn small_print(t: str, x: f64, w: f64, low: f64, mut o: Out) -> f64 {
+    if t == "" { return low }
+    let y = low + 12.0
+    let side = if o.foot_side == "" { "start" } else { o.foot_side.clone() }
+    let at = match side { "end" => x + w, "middle" => x + w / 2.0, _ => x }
+    for l in place.wrap_full(t, w, 12.0, false, 9) { o.text(at, y + 8.0, l, side, "quiet", "", ""); y += 16.0 }
+    y + 2.0
+}
+
+/// One large figure: its number, the unit after it, its name and what is said about it.
+priv struct Figure { priv number: str, priv unit: str, priv name: str, priv say: str, priv tint: str, priv key: str = "" }
+
+/// "92 min" as its number and its unit, and "2.4×" or "$1.2M" whole.
+priv fn split_unit(t: str) -> (str, str) {
+    let b = std.bytes.of_str(t)
+    let from: u64 = 0
+    while from < b.len() && !(b[from] >= 48 && b[from] <= 57) { from += 1 }
+    // Words alone, such as "Wholesale", are as large as a number would be.
+    if from > 3 { return (t.clone(), "") }
+    if (try std.text.find(t, " ")) is .Ok(k) { return (t[0..k].clone(), t[k + 1..t.len()].trim().clone()) }
+    (t.clone(), "")
+}
+
+/// Large figures side by side, each with its name over it and a word about it below.
+priv fn read_figures(d: data.Data, stats: [Layer], layers: [Layer], mut s: Said, rows: [Option<Vec<u32>>], clocked: [str]) -> Vec<Figure> {
+    if stats.len() == 0 { return [] }
+    let all: Vec<Figure> = []
+    let usual: Option<u64> = .None
+    for l in layers { if usual.is_none() && l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { usual = .Some(set_for(d, l, .None)) } }
+    for l in stats {
+        try {
+            for f in figures_of(d, l, usual ?? 0, layers, rows, clocked, mut s)? { all.push(f.clone()) }
+        } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }
+    }
+    if all.len() == 0 { return [] }
+    if all.len() > 12 { add(mut s.wrong, "that makes ${all.len()} large figures; keep the few that matter, as with `top 4 … by …`"); return [] }
+    s.notes.push("Figures: ${std.text.join(["${if f.name == "" { "" } else { "${f.name} " }}${f.number}${if f.unit == "" { "" } else { " ${f.unit}" }}${if f.say == "" { "" } else { " (${f.say})" }}" for f in all], "; ")}.")
+    all
+}
+
+/// Writes the figures from the top of `at` on and gives back how tall they are; with `ink` off, only that.
+/// They come after the picture, whose colours the figures of the same names take.
+priv fn write_figures(all: [Figure], at: place.Rect, ink: bool, mut o: Out) -> f64 {
+    if all.len() == 0 { return 0.0 }
+    let across = std.num.min(all.len(), std.num.max((at.w / 128.0).to_u64(), 1))
+    // A few figures stand close enough to be read as one group.
+    let wide = std.f64.min(at.w / across.to_f64(), 230.0)
+    let size: f64 = 30.0
+    for f in all { while size > 17.0 && place.text_w(f.number, size, true) + (if f.unit == "" { 0.0 } else { 5.0 + place.text_w(f.unit, 13.0, false) }) > wide - 14.0 { size -= 1.0 } }
+    let y = at.y
+    let i: u64 = 0
+    while i < all.len() {
+        let row = all[i..std.num.min(i + across, all.len())]
+        let tall: f64 = 0.0
+        let named = row.any({ f => f.name != "" })
+        for j in 0..row.len() {
+            let f = row[j]
+            let x = at.x + j.to_f64() * wide
+            let top = y
+            let tint = if f.tint != "" { f.tint.clone() } else { figure_tone(o.tones, f.name) }
+            let past: f64 = if f.key == "" { 0.0 } else { 14.0 }
+            if ink && f.key != "" { o.dot(x + 4.5, top + 8.0 + (if place.wrap(f.name, wide - 28.0, 12.0, true, 2).len() < 2 && row.any({ q => place.wrap(q.name, wide - 28.0, 12.0, true, 2).len() > 1 }) { 15.0 } else { 0.0 }), 4.5, Look { c: f.key.clone() }) }
+            if named { let heads = place.wrap(f.name, wide - 14.0 - past, 12.0, true, 2); let most: u64 = 1; for q in row { most = std.num.max(most, place.wrap(q.name, wide - 14.0 - past, 12.0, true, 2).len()) }; for q in 0..heads.len() { if ink { o.text(x + past, top + 8.0 + (most - heads.len() + q).to_f64() * 15.0, heads[q], "start", "strong", "", "") } }; top += 3.0 + most.to_f64() * 15.0 }
+            o.ink = tint
+            if ink { o.text(x, top + size * 0.55, f.number, "start", "F${size.to_u64()}", "", "") }
+            if ink && f.unit != "" { o.text(x + place.text_w(f.number, size, true) + 5.0, top + size * 0.55 + size * 0.21, f.unit, "after", "f13", "", "") }
+            o.ink = ""
+            top += size + 6.0
+            for t in place.wrap(f.say, wide - 14.0, 12.0, false, 4) { if ink { o.text(x, top + 8.0, t, "start", "quiet", "", "") }; top += 16.0 }
+            tall = std.f64.max(tall, top - y)
+        }
+        y += tall + 12.0
+        i += across
+    }
+    y - at.y + 6.0
+}
+
+/// While a picture plays, a figure is that of the moment on show, over the rows its layer shows then. One that names a moment in its own `where` stands still.
+priv fn this_moment(d: data.Data, l: Layer, set: u64, layers: [Layer], rows: [Option<Vec<u32>>], clocked: [str], mut s: Said) -> Option<Set<u32>> {
+    if l.filter is .Some(f) { let named: Vec<str> = []; names_in(f, mut named); if named.any({ q => clocked.any({ t => lower(t) == lower(q) }) }) { return .None } }
+    let any = false
+    for i in 0..std.num.min(rows.len(), layers.len()) {
+        let .Some(q) = rows[i].clone() else { continue }
+        any = true
+        if set_for(d, layers[i], .None) == set { let on: Set<u32> = Set.new(); for k in q { on.insert(k) }; return .Some(on) }
+    }
+    if any { add(mut s.look, "the figure on line ${l.at} stands still while the picture plays, since it counts other rows than the ones that play") }
+    .None
+}
+
+/// The first chart of a picture over this table: its rows are those that words without a `where` are about.
+priv fn main_chart(d: data.Data, layers: [Layer], set: u64) -> Option<Layer> {
+    for m in layers { if m.mark != .Rule && m.mark != .Text && m.mark != .Arrow && set_for(d, m, .None) == set { return .Some(m.clone()) } }
+    .None
+}
+/// The rows that a filter leaves of a table.
+priv fn rows_under(d: data.Data, set: u64, f: Option<Expr>) -> Option<Vec<u32>> {
+    let quiet = Said.new()
+    let kept = try { found_there(d, Layer { at: 0, depth: 0, chans: [], kids: [], filter: f.clone() }, [], set, mut quiet)? } catch { Fault.Say { text: t } => return if t.starts_with("the filter keeps none of the ") { .Some([]) } else { .None } }
+    if kept.len() == 1 { .Some(kept[0].rows.clone()) } else { if kept.len() == 0 { .Some([]) } else { .None } }
+}
+/// What the words come to over these rows instead, or nothing where that is the same.
+priv fn else_words(d: data.Data, words: [Expr], t: Told, rows: Option<Vec<u32>>) -> str {
+    let .Some(q) = rows else { return "" }
+    if q.len() == t.rows.len() && q == t.rows { return "" }
+    let now = try { told_words(d, words, t, [], false)? } catch { Fault.Say { .. } => return "" }
+    let then = if q.len() == 0 { "" } else { try { told_words(d, words, Told { of: t.of.clone(), finds: [], set: t.set, rows: q.clone() }, [], false)? } catch { Fault.Say { .. } => "" } }
+    if now == then { "" } else { if then == "" { "nothing" } else { then } }
+}
+/// Which rows a large figure is about, where others of the picture or the table would give another one.
+priv fn figure_rows(d: data.Data, l: Layer, t: Told, main: Option<Layer>, shown: Option<Vec<u32>>, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(m) = main else { return out }
+    if m.filter.is_none() && m.tops.len() == 0 { return out }
+    let who = "the `stat`${if name == "" { "" } else { " \"$name\"" }}"
+    let words: Vec<Vec<Expr>> = [l.words.clone()]
+    for q in l.more { words.push(q.clone()) }
+    for w in words {
+        if out.len() > 0 { break }
+        if l.filter is .Some(own) {
+            if takes_all(own) || takes_shown(own) { return out }
+            let told = alone_told(d, t.set, who, m.filter, own)
+            if told != "" { out.push(told) }
+            return out
+        }
+        let tests: Vec<Expr> = []
+        for e in w { own_wheres(e, mut tests) }
+        // The bars that `top` leaves out count as well.
+        let few = ""
+        if tests.len() == 0 { if shown is .Some(q) { let on: Set<u32> = Set.new(); for k in q { on.insert(k) }; few = else_words(d, w, t, .Some([k for k in t.rows if on.contains(k)])) } }
+        let more = if m.filter.is_some() { else_words(d, w, t, rows_under(d, t.set, .None)) } else { "" }
+        if few == "" && more == "" { continue }
+        out.push("$who goes over ${if few == "" { "the rows of the picture" } else { "all rows of the picture, also those that `top` leaves out; over those shown, `where shown`, it is $few" }}${if more == "" { "" } else { "; over the whole table, `where all`, it is $more" }}")
+    }
+    out
+}
+/// The words over a picture whose `where` leaves rows out, with what they come to over the whole table: as `figure_rows` for a `stat`.
+priv fn title_rows(d: data.Data, q: Sheet) -> Vec<str> { let out: Vec<str> = []; let _ = over_first(d, q, mut out); out }
+/// Whether the words over a picture are about its first chart alone, when another one beside it shows other rows.
+priv fn first_alone(d: data.Data, q: Sheet) -> str { let quiet: Vec<str> = []; over_first(d, q, mut quiet) }
+priv fn over_first(d: data.Data, q: Sheet, mut alike: Vec<str>) -> str {
+    if ![q.title.clone(), q.sub.clone(), q.foot.clone()].any({ t => t.contains("{") }) { return "" }
+    let charts: Vec<Layer> = [l.clone() for l in q.layers if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow]
+    if charts.len() == 0 { return "" }
+    let set = set_for(d, charts[0], .None)
+    let .Some(f) = charts[0].filter.clone() else { return "" }
+    let several = charts.any({ l => set_for(d, l, .None) == set && filter_told(l) != filter_told(charts[0]) })
+    let .Some(rows) = rows_under(d, set, .Some(f.clone())) else { return "" }
+    if rows.len() == 0 { return "" }
+    let t = Told { of: "", finds: [], set, rows, about: .Some(About { filter: .Some(f.clone()), keys: .Some([]), shown: if charts[0].tops.len() > 0 { top_rows(d, charts[0], set) } else { .None } }) }
+    for at in 0..3 {
+        let s = [q.title.clone(), q.sub.clone(), q.foot.clone()][at].clone()
+        if !s.contains("{") { continue }
+        let words = try { said_parts(s, odd_names([k.name.clone() for k in d.sets], all_names(d)))? } catch { Fault.Say { .. } => continue }
+        let l = Layer { at: 0, depth: 0, chans: [], kids: [], words }
+        if l.words.all({ e => e is .Quote(_) }) || strangers(d, set, l) { continue }
+        let more = else_words(d, l.words, t, rows_under(d, set, .None))
+        if more == "" { continue }
+        if !several { alike.push("the ${["title", "line under the title", "`foot`"][at]} \"${unstarred_plain(try { told_words(d, l.words, t, [], false)? } catch { Fault.Say { .. } => s.clone() })}\" goes over the rows of the picture; over the whole table, `where all`, it is \"${unstarred_plain(more)}\""); continue }
+        return "the figure in \"${unstarred_plain(s)}\" goes over the rows of the first chart, `where ${copyable(f)}`; over the whole table it is \"$more\""
+    }
+    ""
+}
+priv fn unstarred_plain(t: str) -> str { t.replace("**", "") }
+
+/// `stat "{avg(price)}" "Average price" "{count()} homes" where …`, one for each value with `by=`.
+priv fn figures_of(d: data.Data, given: Layer, usual: u64, layers: [Layer], rows: [Option<Vec<u32>>], clocked: [str], mut s: Said) -> Vec<Figure> fails { Fault } {
+    let l = given.clone()
+    let set = l.set ?? usual
+    if l.set.is_none() && strangers(d, usual, l) { for k in 0..d.sets.len() { if set == usual && d.sets[k].name != KEY_SET && !strangers(d, k, l) { set = k } } }
+    let quiet = Said.new()
+    // A figure goes over the rows that its picture's `where` keeps, however few of them `top` shows; one with a `where` of its own goes by that alone.
+    let main = main_chart(d, layers, set)
+    let there: Option<Expr> = if main is .Some(m) { m.filter.clone() } else { .None }
+    let shown: Option<Vec<u32>> = if main is .Some(m) { if m.tops.len() > 0 { top_rows(d, m, set) } else { .None } } else { .None }
+    if zero_line(d, set, there, l, shown) is .Some(q) {
+        // None of it is a true 0, and the figure says so.
+        if !takes_shown(l.filter ?? .Num(0.0)) { there = .None }
+        l = q
+        let why: Vec<str> = []
+        let every = every_row(d.sets[set])
+        let whole = Scope { set, items: Items { fld: Vec.filled(every.len(), 0), row: move every }, fields: [], frame: .Some(About { filter: there.clone(), keys: .Some([]), shown: shown.clone() }) }
+        for e in l.words { wheres_told(d, set, there, e, mut why); missing_told(d, whole, e, mut why) }
+        for t in why { add(mut s.guess, t.clone()) }
+    }
+    let filter = line_where(there, l.filter)
+    let told = found_there(d, Layer { filter: filter.clone(), ..l.clone() }, [], set, mut quiet)?
+    if l.filter is .Some(f) { if takes_shown(f) { if shown is .Some(q) { let on: Set<u32> = Set.new(); for k in q { on.insert(k) }; for t in mut told { t.rows = [k for k in t.rows if on.contains(k)] }; told.retain({ t => t.rows.len() > 0 }) } } }
+    for t in mut told { t.about = .Some(About { filter: filter.clone(), keys: if l.has(.By) { .None } else { .Some([]) }, shown: shown.clone(), many: l.has(.By) }) }
+    if told.len() == 0 || told.all({ t => t.rows.len() == 0 }) { fail .Say { text: "this `stat` is about nothing: no row of `${d.sets[set].name}` passes `${if filter is .Some(f) { copyable(f) } else { "all" }}`${if l.filter is .Some(f) { unmet(d, set, f) } else { "" }}" } }
+    let out: Vec<Figure> = []
+    let now: Option<Set<u32>> = if rows.len() == 0 { .None } else { this_moment(d, l, set, layers, rows, clocked, mut s) }
+    let one = told.len() == 1
+    for t in mut told {
+        if t.rows.len() == 0 { continue }
+        if now is .Some(q) { let kept: Vec<u32> = [k for k in t.rows if q.contains(k)]; if kept.len() == 0 { out.push(Figure { number: "–", unit: "", name: if t.of != "" { t.of.clone() } else { if l.more.len() > 0 { told_words(d, l.more[0], t, [])? } else { "" } }, say: "", tint: l.wear.tint.clone() }); continue }; t.rows = kept }
+        let every = t.clone()
+        let words: Vec<Expr> = l.words.clone()
+        for m in l.more { for e in m { words.push(e.clone()) } }
+        let who = if l.filter.is_none() { on_shown(d, words, mut t) } else { "" }
+        let (number, unit) = split_unit(told_words(d, l.words, t, [], one)?)
+        if number == "" { number = "–" }
+        // Nobody reads the tenths of an average of hundreds.
+        if l.words.any({ e => about_so(e) }) { let exact = if l.words.len() == 1 { try { amount_of(d, l.words[0], t, [])? } catch { _ => std.f64.NAN } } else { std.f64.NAN }; number = without_tenths(number, exact) }
+        let name = if l.more.len() > 0 { told_words(d, l.more[0], t, [])? } else { t.of.clone() }
+        if one && l.tops.len() == 0 && now.is_none() && rows.len() == 0 { if who != "" { let more = else_words(d, l.words, t, .Some(every.rows.clone())); if more != "" { add(mut s.guess, "the `stat` \"$name\" names what is shown with `{$who}`, so it goes over that; over all rows of the picture it is $more, in words without `{$who}`") } } else { for other in figure_rows(d, l, t, main, shown, name) { add(mut s.guess, other.clone()) } } }
+        if l.more.len() > 0 && t.of != "" && !lower(name).contains(lower(t.of)) { name = "${t.of} $name" }
+        let (part, why) = cut_figure(d, l, t)
+        if why != "" { add(mut s.look, "line ${l.at}: $why") }
+        // Beside a picture of some rows a figure over all of them says so on the page.
+        if main is .Some(m) { if (m.filter.is_some() || m.tops.len() > 0) { if l.filter is .Some(f) { if takes_all(f) { part = with_part(part, "all rows") } } } }
+        out.push(Figure { number, unit, name, say: with_part(if l.more.len() > 1 { told_words(d, l.more[1], t, [])? } else { "" }, part), tint: l.wear.tint.clone() })
+    }
+    out
+}
+
+priv fn without_tenths(t: str, exact: f64) -> str {
+    let x = std.num.parse_f64(t.replace(",", "")) ?? return t.clone()
+    if std.f64.abs(x) < 100.0 || !t.contains(".") { t.clone() } else { number(std.f64.round(unrounded(x, exact))) }
+}
+/// The colour a name has in the pictures of this page, unless it is only a grey.
+priv fn figure_tone(tones: [(str, str, str)], name: str) -> str { for t in tones { if same_name(name, t.1) { return if one_of(t.2, ["past", "other"]) { "" } else { t.2.clone() } } }; "" }
+priv fn key_tone(tones: [(str, str, str)], name: str) -> str { for t in tones { if same_name(name, t.1) { return t.2.clone() } }; "" }
+/// The small print with what Etch itself drew and nobody has explained yet.
+priv fn with_foots(c: Cast, own: [str]) -> str {
+    let told = lower("${c.sub} ${c.foot}")
+    let named = lower(std.text.join(["${l.name} ${std.text.join(l.also, " ")}" for l in c.layers], " "))
+    let more: Vec<str> = [t.clone() for t in own if if t == MIDDLE_SAID { !told.contains("median") && !named.contains("median") } else if t.starts_with("Thin lines") { !told.contains("thin line") } else { !told.contains("thick") && !told.contains("average") && !named.contains("thick") }]
+    let mine = std.text.join(more, " ")
+    if c.foot == "" || mine == "" { return if mine == "" { c.foot.clone() } else { mine } }
+    "${c.foot}${if [".", "!", "?", ":", ";", ")"].any({ q => c.foot.trim().ends_with(q) }) { "" } else { "." }} $mine"
+}
+/// "Deep sleep, last coffee before 2 pm" is the figure of "Before 2 pm".
+/// A key with one name in it tells nothing when the words over the chart say that name and nothing else is drawn.
+pub fn says_its_key(c: Cast, key: [(str, str)]) -> bool { key.len() == 1 && c.layers.len() == 1 && speaks_of("${c.title} ${c.sub}", key[0].1) }
+
+priv fn same_name(figure: str, name: str) -> bool { lower(figure) == lower(name) || name.len() > 3 && speaks_of(figure, name) }
+
+/// What the words over a page go by when its first picture stands further down: all rows of the table there, or the same ones where all pictures leave out the same.
+priv fn first_shown(sheets: [Sheet]) -> Option<Layer> {
+    let all: Vec<Layer> = []
+    for q in sheets { for l in q.layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { all.push(l.clone()); break } } }
+    if all.len() == 0 { for q in sheets { for l in q.stats { all.push(l.clone()) } } }
+    if all.len() == 0 { return .None }
+    let first = Layer { tops: [], ..all[0].clone() }
+    if !all.all({ l => filter_told(l) == filter_told(first) }) { first.filter = .None }
+    .Some(first)
+}
+
+/// A plain title with the test that the rows of the picture pass, where every chart in it has the same one.
+priv fn where_told(d: data.Data, r: Ready, layers: [Layer]) -> str {
+    let t = plain_title(d, r)
+    // A figure in the title that names a test of its own isn't the one the picture's `where` is about.
+    let own = t.contains(" where ")
+    let made = d.sets[r.set].drawn_from.clone()
+    // A page to send on says that rows were left out, and not which names.
+    if d.sealed && made != "" { made = "some rows only" }
+    if made != "" && t != "" && !t.contains(made) { t = if made == "some rows only" { "$t, $made" } else if own { "$t, where $made" } else { "$t where $made" } }
+    let l: Option<Layer> = .None
+    let first = ""
+    for q in layers {
+        if q.mark == .Rule || q.mark == .Text || q.mark == .Arrow && !q.has(.X) { continue }
+        if l.is_none() { l = .Some(q.clone()); first = filter_told(q) } else if filter_told(q) != first { return t }
+    }
+    let .Some(q) = l else { return t }
+    let .Some(f) = q.filter.clone() else { return t }
+    if t == "" || takes_all(f) || t.contains(copyable(f)) { return t }
+    if d.sealed { return if t.ends_with("some rows only") { t } else { "$t, some rows only" } }
+    let said = in_words(f)
+    if said == "" { said = copyable(f) }
+    // What is too long for a title is in the reply and on the line itself.
+    if said.len() > 90 || t.ends_with(" where $said") { return if t.ends_with(" where $said") { t } else { "$t, some rows only" } }
+    if own { "$t, where $said" } else if t.contains(" where ") { "$t and $said" } else { "$t where $said" }
+}
+priv fn filter_told(l: Layer) -> str { if l.filter is .Some(f) { expr_text(f) } else { "" } }
+
+/// `"Rents rose {round(change(rent))}%"` as a title says the figure, worked out over the rows of the picture under it.
+priv fn say_titles(mut d: data.Data, mut sheets: Vec<Sheet>, mut wrong: Vec<str>) -> Vec<str> {
+    let told: Vec<str> = []
+    let base: Option<Layer> = first_shown(sheets)
+    for i in 0..sheets.len() {
+        for l in sheets[i].layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { base = .Some(l.clone()); break } }
+        if sheets[i].layers.len() == 0 { if sheets[i].base is .Some(l) { base = .Some(l.clone()) } }
+        go_by(mut d, sheets[i].layers)
+        // What a chart is called is about the rows of that chart.
+        for k in 0..sheets[i].layers.len() { sheets[i].layers[k] = called_out(d, sheets[i].layers[k], mut told, mut wrong) }
+        for p in 0..sheets[i].shots.len() { for k in 0..sheets[i].shots[p].layers.len() { sheets[i].shots[p].layers[k] = called_out(d, sheets[i].shots[p].layers[k], mut told, mut wrong) } }
+        if base is .Some(l) {
+            let before = [sheets[i].title.clone(), sheets[i].sub.clone(), sheets[i].foot.clone()]
+            for k in 0..sheets[i].seat.more.len() { let was = sheets[i].seat.more[k].clone(); let t = worked_out(d, was, l, mut wrong); if t != was { told.push(t.clone()); sheets[i].seat.more[k] = t } }
+            sheets[i].title = worked_out(d, sheets[i].title, l, mut wrong)
+            sheets[i].sub = worked_out(d, sheets[i].sub, l, mut wrong)
+            sheets[i].foot = worked_out(d, sheets[i].foot, l, mut wrong)
+            let after = [sheets[i].title.clone(), sheets[i].sub.clone(), sheets[i].foot.clone()]
+            for k in 0..3 { if after[k] != before[k] || after[k].contains("{") { told.push(after[k].clone()) } }
+            // The words over a step are about the rows of that step.
+            if sheets[i].shots.any({ p => p.caption.contains("{") }) {
+                let stages = steps_of(sheets[i])
+                for k in 0..std.num.min(stages.len(), sheets[i].shots.len()) {
+                    let of = l.clone()
+                    for q in stages[k] { if q.mark != .Rule && q.mark != .Text && q.mark != .Arrow { of = q.clone(); break } }
+                    sheets[i].shots[k].caption = worked_out(d, sheets[i].shots[k].caption, of, mut wrong)
+                }
+            }
+        }
+    }
+    // Every sheet knows all the words in bold, as a page can take its heading from another one.
+    let bold: Vec<str> = []
+    for q in mut sheets { q.title = unstarred(q.title, mut bold); q.sub = if q.part && !q.step { with_bold(q.sub) } else { unstarred(q.sub, mut bold) }; q.foot = with_bold(q.foot); q.seat.more = [unstarred(t, mut bold) for t in q.seat.more.clone()]; for p in mut q.shots { p.caption = unstarred(p.caption, mut bold) } }
+    if bold.len() > 0 { for q in mut sheets { q.style.bold = bold.clone() } }
+    [unstarred(t, mut bold) for t in told]
+}
+priv fn called_out(d: data.Data, l: Layer, mut told: Vec<str>, mut wrong: Vec<str>) -> Layer {
+    if !l.name.contains("{") && !l.unit.contains("{") { return l.clone() }
+    let (name, unit) = (worked_out(d, l.name, l, mut wrong), worked_out(d, l.unit, l, mut wrong))
+    if name != l.name { told.push(name.clone()) }
+    if unit != l.unit { told.push(unit.clone()) }
+    Layer { name, unit, ..l.clone() }
+}
+/// Words that name what `top` shows are about that, with their figures.
+priv fn on_shown(d: data.Data, words: [Expr], mut t: Told) -> str {
+    let Option.Some(a) = t.about.clone() else { return "" }
+    let Option.Some(q) = a.shown.clone() else { return "" }
+    let on: Set<u32> = Set.new()
+    for k in q { on.insert(k) }
+    let few: Vec<u32> = [k for k in t.rows if on.contains(k)]
+    let name = names_shown(d, t.set, words, t.rows, few)
+    if name == "" || few.len() == 0 { return "" }
+    t.rows = move few
+    t.about = .Some(About { named: true, ..a.clone() })
+    name
+}
+/// The sentence with its formulas worked out. Braces around something that is no formula and no column stay as they are.
+priv fn worked_out(d: data.Data, t: str, main: Layer, mut wrong: Vec<str>) -> str {
+    if !t.contains("{") { return t.clone() }
+    try {
+        let words = said_parts(t, odd_names([q.name.clone() for q in d.sets], all_names(d)))?
+        if words.all({ e => e is .Quote(_) }) { return t.clone() }
+        // Which table the words are about is a matter of the words, and the picture's `where` is one of its own table.
+        let l = Layer { at: main.at, depth: 0, chans: [], kids: [], words }
+        let set = set_for(d, main, .None)
+        let usual = set
+        if strangers(d, usual, l) { for k in 0..d.sets.len() { if set == usual && d.sets[k].name != KEY_SET && !strangers(d, k, l) { set = k } } }
+        let there: Option<Expr> = if set == usual { main.filter.clone() } else { .None }
+        l.filter = there.clone()
+        let quiet = Said.new()
+        let told = found_there(d, l, [], set, mut quiet)?
+        if told.len() == 0 || told[0].rows.len() == 0 { if t.contains("(") { fail Fault.Say { text: "no row is left to work this out over" } }; return t.clone() }
+        told[0].about = .Some(About { filter: there.clone(), keys: .Some([]), shown: if main.tops.len() > 0 && set == usual { top_rows(d, main, usual) } else { .None } })
+        let _ = on_shown(d, l.words, mut told[0])
+        told_words(d, l.words, told[0], [])?
+    } catch { Fault.Say { text: why } => {
+        if t.contains("(") { add(mut wrong, "\"$t\": $why") } else if misspelt(d, t) is .Some(q) { add(mut wrong, "\"$t\": there is no `${q.0}`. Did you mean `${q.1}`?") }
+        t.clone()
+    } }
+}
+/// A single word in braces that is a slip away from a column. Any other stays as it is written, since it may be about code.
+priv fn misspelt(d: data.Data, t: str) -> Option<(str, str)> {
+    for part in t.split("{") {
+        let z = std.text.find_byte_from(part, 0, { c => c == 125 }) ?? continue
+        let word = part[0..z].trim().clone()
+        if !plain_name(word) || word.len() < 4 || d.sets.any({ s => find_col(s, word).is_some() }) { continue }
+        if close_name(d, word) is .Some(q) { return .Some((word, q)) }
+    }
+    .None
+}
+
+/// The rows that `top 5 …` leaves in the picture, as they stand in the table.
+priv fn top_rows(d: data.Data, main: Layer, set: u64) -> Option<Vec<u32>> {
+    let quiet = Said.new()
+    quiet.keeps_rows = true
+    let r = try { ready(d, main, .None, .None, mut quiet)? } catch { Fault.Say { .. } => return .None }
+    if r.set != set { return .None }
+    let out: Vec<u32> = []
+    let had: Set<u32> = Set.new()
+    for i in 0..r.n { for q in rows_at(r, i) { if had.insert(q) { out.push(q) } } }
+    out.sort()
+    if out.len() > 0 { .Some(out) } else { .None }
+}
+
+/// Whether somebody wrote a page here, with a title over it or parts and steps, and not just one quick picture.
+pub fn is_page(spec: str) -> bool {
+    for l in spec.replace(";;", "\n").lines() {
+        let t = l.trim()
+        if t.starts_with("\"") || t.starts_with("step ") || t.starts_with("part ") { return true }
+    }
+    false
+}
+
+/// The words without the stars of `**11% of the time**`, which are kept as the ones to stress.
+priv fn unstarred(t: str, mut bold: Vec<str>) -> str {
+    if !t.contains("**") { return t.clone() }
+    let bits: Vec<str> = [b.clone() for b in t.split("**")]
+    if bits.len() % 2 == 0 { return t.clone() }
+    for k in 0..bits.len() { if k % 2 == 1 && bits[k].trim() != "" && !bold.contains(bits[k]) { bold.push(bits[k].clone()) } }
+    std.text.join(bits, "")
+}
+/// The stressed words of the line under the title, each in the colour of what it is about: the name in it or before it, or the only one that has a colour.
+priv fn stressed(sub: str, bold: [str], hues: [(str, str, bool)]) -> str {
+    let out: Vec<str> = []
+    for b in bold {
+        let .Ok(k) = (try std.text.find(sub, b)) else { continue }
+        // "Blue you can spend" is blue, which a drawing means by it as well.
+        if colour_of(b.split(" ")[0]) is .Some(c) { out.push("[${quoted(b)},${quoted(c)}]"); continue }
+        let lit: Vec<str> = [h.1.clone() for h in hues if !greyish(h.1)]
+        let tone = if lit.len() == 1 && !hues.any({ h => h.1 != lit[0] && speaks_of(sub, h.0) }) { lit[0].clone() } else { "" }
+        // What stands behind a full stop or a semicolon is about something else.
+        let before = lower(sub[0..k])
+        for stop in ["; ", ". "] { if (try std.text.rfind(before, stop)) is .Ok(q) { before = before[q + 2..before.len()].clone() } }
+        let far: u64 = 0
+        for h in hues { if (try std.text.find(before, lower(h.0))) is .Ok(q) { if q + 1 > far { far = q + 1; tone = h.1.clone() } } }
+        // "Dale and Mill lost 300" is about both of them, so it is in the colour of neither.
+        if far > 0 { for link in [" and ", ", ", " & "] { let front = before[0..far - 1].clone(); if front.ends_with(link) { let rest = front[0..front.len() - link.len()].clone(); if hues.any({ h => h.1 != tone && rest.ends_with(lower(h.0)) }) { tone = "" } } } }
+        for h in hues { if speaks_of(b, h.0) { tone = h.1.clone() } }
+        out.push("[${quoted(b)},${quoted(if greyish(tone) { "" } else { tone })}]")
+    }
+    std.text.join(out, ",")
+}

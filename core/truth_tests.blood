@@ -46,7 +46,7 @@ test "a value changed by a fixed number says so in its name" {
 
 test "a swarm of numbers keeps every dot at its number" {
     let s = answer_to("k,v\na,3\nb,1\nc,2\nd,0\n", "dot y=v label=k swarm").views[0].scene
-    assert s.contains("\"y\":26,") && s.contains("\"y\":380,") && s.contains("\"y\":262,")
+    assert s.contains("\"y\":26,") && s.contains("\"y\":308,") && s.contains("\"y\":214,")
 }
 
 test "each line is set against its own first value" {
@@ -91,4 +91,17 @@ test "dots in one picture share a size" {
     let s = answer_to(t, "dot y=tool x=ms").views[0].scene
     for part in std.text.split(s, "\"k\":\"dot\"") { if (try std.text.find(part, "\"r\":")) is .Ok(j) { let rest = part[j + 4..part.len()]; if (try std.text.find(rest, ",")) is .Ok(q) { sizes.insert(rest[0..q].clone()) } } }
     assert sizes.len() == 1 && s.contains("\"r\":4.5,")
+}
+
+test "months and weekdays go by the calendar, whatever they are held against" {
+    let t = "d,v\n2025-01-05,1\n2025-04-05,2\n2025-08-05,4\n2025-11-05,8\n2025-12-05,16\n"
+    for (test_, sum) in [("month(d)=8", "4 in all"), ("month(d)>=Aug", "28 in all"), ("month(d)<\"Aug\"", "3 in all"), ("month(d)=Aug..Nov", "12 in all"), ("month(d)=8..11", "12 in all"), ("month(d)!=8", "27 in all")] {
+        assert answer_to(t, "bar x=month(d) y=sum(v) where $test_").check.contains(sum)
+    }
+    for l in ["note \"n\" x=Aug..Nov", "note \"n\" x=8..11", "note \"n\" where month(d)>7 and month(d)<12"] { assert answer_to(t, "bar x=month(d) y=sum(v)\n$l").check.contains("Note, \"n\": Aug, Nov: 12") }
+}
+
+test "a row without the number a test asks for is on neither side" {
+    let a = answer_to("h,v\n9,1\n15,2\n,40\n", "bar y=if(h<14,\"early\",\"late\") x=sum(v)").check
+    assert a.contains("late 2") || a.contains("late is highest at 2")
 }

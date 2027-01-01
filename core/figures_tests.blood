@@ -1,0 +1,125 @@
+/// Figures in braces, written lines, keys and hover cards say what the data says, wherever on the page they stand.
+namespace core
+
+priv const TEAS: str = "tea,shop,grams,Leaf size,why\nAssam,North,40,3,new crate\nAssam,South,90,5,festival\nAssam,South,20,4,new crate\nSencha,North,60,9,late\nSencha,South,70,7,late\nOolong,North,30,6,\n"
+priv fn title_in(a: Answer) -> (str, str) { let s = a.views[0].scene; (word_after(s, "\"title\":\""), word_after(s, "\"sub\":\"")) }
+priv fn texts_in(a: Answer) -> Vec<str> { [q.t.clone() for q in seen_in(a.views[0].scene) if q.kind == "text"] }
+
+test "a formula over the page is worked out also when its first picture is a part" {
+    for rest in ["part \"P\"\nbar y=tea x=median(grams)", "part \"P\" \"Words alone\"\npart \"Q\"\nbar y=tea x=median(grams)", "stat \"{count()}\" \"Rows\"", "step \"One\" \"first\"\nbar y=tea x=median(grams)"] {
+        let a = reply(TEAS, "\"Up to {max(grams):.0f}\" \"of {sum(grams)}\"\n$rest")
+        assert a.ok && title_in(a) == ("Up to 90", "of 310")
+    }
+    // The words over two parts are about both, so what only one of them leaves out counts.
+    let both = "\"Of {sum(grams)}\"\npart \"P\"\nbar y=tea x=sum(grams) where shop=North\npart \"Q\"\nbar y=tea x=sum(grams)"
+    assert title_in(reply(TEAS, both)).0 == "Of 310"
+    assert title_in(reply(TEAS, "$both where shop=North")).0 == "Of 130"
+    let bad = reply(TEAS, "\"Up to {max(weight)}\"\npart \"P\"\nbar y=tea x=median(grams)")
+    assert !bad.ok && bad.check.contains("has no `weight`")
+}
+
+test "braces take a `where`, in titles, large figures, labels and notes" {
+    let a = reply(TEAS, "\"Assam {median(`Leaf size`) where tea=Assam}, {max(Leaf size) where tea=Assam and shop=North:.1f}\" \"{count() where shop=South} of {count()}\"\nbar y=tea x=sum(grams) label=\"{count() where shop=South} south\"\nstat \"{sum(grams) where shop=North} g\" \"North\"\nnote \"Seen {count() where shop=South}\" where tea=Sencha")
+    assert a.ok && title_in(a) == ("Assam 4, 3.0", "3 of 6")
+    let all = texts_in(a)
+    assert all.contains("2 south") && all.contains("1 south") && all.contains("0 south") && a.check.contains("Seen 1") && a.check.contains("North 130 g")
+    // What isn't in the data is told, and not drawn as nothing.
+    let b = reply(TEAS, "\"{median(grams) where tea=Asam}\"\nbar y=tea x=sum(grams)")
+    assert !b.ok && b.check.contains("tea has no `Asam`. Did you mean `Assam`?")
+    assert !reply(TEAS, "\"{median(gram) where tea=Assam}\"\nbar y=tea x=sum(grams)").ok
+    let c = reply(TEAS, "\"{median(grams) where tea=Green Oolong}\"\nbar y=tea x=sum(grams)")
+    assert !c.ok && c.check.contains("quotes around a value of several words")
+    // A sentence in braces is no formula.
+    assert title_in(reply(TEAS, "\"See {the place where we go}\"\nbar y=tea x=sum(grams)")).0 == "See {the place where we go}"
+}
+
+test "bars side by side stand side by side on days and numbers too" {
+    for (at, k) in [("2026-03-01|2026-03-02|2026-03-04", "at"), ("10|20|30", "at"), ("10|20|30", "bin(at,10)")] {
+        let text = "at,kind,v\n"
+        let n: u64 = 3
+        for t in at.split("|") { for q in ["a", "b", "c"] { text.push("$t,$q,$n\n"); n += 1 } }
+        for spec in ["bar x=$k y=sum(v) color=kind group", "bar y=$k x=sum(v) color=kind group", "bar x=$k y=sum(v) color=kind group thick=9"] {
+            let a = reply(text, spec)
+            let bars = [q.clone() for q in seen_in(a.views[0].scene) if q.kind == "rect" && q.id != ""]
+            assert a.ok && bars.len() == 9
+            let flat = spec.starts_with("bar y=")
+            for i in 0..9 { for j in 0..i {
+                let (p, q) = (bars[i].clone(), bars[j].clone())
+                assert if flat { p.y + p.h <= q.y + 0.2 || q.y + q.h <= p.y + 0.2 } else { p.x + p.w <= q.x + 0.2 || q.x + q.w <= p.x + 0.2 }
+            } }
+        }
+    }
+}
+
+test "the hover card of a total tells what all of its rows say" {
+    let s = reply(TEAS, "bar y=tea x=sum(grams) tip=why,shop,`Leaf size`").views[0].scene
+    assert s.contains("[\"Why\",\"new crate, festival\"]") && s.contains("[\"Why\",\"late\"]") && s.contains("[\"Shop\",\"North, South\"]") && s.contains("[\"Leaf size\",\"3 to 5\"]") && s.contains("[\"Leaf size\",\"6\"]")
+    let many = "k,who\n"
+    for i in 0u64..9 { many.push("a,P$i\n") }
+    assert reply(many, "bar x=k y=count() tip=who").views[0].scene.contains("[\"Who\",\"P0, P1, P2 and 6 more\"]")
+}
+
+test "a number written for a line is written as the axis writes its own" {
+    let years = "year,cost,rate\n2021,$400,4%\n2022,$650,7%\n2023,$500,5%\n"
+    let a = reply(years, "bar x=year y=cost\nrule x=2022")
+    assert a.ok && texts_in(a).contains("2022") && !a.views[0].scene.contains("2,022")
+    assert texts_in(reply(years, "line x=year y=cost\nrule y=450")).contains("$450")
+    assert texts_in(reply("n,v\n1500,3\n2500,4\n3500,6\n", "dot x=n y=v\nrule x=2000")).contains("2,000")
+}
+
+test "a neighbour keeps the shared order where it stands under the picture" {
+    let t = "tool,secs,words\nBrush,4,90\nChisel,9,70\nFile,2,95\nPlane,7,20\n"
+    for wide in [360.0f64, 720.0] {
+        let a = on_phone(t, "bar y=tool x=secs sort=secs\npart beside \"Words\"\nbar y=tool x=words", wide)
+        let names = [q.0.clone() for q in letters(a) if one_of(q.0, ["Brush", "Chisel", "File", "Plane"])]
+        assert a.ok && std.text.join(names.slice(0, 4), " ") == "File Brush Plane Chisel"
+        if wide < 400.0 { assert std.text.join(names.slice(4, 8), " ") == "File Brush Plane Chisel" }
+    }
+    // An order of its own stays.
+    let b = on_phone(t, "bar y=tool x=secs sort=secs\npart beside \"Words\"\nbar y=tool x=words sort=-words")
+    assert std.text.join([q.0.clone() for q in letters(b) if one_of(q.0, ["Brush", "Chisel", "File", "Plane"])].slice(4, 8), " ") == "File Brush Chisel Plane"
+}
+
+test "names in backticks, `null` and `nokey` mean what they say" {
+    let a = reply(TEAS, "set m = {} tea=tea `Leaf size`=median(`Leaf size`)\nm bar y=tea x=`Leaf size` label=\"{`Leaf size`} each\"".replace("{} ", "things "))
+    assert a.ok && texts_in(a).contains("4 each") && texts_in(a).contains("8 each")
+    let b = reply(TEAS, "bar y=tea x=median(if(shop=South,grams,null))")
+    assert b.ok && b.check.contains("Sencha is highest at 70; Assam is lowest at 55")
+    let plain = "dot x=grams y=`Leaf size` color=tea"
+    assert reply(TEAS, plain).views[0].scene.contains("\"legend\"") && !reply(TEAS, "$plain nokey").views[0].scene.contains("\"legend\"")
+    let ramp = "cell x=tea y=shop color=sum(grams)"
+    assert reply(TEAS, ramp).views[0].scene.contains("\"ramp\"") && !reply(TEAS, "$ramp nokey").views[0].scene.contains("\"ramp\"")
+    let part = "bar y=tea x=sum(grams)\npart \"P\"\ndot x=grams y=`Leaf size` color=shop"
+    assert texts_in(reply(TEAS, part)).contains("North") && !texts_in(reply(TEAS, "$part nokey")).contains("North")
+}
+
+/// Six readings an hour over two days, warm for a while on the second.
+priv fn cellar() -> str {
+    let t = "time,temp\n"
+    for i in 0u64..288 { let (d, h, m) = (1 + i / 144, i / 6 % 24, i % 6 * 10); let warm = if i >= 252 && i < 264 { 6.0 } else { 0.0 }; t.push("2025-02-0$d ${if h < 10 { "0" } else { "" }}$h:${if m < 10 { "0" } else { "" }}$m,${fixed(11.0 + warm + ((i * 7) % 5).to_f64() / 5.0, 1)}\n") }
+    t
+}
+test "a date with a time means that time wherever it is written" {
+    let t = cellar()
+    assert reply(t, "line x=time y=temp where time>=2025-02-02 18:00 and time<2025-02-02 20:00").check.contains("from 12 rows")
+    assert reply(t, "line x=time y=temp where time=2025-02-02 18:00..2025-02-02 19:00").check.contains("from 7 rows")
+    assert reply(t, "line x=time y=temp where time>=2025-02-02T18:00 and time<2025-02-02 8:00 pm").check.contains("from 12 rows")
+    assert noted(t, "line x=time y=temp\nnote \"Door\" where time=2025-02-02 18:00").contains("Feb 2, 18:00: 17")
+    assert reply(t, "stat \"{count()}\" \"Readings\" where time>=2025-02-02 18:00\nline x=time y=temp").check.contains("Readings 36")
+    assert reply(t, "line x=time y=temp\nrule x=2025-02-02 25:30").check.contains("is no time of a day")
+}
+
+test "where the picture is about a limit or a stretch the readings are the strong line" {
+    let t = cellar()
+    assert reply(t, "line x=time y=temp").check.contains("faint behind their trend")
+    for q in ["rule y=14 \"Too warm\"", "note red \"Warm\" x=2025-02-02 18:00..2025-02-02 20:00", "box y=10..12 \"Fine\""] { assert !reply(t, "line x=time y=temp\n$q").check.contains("faint behind their trend") }
+}
+
+test "a box with one side only is a band all the way across" {
+    let t = cellar()
+    for q in ["box y=10..12 \"Fine\"", "box x=2025-02-02 18:00..2025-02-02 20:00 \"Fine\""] {
+        let a = reply(t, "line x=time y=temp thick=2\n$q")
+        let wash = [i.clone() for i in seen_in(a.views[0].scene) if i.kind == "rect" && i.o > 0.0 && i.o < 0.2]
+        assert a.ok && wash.len() == 1 && (if q.starts_with("box y") { wash[0].w > 600.0 } else { wash[0].h > 200.0 && wash[0].w < 60.0 })
+    }
+}

@@ -1,0 +1,315 @@
+/// A picture of the finished page for the agent, taken by a browser that is on the computer already.
+/// It runs hidden with an empty profile of its own, so it sees nobody's windows, logins or history, and it loads nothing from the network.
+/// Whatever goes wrong here costs a short time at most and leaves the reply as it is without a picture.
+namespace app
+
+priv const MARKED: str = "The empty profile of a hidden browser that Etch started. It goes when Etch is done.\n"
+/// The page as it is laid out, one pixel for one.
+priv const ACROSS: u64 = 760
+/// What goes on below this is left out, and the reply says so.
+priv const DEEPEST: u64 = 1900
+/// From the finished drawing to the reply.
+priv const LONGEST_NS: u64 = 3_000_000_000
+/// A browser that ran before and doesn't answer for so long is taken for dead, though its last handles may take seconds to go.
+priv const SILENT_NS: u64 = 700_000_000
+/// So many pictures in a row that came to nothing, and the browser is left alone for a while. After that a single one is tried.
+priv const MOST_LOST: u64 = 2
+priv const PAUSE_NS: u64 = 600_000_000_000
+/// More than this is no picture of a page any more. In base64.
+priv const LARGEST: u64 = 3_000_000
+
+pub struct Camera { priv me: str, pub browser: str, priv temp: str, pub off: bool = false, priv lost: u64 = 0, priv rests: u64 = 0, priv made: u64 = 0, priv open: Option<Eye> = .None }
+/// A browser that runs. `tab` is its one tab, empty until it has said that it is up, and `page` the session there.
+priv struct Eye { priv child: std.sys.IoChild, priv profile: str, priv heard: std.bytes.Bytes, priv sent: u64 = 0, priv tab: str = "", priv page: str = "", priv loaded: bool = false }
+/// The picture in base64, how tall the page is, and which moment of a page that plays it shows.
+pub struct Seen { pub png: str, pub tall: u64, pub moment: str = "" }
+
+/// Finds the browser. `ETCH_BROWSER` names one, or is `off`.
+pub fn Camera.new() -> Camera needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let asked = std.sys.Env.var("ETCH_BROWSER") ?? ""
+    let me = std.sys.Process.self_path() catch { _ => "" }
+    let temp = std.sys.temp_dir().replace("\\", "/")
+    if temp.ends_with("/") { temp = temp[0..temp.len() - 1].clone() }
+    let browser = if is_off(asked) { "" } else if asked.trim() != "" { { let one = asked.trim().replace("\\", "/"); if is_edge(one) { "" } else { first_there([one]) } } } else { first_there(browsers()) }
+    // What a crash left behind goes now, by a process of its own, so nobody waits for it.
+    if browser != "" && me != "" && (try { std.sys.Fs.list(temp)?.any({ e => e.name.starts_with(PROFILE) }) } catch { _ => false }) {
+        let ask = std.sys.command(me)
+        ask.args = ["keeper", "sweep", temp.clone(), "${std.sys.Process.pid()}"]
+        ask.cwd = temp.clone()
+        match try std.sys.spawn_io(ask, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) { .Ok(child) => { match child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child: left, error: _ } = e; left.abort() } } }, .Err(_) => {} }
+    }
+    Camera { me: me.clone(), browser: browser.clone(), temp, off: browser == "" || me == "" }
+}
+/// One that never looks.
+pub fn Camera.shut() -> Camera { Camera { me: "", browser: "", temp: "", off: true } }
+
+pub fn is_off(asked: str) -> bool { let t = asked.trim().lower(); ["off", "no", "none", "0", "false"].any({ w => w == t }) }
+/// Edge by the name of its program. It isn't used even when somebody names it.
+pub fn is_edge(path: str) -> bool { let l = path.lower(); let i: u64 = 0; for k in 0..l.len() { if l.byte(k) == '/' { i = k + 1 } }; let n = l[i..l.len()]; n.starts_with("msedge") || n.starts_with("microsoft-edge") || n.starts_with("microsoft edge") }
+priv fn first_there(all: [str]) -> str needs { std.sys.Fs } {
+    for p in all { if is_absolute(p) && (try { std.sys.Fs.stat(p)?.kind == .File || std.sys.Fs.exists(p)? } catch { _ => false }) { return p.clone() } }
+    ""
+}
+
+/// Where the browsers that can be driven are on this system.
+/// Edge isn't among them: whatever profile it runs with, it writes into the values that a person's own Edge keeps in the registry of Windows, such as the number its statistics go under.
+priv fn browsers() -> Vec<str> needs { std.sys.Env } {
+    let folders: Vec<str> = [(std.sys.Env.var(n) ?? "").replace("\\", "/") for n in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]]
+    browsers_in(std.os.target(), folders, std.sys.Env.var("HOME") ?? "", std.sys.Env.var("PATH") ?? "")
+}
+pub fn browsers_in(os: std.os.Os, folders: [str], home: str, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if os is .Windows {
+        for p in ["Google/Chrome/Application/chrome.exe", "BraveSoftware/Brave-Browser/Application/brave.exe", "Chromium/Application/chrome.exe"] { for f in folders { if f != "" { out.push("$f/$p") } } }
+        return out
+    }
+    if os is .MacOs {
+        for p in ["Google Chrome", "Brave Browser", "Chromium"] { for f in ["", home.clone()] { out.push("$f/Applications/$p.app/Contents/MacOS/$p") } }
+        return out
+    }
+    for p in ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser"] {
+        for f in ["/usr/bin", "/usr/local/bin", "/opt/google/chrome"] { out.push("$f/$p") }
+        for f in path.split(":") { if f.starts_with("/") { out.push("$f/$p") } }
+    }
+    out
+}
+
+/// Hidden, with nothing of a person's in it, and with no way out to the network.
+pub fn ways(profile: str) -> Vec<str> {
+    // Chrome keeps a few signs of a profile in the registry of Windows, under the name of its folder. With the usual name, `Default`, these would be written over a person's own.
+    let own = file_name(profile)
+    ["--user-data-dir=$profile", "--profile-directory=$own", "--headless=new", "--no-first-run", "--no-default-browser-check", "--do-not-de-elevate", "--hide-scrollbars", "--mute-audio", "--force-color-profile=srgb",
+        "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--disable-extensions", "--disable-default-apps", "--disable-breakpad", "--disable-domain-reliability", "--no-pings", "--metrics-recording-only",
+        "--password-store=basic", "--use-mock-keychain", "--disable-features=Translate,MediaRouter,OptimizationHints,AutofillServerCommunication,MetricsReporting,msSmartScreenProtection", "about:blank"]
+}
+
+/// Starts the browser unless it runs, and doesn't wait for it.
+pub fn Camera.ready(mut c: Camera) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if c.off || c.open.is_some() || std.sys.Clock.now() < c.rests { return }
+    c.made += 1
+    let profile = "${c.temp}/$PROFILE${std.sys.Process.pid()}-${std.sys.Clock.wall().ns / 1_000_000}-${c.made}"
+    if !(try { std.sys.Fs.create_dir_mode(profile, 0o700)?; std.sys.write_text("$profile/$MARK", MARKED)?; true } catch { _ => false }) { c.off = true; return }
+    let ask = std.sys.command(c.me)
+    ask.args = ["keeper", c.browser.clone(), profile.clone(), "${std.sys.Process.pid()}"]
+    // Not in the person's project, which couldn't be moved or deleted on Windows as long as a browser stands in it.
+    ask.cwd = c.temp.clone()
+    let child = std.sys.spawn_io(ask, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }) catch { _ => { c.off = true; let _ = try std.sys.Fs.remove_tree(profile); return } }
+    let eye = Eye { child: move child, profile, heard: std.bytes.Bytes.new() }
+    let _ = eye.ask("Target.createTarget", "{\"url\":\"about:blank\"}")
+    c.hold(move eye)
+}
+/// Keeps a browser for the next picture. There is only ever one.
+priv fn Camera.hold(mut c: Camera, move e: Eye) needs { std.sys.Process, std.sys.Fs } { if std.mem.replace(mut c.open, .Some(move e)) is .Some(old) { old.leave() } }
+
+/// The picture of a saved page, or nothing.
+pub fn Camera.look(mut c: Camera, page: str) -> Option<Seen> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let until = std.sys.Clock.now() + LONGEST_NS
+    if c.off || until < c.rests + LONGEST_NS { return .None }
+    // A browser that closed since the last picture is no failure, so a second one may start.
+    for turn in 0u64..2 {
+        let old = c.open.is_some()
+        c.ready()
+        let .Some(eye) = c.open.take() else { return .None }
+        let _ = try std.sys.write_text("${eye.profile}/$MARK", MARKED)
+        match try { if old && eye.tab != "" { eye.wake()? }; eye.shoot(page, until)? } {
+            .Ok(s) => { c.lost = 0; c.hold(move eye); return .Some(s) }
+            .Err(why) => {
+                // One that is still starting on a slow computer may be up by the next picture.
+                if why is .Late && eye.tab == "" && c.lost == 0 { c.hold(move eye); break }
+                eye.leave()
+                if !(old && turn == 0 && why is .Gone) { break }
+            }
+        }
+    }
+    c.lost += 1
+    if c.lost >= MOST_LOST { c.rests = std.sys.Clock.now() + PAUSE_NS }
+    .None
+}
+
+/// Why there can't be a picture file, and what to do about it.
+pub fn Camera.why_none(c: Camera) -> str needs { std.sys.Env } {
+    let asked = (std.sys.Env.var("ETCH_BROWSER") ?? "").trim().clone()
+    let why = if asked != "" && is_off(asked) { "ETCH_BROWSER is set to `$asked`, which turns off the browser that draws it" } else if asked != "" && is_edge(asked.replace("\\", "/")) { "ETCH_BROWSER names Edge, which writes into the settings of the person's own Edge, so Etch doesn't use it" } else if asked != "" { "ETCH_BROWSER names $asked, and there is no such program" } else { "it is drawn by Chrome, Chromium or Brave, and none of them was found on this computer (Edge can't be used)" }
+    "No picture file was written: $why. Install one of them, or name one in ETCH_BROWSER, or save the page instead with `etch DATA SPEC -o page.html`."
+}
+/// Loads a page made for a file and says how it came out. It is kept in the browser's own folder, which goes with the browser.
+pub fn Camera.settle(mut c: Camera, page: str, dark: bool, w: f64, h: f64, k: f64, until: u64) -> Settled needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Blind } {
+    for turn in 0u64..2 {
+        let old = c.open.is_some()
+        c.rests = 0
+        c.ready()
+        let .Some(eye) = c.open.take() else { fail .Gone }
+        let _ = try std.sys.write_text("${eye.profile}/$MARK", MARKED)
+        let file = "${eye.profile}/still.html"
+        match try { if old && eye.tab != "" { eye.wake()? }; std.sys.write_text(file, page) catch { _ => fail .Gone }; eye.show("file://${if file.starts_with("/") { "" } else { "/" }}${file.replace("%", "%25").replace(" ", "%20").replace("#", "%23")}", if dark { "dark" } else { "light" }, metrics(w, h, k), until)? } {
+            .Ok(s) => { c.hold(move eye); return s }
+            .Err(why) => { eye.leave(); if !(old && turn == 0 && why is .Gone) { fail why } }
+        }
+    }
+    fail .Gone
+}
+priv fn metrics(w: f64, h: f64, k: f64) -> str { "{\"width\":${std.f64.ceil(w).to_u64()},\"height\":${std.f64.ceil(if h > 0.0 { h } else { 400.0 }).to_u64()},\"deviceScaleFactor\":$k,\"mobile\":false}" }
+/// The page that stands there as a PNG of exactly this many pixels, and once more point for point.
+pub fn Camera.take(mut c: Camera, wide: u64, high: u64, w: f64, h: f64, k: f64, until: u64) -> (Vec<u8>, u64, u64, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Blind } {
+    let .Some(eye) = c.open.take() else { fail .Gone }
+    match try { eye.exactly(wide, high, w, h, k, until)? } {
+        .Ok(r) => { c.hold(move eye); r }
+        .Err(why) => { eye.leave(); fail why }
+    }
+}
+priv fn Eye.exactly(mut e: Eye, wide: u64, high: u64, w: f64, h: f64, k: f64, until: u64) -> (Vec<u8>, u64, u64, str) needs { std.sys.Clock } fails { Blind } {
+    let _ = e.ask("Emulation.setDeviceMetricsOverride", metrics(w, h, k))
+    let (cw, ch) = (wide.to_f64() / k, high.to_f64() / k)
+    let bytes: Vec<u8> = []
+    let got = (0u64, 0u64)
+    // A size that isn't a whole number of points may be rounded either way.
+    for off in [0.0f64, -0.5, 0.5] {
+        let png = e.snap("{\"x\":0,\"y\":0,\"width\":${cw + (if got.0 == wide { 0.0 } else { off / k })},\"height\":${ch + (if got.1 == high { 0.0 } else { off / k })},\"scale\":1}", MOST_PNG, until)?
+        bytes = std.enc.base64_decode_vec_with(png, .Standard, .Lenient) catch { _ => fail .Late }
+        got = png_size(bytes)
+        if got.0 == wide && got.1 == high { break }
+    }
+    if got.0 != wide || got.1 != high { fail .Late }
+    let small = if bytes.len() < 2_000_000 && k <= 1.0 { std.enc.base64_str(bytes, .Standard) } else { e.snap("{\"x\":0,\"y\":0,\"width\":$cw,\"height\":$ch,\"scale\":${1.0 / k}}", MOST_PNG, until)? }
+    let _ = e.ask("Page.navigate", "{\"url\":\"about:blank\"}")
+    (bytes, wide, high, small)
+}
+
+/// Lets go of the browser without waiting for it. Its keeper ends it and clears up.
+pub fn Camera.done(move c: Camera) needs { std.sys.Process, std.sys.Fs } { let Camera { open, .. } = c; match open { .Some(eye) => eye.leave(), .None => {} } }
+priv fn Eye.leave(move e: Eye) needs { std.sys.Process, std.sys.Fs } {
+    let Eye { child, profile, .. } = e
+    let _ = try std.sys.Fs.remove("$profile/$MARK")
+    child.close_stdin()
+    match child.detach() { .Ok(_) => {}, .Err(e) => { let std.sys.IoDetachError { child: left, error: _ } = e; left.abort() } }
+}
+
+/// `Gone`: the browser has ended. `Late`: it took too long, or said that it couldn't.
+pub enum Blind { Gone, Late }
+
+/// Sends one command and gives back its number.
+priv fn Eye.ask(mut e: Eye, what: str, with: str) -> u64 {
+    e.sent += 1
+    let to = if e.page == "" || what.starts_with("Target.") { "" } else { ",\"sessionId\":\"${e.page}\"" }
+    let line = std.bytes.Bytes.new()
+    line.push_str("{\"id\":${e.sent},\"method\":\"$what\",\"params\":$with$to}")
+    line.push_byte(0)
+    // One that is gone is noticed when its answer is read.
+    let _ = try e.child.write_all(line.view_of())
+    e.sent
+}
+/// The next thing the browser says.
+priv fn Eye.hear(mut e: Eye, until: u64, most: u64 = 6_000_000) -> Vec<u8> needs { std.sys.Clock } fails { Blind } {
+    let from: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(e.heard.view_of(), from, e.heard.len(), 0)
+        if end < e.heard.len() {
+            let one = e.heard.view_of()[0..end].to_vec()
+            let rest = e.heard.view_of()[end + 1..e.heard.len()].to_vec()
+            e.heard.clear()
+            e.heard.push_bytes(rest)
+            return one
+        }
+        from = e.heard.len()
+        let now = std.sys.Clock.now()
+        if now >= until || from > most { fail .Late }
+        let n = e.child.read_stdout_within(mut e.heard, until - now) catch { std.sys.IoError { kind, .. } => { if kind == .TimedOut { fail .Late }; fail .Gone } }
+        if n == 0 { fail .Gone }
+    }
+}
+/// What the browser answers to command `id`.
+priv fn Eye.answer_to(mut e: Eye, id: u64, until: u64, most: u64 = 6_000_000) -> Vec<u8> needs { std.sys.Clock } fails { Blind } {
+    loop {
+        let one = e.hear(until, most)?
+        let doc = std.json.Doc.parse_bytes(one) catch { _ => fail .Late }
+        let m = doc.root()
+        if (if m.get("method") is .Some(w) { w.as_str() == .Some("Page.loadEventFired") } else { false }) { e.loaded = true }
+        let mine = if m.get("id") is .Some(n) { n.as_u64() == .Some(id) } else { false }
+        if !mine { continue }
+        if m.get("result").is_none() { fail .Late }
+        return one
+    }
+}
+priv fn word_in(n: std.json.DocNode, path: [str]) -> str {
+    if path.len == 0 { return n.as_str() ?? "" }
+    let .Some(k) = n.get(path[0]) else { return "" }
+    word_in(k, path[1..path.len])
+}
+priv fn words_at(said: Vec<u8>, path: [str]) -> str {
+    let doc = std.json.Doc.parse_bytes(said) catch { _ => return "" }
+    word_in(doc.root(), path)
+}
+
+/// Hides the button under the picture, puts a page that plays at its fullest moment, the last of those, and says how tall it is and which moment that is.
+/// A story opens where it begins, and there it neither shows its point nor what could be wrong with it.
+priv const SETTLE: str = r#"(async()=>{document.head.append(Object.assign(document.createElement('style'),{textContent:'.more{display:none!important}'}));let moment='';const r=document.querySelector('.track'),v=JSON.parse(document.getElementById('picture').textContent).wide[0],l=v&&v.steps;if(r&&l&&l.length>1){const n=l.map(s=>(s.scene.items||[]).length+(s.scene.notes||[]).length);let k=0;n.forEach((c,i)=>{if(c>=n[k])k=i});r.value=k;r.dispatchEvent(new Event('input',{bubbles:true}));moment=`${k+1} of ${l.length}`+(l[k].at?`, at ${l[k].at}`:l[k].say?`, "${l[k].say.slice(0,80)}"`:'')}await document.fonts.ready;await new Promise(d=>setTimeout(d,moment?60:0));const p=document.getElementById('page').getBoundingClientRect().height,c=getComputedStyle(document.body),g=document.querySelector('.stage');return JSON.stringify({tall:Math.ceil(document.body.getBoundingClientRect().height),full:Math.round((p+parseFloat(c.paddingTop)+parseFloat(c.paddingBottom))*100),stage:g?Math.round(g.getBoundingClientRect().height*100):0,moment})})()"#
+/// Two frames later everything is painted.
+priv const PAINTED: str = "new Promise(d=>requestAnimationFrame(()=>requestAnimationFrame(()=>d(1))))"
+
+priv fn sized(tall: u64) -> str { "{\"width\":$ACROSS,\"height\":$tall,\"deviceScaleFactor\":1,\"mobile\":false}" }
+priv fn run_in_page(code: str) -> str { "{\"expression\":${quoted(code)},\"awaitPromise\":true,\"returnByValue\":true}" }
+
+/// Whether a browser that ran before is still there.
+priv fn Eye.wake(mut e: Eye) needs { std.sys.Clock } fails { Blind } {
+    let k = e.ask("Target.getTargets", "{}")
+    let _ = e.answer_to(k, std.sys.Clock.now() + SILENT_NS) catch { _ => fail .Gone }
+}
+/// Loads a page at this size and says how it came out. `more` is `dark` or `light`.
+priv fn Eye.show(mut e: Eye, page: str, look: str, size: str, until: u64) -> Settled needs { std.sys.Clock } fails { Blind } {
+    if e.page == "" {
+        // The first command of all made the tab.
+        let made = e.answer_to(1, until)?
+        e.tab = words_at(made, ["result", "targetId"])
+        let k = e.ask("Target.attachToTarget", "{\"targetId\":${quoted(e.tab)},\"flatten\":true}")
+        let on = e.answer_to(k, until)?
+        e.page = words_at(on, ["result", "sessionId"])
+        if e.page == "" { fail .Late }
+        let _ = e.ask("Page.enable", "{}")
+    }
+    let _ = e.ask("Emulation.setEmulatedMedia", "{\"features\":[{\"name\":\"prefers-color-scheme\",\"value\":\"$look\"},{\"name\":\"prefers-reduced-motion\",\"value\":\"reduce\"}]}")
+    let _ = e.ask("Emulation.setDeviceMetricsOverride", size)
+    e.loaded = false
+    let k = e.ask("Page.navigate", "{\"url\":${quoted(page)}}")
+    let went = e.answer_to(k, until)?
+    if words_at(went, ["result", "errorText"]) != "" { fail .Late }
+    while !e.loaded {
+        if words_at(e.hear(until)?, ["method"]) == "Page.loadEventFired" { e.loaded = true }
+    }
+    let k2 = e.ask("Runtime.evaluate", run_in_page(SETTLE))
+    let settled = e.answer_to(k2, until)?
+    let told = words_at(settled, ["result", "result", "value"])
+    let said = std.json.Doc.parse(told) catch { _ => fail .Late }
+    let n = said.root()
+    let out = Settled { tall: whole_at(n, "tall"), full: whole_at(n, "full").to_f64() / 100.0, stage: whole_at(n, "stage").to_f64() / 100.0, moment: word_in(n, ["moment"]) }
+    if out.tall < 20 { fail .Late }
+    out
+}
+priv fn whole_at(n: std.json.DocNode, key: str) -> u64 { if n.get(key) is .Some(v) { v.as_u64() ?? 0 } else { 0 } }
+/// How tall the page is, in whole pixels, and exactly with what is around it, how much of that is the drawing, and which moment of a page that plays it shows.
+pub struct Settled { pub tall: u64, pub full: f64, pub stage: f64, pub moment: str }
+/// The page as it stands, in base64. `clip` picks a part of it, or is empty.
+priv fn Eye.snap(mut e: Eye, clip: str, most: u64, until: u64) -> str needs { std.sys.Clock } fails { Blind } {
+    let _ = e.ask("Runtime.evaluate", run_in_page(PAINTED))
+    let k = e.ask("Page.captureScreenshot", "{\"format\":\"png\",\"optimizeForSpeed\":false${if clip == "" { "" } else { ",\"clip\":$clip" }}}")
+    let shot = e.answer_to(k, until, most * 2)?
+    let png = words_at(shot, ["result", "data"])
+    if png == "" || png.len() > most { fail .Late }
+    png
+}
+priv fn Eye.shoot(mut e: Eye, page: str, until: u64) -> Seen needs { std.sys.Clock } fails { Blind } {
+    let came = e.show(page, "light", sized(900), until)?
+    let _ = e.ask("Emulation.setDeviceMetricsOverride", sized(std.num.min(came.tall, DEEPEST)))
+    let png = e.snap("", LARGEST, until)?
+    // The page goes from memory, and a live one stops asking.
+    let _ = e.ask("Page.navigate", "{\"url\":\"about:blank\"}")
+    Seen { png, tall: came.tall, moment: came.moment }
+}
+
+/// What stands under the picture. After a change it is shorter, so nobody goes round in circles.
+pub fn under_picture(s: Seen, again: bool, file: bool = false) -> str {
+    if file { return "This is the file, scaled so that its words are as large as on a page. If something would trip a reader up (words cut off or on top of something, a title that says something else than the picture), send save again with the name of the picture and only the lines that put it right. If not, answer now." }
+    let out = if again { "This is how it looks now. Answer, unless the change broke something." } else { "This is the page as the person sees it. If something would trip a reader up (words cut off or on top of something, a line through words, a pointer that misses its thing, a picture that doesn't show what its title says), send only the lines that put it right, with the name of the picture: `4: the whole new line 4`. If not, answer now: taste is no reason to draw again." }
+    if s.moment != "" { out.push(" It plays, and this is moment ${s.moment}.") }
+    if s.tall > DEEPEST { out.push(" It goes on below: this is the top $DEEPEST of ${s.tall} pixels.") }
+    out
+}

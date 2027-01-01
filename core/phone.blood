@@ -4,17 +4,17 @@ namespace core
 /// Smaller than this nobody reads on a phone.
 priv const LEAST: f64 = 9.0
 /// The width that a drawing's lettering is meant for.
-priv const FULL: f64 = 720.0
+priv const FULL: f64 = 660.0
 
 /// Words that someone put at a place in a free drawing. `tall` is their size on a wide page.
-pub struct Word { pub x: f64, pub y: f64, pub text: str, pub tall: f64, pub bold: bool, pub side: str, pub id: str }
-/// A closed shape or box that words may stand on. A box has no `pts`, and keeps its size.
-pub struct Plate { pub at: place.Rect, pub pts: Vec<(f64, f64)>, pub text: str }
+pub struct Word { pub x: f64, pub y: f64, pub text: str, pub tall: f64, pub bold: bool, pub side: str, pub id: str, pub within: Option<place.Rect> = .None }
+/// A closed shape or box that words may stand on. A box has no `pts`, and keeps its size, as one that is `firm` does.
+pub struct Plate { pub at: place.Rect, pub pts: Vec<(f64, f64)>, pub text: str, pub firm: bool = false }
 
 /// Lines of words that belong together: a note, with its heading, or a single name.
-priv struct Block { priv lines: Vec<(str, bool)>, priv tall: f64, priv x: f64, priv top: f64, priv low: f64, priv side: str, priv id: str, priv was: place.Rect, priv plate: Option<u64> = .None, priv row: bool = false }
+priv struct Block { priv lines: Vec<(str, bool)>, priv tall: f64, priv x: f64, priv top: f64, priv low: f64, priv side: str, priv id: str, priv was: place.Rect, priv plate: Option<u64> = .None, priv row: bool = false, priv within: Option<place.Rect> = .None }
 /// Where a block ended up. `grow` is how much larger its plate has to be.
-priv struct Stand { priv lines: Vec<(str, bool)>, priv size: f64, priv x: f64, priv at: place.Rect, priv grow: f64 = 1.0, priv beside: bool = false }
+priv struct Stand { priv lines: Vec<(str, bool)>, priv size: f64, priv x: f64, priv at: place.Rect, priv grow: f64 = 1.0, priv beside: bool = false, priv inside: bool = false }
 priv struct Laid { priv stands: Vec<Option<Stand>>, priv badges: Vec<(u64, f64, f64)>, priv cost: f64 }
 
 /// The size of lettering of `tall` pixels when the drawing is `small` times as large as on a wide page.
@@ -50,12 +50,14 @@ priv fn blocks_of(words: [Word], small: f64) -> Vec<Block> {
         if used[i] { continue }
         used[i] = true
         let mine: Vec<u64> = [i]
+        // What a shape is labelled with belongs to that shape, whatever stands under it.
+        let lone = words[i].within.is_some()
         // The line below, wherever in the spec it was written.
-        while true {
+        while !lone {
             let a = words[mine[mine.len() - 1]]
             let next = words.len()
             for j in 0..words.len() {
-                if used[j] { continue }
+                if used[j] || words[j].within.is_some() { continue }
                 let b = words[j]
                 let gap = (b.y - a.y) / (std.f64.max(a.tall, b.tall) * small)
                 if b.side != a.side || std.f64.abs(b.x - a.x) > 1.5 || gap < 0.8 || gap > 1.9 { continue }
@@ -68,11 +70,11 @@ priv fn blocks_of(words: [Word], small: f64) -> Vec<Block> {
             mine.push(next)
         }
         // A line above that was written later joins as the heading or the beginning.
-        while true {
+        while !lone {
             let b = words[mine[0]]
             let before = words.len()
             for j in 0..words.len() {
-                if used[j] { continue }
+                if used[j] || words[j].within.is_some() { continue }
                 let a = words[j]
                 let gap = (b.y - a.y) / (std.f64.max(a.tall, b.tall) * small)
                 if b.side != a.side || std.f64.abs(b.x - a.x) > 1.5 || gap < 0.8 || gap > 1.9 { continue }
@@ -92,7 +94,7 @@ priv fn blocks_of(words: [Word], small: f64) -> Vec<Block> {
         for k in mine { let w = words[k]; wide = std.f64.max(wide, place.text_w(w.text, w.tall * small, w.bold)); tall = std.f64.max(tall, w.tall) }
         let h = tall * small
         let was = place.Rect { x: left_of(first.x, wide, first.side), y: first.y - h / 2.0, w: wide, h: last.y - first.y + h }
-        out.push(Block { lines: [(words[k].text.clone(), words[k].bold) for k in mine], tall, x: first.x, top: first.y - h / 2.0, low: last.y + h / 2.0, side: first.side.clone(), id: first.id.clone(), was })
+        out.push(Block { lines: [(words[k].text.clone(), words[k].bold) for k in mine], tall, x: first.x, top: first.y - h / 2.0, low: last.y + h / 2.0, side: first.side.clone(), id: first.id.clone(), was, within: first.within.clone() })
     }
     out
 }
@@ -106,6 +108,10 @@ priv fn grown(r: place.Rect, by: f64) -> place.Rect { place.Rect { x: r.x - by, 
 priv fn find_plates(mut bs: Vec<Block>, plates: [Plate]) {
     for i in 0..bs.len() {
         let least = std.f64.INFINITY
+        if bs[i].within is .Some(q) {
+            for k in 0..plates.len() { let p = plates[k].at; let off = std.f64.abs(p.x + p.w / 2.0 - q.x - q.w / 2.0) + std.f64.abs(p.y - q.y) + std.f64.abs(p.h - q.h); if off < 1.0 && off < least { least = off; bs[i].plate = .Some(k) } }
+            continue
+        }
         for k in 0..plates.len() {
             let (p, b) = (plates[k].at, bs[i].was)
             if !frames_in(p, b, 1.5) || p.w * p.h > 14.0 * std.f64.max(b.w * b.h, 60.0) || p.w * p.h >= least { continue }
@@ -195,7 +201,7 @@ priv fn thinned(all: [Block], small: f64) -> Vec<Block> {
     }
     [all[i].clone() for i in 0..all.len() if !gone[i]]
 }
-priv fn is_mark(t: str) -> bool { if t.len() > 8 { return false }; for c in t.chars() { if c >= 48 && c <= 57 { return true } }; false }
+priv fn is_mark(t: str) -> bool { if place.long_as(t) > 8 { return false }; for c in t.chars() { if c >= 48 && c <= 57 { return true } }; false }
 
 /// Names in a column stay in it: they move apart as far as their lettering needs, around the same middle.
 priv fn apart_in_rows(all: [Block], small: f64, least: f64) -> Vec<Block> {
@@ -224,15 +230,20 @@ priv fn apart_in_rows(all: [Block], small: f64, least: f64) -> Vec<Block> {
     bs
 }
 
+/// Between the two, and halfway where there is no room between them.
+priv fn kept_in(v: f64, lo: f64, hi: f64) -> f64 { if lo < hi { std.f64.clamp(v, lo, hi) } else { (lo + hi) / 2.0 } }
 /// Places every block with no lettering smaller than `least`.
-priv fn lay_words(bs: [Block], plates: [Plate], solid: [place.Rect], page: place.Rect, small: f64, least: f64) -> Laid {
+priv fn lay_words(bs: [Block], plates: [Plate], solid: [place.Rect], page: place.Rect, small: f64, least: f64, disc: f64 = 7.0) -> Laid {
     let order = [i for i in 0..bs.len()]
     order.sort_by_key({ i => (if bs[i].plate.is_some() { 0.0f64 } else if bs[i].row { 500.0f64 } else { if bs[i].lines.len() == 1 { 1000.0f64 } else { 100000.0f64 } }) + bs[i].was.w * bs[i].lines.len().to_f64() })
     let bs = apart_in_rows(bs, small, least)
     let out = Laid { stands: Vec.from_fn(bs.len(), { _ => Option<Stand>.None }), badges: [], cost: 0.0 }
     let taken: Vec<place.Rect> = []
+    // The words alone, without the shapes they are written on.
+    let said: Vec<place.Rect> = []
     let own: Vec<(u64, place.Rect)> = []
-    for i in 0..bs.len() { if bs[i].plate is .Some(k) { own.push((i, plates[k].at)) } }
+    // A shape is its label's alone unless something else is written on it.
+    for i in 0..bs.len() { if bs[i].plate is .Some(k) { if bs[i].within.is_none() || Vec.from_fn(bs.len(), { j => j }).all({ j => j == i || shared(plates[k].at, bs[j].was) <= 0.5 * bs[j].was.w * bs[j].was.h }) { own.push((i, plates[k].at)) } } }
     let left: Vec<u64> = []
     for i in order {
         let b = bs[i]
@@ -249,8 +260,20 @@ priv fn lay_words(bs: [Block], plates: [Plate], solid: [place.Rect], page: place
             if b.plate is .Some(k) {
                 let p = plates[k]
                 let (cx, cy) = (b.was.x + b.was.w / 2.0, (b.top + b.low) / 2.0)
+                if b.within.is_some() {
+                    // The words of a shape stay in it, broken into lines where that helps, and clear of whatever else is written there.
+                    for dy in [0.0f64, -0.12, 0.12, -0.24, 0.24, -0.36, 0.36] { for dx in [0.0f64, -0.12, 0.12, -0.24, 0.24] {
+                        let (x, y) = (cx + dx * p.at.w, cy + dy * p.at.h)
+                        if !stays_in(p, lines, size, x, y, 1.0) { continue }
+                        let at = place.Rect { x: x - w / 2.0, y: y - h / 2.0, w, h }
+                        if taken.any({ t => hits(t, at) }) || Vec.from_fn(bs.len(), { j => j }).any({ j => j != i && bs[j].within.is_none() && out.stands[j].is_none() && hits(bs[j].was, at) }) { continue }
+                        let cost = std.f64.abs(dx) * p.at.w + std.f64.abs(dy) * p.at.h * 1.5 + turn * 3.0
+                        if cost < low { low = cost; best = .Some(Stand { lines: lines.clone(), size, x, at, inside: true }) }
+                    } }
+                    continue
+                }
                 for q in [1.0f64, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7] {
-                    if q > 1.0 && p.pts.len() == 0 { break }
+                    if q > 1.0 && (p.pts.len() == 0 || p.firm) { break }
                     if !stays_in(p, lines, size, cx, cy, q) { continue }
                     let at = place.Rect { x: p.at.x + p.at.w / 2.0 * (1.0 - q), y: p.at.y + p.at.h / 2.0 * (1.0 - q), w: p.at.w * q, h: p.at.h * q }
                     // A plate that grows may not run into anything else that is written.
@@ -284,9 +307,14 @@ priv fn lay_words(bs: [Block], plates: [Plate], solid: [place.Rect], page: place
                 }
             }
         }
-        if best is .Some(s) { taken.push(s.at); out.cost += low; out.stands[i] = .Some(s.clone()) } else { left.push(i) }
+        if best is .Some(s) { taken.push(s.at); said.push(words_of(b, s)); out.cost += low; out.stands[i] = .Some(s.clone()) } else { left.push(i) }
     }
-    // What found no place keeps a number there.
+    // A reading between two shapes that stand close may touch their edges, and may be a little smaller, before it becomes a number.
+    let still: Vec<u64> = []
+    for i in left { if pressed_in(bs[i], own, said, page, lettering(bs[i].tall, small, least)) is .Some(s) { taken.push(s.at); said.push(s.at); out.cost += 15.0; out.stands[i] = .Some(s.clone()) } else { still.push(i) } }
+    left = still
+    // What found no place keeps a number there, where its words would begin; they count the way one reads.
+    left.sort_by_key({ i => std.f64.floor(bs[i].top / 6.0) * 100000.0 + bs[i].was.x })
     for i in left {
         let b = bs[i]
         let (cx, cy) = (b.was.x + b.was.w / 2.0, (b.top + b.low) / 2.0)
@@ -309,18 +337,44 @@ priv fn lay_words(bs: [Block], plates: [Plate], solid: [place.Rect], page: place
         }
         if b.plate.is_none() {
             let low = std.f64.INFINITY
-            for px_ in [cx, b.was.x + 7.0, b.was.x + b.was.w - 7.0, b.was.x - 9.0, b.was.x + b.was.w + 9.0, cx - 30.0, cx + 30.0] { for py_ in [cy, b.top + 7.0, b.low - 7.0, b.top - 6.0, b.low + 6.0] {
-                let (qx, qy) = (std.f64.clamp(px_, page.x + 7.0, page.x + page.w - 7.0), std.f64.clamp(py_, page.y + 7.0, page.y + page.h - 7.0))
-                let at = place.Rect { x: qx - 7.0, y: qy - 7.0, w: 14.0, h: 14.0 }
-                let cost = std.f64.abs(qx - cx) * 0.2 + std.f64.abs(qy - cy) * 0.5
+            let at0 = match b.side { "start" => b.was.x + disc, "end" => b.was.x + b.was.w - disc, _ => cx }
+            for px_ in [at0, b.was.x + disc, b.was.x + b.was.w - disc, b.was.x - disc - 2.0, b.was.x + b.was.w + disc + 2.0, at0 - disc * 2.2, at0 + disc * 2.2, at0 - disc * 4.4, at0 + disc * 4.4] { for py_ in [cy, b.top + 7.0, b.low - 7.0, b.top - 6.0, b.low + 6.0] {
+                let (qx, qy) = (kept_in(px_, page.x + disc, page.x + page.w - disc), kept_in(py_, page.y + disc, page.y + page.h - disc))
+                let at = place.Rect { x: qx - disc, y: qy - disc, w: disc * 2.0, h: disc * 2.0 }
+                let cost = std.f64.abs(qx - at0) * 0.2 + std.f64.abs(qy - cy) * 0.5
                 for t in taken { cost += shared(t, at) * 3.0 }
                 if cost < low { low = cost; x = qx; y = qy }
             } }
         }
-        taken.push(place.Rect { x: x - 7.0, y: y - 7.0, w: 14.0, h: 14.0 })
+        taken.push(place.Rect { x: x - disc, y: y - disc, w: disc * 2.0, h: disc * 2.0 })
         out.badges.push((i, x, y))
     }
     out
+}
+
+priv fn words_of(b: Block, s: Stand) -> place.Rect {
+    if b.plate.is_none() || s.beside || s.inside { return s.at.clone() }
+    let (w, h) = box_of(s.lines, s.size)
+    place.Rect { x: s.x - w / 2.0, y: (b.top + b.low - h) / 2.0, w, h }
+}
+priv fn pressed_in(b: Block, own: [(u64, place.Rect)], said: [place.Rect], page: place.Rect, size: f64) -> Option<Stand> {
+    if b.plate.is_some() || b.lines.len() != 1 || place.long_as(b.lines[0].0.trim()) > 9 { return .None }
+    let best: Option<Stand> = .None
+    let low = std.f64.INFINITY
+    for q in [size, std.f64.min(size, 8.4)] {
+        let (w, h) = box_of(b.lines, q)
+        for dy in [0.0f64, -4.0, 4.0, -8.0, 8.0] { for dx in [0.0f64, -2.0, 2.0, -4.0, 4.0, -7.0, 7.0, -10.0, 10.0] {
+            let x = std.f64.clamp(b.was.x + (b.was.w - w) / 2.0 + dx, page.x, std.f64.max(page.x + page.w - w, page.x))
+            let at = place.Rect { x, y: (b.top + b.low - h) / 2.0 + dy, w, h }
+            if at.y < page.y || at.y + h > page.y + page.h || said.any({ t => hits(t, place.Rect { x: x - 1.5, y: at.y + q * 0.08, w: w + 3.0, h: h - q * 0.16 }) }) { continue }
+            let over: f64 = 0.0
+            for t in own { over += shared(t.1, at) }
+            if over > 0.36 * w * h { continue }
+            let cost = over / h * 2.0 + std.f64.abs(dx) + std.f64.abs(dy) * 1.5 + (size - q) * 4.0
+            if cost < low { low = cost; best = .Some(Stand { lines: b.lines.clone(), size: q, x: match b.side { "start" => x, "end" => x + w, _ => x + w / 2.0 }, at }) }
+        } }
+    }
+    best
 }
 
 /// Writes the words of a small free drawing whose lowest edge is `low`, and says how much room the numbered ones take below it.

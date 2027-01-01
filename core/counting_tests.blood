@@ -1,0 +1,330 @@
+/// Figures that Etch once got wrong without a word, each worked out by hand here.
+namespace core
+
+priv fn table(t: str, file: str = "s.csv") -> data.Data { data.read(t, file) ?? data.Data { sets: [], notes: [] } }
+priv fn told_of(t: data.Data, spec: str) -> str { draw(t, spec, 660.0).check }
+
+priv const PRICES: str = "{\"sales\":[{\"item\":\"tea\",\"month\":1,\"qty\":1},{\"item\":\"tea\",\"month\":1,\"qty\":2},{\"item\":\"tea\",\"month\":2,\"qty\":1},{\"item\":\"tea\",\"month\":2,\"qty\":1},{\"item\":\"tea\",\"month\":3,\"qty\":4},{\"item\":\"cake\",\"month\":3,\"qty\":1}],\"prices\":[{\"item\":\"tea\",\"from\":1,\"price\":3},{\"item\":\"tea\",\"from\":2,\"price\":4},{\"item\":\"cake\",\"from\":1,\"price\":5}]}"
+priv const CUSTS: str = "{\"custs\":[{\"cust\":\"Ann\",\"city\":\"Hill\"},{\"cust\":\"Bob\",\"city\":\"Vale\"},{\"cust\":\"Cy\",\"city\":\"Hill\"}],\"orders\":[{\"cust\":\"Ann\",\"n\":1},{\"cust\":\"Ann\",\"n\":2},{\"cust\":\"Bob\",\"n\":1}]}"
+priv const NEWEST: str = "date,town,rent\n2024-04-01,Hill,300\n2024-03-01,Hill,250\n2024-01-01,Hill,100\n2024-04-01,Vale,90\n2024-02-01,Vale,60\n2024-01-01,Vale,50\n"
+priv const SEV: str = "team,sev,n\nA,S1,1\nA,S2,16\nA,S2,3\nB,S1,20\nB,S2,4\nB,S1,\nC,S1,16\nC,S1,2\n"
+priv const YEARS: str = "date,visits\n2022-01-15,10\n2022-02-15,20\n2023-01-15,30\n2023-02-15,40\n2024-01-15,50\n2024-02-15,60\n"
+
+test "a price that stands twice is refused with the reason, however it is asked for" {
+    let d = table(PRICES, "t.json")
+    for spec in ["\"{sum(prices.price)} taken\"\nbar y=item x=count()", "\"{sum(price)} taken\"\nbar y=item x=count()", "sales bar y=item x=sum(price)", "sales bar y=item x=sum(qty*price)", "sales bar y=item x=count()\nstat \"{avg(prices.price)}\"", "sales bar y=item x=count()\ncolumn \"{max(price)}\"", "set t = sales item v=sum(price)\nt bar y=item x=v"] {
+        let t = told_of(d, spec)
+        assert t.starts_with("WRONG") && t.contains("tea stands 2 times in prices, so a row of sales has no one price") && t.contains("price=last(price)")
+    }
+    assert told_of(d, "set one = prices item price=last(price)\nsales bar y=item x=sum(one.price)").contains("tea is highest at $$20")
+}
+
+test "the orders of each customer are those of that customer" {
+    let d = table(CUSTS, "t.json")
+    assert told_of(d, "custs bar y=cust x=sum(orders.n)").contains("4 in all. Ann is highest at 3 (75%), then Bob 1; Cy is lowest at 0")
+    assert told_of(d, "custs bar y=city x=sum(orders.n)").contains("Hill is highest at 3 (75%); Vale is lowest at 1")
+    assert says_there(d, "{sum(orders.n)} and {sum(orders.n where city=Hill)}", "custs bar y=city x=count()") == "4 and 3"
+}
+
+test "the first and the last go by the date, whichever way the file runs" {
+    let d = table(NEWEST)
+    let t = told_of(d, "line x=date y=rent color=town\ncolumn \"{first(rent)} → {last(rent)}\" \"Rent\"")
+    assert t.contains("Hill 100 → 300; Vale 50 → 90") && !t.contains("order of the file")
+    assert told_of(d, "bar y=town x=last(rent)").contains("Hill is highest at 300; Vale is lowest at 90")
+    assert told_of(d, "set t = data town now=last(rent)\nt bar y=town x=now").contains("Hill is highest at 300")
+    // Two towns on the last day: one of them is taken, and that is said.
+    assert told_of(d, "\"{last(rent)}\"\nline x=date y=rent color=town").contains("`last(rent)` is one of 2 rows of its date")
+    // Without a date only the order of the file is left.
+    assert told_of(table("town,rent\nHill,300\nHill,100\n"), "bar y=town x=last(rent)").contains("`last(rent)` goes by the order of the file, since s has no date")
+    // Of two dates the picture says which one counts, and with none of them on it nothing does.
+    let two = table("town,sold,listed,rent\nHill,2024-01-01,2023-09-01,1\nHill,2024-03-01,2023-02-01,2\nHill,2024-02-01,2023-05-01,3\n")
+    assert told_of(two, "line x=sold y=rent\ncolumn \"{last(rent)}\"").contains(" 2") && told_of(two, "bar y=town x=last(rent)").contains("has several dates (sold, listed)")
+    assert says_there(two, "{last(rent)}", "line x=sold y=rent") == "2" && says_there(two, "{last(rent)}", "line x=listed y=rent") == "1"
+    // Years with months beside them are dates too.
+    assert says_there(table("year,month,rent\n2024,Mar,5\n2025,Jan,7\n2023,Feb,3\n"), "{first(rent)} to {last(rent)}", "bar x=month y=rent") == "3 to 7"
+}
+
+test "what one total is of another is never added up" {
+    let d = table(SEV)
+    for spec in ["bar y=team x=count(where sev=S1)/count()", "bar y=team x=avg(n)", "bar y=team x=avg(n) color=sev", "bar y=team x=max(n)", "cell x=sev y=team color=sum(n)/count()", "bar y=team x=max(sum(n),5)", "set t = data team r=sum(n)/count()\nt bar y=team x=r"] {
+        let t = told_of(d, spec)
+        assert t.starts_with("OK") && !t.contains(" in all") && !t.contains("In all") && !t.contains("Together") && !t.contains("%)")
+    }
+    assert told_of(d, "bar y=team x=sum(n)*2").contains(" in all")
+}
+
+test "a title of its own names the test on the line, and one on a line of its own" {
+    let d = table(SEV)
+    for spec in ["bar y=team x=sum(n) where sev=S1", "where sev=S1\nbar y=team x=sum(n)", "set t = data team v=sum(n) where sev=S1\nt bar y=team x=v"] { assert draw(d, spec, 660.0).views[0].scene.contains("where sev is S1") }
+    // A page to send on doesn't bring the name along.
+    assert !draw(to_send(d), "bar y=team x=sum(n) where sev=S1", 660.0).views[0].scene.contains("sev is S1") && draw(to_send(d), "bar y=team x=sum(n) where sev=S1", 660.0).views[0].scene.contains("some rows only")
+}
+
+test "a large figure over all rows beside a picture of some says so on the page" {
+    let d = table(SEV)
+    let page = "bar y=team x=sum(n) where sev=S1\nstat \"{sum(n)}\" \"Now\""
+    assert draw(d, page, 660.0).views[0].scene.contains("\"39\"") && !draw(d, page, 660.0).views[0].scene.contains("all rows")
+    let all = draw(d, "$page where all", 660.0)
+    assert all.views[0].scene.contains("\"62\"") && all.views[0].scene.contains("all rows")
+    // What the figure without a test leaves out is in the reply.
+    assert told_of(d, page).contains("goes over the rows of the picture; over the whole table, `where all`, it is 62")
+}
+
+test "a row that is the total of the others is told, and never left out in silence" {
+    let d = table("town,2023,2024\nHill,10,20\nVale,30,40\nIves,50,60\nTotal,90,120\n")
+    let note = "`town=\"Total\"` looks like a total of other rows"
+    for spec in ["", "bar y=town x=`2024`", "\"{sum(`2024`)}\"\nbar y=town x=`2024`", "set t = data town v=sum(`2024`)\nt bar y=town x=v"] { assert told_of(d, spec).contains(note) }
+    assert !told_of(d, "bar y=town x=`2024` where town!=Total").contains("looks like a total")
+    // Words that also name other things need the figures to agree.
+    assert told_of(table("town,n\nHill,10\nVale,30\nAll,40\n"), "bar y=town x=n").contains("looks like a total") && !told_of(table("town,n\nHill,10\nVale,30\nAll,41\n"), "bar y=town x=n").contains("looks like a total")
+    assert told_of(table("town,n\nHill,10\nVale,30\n,40\n"), "bar y=town x=n").contains("looks like a total")
+}
+
+test "an empty cell is neither above a number nor not above it" {
+    let d = table(SEV)
+    assert says_there(d, "{count(where not n>15)} {count(where n<=15)} {count(where n!=16)} {count(where not n=16)}", "bar y=team x=sum(n)") == "4 4 6 6"
+    assert says_there(d, "{count(where not (n>15 or sev=S2))}", "bar y=team x=sum(n)") == "2"
+}
+
+test "a column called count, and a new column called as a value is" {
+    let d = table("town,kind,count\nHill,Tea,5\nHill,Milk,7\nVale,Tea,9\n")
+    assert says_there(d, "{sum(count)} {avg(count)} {count()}", "bar y=town x=sum(count)") == "21 7 3"
+    assert told_of(d, "set t = data town tea=sum(count where kind=Tea)\nt bar y=town x=tea").contains("Vale is highest at 9 (64%); Hill is lowest at 5")
+}
+
+test "months of several years that stand together are told" {
+    let d = table(YEARS)
+    let note = "`month(date)` puts the same month of every year together, 2022 to 2024"
+    for spec in ["bar x=month(date) y=sum(visits)", "line x=month(date) y=visits", "\"{sum(visits where month(date)=1)}\"\nbar x=year(date) y=sum(visits)", "set t = data m=month(date) v=sum(visits)\nt bar x=m y=v"] { assert told_of(d, spec).contains(note) }
+    for spec in ["cell x=month(date) y=year(date) color=sum(visits)", "line x=month(date) y=visits color=year(date)", "bar x=month(date) y=sum(visits) where year(date)=2024", "line x=date y=visits"] { assert !told_of(d, spec).contains("puts the same") }
+}
+
+test "what a test of a name takes in is told where one might think otherwise" {
+    let d = table("town,kind,n\nHill,Tea,1\nHill,tea,2\nVale,Milk,4\nVale,,8\n")
+    assert told_of(d, "bar y=town x=sum(n) where kind=Tea").contains("`kind=Tea` means Tea and tea alike")
+    assert told_of(d, "\"{sum(n where kind!=Milk)}\"\nbar y=town x=sum(n)").contains("`kind!=Milk` keeps the 1 row without kind")
+    assert !told_of(d, "bar y=town x=sum(n) where kind=Milk").contains("alike")
+}
+
+test "a step before that lies further back is told" {
+    let d = table("date,n\n2024-01-10,1\n2024-02-10,2\n2024-04-10,4\n2024-05-10,8\n2024-06-10,9\n")
+    for x in ["date", "month(date)"] { assert told_of(d, "bar x=$x y=sum(n)/prev(sum(n))-1").contains("`prev()` takes the nearest step that has data, and there is none between Feb") }
+    assert !told_of(table("date,n\n2024-01-10,1\n2024-02-10,2\n2024-03-10,4\n"), "bar x=month(date) y=sum(n)/prev(sum(n))-1").contains("nearest step")
+}
+
+test "a figure of the second table by itself can be asked for with once()" {
+    let d = table(PRICES, "t.json")
+    assert says_there(d, "{avg(once(price))} and {sum(once(price)) where prices.item=tea}", "sales bar y=item x=count()") == "$$4 and $$7"
+    // Which table the rows are counted in is told where the picture could be of either.
+    assert told_of(data.read(PLAN_ROWS, "p.json") ?? table(""), "bar y=town x=count() color=target").contains("`count()` counts the rows of plans; `orders bar …` counts those of orders")
+    // The same where a name stands twice in the table that's drawn.
+    let twice = data.read("{\"orders\":[{\"town\":\"Hill\",\"n\":1},{\"town\":\"Hill\",\"n\":2},{\"town\":\"Vale\",\"n\":2}],\"plans\":[{\"town\":\"Hill\",\"rent\":10},{\"town\":\"Hill\",\"rent\":12},{\"town\":\"Vale\",\"rent\":7}]}", "p.json") ?? table("")
+    assert told_of(twice, "bar y=town x=count() label=sum(rent)").contains("`count()` counts the rows of plans; `orders bar …` counts those of orders")
+}
+
+priv const GOALS: str = "{\"orders\":[{\"town\":\"Vale\",\"n\":50},{\"town\":\"Hill\",\"n\":30},{\"town\":\"Vale\",\"n\":25},{\"town\":\"Hill\",\"n\":40},{\"town\":\"Hill\",\"n\":10},{\"town\":\"Ives\",\"n\":9}],\"plans\":[{\"town\":\"Hill\",\"target\":100,\"area\":\"N\"},{\"town\":\"Vale\",\"target\":60,\"area\":\"N\"}]}"
+
+test "a goal of a second table is that of the same town, and counts once" {
+    let d = data.read(GOALS, "g.json") ?? table("")
+    for spec in ["bar y=town x=sum(n) vs=target", "bar y=town x=n vs=plans.target", "bar y=town x=sum(n) vs=target where n>0", "bar y=town x=sum(n) vs=target sort=-sum(n)"] {
+        let c = told_of(d, spec)
+        assert c.contains("below target in 1 of 2, most of all for Hill, by 20") && c.contains("left out, as it has no target: Ives") && c.contains("takes each row of plans once; at every row of orders it would be `vs=sum(")
+    }
+    // Two towns in one bar have both their goals, and a mean is held against a mean.
+    assert told_of(d, "orders bar y=area x=sum(n) vs=target where town!=Ives").contains("N -5")
+    assert told_of(d, "bar y=town x=avg(n) vs=target").contains("by up to 73.33 for Hill")
+    // Written out, it is what was written.
+    assert told_of(d, "bar y=town x=sum(n) vs=sum(target)").contains("by up to 220 for Hill") && told_of(d, "bar y=town x=sum(n) vs=sum(target)").contains("sum(once(target))")
+}
+
+test "a column beside a total has to be the same for all its rows" {
+    let d = data.read(GOALS, "g.json") ?? table("")
+    assert says_there(d, "{sum(n)/target} here", "bar y=town x=sum(n) where town=Vale") == "1.25 here"
+    for spec in ["\"{sum(n)-target}\"\nbar y=town x=sum(n)", "bar y=area x=sum(n)-target", "bar y=town x=sum(n)/n", "bar y=town x=sum(n)\ncolumn \"{sum(n)/n}\" \"A\""] { assert told_of(d, spec).contains("has several values among these rows") }
+}
+
+test "a total beside another column is that of its own mark, also with a single row for each" {
+    let d = table("town,n,target\nHill,30,100\nVale,50,60\n")
+    let c = told_of(d, "bar y=town x=sum(n)-target")
+    assert c.contains("Hill") && c.contains("-70") && c.contains("-10") && c.contains("that of each single row here")
+    // Beside its own column it is one of everything.
+    assert told_of(d, "bar y=town x=n/max(n)").contains("Hill is lowest at 0.6")
+    assert told_of(d, "set t = town v=sum(n)-target\nt bar y=town x=v").contains("-70")
+}
+
+test "a target taken off every order is told" {
+    let d = data.read(GOALS, "g.json") ?? table("")
+    assert told_of(d, "orders bar y=town x=sum(n-target)").contains("`sum(target)` takes the value at every row of orders")
+}
+
+priv const TWO_YEARS: str = "date,year,town,kind,n,price\n2025-01-10,2025,Hill,Tea,4,2\n2025-02-10,2025,Hill,Milk,6,3\n2025-01-12,2025,Vale,Tea,20,1\n2025-02-12,2025,Oak,Tea,8,2\n2026-01-10,2026,Hill,Tea,12,1\n2026-02-10,2026,Hill,Milk,7,2\n2026-01-12,2026,Vale,Tea,25,\n2026-02-12,2026,Vale,Milk,5,4\n2026-01-15,2026,Ives,Milk,4,2\n"
+
+test "a figure goes over all rows that the picture's `where` keeps, however few of them `top` shows" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n) top 1 town by sum(n)"
+    for page in ["stat \"{sum(n)}\" \"All\"\n$bars", "\"{sum(n)} sold\"\n$bars", "$bars\nfoot \"{sum(n)} sold\"", "\"Shops\"\n$bars \"{sum(n)} sold\""] {
+        let a = told_of(d, page)
+        assert a.contains("91") && a.contains("where shown") && a.contains("50")
+    }
+    assert told_of(d, "stat \"{sum(n where shown)}\" \"Top\"\n$bars").contains("Figures: Top 50.")
+    assert told_of(d, "stat \"{sum(n)}\" \"All\"\n$bars where year=2026").contains("Figures: All 53.")
+    // Words that name what is shown are about that.
+    assert told_of(d, "\"{town} sold {sum(n)} of {sum(n where all)}\"\n$bars").contains("The words say: Vale sold 50 of 91")
+}
+
+test "`where all` is every row of the table, in any braces" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=count() where year=2026"
+    for words in ["{count(where all)}", "{count() where all}", "{(count() where all)}"] {
+        for page in ["\"It is $words\"\n$bars", "stat \"$words\" \"It is\"\n$bars", "$bars\nfoot \"It is $words\""] { assert told_of(d, page).contains("It is 9") }
+    }
+    assert told_of(d, "$bars\ncolumn \"{count(where all)}\" \"All\"").contains("Column All: Hill 9; Vale 9; Ives 9.")
+    // A column of that name is a column.
+    assert told_of(table("town,all\nHill,yes\nVale,no\n"), "\"It is {count(where all=yes)}\"\nbar y=town x=count()").contains("It is 1")
+}
+
+test "a figure's own test stands in for the picture's on the same column, and the reply says so" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n) where year=2026"
+    let note = "in place of the picture's `year=2026`"
+    for page in ["\"It is {sum(n where year=2025)}\"\n$bars", "stat \"{sum(n where year=2025)}\" \"It is\"\n$bars"] { let a = told_of(d, page); assert a.contains("It is 38") && a.contains(note) }
+    let a = told_of(d, "$bars\ncolumn \"{sum(n where year=2025)}\" \"Last\"")
+    assert a.contains("Column Last: Hill 10; Vale 20") && a.contains(note)
+    let b = told_of(d, "bar y=town x=sum(n) vs=sum(n where year=2025) where year=2026")
+    assert b.contains("Hill +9, Vale +10") && b.contains(note)
+    // What it doesn't ask itself holds for it too, and a month goes with any year.
+    assert told_of(d, "\"It is {sum(n where year=2025)}\"\n$bars and kind=Tea").contains("It is 32")
+    assert told_of(d, "\"It is {sum(n where month(date)=1)}\"\n$bars").contains("It is 41")
+    let c = told_of(d, "set g = town a=sum(n) b=sum(n where year=2025) where year=2026\nbar y=town x=a-b")
+    assert c.contains("Hill 9, Vale 10") && c.contains("in place of the table's")
+}
+
+test "a figure that no row can pass for is refused, and never 0" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n) where year=2026"
+    for page in ["\"It is {count(where kind=Cake)}\"\n$bars", "stat \"{sum(n where year=2020)}\" \"It is\"\n$bars", "$bars\ncolumn \"{sum(n where year=2020)}\" \"Then\"", "bar y=town x=sum(n) vs=sum(n where year=2020) where year=2026", "bar y=town x=sum(n) label=\"{count(where year=2020)}\" where year=2026"] { assert !draw(d, page, 660.0).ok }
+}
+
+test "a figure of everything over a picture that `top` leaves empty ends in an answer" {
+    let d = table("town,n,price\nBrook,3,\nHill,1,\nHill,75,30\n")
+    assert draw(d, "bar y=town x=count() color=max(n where all) where not n>3 top 1 town by sum(price)", 660.0).check != ""
+}
+
+test "a total of two columns says how many rows it leaves out" {
+    let d = table(TWO_YEARS)
+    let note = "`sum(n*price)` leaves out 1 row without price"
+    for page in ["bar y=town x=sum(n*price)", "\"It is {sum(n*price)}\"\nbar y=town x=sum(n)", "stat \"{sum(n*price)}\" \"Now\"\nbar y=town x=sum(n)", "bar y=town x=sum(n)\ncolumn \"{sum(n*price)}\" \"Now\"", "set g = town v=sum(n*price)\nbar y=town x=v"] { assert told_of(d, page).contains(note) }
+    assert !told_of(d, "bar y=town x=sum(n*price) where town!=Vale").contains("leaves out")
+}
+
+test "a change in words is the last year over the first, the same two for every row" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n)"
+    for page in ["\"It is {change(sum(n),year(date))}\"\n$bars", "stat \"{change(sum(n),year(date))}\" \"It is\"\n$bars", "$bars\nfoot \"It is {change(sum(n),year)}\""] { let a = told_of(d, page); assert a.contains("It is 39.5%") && a.contains("is 2026 over 2025") }
+    // Oak and Ives have one of the two years.
+    let a = told_of(d, "$bars\ncolumn \"{change(sum(n),year(date))}\" \"Change\"")
+    assert a.contains("Hill 90%") && a.contains("Vale 50%") && a.contains("is 2026 over 2025")
+    assert told_of(d, "\"It is {change(sum(n),year(date)) where kind=Tea}\"\n$bars").contains("It is 15.6%")
+    assert told_of(d, "\"It is {change(sum(n),year(date))}\"\n$bars where year=2026").contains("there is only one here")
+    assert told_of(d, "\"It is {change(sum(n),town)}\"\n$bars").contains("needs steps that have an order")
+    assert told_of(d, "\"It is {change(sum(n))}\"\n$bars").contains("change(sum(VALUE),year(DATE))")
+}
+
+test "a test behind each of two figures belongs to that figure, and what can be read two ways is refused" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n)"
+    assert told_of(d, "\"It is {sum(n) where year=2026 - sum(n) where year=2025}\"\n$bars").contains("It is 15")
+    assert told_of(d, "\"It is {sum(n) where year=2026/sum(n) where year=2025-1}\"\n$bars").contains("It is 39.5%")
+    assert told_of(d, "\"It is {sum(n)/count() where year=2025}\"\n$bars").contains("It is 9.5")
+    for w in ["sum(n) where year=2026 - sum(n) where year=2025 - 1", "sum(n) where year=2026 - sum(n)/count() where year=2025"] { assert told_of(d, "\"It is {$w}\"\n$bars").contains("it isn't clear which figure each test is for") }
+    assert told_of(d, "\"It is {count() where town in top 1 town by sum(n)}\"\n$bars top 1").contains("`{count() where shown}`")
+}
+
+test "a chart of such a change compares the same two in every bar, and a table is told to write them out" {
+    let d = table(TWO_YEARS)
+    let a = told_of(d, "bar y=town x=change(sum(n),year(date))")
+    assert a.contains("Hill 90%") && a.contains("Vale 50%")
+    assert a.contains("2026 over 2025")
+    assert told_of(d, "bar y=town x=sum(n) label=change(sum(n),year(date))").contains("OK")
+    assert told_of(d, "set g = town v=change(sum(n),year(date))\nbar y=town x=v").contains("the two totals are written out")
+}
+
+test "a sign before a figure and a count of different values are read as other tools write them" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n)"
+    assert told_of(d, "\"It is {sum(n where year=2026)-sum(n where year=2025):+,.0f} and {change(sum(n),year):+.1%}\"\n$bars").contains("It is +15 and +39.5%")
+    assert told_of(d, "\"It is {sum(n where year=2025)-sum(n where year=2026):+.1f}\"\n$bars").contains("It is -15")
+    assert told_of(d, "\"It is {count(distinct town)} towns\"\n$bars").contains("It is 4 towns")
+    assert told_of(d, "\"It is {sum(n if year=2025)} of {sum(if(year=2025,n,0))}\"\n$bars").contains("It is 38 of 38")
+}
+
+test "a figure with a test that the drawn table can't answer goes over the table it came from" {
+    let d = table(TWO_YEARS)
+    let a = told_of(d, "set g = town year n=sum(n)\nstat \"{sum(n) where month(date)=1}\" \"January\"\ng bar y=town x=n color=year")
+    assert a.contains("January 65") && !a.starts_with("WRONG")
+}
+
+test "a change keeps to the dates the picture keeps to" {
+    // From February 2025 on: 14 in 2025 and 53 in 2026.
+    let a = told_of(table(TWO_YEARS), "\"It is {change(sum(n),year(date))}\"\nbar y=town x=sum(n) where date>=2025-02")
+    assert a.contains("It is 278.6%") && !a.contains("in place of")
+    // Both years are met with one filter: Hill has nothing over 9 in 2025, and that year doesn't take the smaller ones instead.
+    let c = told_of(table(TWO_YEARS), "\"Hill\" \"It is {change(sum(n) where town=Hill and n>1,year(date))} there\"\nbar y=town x=sum(n) where n>9")
+    assert !c.contains("in place of") && !c.contains("It is 90%")
+    assert told_of(table("town,where,n\nHill,4,1\nVale,6,2\n"), "\"It is {sum(where-n)} and {sum(where*n where n>1)}\"\nbar y=town x=sum(n)").contains("It is 7 and 12")
+}
+
+test "a note may ask for the top few as a test" {
+    let d = table(TWO_YEARS)
+    let bars = "bar y=town x=sum(n)"
+    let right = told_of(d, "$bars\nnote \"Most\" top 2 town by sum(n)")
+    for w in ["where town in top 2 town by sum(n)", "where town in top 2 by sum(n)"] { assert told_of(d, "$bars\nnote \"Most\" $w") == right }
+    assert told_of(d, "$bars where town in top 2 town by sum(n)") == told_of(d, "$bars top 2 town by sum(n)")
+}
+
+test "the first name in the words is the one the picture shows first" {
+    let d = table(TWO_YEARS)
+    // Whatever stands on top is what the words name.
+    let up = told_of(d, "\"It is {first(town)} there\"\nbar y=town x=sum(n) sort=-sum(n) top 2 town by sum(n)")
+    let down = told_of(d, "\"It is {last(town)} there\"\nbar y=town x=sum(n) sort=sum(n)")
+    let top = said_there(up)
+    assert top != "" && said_there(down) == top && up.contains("$top is highest")
+    assert up.contains("`first(town)` is the first name as the picture stands, $top")
+    // One with a test of its own goes by the dates, and so does one over a line along the dates.
+    assert !told_of(d, "\"It is {first(town) where year(date)=2025} there\"\nbar y=town x=sum(n)").contains("as the picture stands")
+    assert !told_of(d, "\"It is {first(town)} there\"\nline x=date y=n color=town").contains("as the picture stands")
+}
+priv fn said_there(s: str) -> str { let p: Vec<str> = [t.clone() for t in s.split("It is ")]; if p.len() < 2 { "" } else { p[1].split(" there")[0].clone() } }
+
+test "a filter to one hour leaves the hour as it is" {
+    let rows = "at,n\n2026-01-05T11:00,1\n2026-01-06T11:20,1\n2026-01-07T11:40,1\n2026-01-08T09:10,1\n2026-01-09T14:30,1\n"
+    let d = table(rows)
+    let a = told_of(d, "\"It is {count() where hour(at)=11} there\"\nbar x=hour(at) y=count() where hour(at)=11")
+    assert a.contains("It is 3 there") && a.contains("hour 11 3") && !a.contains("hour 0")
+    let b = told_of(d, "bar x=hour(at) y=avg(n)\nnote \"It is {count() where hour(at)=11} there\" where hour(at)=11")
+    assert b.contains("It is 3 there")
+    // Dates that a time zone wrote as one fixed hour are still dates.
+    let e = told_of(table("day,n\n2026-03-27T23:00:00Z,5\n2026-03-28T23:00:00Z,6\n2026-03-29T22:00:00Z,7\n2026-03-30T22:00:00Z,8\n"), "bar x=day y=n")
+    assert e.contains("Mar 28, 2026 5, Mar 29, 2026 6, Mar 30, 2026 7, Mar 31, 2026 8")
+}
+
+test "a page that draws two tables has figures of either, each over its own rows" {
+    let d = table("{\"sales\":[{\"item\":\"tea\",\"qty\":1},{\"item\":\"tea\",\"qty\":2},{\"item\":\"cake\",\"qty\":4}],\"prices\":[{\"item\":\"tea\",\"month\":1,\"price\":2},{\"item\":\"tea\",\"month\":2,\"price\":4},{\"item\":\"cake\",\"month\":1,\"price\":9}]}", "t.json")
+    let sales = "sales bar y=item x=sum(qty) where qty>1"
+    let a = told_of(d, "\"It is {avg(price) where item=tea} there\"\n$sales\npart \"Prices\"\nprices dot x=month y=price color=item")
+    assert a.starts_with("OK") && a.contains("It is $$3 there") && a.contains("goes over the rows of prices")
+    // Without a picture of the prices nobody can tell whether every price there was is meant.
+    assert told_of(d, "\"It is {avg(price) where item=tea} there\"\n$sales").starts_with("WRONG")
+}
+
+test "a share of rows that the picture leaves out is refused, and a name without a value isn't the first" {
+    let d = table(TWO_YEARS)
+    assert told_of(d, "\"It is {sum(n where year=2025)/sum(n)*100}%\"\nbar y=town x=sum(n) where year=2026").contains("is no share")
+    assert told_of(d, "\"It is {count(where all)/count()}\"\nbar y=town x=sum(n) where year=2026").contains("write `count()/count(where all)`")
+    assert told_of(d, "\"It is {sum(n)/sum(n where year=2025)}\"\nbar y=town x=sum(n) where year=2026").starts_with("OK")
+    // Ives is there and so is tea, never at once; one town is never two.
+    assert told_of(d, "\"It is {count() where town=Ives and (town!=Ives or kind=Tea)} there\"\nbar y=town x=sum(n)").contains("It is 0 there")
+    assert told_of(d, "\"It is {count() where town=Ives and town=Oak} there\"\nbar y=town x=sum(n)").starts_with("WRONG")
+    let b = table("town,n\nHill,5\nVale,9\nDale,\nEast,\n")
+    assert told_of(b, "\"{first(town)} to {last(town)}\"\nbar y=town x=n").contains("Vale to Hill")
+}

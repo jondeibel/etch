@@ -1,0 +1,131 @@
+/// Pages made of columns: where each part stands, how wide it is, and in which order a phone shows them.
+namespace core
+
+priv const KILN: str = "hour,shelf,pots,heat\n8,Top,4,200\n8,Low,6,180\n9,Top,9,420\n9,Low,5,390\n10,Top,7,610\n10,Low,8,560\n11,Top,3,700\n11,Low,2,650\n"
+priv const KILN_MAIN: str = "\"The kiln\"\nline x=hour y=heat color=shelf"
+priv fn kiln(spec: str, w: f64) -> Answer { draw(try { data.read(KILN, "kiln")? } catch { _ => data.Data { sets: [], notes: [] } }, spec, w, "") }
+/// The page of a spec, which has to be drawn without a fault.
+priv fn kiln_page(spec: str, w: f64) -> str { let a = kiln(spec, w); if a.ok { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+
+test "parts stand where their places say, in whatever order they are written" {
+    let parts = ["part above \"Over\"\nbar x=shelf y=sum(pots)", "part left \"Side\" \"Words.\" wide=1/5", "part beside \"Right\" wide=1/4\nbar y=shelf x=sum(pots)"]
+    let seen: Vec<(f64, f64)> = []
+    for q in [[0u64, 1, 2], [2, 0, 1], [1, 2, 0]] {
+        let s = kiln_page("$KILN_MAIN\n${std.text.join([parts[k].clone() for k in q], "\n")}", 720.0)
+        let (over, side, right, axis) = (text_at(s, "Over"), text_at(s, "Side"), text_at(s, "Right"), text_at(s, "Hour"))
+        assert side.0 == 0.0 && side.0 < over.0 && over.0 < right.0
+        assert std.f64.abs(side.1 - over.1) < 1.0 && std.f64.abs(over.1 - right.1) < 1.0 && axis.1 > over.1 + 200.0
+        if seen.len() > 0 { assert over == seen[0] && side == seen[1] && right == seen[2] }
+        seen = [over, side, right]
+    }
+}
+
+test "under puts a part into the column of the one before it" {
+    let s = kiln_page("$KILN_MAIN\npart beside \"One\" wide=1/3\nbar y=shelf x=sum(pots)\npart above \"Over\" \"Words.\"\npart under \"Two\"\nbar y=shelf x=avg(heat)", 720.0)
+    let (one, two, over) = (text_at(s, "One"), text_at(s, "Two"), text_at(s, "Over"))
+    assert one.0 == two.0 && two.1 > one.1 + 60.0 && over.0 == 0.0
+    // By itself it stands under the picture.
+    let t = kiln_page("$KILN_MAIN\npart under \"Two\"\nbar y=shelf x=sum(pots)\npart beside \"One\" \"Words.\" wide=1/4", 720.0)
+    assert text_at(t, "Two").0 == 0.0 && text_at(t, "One").0 > 500.0 && text_at(t, "One").1 < text_at(t, "Two").1
+}
+
+test "shares of a row come to the row with its gaps" {
+    let third = "wide=1/3\nbar y=shelf x=sum(pots)"
+    let s = kiln_page("\"T\"\npart \"A\" $third\npart beside \"B\" $third\npart beside \"C\" $third", 720.0)
+    let (a, b, c) = (text_at(s, "A"), text_at(s, "B"), text_at(s, "C"))
+    assert a.0 == 0.0 && std.f64.abs(b.0 - 250.0) < 0.2 && std.f64.abs(c.0 - 500.0) < 0.2 && a.1 == b.1 && b.1 == c.1
+    // What has no share gets the rest, and one that is too large leaves room for the others.
+    let t = kiln_page("$KILN_MAIN\npart beside \"B\" wide=1/4\nbar y=shelf x=sum(pots)", 720.0)
+    assert std.f64.abs(text_at(t, "B").0 - 562.5) < 0.2
+    let u = kiln("$KILN_MAIN\npart beside \"B\" wide=.9\nbar y=shelf x=sum(pots)", 720.0)
+    assert u.ok && std.f64.abs(text_at(u.views[0].scene, "B").0 - 180.0) < 0.5
+    let v = kiln("\"T\"\npart \"A\" wide=3/4\nbar y=shelf x=sum(pots)\npart beside \"B\" wide=3/4\nbar y=shelf x=sum(pots)", 720.0)
+    assert v.ok && v.check.contains("come to more than all of it") && std.f64.abs(text_at(v.views[0].scene, "B").0 - 375.0) < 0.5
+}
+
+test "a column without room goes under the others and that is told" {
+    let a = kiln("$KILN_MAIN\npart beside \"Thin\" wide=1/8\nbar y=shelf x=sum(pots)", 720.0)
+    assert a.ok && a.check.contains("\"Thin\" is too narrow beside the others and stands under them")
+    let s = a.views[0].scene
+    assert text_at(s, "Thin").0 == 0.0 && text_at(s, "Thin").1 > text_at(s, "Hour").1
+    // Words need less room than a picture.
+    assert !kiln("$KILN_MAIN\npart beside \"Thin\" \"Words.\" wide=1/5", 720.0).check.contains("too narrow")
+}
+
+test "a phone shows the picture first and then the parts as they are written" {
+    let spec = "$KILN_MAIN\npart left \"Side\" \"Words.\" wide=1/5\npart beside \"Right\" wide=1/4\nbar y=shelf x=sum(pots)\npart under \"Foot\"\nbar y=shelf x=avg(heat)"
+    let s = kiln_page(spec, 360.0)
+    let at = [text_at(s, t) for t in ["Hour", "Side", "Right", "Foot"]]
+    for k in 1u64..4 { assert at[k].1 > at[k - 1].1 && at[k].0 == 0.0 }
+    // Words that come before the first picture in the spec stay before it.
+    let t = kiln_page("\"T\"\npart left \"Side\" \"Words.\" wide=1/4\npart \"First\"\nbar y=shelf x=sum(pots)", 360.0)
+    assert text_at(t, "Side").1 < text_at(t, "First").1
+    let u = kiln_page("\"T\"\npart left \"Side\" \"Words.\" wide=1/4\npart \"First\"\nbar y=shelf x=sum(pots)", 720.0)
+    assert text_at(u, "Side").0 == 0.0 && text_at(u, "First").0 > 100.0 && text_at(u, "Side").1 == text_at(u, "First").1
+}
+
+test "a part of words keeps every paragraph" {
+    let s = kiln_page("$KILN_MAIN\npart beside \"Why\" \"One.\" \"Two.\" \"Three.\" wide=1/4\n\"Four.\"\n\"Five.\" \"{sum(pots)} pots.\"", 720.0)
+    let was = text_at(s, "Why").1
+    for t in ["One.", "Two.", "Three.", "Four.", "Five.", "44 pots."] { let y = text_at(s, t).1; assert y > was; was = y }
+    // Under the name of a picture too.
+    let t = kiln_page("$KILN_MAIN\npart \"Shelves\" \"One.\" \"Two.\"\nbar y=shelf x=sum(pots)", 720.0)
+    assert text_at(t, "Two.").1 > text_at(t, "One.").1
+    assert kiln_page("\"T\" \"One.\"\n\"Two.\"\nbar y=shelf x=sum(pots)", 720.0).contains("One. Two.")
+}
+
+test "high makes a picture higher or lower than usual" {
+    let (one, half, more) = (kiln_page("line x=hour y=avg(heat)", 720.0), kiln_page("line x=hour y=avg(heat) high=.5", 720.0), kiln_page("line x=hour y=avg(heat) high=1.5", 720.0))
+    assert text_at(half, "Hour").1 < text_at(one, "Hour").1 * 0.65 && text_at(more, "Hour").1 > text_at(one, "Hour").1 * 1.3
+    let a = kiln("line x=hour y=avg(heat) height=.5", 720.0)
+    assert a.ok && a.check.contains("`height=` as `high=`") && text_at(a.views[0].scene, "Hour") == text_at(half, "Hour")
+    let p = kiln_page("$KILN_MAIN\npart \"Low\" high=.5\nline x=hour y=sum(pots) color=shelf\nfoot \"End.\"", 720.0)
+    let q = kiln_page("$KILN_MAIN\npart \"Low\"\nline x=hour y=sum(pots) color=shelf\nfoot \"End.\"", 720.0)
+    assert text_at(p, "End.").1 <= text_at(q, "End.").1
+    // Rows of names stay apart, however low it should be.
+    assert std.f64.abs(text_at(kiln_page("bar y=hour x=sum(pots) high=.1", 720.0), "9").1 - text_at(kiln_page("bar y=hour x=sum(pots) high=.1", 720.0), "8").1) >= 12.0
+}
+
+test "columns of a row end on one line when little is missing" {
+    // The second starts lower, under its name, and the first grows by as much.
+    let s = kiln_page("\"T\"\nline x=hour y=avg(heat)\npart beside free \"B\" wide=1/2\nline x=hour y=avg(heat)", 720.0)
+    let feet: Vec<f64> = [number_after(q, "\"y\":") for q in s.split("{") if q.contains("\"t\":\"Hour\"")]
+    assert feet.len() == 2 && std.f64.abs(feet[0] - feet[1]) < 1.0
+    // A hole that would take more than a quarter stays.
+    let t = kiln_page("\"T\"\nline x=hour y=avg(heat) high=.4\npart beside free \"B\" wide=1/2\nline x=hour y=avg(heat)", 720.0)
+    let far: Vec<f64> = [number_after(q, "\"y\":") for q in t.split("{") if q.contains("\"t\":\"Hour\"")]
+    assert far.len() == 2 && std.f64.abs(far[0] - far[1]) > 40.0
+}
+
+test "sizes and places that make no sense are told" {
+    for q in [("part beside \"B\" wide=300", "line 3: `wide=` is a share of the row, such as `wide=1/3`"), ("part beside \"B\" high=300", "such as `high=.5`"), ("part beside left \"B\"", "a part has one place"), ("step above \"B\"", "only `beside` is for them"), ("step \"B\" wide=1/2", "goes on a `part`")] {
+        let a = kiln("$KILN_MAIN\n${q.0}\nbar y=shelf x=sum(pots)", 720.0)
+        assert !a.ok && a.check.contains(q.1)
+    }
+    assert !kiln("bar y=shelf x=sum(pots) height=300", 720.0).ok
+    let a = kiln("$KILN_MAIN\npart right \"B\" width=25%\nbar y=shelf x=sum(pots)", 720.0)
+    assert a.ok && a.check.contains("`width=` on a part as `wide=`") && std.f64.abs(text_at(a.views[0].scene, "B").0 - 562.5) < 0.2
+}
+
+test "only a page with three columns asks for all the width" {
+    assert is_broad("line x=a y=b\npart left \"A\" \"b\"\npart beside \"C\"\nbar y=a x=b") && is_broad("part \"A\" wide=1/3;; bar y=a x=b;; part beside \"B\";; part beside \"C\"")
+    for t in ["line x=a y=b\npart beside \"left wide=\"\npart beside \"C\"", "line x=a y=b\npart beside \"A\" wide=1/3\npart \"B\"\npart beside \"C\" wide=1/3", "bar y=a x=b"] { assert !is_broad(t) }
+}
+
+test "the place and the size of a part are changed like any key" {
+    let page = "\"One\"\nbar y=region x=sum(sales)\npart beside \"By product\" wide=1/3\nbar y=product x=sum(sales)\npart \"Last\"\nbar x=region y=count()\nfoot \"Without tax.\""
+    let flat = page.replace("\n", " | ")
+    assert after(page, "3: wide=1/2") == flat.replace("wide=1/3", "wide=1/2") && still_draws(page, "3: wide=1/2")
+    assert after(page, "3: above") == flat.replace("part beside", "part above") && still_draws(page, "3: above")
+    assert after(page, "3: high=.5").contains("high=.5") && still_draws(page, "3: high=.5")
+    assert after(page, "3: -wide") == flat.replace(" wide=1/3", "")
+    assert after(page, "3: -beside") == flat.replace("part beside", "part")
+    // A part goes with what is in it, and the small print stays.
+    assert after(page, "-3") == flat.replace("part beside \"By product\" wide=1/3 | bar y=product x=sum(sales) | ", "")
+    assert after(page, "-5").ends_with("x=sum(sales) | foot \"Without tax.\"")
+}
+
+test "pictures on one axis are drawn once, on a phone too" {
+    let spec = "$KILN_MAIN\npart \"Pots\"\nbar x=hour y=sum(pots)"
+    for w in [720.0f64, 360.0] { assert [q.clone() for q in kiln_page(spec, w).split("\"t\":\"Pots\"")].len() == 2 }
+}

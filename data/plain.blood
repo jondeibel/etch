@@ -58,8 +58,13 @@ priv fn kind_of(ls: Vec<str>) -> Form {
     if is_mermaid(head) { return .Mermaid }
     if among(["graph", "flowchart", "digraph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2"], head) || first.starts_with("strict digraph") { return .Arrows }
     if ls.count({ l => l.contains("[") && access_row(l).is_some() }) * 10 >= n * 6 { return .Access }
+    // `at,ms` over `2026-12-17 20:17:05,203` is a table: a time with its milliseconds looks the same, but a log has no line of names over it.
+    if n >= 2 && stamp(ls[0]) == 0 && ls[1..n].all({ l => stamp(l) == 0 || stamp(l) == l.len() }) { let k = count_of(ls[0], ","); if k > 0 && ls.all({ l => count_of(l, ",") == k }) && ls[0].split(",").all({ t => t.trim() != "" && !is_figure(t.trim()) }) { return .Table } }
     // The indented rest of an error says nothing about the kind of file.
-    if ls.count({ l => stamp(l) > 0 }) * 10 >= ls.count({ l => l.byte(0) > 32 }) * 6 && stamp(ls[0]) + (if n > 1 { stamp(ls[1]) } else { 0 }) > 0 { return .Log }
+    // A table with the time in front says so in its first line.
+    let marks = count_of(ls[0], ",")
+    let table = n > 2 && marks > 0 && stamp(ls[0]) == 0 && ls[0].split(",").all({ t => t.trim() != "" && t.len() < 40 }) && ls.all({ l => count_of(l, ",") == marks })
+    if !table && ls.count({ l => stamp(l) > 0 }) * 10 >= ls.count({ l => l.byte(0) > 32 }) * 6 && stamp(ls[0]) + (if n > 1 { stamp(ls[1]) } else { 0 }) > 0 { return .Log }
     if n >= 2 && [",", ";", "\t"].any({ d => let k = count_of(ls[0], d); k > 0 && ls.all({ l => count_of(l, d) == k }) }) { return .Table }
     if ls.count({ l => TIPS.any({ t => l.contains(" $t ") }) }) * 10 >= n * 6 { return .Arrows }
     let told = [l.clone() for l in ls if !l.trim().starts_with("#")]
@@ -387,7 +392,7 @@ priv fn commits(ls: [str]) -> Option<str> {
             files.push("{\"path\":${js(bits[2])},\"lines\":${a + z},\"added\":$a,\"removed\":$z}")
             continue
         }
-        if bits.len() >= 2 && bits[0].len() <= 4 { files.push("{\"path\":${js(bits[bits.len() - 1])},\"change\":${js(match bits[0][0..1] { "A" => "added", "D" => "deleted", "R" => "renamed", _ => "changed" })}}"); continue }
+        if bits.len() >= 2 && bits[0].len() <= 4 { files.push("{\"path\":${js(bits[bits.len() - 1])},\"change\":${js(match if bits[0] == "" { 0 } else { bits[0].byte(0) } { 65 => "added", 68 => "deleted", 82 => "renamed", _ => "changed" })}}"); continue }
         if l.starts_with(" ") { if spot(l, " | ") is .Some(k) { files.push("{\"path\":${js(l[0..k].trim())},\"lines\":${std.num.parse_f64(first_word(l[k + 3..l.len()].trim(), 0)) ?? 0.0}}") } }
     }
     if head != "" { out.push(commit_json(head, said, files)) }
@@ -418,7 +423,7 @@ priv fn said_only(l: str) -> str {
     let quote: u8 = 0
     for i in 0..b.len {
         if quote != 0 { if b[i] == quote { quote = 0 }; continue }
-        if (b[i] == '"' || b[i] == '\'') && (i == 0 || " [{(,:=".contains(l[i - 1..i])) { quote = b[i]; continue }
+        if (b[i] == '"' || b[i] == '\'') && (i == 0 || b[i - 1] < 128 && " [{(,:=".contains(l[i - 1..i])) { quote = b[i]; continue }
         if b[i] == '#' && (i == 0 || b[i - 1] == ' ') { return l[0..i].trim_end().clone() }
     }
     l.clone()

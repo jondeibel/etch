@@ -13,21 +13,30 @@ priv const LONELY: f64 = 0.15
 /// The layers as they are drawn, and what to tell the agent.
 pub struct Edited { pub layers: Vec<Layer>, pub told: Vec<str> = [] }
 
-pub fn edited(d: data.Data, layers: [Layer]) -> Edited {
-    let as_is = Edited { layers: layers.to_vec() }
+pub fn edited(d: data.Data, given: [Layer], notes: [Layer]) -> Edited {
+    let layers = if in_fractions(given, notes) { given.to_vec() } else { changes_in_percent(d, given) }
+    let as_is = Edited { layers: layers.clone() }
+    if trend_over(layers) is .Some(two) { return Edited { layers: two } }
     let marks = [1u64 for l in layers if l.mark != .Rule && l.mark != .Text].len()
     if marks != 1 || layers.any({ l => l.kids.len() > 0 || l.bare || l.drew || l.live || l.has(.Play) || l.has(.Z) || l.runs.len() > 0 }) { return as_is }
     let out: Vec<Layer> = []
     let told: Vec<str> = []
+    // Where the picture is about a limit or one stretch of the line, the readings themselves are what counts.
+    let limits = notes.any({ n => stretched(n) }) || layers.any({ l => (l.mark == .Rule || l.mark == .Box) && l.has(.Y) || stretched(l) })
     for l in layers {
+        if l.mark == .Dot { for t in with_trend(d, l, mut told) { out.push(t.clone()) }; continue }
+        if l.mark == .Bar && l.chans.any({ c => chan_calls(c, "season") }) { for t in with_reach(l) { out.push(t.clone()) }; continue }
         if l.mark != .Line && l.mark != .Bar { out.push(l.clone()); continue }
         let q = without_strays(d, l, mut told)
-        let two = if q.mark == .Line { calmed(d, q, mut told) } else { part_done(d, q, mut told) }
+        // The average of a full cycle stays beside a limit or a stretch: it is no smoothing that would hide what they are about.
+        let two = if q.mark == .Line { calmed(d, q, limits, mut told) } else { part_done(d, q, mut told) }
+        if q.mark == .Line && limits && two.len() == 1 { two = part_done(d, q, mut told) }
         for t in two { out.push(t.clone()) }
     }
     Edited { layers: move out, told: move told }
 }
 
+priv fn stretched(l: Layer) -> bool { l.span.any({ c => c.to.is_some() }) || l.mark != .Line && l.chans.any({ c => (c.key == .X || c.key == .Y) && c.to.is_some() }) }
 priv fn untouched(l: Layer) -> bool { let w = l.wear; w.words.len() == 0 && w.round < 0.0 && w.thick == 0.0 && w.fade == 0.0 && w.tint == "" && w.to == "" }
 
 /// The column a key goes by when it is a date as it stands, or dates gathered into weeks, months or years.
@@ -72,7 +81,7 @@ priv fn without_strays(d: data.Data, l: Layer, mut told: Vec<str>) -> Layer {
 priv fn both_tests(old: Option<Expr>, move now: Expr) -> Expr { if old is .Some(f) { .Two { op: .And, a: Box.new(f.clone()), b: Box.new(now) } } else { now } }
 
 /// One line that shakes from reading to reading steps back behind its own trend.
-priv fn calmed(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
+priv fn calmed(d: data.Data, l: Layer, limits: bool, mut told: Vec<str>) -> Vec<Layer> {
     let plain: Vec<Layer> = [l.clone()]
     if !untouched(l) || l.has(.Color) || l.has(.By) || l.has(.Each) || l.has(.Size) || l.has(.Sort) || l.has(.Focus) || l.has(.Label) || l.polar || l.wind.is_some() || l.moving { return plain }
     let .Some(y) = l.chan(.Y) else { return plain }
@@ -82,8 +91,22 @@ priv fn calmed(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
     let (Option.Some(rx), Option.Some(ry)) = (r.x.clone(), r.y.clone()) else { return plain }
     if ry.kind != .Num || rx.kind == .Text || rx.kind == .Flag || r.x2.is_some() || r.y2.is_some() || distinct(series(r)) > 1 { return plain }
     let ids: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(rx.nums[i]) && std.f64.is_finite(ry.nums[i])]
-    if ids.len() < MANY { return plain }
+    if ids.len() < 16 { return plain }
     ids.sort_by({ a, b => order(rx.nums[a], rx.nums[b]) })
+    // What goes up and down with the seasons is read by the average over a full year, and so for weeks and days.
+    if rx.kind == .Time { if cycle_pace(rx.nums) is .Some(p) { if keeps_step([rx.nums[i] for i in ids], [ry.nums[i] for i in ids], p) {
+        let faint = l.clone()
+        step_back(mut faint)
+        let trend = l.clone()
+        for c in mut trend.chans { if c.key == .Y { c.vals = [Expr.Call { f: "trend", args: [y.vals[0].clone()] }] } }
+        trend.wear.thick = 3.0
+        trend.wear.tint = "s1"
+        trend.quote = ""
+        trend.echo = true
+        told.push("the thick line is the ${p.name}, which takes the regular ups and downs out; `thick=2` draws the readings alone")
+        return [move faint, move trend]
+    } } }
+    if ids.len() < MANY || limits { return plain }
     let hops: Vec<f64> = [std.f64.abs(ry.nums[ids[i]] - ry.nums[ids[i - 1]]) for i in 1..ids.len()]
     hops.sort_by({ a, b => order(a, b) })
     let tall: Vec<f64> = [ry.nums[i] for i in ids]
@@ -101,7 +124,7 @@ priv fn calmed(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
     trend.quote = ""
     trend.echo = true
     told.push("the readings are faint behind their trend, because they jump up and down; `thick=2` draws them as a plain line")
-    [move faint, move trend]
+    [faint, move trend]
 }
 priv fn series(r: Ready) -> Vals { numbers([k.to_f64() for k in series_of(r, true)], "") }
 
@@ -153,6 +176,22 @@ priv fn starred(mut rs: Vec<Ready>, mut s: Said) {
     }
 }
 
+/// Small pictures from which on nobody can say any more which of them is ahead.
+priv const GRID: u64 = 6
+/// A panel for each of many things makes the reader carry figures from one to the next. One picture with all of them says which stand out.
+priv fn one_view_first(rs: Vec<Ready>, mut s: Said) {
+    if rs.count({ r => r.mark != .Rule && r.mark != .Text }) != 1 { return }
+    for r in rs {
+        let (Option.Some(e), Option.Some(y)) = (r.each.clone(), r.y.clone()) else { continue }
+        if r.mark != .Line && r.mark != .Area && r.mark != .Bar || r.by.is_some() || r.focus.len() > 0 || r.polar || r.place == .Map || y.kind != .Num { continue }
+        let n = distinct(e)
+        if n < GRID || (if r.color is .Some(c) { distinct(c) > 3 } else { false }) { continue }
+        // Only words that can be used as they stand are worth saying.
+        let such = if y.col == "" || e.col == "" { "" } else { ", such as `bar y=${tick(e.col)} x=${if y.adds { "sum" } else { "avg" }}(${tick(y.col)})`" }
+        add(mut s.look, "$n small pictures are hard to compare with each other; where the question is which stands out, draw all in one first$such with `vs=` a target or an earlier value, and give only those one or two a chart of their own below it")
+    }
+}
+
 /// Names in focus have a colour even when they are too small to get one of the few there are.
 priv fn lit_up(mut p: Paint, r: Ready) {
     let .Some(c) = r.color else { return }
@@ -178,10 +217,16 @@ priv fn headline(s: Said, rs: [Ready], lead: u64) -> str {
     t = t.split(", then ")[0].clone()
     // What stands in brackets is for who wants to check.
     if t.ends_with(")") { t = t.split(" (")[0].clone() }
-    if t.len() == 0 || t.len() > TITLE_MOST { return "" }
+    if t.len() == 0 || place.long_as(t) > TITLE_MOST { return "" }
     let b = std.bytes.of_str(t)
     if !(b[0] >= 65 && b[0] <= 90 || b[0] >= 97 && b[0] <= 122 || b[0] >= 128) || t.starts_with("Peaks ") { return "" }
-    "${upper(t[0..1])}${t[1..t.len()]}"
+    if keeps_small(t) { t } else { big_first(t) }
+}
+/// kWh, pH and iPhone are written that way at the start of a line as well.
+priv fn keeps_small(t: str) -> bool {
+    let first = t.split(" ")[0].replace(",", "")
+    let b = std.bytes.of_str(first)
+    b.len() > 1 && b[0] >= 97 && b[0] <= 122 && b.any({ c => c >= 65 && c <= 90 })
 }
 priv fn one_of_five(m: Mark) -> bool { m == .Line || m == .Bar || m == .Area || m == .Dot || m == .Cell }
 
@@ -206,4 +251,52 @@ priv fn plain_mean(xs: [f64]) -> f64 {
     if step >= 1.0 { return std.f64.round(mean) }
     let k = std.f64.round(1.0 / step)
     std.f64.round(mean * k) / k
+}
+
+/// Many readings over time, one dot each, get the way they go drawn through them, and step back behind it.
+priv const TREND_FROM: u64 = 40
+priv fn with_trend(d: data.Data, l: Layer, mut told: Vec<str>) -> Vec<Layer> {
+    let plain: Vec<Layer> = [l.clone()]
+    if !untouched(l) || l.place != .Free || l.polar || l.wind.is_some() || l.moving || l.has(.Each) || l.has(.By) || l.has(.Size) || l.has(.Focus) || l.has(.Label) || l.has(.Tip) || l.vs.is_some() { return plain }
+    let .Some(y) = l.chan(.Y) else { return plain }
+    if y.vals.len() != 1 || y.to.is_some() || has_window(y.vals[0]) || has_agg(y.vals[0]) || !l.has(.X) { return plain }
+    let s = Said.new()
+    let r = try { ready(d, l, .None, .None, mut s)? } catch { Fault.Say { .. } => return plain }
+    let (Option.Some(rx), Option.Some(ry)) = (r.x.clone(), r.y.clone()) else { return plain }
+    if ry.kind != .Num || rx.kind != .Time || r.x2.is_some() || r.y2.is_some() || r.n < TREND_FROM { return plain }
+    let groups: Vec<str> = []
+    if r.color is .Some(c) {
+        if c.kind != .Text { return plain }
+        // Each colour needs enough of its own to go anywhere.
+        let own: Map<str, u64> = Map.new()
+        for i in 0..r.n { if !std.f64.is_nan(c.nums[i]) { let t = say_at(c, i); own.insert(t.clone(), (own.get_cloned_str(t) ?? 0) + 1) } }
+        groups = [k.clone() for k in own.keys() if (own.get_cloned_str(k) ?? 0) >= 15]
+        if groups.len() == 0 || own.keys().len() > 5 { return plain }
+        if groups.len() < own.keys().len() && l.chan(.Color) is .Some(q) { if q.vals.len() != 1 { return plain } }
+    }
+    // Before and after have an average each, which a trend would only blur.
+    if has_levels(r) { return plain }
+    // Readings that already lie on a line show their own way.
+    let ids: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(ry.nums[i]) && std.f64.is_finite(rx.nums[i])]
+    let of: Vec<f64> = if r.color is .Some(c) { c.nums.clone() } else { Vec.filled(r.n, 0.0) }
+    ids.sort_by({ a, b => if of[a] != of[b] { order(of[a], of[b]) } else { order(rx.nums[a], rx.nums[b]) } })
+    // Noise turns back at two readings of three, a line at hardly any.
+    let (turns, all): (u64, u64) = (0, 0)
+    for i in 2..ids.len() {
+        let (a, b, c) = (ids[i - 2], ids[i - 1], ids[i])
+        if of[a] != of[c] { continue }
+        all += 1
+        if (ry.nums[b] - ry.nums[a]) * (ry.nums[c] - ry.nums[b]) < 0.0 { turns += 1 }
+    }
+    if turns * 10 < all * 3 { return plain }
+    let faint = l.clone()
+    let trend = l.clone()
+    trend.mark = .Line
+    for c in mut trend.chans { if c.key == .Y { c.vals = [Expr.Call { f: "smooth", args: [y.vals[0].clone()] }] } }
+    trend.wear.thick = 3.0
+    trend.quote = ""
+    trend.echo = true
+    if l.chan(.Color) is .Some(q) { if r.color is .Some(c) { if groups.len() < distinct(c) { let some: Expr = .Two { op: .Eq, a: Box.new(q.vals[0].clone()), b: Box.new(Expr.Quote(groups[0].clone())) }; for g in groups[1..groups.len()] { some = .Two { op: .Or, a: Box.new(some.clone()), b: Box.new(Expr.Two { op: .Eq, a: Box.new(q.vals[0].clone()), b: Box.new(Expr.Quote(g.clone())) }) } }; trend.filter = .Some(both_tests(trend.filter, move some)) } } }
+    told.push("a trend runs through the dots; `opacity=1` draws the dots alone")
+    [faint, move trend]
 }

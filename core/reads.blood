@@ -1,0 +1,141 @@
+/// Whether names that look like times are times: a player called May, a product Q3, a size of 8:30. What the column is called and what stands beside it decide, and `name(col)` or `time(col)` says otherwise.
+namespace core
+
+priv const TIMELY: [str; 44] = ["month", "months", "mon", "date", "day", "week", "wk", "quarter", "qtr", "period", "when", "time", "year", "yr", "fy", "season", "fiscal", "hour", "term", "semester", "half", "sprint", "phase", "stage", "round", "start", "end", "since", "until", "due", "birthday", "departure", "arrival", "weekday", "timestamp", "moment", "deadline", "slot", "daytime", "minute", "started", "ended", "opened", "closed"]
+/// Things that have names of their own and are no times.
+priv const THINGS: [str; 101] = ["person", "people", "firstname", "surname", "lastname", "fullname", "nickname", "forename", "player", "employee", "customer", "client", "user", "username", "member", "student", "pupil", "teacher", "driver", "rider", "runner", "winner", "author", "artist", "owner", "seller", "salesperson", "agent", "staff", "worker", "colleague", "friend", "kid", "child", "baby", "girl", "boy", "woman", "man", "patient", "guest", "host", "waiter", "contact", "candidate", "singer", "actor", "nurse", "doctor", "manager", "team", "club", "shop", "store", "town", "city", "village", "street", "product", "model", "make", "brand", "car", "vehicle", "size", "sku", "room", "gate", "seat", "shelf", "machine", "device", "engine", "part", "component", "horse", "dog", "cat", "pet", "ship", "boat", "hurricane", "storm", "question", "quartile", "quantile", "heading", "tag", "element", "type", "kind", "class", "variant", "sensor", "well", "cell", "building", "zone", "lens", "chip", "plane"]
+/// Times of the year that people and products are called after.
+priv const GIVEN: [str; 11] = ["april", "may", "june", "july", "august", "jan", "summer", "autumn", "winter", "spring", "fall"]
+
+/// What a column is by its name: 1 for times, -1 for things, 0 where it doesn't say. The last word weighs most: a `model year` is a year.
+priv fn name_tells(name: str) -> i64 {
+    let ws = [if w.len() > 3 && w.ends_with("s") && !w.ends_with("ss") && w != "lens" { w[0..w.len() - 1].clone() } else { w.clone() } for w in plain_words(pretty(name).replace("_", " "))]
+    if ws.len() == 0 { return 0 }
+    let last = ws[ws.len() - 1].clone()
+    if one_of(last, TIMELY) { return 1 }
+    if one_of(last, THINGS) || last == "name" && ws.len() > 1 && one_of(ws[ws.len() - 2], ["first", "last", "full", "given", "family", "nick", "user"]) { return -1 }
+    if ws.any({ w => one_of(w, THINGS) }) { return -1 }
+    if ws.any({ w => one_of(w, TIMELY) }) { return 1 }
+    0
+}
+
+/// `Q3`, `H1` and `W12` alone: how long such a stretch would be, counted as in `length_of`.
+priv fn code_of(l: str) -> i64 {
+    let w = lower(l.trim())
+    if w.len() < 2 || w.len() > 3 || w.byte(0) >= 128 || !is_number(w[1..w.len()]) { return 0 }
+    match w[0..1] { "q" => 6, "h" => 7, "w" => 4, _ => 0 }
+}
+
+/// How long the steps of a column of times are: 3 for days, 5 for months, 6 for quarters, 7 for halves, 8 for years; 0 for no times.
+priv fn length_of(c: data.Col) -> i64 {
+    if c.kind == .Time { return match grain_of(c.nums) { .Year => 8, .Quarter => 6, .Month => 5, _ => 3 } }
+    let ws = plain_words(pretty(c.name).replace("_", " "))
+    if ws.len() == 0 { return 0 }
+    match ws[ws.len() - 1] { "date" => 3, "month" => 5, "quarter" => 6, "half" => 7, _ => 0 }
+}
+
+/// Whether at one time of another column there are several of these, which a month or a quarter can't be.
+priv fn beside_times(s: data.Set, k: u64, long: i64) -> bool {
+    for j in 0..s.cols.len() {
+        let c = s.cols[j]
+        if j == k || c.hid || c.aid || c.run { continue }
+        let n = length_of(c)
+        if n == 0 || n > long { continue }
+        let seen: Set<str> = Set.new()
+        let at: Set<str> = Set.new()
+        for i in 0..std.num.min(s.rows, 5000) { let t = true_cell(c, i); let w = true_cell(s.cols[k], i); if t != "" && w != "" { seen.insert("$t|$w"); at.insert(t) } }
+        if at.len() > 1 && seen.len() * 2 >= at.len() * 3 { return true }
+    }
+    false
+}
+
+/// How a column is to be read, and what to say of it.
+priv fn reading_of(s: data.Set, k: u64) -> (data.Told, str) {
+    let c = s.cols[k]
+    let named = name_tells(c.name)
+    if named > 0 || c.hid && c.true_texts.len() == 0 { return (.Plain, "") }
+    let q = c.name.clone()
+    let names = (data.Told.Names, "the values of $q are names and not times (${ticked("time", c.name)} if they are times)")
+    let times = (data.Told.Plain, "the values of $q are times (${ticked("name", c.name)} if they are names)")
+    if c.kind == .Num { return if c.clock == 2 && named < 0 { names } else { (.Plain, "") } }
+    if c.kind != .Text { return (.Plain, "") }
+    let seen: Map<str, u64> = Map.new()
+    for t in (if c.hid { c.true_texts.view_of() } else { c.texts.view_of() }) { let w = t.trim(); if w == "" { continue }; if seen.lookup(w).is_none() { if seen.len() >= 60 || !says_time(w) { return (.Plain, "") }; seen.insert(w.clone(), 0) } }
+    let levels = seen.keys()
+    if levels.len() == 0 { return (.Plain, "") }
+    let codes: Vec<i64> = [code_of(l) for l in levels]
+    let given = levels.len() <= 6 && levels.all({ l => one_of(lower(l), GIVEN) })
+    if codes.all({ n => n > 0 }) {
+        if named < 0 { return names }
+        let long: i64 = 0
+        for n in codes { long = std.num.max(long, n) }
+        return if beside_times(s, k, long) { names } else { times }
+    }
+    if given {
+        if named < 0 || beside_times(s, k, 5) { return names }
+        // A time that comes after a later one is rather a person.
+        let at: Vec<f64> = [natural_rank(l) ?? 0.0 for l in levels]
+        let on = levels.len() > 1 && lower(c.name) != "name" && Vec.from_fn(at.len() - 1, { i => i }).all({ i => at[i] < at[i + 1] })
+        return if on { times } else { names }
+    }
+    // A thing that is called February or Q1 2024 is most likely none.
+    if named < 0 && levels.all({ l => is_calendar_word(lower(l)) || std.bytes.of_str(l).count({ b => b >= 48 && b <= 57 }) >= 4 }) { return times }
+    (.Plain, "")
+}
+/// `time(col)`; a name of several words can stand in it as it is, since backticks end the code in a reply.
+priv fn ticked(f: str, name: str) -> str { "`$f($name)`" }
+
+priv fn one_of_bytes(b: u8, s: str) -> bool { std.bytes.of_str(s).contains(b) }
+
+/// Takes `time(col)` and `name(col)` out of the lines and gives back what they said.
+priv fn take_readings(mut lines: Vec<str>, cols: Vec<str>) -> Vec<(str, data.Told)> {
+    let out: Vec<(str, data.Told)> = []
+    for l in mut lines {
+        let from: u64 = 0
+        let done = ""
+        let (quoted, brace) = (false, false)
+        let i: u64 = 0
+        while i < l.len() {
+            let b = l.byte(i)
+            // In a title only what stands in braces is a formula.
+            if b == 34 { quoted = !quoted; brace = false }
+            if b == 123 { brace = true }
+            if b == 125 { brace = false }
+            if !one_of_bytes(b, "tTnN") || quoted && !brace || i + 6 >= l.len() || l.byte(i + 1) >= 128 || l.byte(i + 2) >= 128 || l.byte(i + 3) >= 128 || l.byte(i + 4) != 40 { i += 1; continue }
+            let word = lower(l[i..i + 5])
+            let free = i == 0 || !(({ let b = l.byte(i - 1); b == 95 || b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 128 }))
+            if !free || word != "time(" && word != "name(" { i += 1; continue }
+            let tail = lower(l[i + 5..l.len()])
+            // The longest column whose name stands there, with or without backticks.
+            let (col, wide) = ("", 0u64)
+            for n in cols { for w in [lower(n), "`${lower(n)}`"] {
+                let t = tail.trim_start()
+                if n.len() < col.len() || !t.starts_with(w) || !t[w.len()..t.len()].trim_start().starts_with(")") { continue }
+                col = n.clone()
+                let after = t[w.len()..t.len()]
+                wide = tail.len() - after.trim_start().len() + 1
+            } }
+            if col == "" { i += 5; continue }
+            out.push((lower(col), if word == "time(" { data.Told.Times } else { data.Told.Levels }))
+            done.push("${l[from..i]}${tick(col)}")
+            i += 5 + wide
+            from = i
+        }
+        if from > 0 { l = "$done${l[from..l.len()]}" }
+    }
+    out
+}
+
+/// Notes in the columns that a picture may use how they are to be read.
+priv fn settle_readings(mut d: data.Data, spec: str, told: Vec<(str, data.Told)>) {
+    let all = lower(spec)
+    for s in 0..d.sets.len() { for k in 0..d.sets[s].cols.len() {
+        let name = lower(d.sets[s].cols[k].name)
+        if name == "" || !all.contains(name) { continue }
+        let said = [t.1 for t in told if t.0 == name]
+        let (reads, why) = if said.len() > 0 { (said[said.len() - 1], "") } else { reading_of(d.sets[s], k) }
+        if reads == .Plain && why == "" { continue }
+        d.sets[s].cols[k].reads = reads
+        d.sets[s].cols[k].reads_as = why
+    } }
+}

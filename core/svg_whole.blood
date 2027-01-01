@@ -1,0 +1,287 @@
+/// Hands a drawing to the page as it was made: every gradient, clip, shadow and motion in it stays. What isn't part of a drawing is left behind, and colours are
+/// named so that the page can turn them for a dark background.
+namespace core
+
+priv const KEPT_TAGS: str = " g svg path rect circle ellipse line polyline polygon use defs symbol lineargradient radialgradient stop clippath mask pattern marker filter fegaussianblur feoffset femerge femergenode feflood fecomposite feblend fecolormatrix fedropshadow feturbulence fecomponenttransfer fefuncr fefuncg fefuncb fefunca femorphology animate animatetransform animatemotion mpath text tspan "
+priv const KEPT_WORDS: str = " d x y x1 y1 x2 y2 cx cy r rx ry dx dy width height points transform fill fill-opacity fill-rule clip-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset opacity id href offset stop-color stop-opacity gradientunits gradienttransform spreadmethod fx fy fr patternunits patterncontentunits patterntransform viewbox preserveaspectratio clip-path clippathunits mask maskunits maskcontentunits marker-start marker-mid marker-end markerwidth markerheight markerunits refx refy orient filter filterunits primitiveunits in in2 result stddeviation flood-color flood-opacity type values operator mode k1 k2 k3 k4 radius basefrequency numoctaves seed stitchtiles tablevalues slope intercept attributename from to by begin dur repeatcount keytimes keysplines calcmode path rotate additive pathlength vector-effect paint-order mix-blend-mode visibility font-size font-weight text-anchor letter-spacing "
+priv const PAINTS: [str; 5] = ["fill", "stroke", "stop-color", "flood-color", "color"]
+
+// ---- Style sheets
+
+/// `.a, rect { fill: red }` as the selector and what it says, in the order they were written.
+priv fn rules_in(css: str) -> Vec<(str, Vec<(str, str)>)> {
+    let out: Vec<(str, Vec<(str, str)>)> = []
+    let i: u64 = 0
+    while i < css.len() {
+        let open = next_at(css, "{", i)
+        if open >= css.len() { break }
+        let head = css[i..open].trim().clone()
+        if head.starts_with("@") {
+            // What only holds for some screens is left to Etch.
+            let deep: u64 = 1
+            let k = open + 1
+            while k < css.len() && deep > 0 { if css.byte(k) == 123 { deep += 1 }; if css.byte(k) == 125 { deep -= 1 }; k += 1 }
+            i = k
+            continue
+        }
+        let shut = next_at(css, "}", open)
+        let says = declared(css[open + 1..shut])
+        for one in head.split(",") { let parts: Vec<str> = [p.clone() for p in one.replace(">", " ").trim().split(" ") if p != ""]; if parts.len() > 0 { out.push((parts[parts.len() - 1].clone(), says.clone())) } }
+        i = shut + 1
+    }
+    out
+}
+priv fn declared(t: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for one in t.split(";") {
+        let k = next_at(one, ":", 0)
+        if k >= one.len() { continue }
+        let name = lower(one[0..k].trim())
+        let raw = one[k + 1..one.len()].clone()
+        let rest = raw.replace("!important", "")
+        let said = rest.trim().clone()
+        if said.starts_with("var(") { let c = next_at(said, ",", 0); if c >= said.len() { continue }; said = said[c + 1..said.len() - 1].trim().clone() }
+        if name == "font" {
+            for w in said.split(" ") { if w.ends_with("px") || w.contains("px/") { out.push(("font-size", w.clone())) }; if one_of(lower(w), ["bold", "600", "700", "800", "900"]) { out.push(("font-weight", "700")) } }
+            continue
+        }
+        if name != "" && said != "" { out.push((name, said)) }
+    }
+    out
+}
+priv fn chosen(sel: str, n: Leaf) -> bool {
+    let names: Vec<str> = [c.clone() for c in n.get("class").split(" ")]
+    let i: u64 = 0
+    let any = false
+    while i < sel.len() {
+        let own = sel.byte(i)
+        let from = if own == 46 || own == 35 { i + 1 } else { i }
+        let j = from
+        while j < sel.len() && sel.byte(j) != 46 && sel.byte(j) != 35 && sel.byte(j) != 58 { j += 1 }
+        if j < sel.len() && sel.byte(j) == 58 { return false }
+        let word = sel[from..j]
+        if own == 46 { if !names.contains(word) { return false } } else if own == 35 { if n.get("id") != word { return false } } else if word != "*" && lower(word) != lower(n.tag) { return false }
+        any = true
+        i = std.num.max(j, i + 1)
+    }
+    any
+}
+priv fn css_in(n: Leaf, mut out: str) { if lower(n.tag) == "style" { out.push(n.text); out.push("\n") }; for k in n.kids { css_in(k, mut out) } }
+/// Writes what style sheets and `style="…"` say onto the tags themselves, where a style wins over an attribute.
+priv fn dressed(n: Leaf, rules: [(str, Vec<(str, str)>)]) -> Leaf {
+    let own: Vec<(str, str)> = []
+    if n.get("class") != "" || rules.len() > 0 { for r in rules { if chosen(r.0, n) { for q in r.1 { own.push(q.clone()) } } } }
+    for q in declared(n.get("style")) { own.push(q.clone()) }
+    let at = n.at.clone()
+    for q in own { at.retain({ p => p.0 != q.0 }); at.push(q.clone()) }
+    at.retain({ p => p.0 != "style" && p.0 != "class" })
+    waved(Leaf { tag: n.tag.clone(), at, kids: [dressed(k, rules) for k in n.kids], text: n.text.clone() })
+}
+pub fn styled_tree(n: Leaf) -> Leaf { let css = ""; css_in(n, mut css); dressed(n, rules_in(css)) }
+
+priv const WORN_LOOKS: [str; 9] = ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "font-size", "font-weight", "text-anchor"]
+/// What the groups around each named piece say about its looks.
+pub fn group_looks(n: Leaf, had: [(str, str)], mut out: Vec<(str, Vec<(str, str)>)>) {
+    let id = n.get("id")
+    if id != "" && had.len() > 0 { out.push((id, had.to_vec())) }
+    let now: Vec<(str, str)> = had.to_vec()
+    for q in n.at { if one_of(q.0, WORN_LOOKS) { now.retain({ p => p.0 != q.0 }); now.push(q.clone()) } }
+    for k in n.kids { group_looks(k, now, mut out) }
+}
+/// A piece that is used again loses what the group it was made in says, and is black. Whoever wrote the colour on the group meant the piece, so it goes along unless the new place says something else.
+pub fn with_looks(n: Leaf, had: [str], around: [(str, Vec<(str, str)>)]) -> Leaf {
+    let at = n.at.clone()
+    let now: Vec<str> = had.to_vec()
+    for q in n.at { if one_of(q.0, WORN_LOOKS) { now.push(q.0.clone()) } }
+    if lower(n.tag) == "use" {
+        let id = pointed_id(if n.get("href") != "" { n.get("href") } else { n.get("xlink:href") })
+        for q in around { if q.0 == id { for p in q.1 { if !now.contains(p.0) { at.push(p.clone()) } }; break } }
+    }
+    Leaf { tag: n.tag.clone(), at, kids: [with_looks(k, now, around) for k in n.kids], text: n.text.clone() }
+}
+
+// ---- Colours by name
+
+/// A colour as the page takes it: `ink` and `surface` turn with the page, `#rrggbb` or `#rrggbbaa` is a colour of the drawing, `none` is nothing.
+pub fn art_paint(t: str) -> str {
+    let s = lower(t.trim())
+    if data_tone(s).is_some() { return s }
+    if one_of(s, ["", "none", "transparent"]) { return "none" }
+    if one_of(s, ["ink", "text", "black", "currentcolor", "context-stroke", "context-fill"]) { return "ink" }
+    if one_of(s, ["paper", "surface", "white", "background"]) { return "surface" }
+    if one_of(s, ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "soft", "land", "axis", "other", "bad"]) { return s }
+    if s.starts_with("rgb") || s.starts_with("hsl") {
+        let v = numbers_in(s)
+        if v.len() < 3 { return "#8c8c8c" }
+        let c = if s.starts_with("hsl") { from_hsl(v[0], v[1] / 100.0, v[2] / 100.0) } else { (v[0], v[1], v[2]) }
+        let base = "#${two_hex(c.0)}${two_hex(c.1)}${two_hex(c.2)}"
+        return if v.len() > 3 && v[3] < 1.0 { "$base${two_hex(v[3] * 255.0)}" } else { base }
+    }
+    let alpha = if !s.is_ascii() { "" } else if s.starts_with("#") && s.len() == 9 { s[7..9].clone() } else if s.starts_with("#") && s.len() == 5 { "${s[4..5]}${s[4..5]}" } else { "" }
+    if colour_of(s) is .Some(h) { "$h$alpha" } else { "#8c8c8c" }
+}
+priv fn from_hsl(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
+    let a = s * std.f64.min(l, 1.0 - l)
+    (hsl_part(h, a, l, 0.0), hsl_part(h, a, l, 8.0), hsl_part(h, a, l, 4.0))
+}
+priv fn hsl_part(h: f64, a: f64, l: f64, n: f64) -> f64 { let k = n + h / 30.0; let q = k - std.f64.floor(k / 12.0) * 12.0; 255.0 * (l - a * std.f64.max(-1.0, std.f64.min(std.f64.min(q - 3.0, 9.0 - q), 1.0))) }
+
+// ---- What is ground and what is a thing
+
+/// How light a colour is and how strong, both from 0 to 1.
+priv fn shade_of(t: str) -> Option<(f64, f64)> {
+    let c = solid_paint(t)
+    if !c.starts_with("#") { return .None }
+    let (r, g, b) = (hex_pair(c, 1), hex_pair(c, 3), hex_pair(c, 5))
+    .Some((0.3 * r + 0.59 * g + 0.11 * b, std.f64.max(r, std.f64.max(g, b)) - std.f64.min(r, std.f64.min(g, b))))
+}
+/// White on a thing is white, not the paper of the page.
+priv fn solid_paint(t: str) -> str { let c = art_paint(t); if c == "surface" && one_of(lower(t.trim()), ["white", "background"]) { "#ffffff" } else { c } }
+/// A plain fill that is next to white is empty like the paper, and turns with the page as the ground does.
+priv fn plane_paint(t: str, grounds: [str]) -> str {
+    let c = art_paint(t)
+    if one_of("+${lower(t.trim())}", grounds) { return if c == "surface" { "#ffffff" } else { c } }
+    if !c.starts_with("#") { return c }
+    if one_of(lower(t.trim()), grounds) || (if shade_of(t) is .Some(q) { q.0 > 0.86 && q.1 < 0.06 } else { false }) { "g$c" } else { c }
+}
+/// The fills of what lies behind everything, such as sky, soil and walls: muted, and running across the paper or pale and up against its edge. On a dark page they turn dark, while a thing stays as light or dark as it is, because that can be what the drawing is about.
+priv fn find_grounds(mut art: Art, named: [(str, Leaf)]) -> Vec<str> {
+    let tally: Map<str, f64> = Map.new()
+    let p = art.box
+    let all = p.w * p.h
+    let (dx, dy) = (p.w * 0.035, p.h * 0.035)
+    for q in art.shapes {
+        if q.paint == "none" || q.raw == "" { continue }
+        let (l, t, r, b) = (std.f64.max(q.box.x, p.x), std.f64.max(q.box.y, p.y), std.f64.min(q.box.x + q.box.w, p.x + p.w), std.f64.min(q.box.y + q.box.h, p.y + p.h))
+        if r <= l || b <= t { continue }
+        let part = (r - l) * (b - t) / all
+        let (left, right, up, down) = (l <= p.x + dx, r >= p.x + p.w - dx, t <= p.y + dy, b >= p.y + p.h - dy)
+        let (light, strong): (f64, f64) = mean_paint(q.raw, named)
+        let behind = strong < 0.2 && light > 0.4 && ((left && right || up && down) && part >= 0.03 || (left || right || up || down) && light > 0.9 && part >= 0.12)
+        let key = if q.raw.starts_with("url(") { pointed_id(q.raw) } else { q.raw.clone() }
+        add_to(mut tally, key, if behind { part } else { -part })
+    }
+    let out: Vec<str> = [q.0.clone() for q in tally.entries() if q.1 > 0.0]
+    if art.sheet != "" { out.push(if art.sheet.starts_with("url(") { pointed_id(art.sheet) } else { art.sheet.clone() }) }
+    for q in mut art.shapes { q.ground = out.contains(if q.raw.starts_with("url(") { pointed_id(q.raw) } else { q.raw.clone() }) || plane_paint(q.raw, []).starts_with("g") }
+    // White on a thing, such as a lamp or a window, is part of it and stays white. On the ground it is empty paper.
+    let on: Map<str, f64> = Map.new()
+    for i in 0..art.shapes.len() {
+        let q = art.shapes[i]
+        if q.paint == "none" || !q.ground || out.contains(q.raw) || q.raw.starts_with("url(") { continue }
+        let (x, y) = (q.box.x + q.box.w / 2.0, q.box.y + q.box.h / 2.0)
+        let j = i
+        while j > 0 { j -= 1; if art.shapes[j].paint != "none" && holds_point(art.shapes[j], x, y) { break } }
+        add_to(mut on, q.raw, if j < i && holds_point(art.shapes[j], x, y) && art.shapes[j].paint != "none" && !art.shapes[j].ground { 1.0 } else { -1.0 })
+    }
+    for e in on.entries() { if e.1 > 0.0 { out.push("+${e.0}"); for q in mut art.shapes { if q.raw == e.0 { q.ground = false } } } }
+    out
+}
+priv fn holds_point(q: Outline, x: f64, y: f64) -> bool {
+    if x < q.box.x || y < q.box.y || x > q.box.x + q.box.w || y > q.box.y + q.box.h { return false }
+    let on = false
+    for l in points_along(q.bends, std.f64.max(q.box.w, q.box.h) / 16.0) { if l.len() > 2 && in_shape(l, x, y) { on = !on } }
+    on
+}
+/// A gradient counts as the middle of its colours.
+priv fn mean_paint(raw: str, named: [(str, Leaf)]) -> (f64, f64) {
+    if !raw.starts_with("url(") { return shade_of(raw) ?? (0.0, 1.0) }
+    let (light, strong, n): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for q in named { if lower(q.0) == pointed_id(raw) { for k in q.1.kids { if shade_of(k.get("stop-color")) is .Some(v) { light += v.0; strong += v.1; n += 1.0 } }; break } }
+    if n == 0.0 { (0.0, 1.0) } else { (light / n, strong / n) }
+}
+
+// ---- Writing it down
+
+/// The name in `url(#name)` or `#name`.
+priv fn pointed_id(t: str) -> str { t.replace("url(", "").replace(")", "").replace("'", "").replace("\"", "").replace("#", "").trim().clone() }
+/// Which arrowheads Etch has to add, by the colour of their line.
+priv struct Kit { priv words: bool = false, priv grounds: Vec<str> = [], priv solid: bool = false, priv heads: Vec<str> = [], priv wants: Vec<str> = [], priv has: Vec<str> = [], priv known: Vec<str> = [], priv lost: Vec<str> = [] }
+
+priv fn ids_in(n: Leaf, mut out: Vec<str>) { let id = n.get("id"); if id != "" { out.push(id) }; for k in n.kids { ids_in(k, mut out) } }
+priv fn says_any(n: Leaf, key: str) -> bool { n.get(key) != "" }
+
+/// Whether a value would fetch something: an address, or `url(…)` for anything but a piece of the drawing. Letters written as codes, as in `u\72l(`, count as hiding one.
+priv fn calls_out(said: str) -> bool {
+    let t = lower(said).replace(" ", "").replace("\t", "").replace("\n", "").replace("\r", "").replace("\"", "").replace("'", "")
+    if t.contains("\\") || t.contains("://") || t.contains("image(") || t.contains("image-set(") || t.contains("src(") || t.contains("@import") { return true }
+    for one in t.split(";") { if one.starts_with("//") || one.starts_with("data:") || one.starts_with("javascript:") { return true } }
+    let parts: Vec<str> = [p.clone() for p in t.split("url(")]
+    for i in 1..parts.len() { if !parts[i].starts_with("#") { return true } }
+    false
+}
+
+/// `<animate attributeName="href">` would have a drawing point somewhere else after it was looked at.
+priv fn moves_link(n: Leaf) -> bool { let t = lower(n.get("attributename").trim()); t == "href" || t.ends_with(":href") }
+/// What of that kind a drawing has, to be told.
+priv fn moved_links(n: Leaf, mut out: Vec<str>) { if moves_link(n) { add(mut out, "${n.tag} attributeName=href") }; for k in n.kids { moved_links(k, mut out) } }
+
+/// `["path",{"d":"…"},[…]]`. `filled` and `line` are what the groups around it said about its paint.
+priv fn written_down(n: Leaf, filled: bool, line: str, top: bool, mut kit: Kit) -> str {
+    let tag = lower(n.tag)
+    if tag == "" || !KEPT_TAGS.contains(" $tag ") || moves_link(n) { return "" }
+    // What moves has to be something that a drawing may say at all.
+    if tag == "animate" && !(KEPT_WORDS.contains(" ${lower(n.get("attributename").trim())} ")) { add(mut kit.lost, "${n.tag} attributeName=${n.get("attributename")}"); return "" }
+    // Words that stand level are set by Etch; only those that lean are part of the drawing.
+    if tag == "text" && !top && !kit.words { return "" }
+    let filled = filled || says_any(n, "fill")
+    let line = if says_any(n, "stroke") { n.get("stroke") } else { line.clone() }
+    let at: Vec<str> = []
+    let draws = one_of(tag, ["path", "polyline"])
+    if draws && !filled && line != "" && line != "none" && !lower(n.get("d")).trim_end().ends_with("z") { at.push("\"fill\":\"none\"") }
+    for q in n.at {
+        let name = if q.0 == "xlink:href" { "href" } else if q.0 == "arrow" { "marker-end" } else { q.0.clone() }
+        if name == "" || !KEPT_WORDS.contains(" $name ") { continue }
+        let said = q.1.trim().clone()
+        // Paints and arrowheads are set right below, whatever they say.
+        if !one_of(name, ["id", "href"]) && !one_of(name, PAINTS) && !name.starts_with("marker-") && calls_out(said) { add(mut kit.lost, "${n.tag} $name=…"); continue }
+        if name == "href" { if !said.starts_with("#") { continue }; add(mut kit.wants, pointed_id(said)) } else if name == "id" { add(mut kit.has, said.clone()) } else if said.starts_with("url(") || name.starts_with("marker-") {
+            if said == "none" { continue }
+            let id = pointed_id(said)
+            if !kit.known.contains(id) || !said.starts_with("url(") {
+                if name.starts_with("marker-") {
+                    // Any `marker-end` gets a head, whether one was drawn for it or not.
+                    let c = if line == "" { "ink" } else { art_paint(line) }
+                    let k = kit.heads.len()
+                    for i in 0..kit.heads.len() { if kit.heads[i] == c { k = i } }
+                    if k == kit.heads.len() { kit.heads.push(c) }
+                    said = "url(#head-$k)"
+                } else if one_of(name, PAINTS) { said = "#8c8c8c" } else { continue }
+            } else { add(mut kit.wants, id.clone()); said = "url(#$id)" }
+        } else if name == "fill" { said = plane_paint(said, kit.grounds) } else if name == "stop-color" { said = solid_paint(said); if !kit.solid && said.starts_with("#") { said = "g$said" } } else if name == "stroke" { let wide = numbers_in(n.get("stroke-width")); said = if wide.len() > 0 && wide[0] > 6.0 { art_paint(said) } else { solid_paint(said) } } else if one_of(name, PAINTS) { said = art_paint(said) }
+        at.push("${quoted(name)}:${quoted(said)}")
+    }
+    let kids: Vec<str> = []
+    if tag == "text" || tag == "tspan" { kids.push(quoted(squeezed(n.text))) }
+    if tag.ends_with("gradient") { kit.solid = !kit.grounds.contains(lower(pointed_id(n.get("id")))) }
+    for k in n.kids { let t = written_down(k, filled, line, tag == "text" || lower(k.tag) != "text" || leans(k), mut kit); if t != "" { kids.push(t) } }
+    "[\"$tag\",{${std.text.join(at, ",")}}${if kids.len() > 0 { ",[${std.text.join(kids, ",")}]" } else { "" }}]"
+}
+priv fn leans(n: Leaf) -> bool { lower(n.get("transform")).contains("rotate") || lower(n.get("transform")).contains("matrix") || lower(n.get("transform")).contains("skew") }
+
+/// All of a drawing for the page, with the pieces of earlier drawings that it uses and the arrowheads it needs.
+priv fn is_sheet(n: Leaf, paper: place.Rect) -> bool {
+    lower(n.tag) == "rect" && n.get("etch-on") == "" && (n.get("width") == "100%" || n.num("width") >= paper.w * 0.97) && (n.get("height") == "100%" || n.num("height") >= paper.h * 0.97) && one_of(drawn_tone(n.get("fill")).0, ["surface", "land"])
+}
+priv fn art_json(top: Leaf, named: [(str, Leaf)], paper: place.Rect, grounds: Vec<str>, mut lost: Vec<str>, words: bool = false) -> str {
+    let kit = Kit { words, grounds: grounds.clone(), known: [q.0.clone() for q in named] }
+    let filled = says_any(top, "fill")
+    let line = top.get("stroke")
+    let out: Vec<str> = []
+    // A sheet of plain paper behind everything is what the page has already.
+    let from: u64 = 0
+    while from < top.kids.len() && !one_of(lower(top.kids[from].tag), ["rect", "g", "path"]) { from += 1 }
+    for i in 0..top.kids.len() { let k = top.kids[i]; if i == from && is_sheet(k, paper) { continue }; let t = written_down(k, filled, line, lower(k.tag) != "text" || leans(k), mut kit); if t != "" { out.push(t) } }
+    let more: Vec<str> = []
+    let i: u64 = 0
+    while i < kit.wants.len() {
+        let id = kit.wants[i].clone()
+        i += 1
+        if kit.has.contains(id) { continue }
+        for q in named { if q.0 == id { let t = written_down(q.1, false, "", true, mut kit); if t != "" { more.push(t) }; break } }
+    }
+    for k in 0..kit.heads.len() { more.push("[\"marker\",{\"id\":\"head-$k\",\"viewbox\":\"0 0 10 10\",\"refx\":\"7\",\"refy\":\"5\",\"markerwidth\":\"4.6\",\"markerheight\":\"4.6\",\"orient\":\"auto-start-reverse\"},[[\"path\",{\"d\":\"M0 0.6L9.4 5L0 9.4Q2 5 0 0.6Z\",\"fill\":\"${kit.heads[k]}\",\"stroke\":\"none\"}]]]") }
+    let look = std.text.join(["\"$key\":${quoted(if key == "fill" { plane_paint(top.get(key), kit.grounds) } else if one_of(key, PAINTS) { art_paint(top.get(key)) } else { top.get(key) })}" for key in ["fill", "stroke", "stroke-width", "stroke-linecap", "stroke-linejoin"] if says_any(top, key) && !calls_out(top.get(key))], ",")
+    for t in kit.lost { add(mut lost, t.clone()) }
+    "[\"g\",{$look},[${if more.len() > 0 { "[\"defs\",{},[${std.text.join(more, ",")}]]${if out.len() > 0 { "," } else { "" }}" } else { "" }}${std.text.join(out, ",")}]]"
+}

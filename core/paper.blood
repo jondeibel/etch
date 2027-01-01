@@ -1,0 +1,406 @@
+/// Marks of a chart on the paper of a drawing: by its own numbers, y downwards, in the middle of a shape, or from one shape to another.
+namespace core
+
+/// One line of marks, worked out before anything is placed. `on` and `to` name the shape of each item where it stands on one.
+pub struct Stamp { pub r: Ready, pub at: u64, pub on: Vec<str> = [], pub to: Vec<str> = [], pub off: Vec<(f64, f64)> = [], pub src: Option<Layer> = .None }
+
+priv fn stamp_word(l: Layer) -> str { lower(show_mark(l.mark)) }
+
+/// Reads the lines under a drawing that put marks on its paper.
+priv fn stamps_of(d: data.Data, lines: [Layer], a: Art, ids: [str], mut wrong: Vec<str>, mut look: Vec<str>, mut guess: Vec<str>) -> Vec<Stamp> {
+    let out: Vec<Stamp> = []
+    let near: Option<u64> = .None
+    for l in lines {
+        let s = Said.new()
+        s.keeps_rows = true
+        try {
+            let q = stamp_of(d, l, a, ids, near, mut s)?
+            if near.is_none() && l.mark != .Arrow { near = .Some(q.r.set) }
+            out.push(move q)
+        } catch { Fault.Say { text: why } => { wrong.push("line ${l.at}: $why") } }
+        for t in s.wrong { wrong.push(t.clone()) }
+        for t in s.look { add(mut look, t.clone()) }
+        for t in s.guess { add(mut guess, t.clone()) }
+    }
+    out
+}
+priv fn stamp_of(d: data.Data, src: Layer, a: Art, ids: [str], near: Option<u64>, mut s: Said) -> Stamp fails { Fault } {
+    let l = src.clone()
+    let word = stamp_word(l)
+    if l.mark == .Cell || l.mark == .Level { fail .Say { text: "`$word` needs a chart with axes; put it under `part \"…\"`, or colour the shapes with `shape at=COLUMN color=…`" } }
+    if l.place != .Free { fail .Say { text: "a layout such as `web` or `grid` finds places of its own, and here the drawing says where things are; put it under `part \"…\"`" } }
+    if l.has(.Each) || l.polar || l.rail || l.has(.Z) { fail .Say { text: "`${if l.has(.Each) { "each=" } else if l.polar { "polar" } else if l.rail { "rail" } else { "z=" }}` belongs to a chart; put it under `part \"…\"`" } }
+    if l.kids.len() > 0 { fail .Say { text: "a mark on a drawing can't hold a picture of its own; put it under `part \"…\"`" } }
+    if l.full.is_some() { fail .Say { text: "`full=` fills a shape of the drawing: `shape at=COLUMN full=…`" } }
+    if l.fade.is_some() { fail .Say { text: "`opacity=` by a formula is for `shape at=`; a `$word` takes one number, such as `opacity=.4`, and `where` leaves rows out" } }
+    let shape = l.mark == .Path && l.has(.Dx)
+    // How far beside its place each one stands, in the numbers of the paper.
+    let moved: Vec<Chan> = l.moved.clone()
+    if l.mark != .Path && l.mark != .Arrow { for c in l.chans { if c.key == .Dx || c.key == .Dy { moved.push(c.clone()) } }; l.chans.retain({ c => c.key != .Dx && c.key != .Dy }) }
+    if l.mark == .Arrow && !l.has(.X) && !l.has(.Y) && !l.has(.From) && !l.has(.To) { let set = set_for(d, l, near); if d.sets[set].link is .Some(k) { for p in [(Key.From, k.from), (Key.To, k.to)] { l.chans.push(Chan { key: p.0, vals: [.Name(d.sets[set].cols[p.1].name.clone())], to: .None, down: false }) } } }
+    let ends = l.mark == .Arrow && l.has(.From) && l.has(.To) && !l.has(.X) && !l.has(.Y)
+    if l.on is .Some(e) {
+        if l.mark == .Arrow { fail .Say { text: "an `arrow` goes from shape to shape: `from=COLUMN to=COLUMN`, or from place to place, `x=20..80 y=40..90`" } }
+        if !(l.mark == .Dot || l.mark == .Text || l.mark == .Box || shape) { fail .Say { text: "`$word` can't stand on a shape; `dot`, `text`, `box` and shapes such as `person(20)` can, and `shape at=` colours the shape itself" } }
+        for k in [Key.X, Key.Y] { if l.has(k) { fail .Say { text: "`at=` says where it stands already; move it from there with `d${key_word(k)}=`, in the numbers of the paper" } } }
+        // An outline is worked out from numbers alone, so there the names only tell its rows apart.
+        let sums = l.chans.any({ c => c.key != .Focus && c.key != .Sort && c.key != .Tip && agg_chan(c) })
+        for k in [Key.X, Key.Y] { l.chans.push(Chan { key: k, vals: [if !shape { e.clone() } else { Expr.Call { f: "named", args: [.Quote(""), .Num(0.0)] } }], to: .None, down: false }) }
+        if shape && sums && !l.has(.By) { l.chans.push(Chan { key: .By, vals: [e.clone()], to: .None, down: false }) }
+        if l.mark == .Text && !l.has(.Label) && l.words.len() == 0 { l.chans.push(Chan { key: .Label, vals: [e.clone()], to: .None, down: false }) }
+    }
+    if ends {
+        for p in [(Key.From, Key.X), (Key.To, Key.Y)] { let .Some(c) = l.chan(p.0) else { continue }; l.chans.push(Chan { key: p.1, vals: [c.vals[0].clone()], to: .None, down: false }) }
+        l.chans.retain({ c => c.key != .From && c.key != .To })
+        // As names on both sides each pair is one item; what an arrow is drawn like comes later.
+        l.mark = .Dot
+    }
+    let named = l.on.is_some() || ends
+    l.apart = named
+    l.on = .None
+    if !named && !shape { l.bare = true }
+    if !named && !shape && l.mark != .Rule && l.words.len() == 0 { for k in [Key.X, Key.Y] { if !l.has(k) { fail .Say { text: "`$word` on a drawing needs `x=` and `y=`, places on its paper, or `at=`, the shape it stands on" } } } }
+    let r = ready(d, l, near, .None, mut s)?
+    if r.n == 0 { fail .Say { text: "nothing to draw, no row of `${d.sets[r.set].name}` is left" } }
+    let q = Stamp { at: src.at, r, src: .Some(src.clone()) }
+    if named {
+        let (Option.Some(x), Option.Some(y)) = (q.r.x.clone(), q.r.y.clone()) else { fail .Say { text: "`at=` names nothing" } }
+        let names = if shape && src.on.is_some() { let all: Vec<str> = []; for i in 0..q.r.n { let v = valued(d, src.on.clone() ?? Expr.Quote(""), Told { of: "", finds: [], set: q.r.set, rows: q.r.rows[i].clone() }, [])?; all.push(if v.nums.len() > 0 { plain_names(v)[0].clone() } else { "" }) }; all } else { plain_names(x) }
+        q.on = shapes_named(names, ids, src, if ends { "from=" } else { "at=" }, mut s)?
+        if ends { q.to = shapes_named(plain_names(y), ids, src, "to=", mut s)?; q.r.mark = .Arrow }
+        q.r.x = .None
+        q.r.y = .None
+    } else {
+        for p in [(true, a.box.x, a.box.x + a.box.w), (false, a.box.y, a.box.y + a.box.h)] { if q.r.on(p.0) is .Some(v) { if v.kind != .Num {
+            let c = src.chan(if p.0 { .X } else { .Y })
+            let own = if c is .Some(k) { expr_name(k.vals[0]) } else { "COLUMN" }
+            let here = "`${if p.0 { "x" } else { "y" }}=` is a place on the paper of the drawing, ${number(p.1)} to ${number(p.2)}"
+            if !(l.mark == .Dot || l.mark == .Text || l.mark == .Box || shape) { fail .Say { text: "$here, and $own holds names; a chart with axes goes under `part \"…\"`" } }
+            fail .Say { text: "$here; to stand at the shape named by $own write `at=$own`" }
+        } } }
+    }
+    if !named { on_the_paper(mut q, a, word, mut s)? }
+    for c in moved {
+        for i in 0..q.r.n {
+            if q.off.len() <= i { q.off.push((0.0, 0.0)) }
+            let v = valued(d, c.vals[0], Told { of: "", finds: [], set: q.r.set, rows: q.r.rows[i].clone() }, [])?
+            let by = if v.nums.len() > 0 && v.kind == .Num { v.nums[0] } else { 0.0 }
+            if c.key == .Dx { q.off[i].0 += by } else { q.off[i].1 += by }
+        }
+    }
+    q.r.canvas = true
+    q.r.solid = true
+    q
+}
+/// The shape each name means, and what is said of those that mean none.
+priv fn shapes_named(names: Vec<str>, ids: [str], l: Layer, key: str, mut s: Said) -> Vec<str> fails { Fault } {
+    let out: Vec<str> = []
+    let lost: Vec<str> = []
+    for n in names { let id = if n == "" { "" } else { shape_for(ids, n).0 }; if id == "" && n != "" { add(mut lost, n.clone()) }; out.push(id) }
+    if out.all({ q => q == "" }) { fail .Say { text: if ids.len() == 0 { "no shape in the drawing has a name; give each the `id` that the data has for it" } else { "none of the ${lost.len()} names in `$key` is an `id` in the drawing: ${few_of(lost, 6)}. It has ${few_of(ids, 8)}" } } }
+    if lost.len() > 0 { add(mut s.look, "line ${l.at}: ${few_of(lost, 8)} ${if lost.len() == 1 { "is" } else { "are" }} no shape of the drawing, so ${if lost.len() == 1 { "it isn't" } else { "they aren't" }} drawn") }
+    out
+}
+
+/// The middle of a named shape, on the shape itself.
+priv fn heart_of(a: Art, id: str) -> Option<(f64, f64)> { if stood_on(a, id) is .Some(q) { .Some(q.0) } else { .None } }
+/// The same with the frame of the shape.
+priv fn stood_on(a: Art, id: str) -> Option<((f64, f64), place.Rect)> {
+    for i in 0..a.named.len() { if a.named[i].0 == id { let (b, on) = meant_by(a, i); let mid = (b.x + b.w / 2.0, b.y + b.h / 2.0); return .Some((brought_onto(on, mid, mid), b)) } }
+    .None
+}
+/// How wide and high the largest outline of a line of marks is. None for dots, words and boxes.
+priv fn figure_of(r: Ready) -> Option<(f64, f64)> {
+    let .Some(s) = r.shape else { return .None }
+    if !s.spot || r.mark != .Path { return .None }
+    let (w, h): (f64, f64) = (0.0, 0.0)
+    for i in 0..r.n {
+        let (l, q) = range_of(s.xs[i * s.per..(i + 1) * s.per])
+        let (d, u) = range_of(s.ys[i * s.per..(i + 1) * s.per])
+        if std.f64.is_finite(l + q + d + u) { w = std.f64.max(w, q - l); h = std.f64.max(h, u - d) }
+    }
+    if w > 0.0 && h > 0.0 { .Some((w, h)) } else { .None }
+}
+/// Finds the place of every item on the paper. Several on one shape stand in rows around its middle, `gap` apart, and figures beside each other.
+priv fn set_down(q: Stamp, a: Art, gap: f64) -> Stamp {
+    let out = q.clone()
+    if q.on.len() > 0 && q.to.len() == 0 {
+        let (xs, ys): (Vec<f64>, Vec<f64>) = ([], [])
+        let (gx, gy) = if figure_of(q.r) is .Some(f) { (std.f64.max(f.0 * 1.12, gap * 0.6), std.f64.max(f.1 * 1.08, gap * 0.6)) } else { (gap, gap) }
+        let of: Map<str, Vec<u64>> = Map.new()
+        for i in 0..q.on.len() { if q.on[i] != "" { of.push_entry(q.on[i].clone(), i) } }
+        for i in 0..q.on.len() {
+            let .Some((c, b)) = (if q.on[i] == "" { Option<((f64, f64), place.Rect)>.None } else { stood_on(a, q.on[i]) }) else { xs.push(std.f64.NAN); ys.push(std.f64.NAN); continue }
+            let mates = of.lookup(q.on[i]) ?? [i]
+            let k: u64 = 0
+            for j in 0..mates.len() { if mates[j] == i { k = j } }
+            let (dx, dy) = if q.r.mark == .Text { (0.0f64, 0.0f64) } else { in_a_crowd(k, mates.len(), gx, gy, b.w / std.f64.max(b.h, 1.0)) }
+            xs.push(c.0 + dx)
+            ys.push(c.1 + dy)
+        }
+        out.r.x = .Some(numbers(xs, ""))
+        out.r.y = .Some(numbers(ys, ""))
+    }
+    for side in [true, false] {
+        let v = if side { out.r.x.clone() } else { out.r.y.clone() }
+        if v is .Some(w) {
+            let m = Vals { title: "", base: "", adds: false, counted: false, log: false, unit: .Plain, ..w }
+            for i in 0..std.num.min(m.nums.len(), q.off.len()) { m.nums[i] += if side { q.off[i].0 } else { q.off[i].1 } }
+            if side { out.r.x = .Some(m) } else { out.r.y = .Some(m) }
+        }
+    }
+    out
+}
+/// Place `k` of `n` in rows around a middle, in a room `wide` times as wide as it is high.
+priv fn in_a_crowd(k: u64, n: u64, gx: f64, gy: f64, wide: f64) -> (f64, f64) {
+    if n < 2 { return (0.0, 0.0) }
+    let across = std.num.clamp(std.f64.ceil(std.f64.sqrt(n.to_f64() * wide * gy / gx) - 0.15).to_u64(), 1, n)
+    let rows = (n + across - 1) / across
+    let (c, r) = (k % across, k / across)
+    let here = if r + 1 == rows { n - across * r } else { across }
+    ((c.to_f64() - (here.to_f64() - 1.0) / 2.0) * gx, (r.to_f64() - (rows.to_f64() - 1.0) / 2.0) * gy)
+}
+
+/// The last place on a shape on the way from `p` to `q`.
+priv fn leaves(a: Art, id: str, p: (f64, f64), q: (f64, f64)) -> (f64, f64) {
+    let on: Vec<Solid> = []
+    for i in 0..a.named.len() { if a.named[i].0 == id { for k in a.spans[i].0..a.spans[i].1 { on.push(solid_of(a.shapes[k])) } } }
+    let last = p
+    let found: f64 = 0.0
+    for i in 0u64..=100 { let t = i.to_f64() / 100.0; let c = towards(p, q, t); if lies_on_any(on, c) { last = c; found = t } }
+    let (lo, hi) = (found, std.f64.min(found + 0.01, 1.0))
+    for _ in 0u64..12 { let m = (lo + hi) / 2.0; let c = towards(p, q, m); if lies_on_any(on, c) { lo = m; last = c } else { hi = m } }
+    last
+}
+
+/// How far the marks reach on the paper, so that all of them are shown.
+priv fn stamped_box(q: Stamp, a: Art) -> Option<place.Rect> {
+    if q.to.len() > 0 { return .None }
+    let m = set_down(q, a, a.box.w / 60.0).r
+    let out: Option<place.Rect> = .None
+    let half = a.box.w / 60.0
+    let xs: Vec<Vals> = [v.clone() for q2 in [m.x.clone(), m.x2.clone()] if q2 is .Some(v)]
+    let ys: Vec<Vals> = [v.clone() for q2 in [m.y.clone(), m.y2.clone()] if q2 is .Some(v)]
+    for x in xs { for y in ys { for i in 0..std.num.min(x.nums.len(), y.nums.len()) {
+        let (px_, py_) = (x.nums[i], y.nums[i])
+        if !std.f64.is_finite(px_ + py_) { continue }
+        let one = place.Rect { x: px_ - half, y: py_ - half, w: half * 2.0, h: half * 2.0 }
+        if m.shape is .Some(s) { if s.spot {
+            let (l, r) = range_of(s.xs[i * s.per..(i + 1) * s.per])
+            let (d, u) = range_of(s.ys[i * s.per..(i + 1) * s.per])
+            if std.f64.is_finite(l + r + d + u) { one = place.Rect { x: px_ + l, y: py_ - u, w: r - l, h: u - d } }
+        } }
+        out = .Some(if out is .Some(b) { around_both(b, one) } else { one })
+    } } }
+    out
+}
+
+/// Where the marks lie on the page when the drawing is `k` times its own size, for words that look for room.
+priv fn stamped_spots(a: Art, k: f64, x0: f64) -> Vec<place.Rect> {
+    let out: Vec<place.Rect> = []
+    for q in a.stamps {
+        if q.to.len() > 0 || q.r.mark == .Line || q.r.mark == .Area || q.r.mark == .Rule { continue }
+        let m = set_down(q, a, 13.0 / k).r.clone()
+        for j in 0..std.num.min(m.n, 300) {
+            let x = if m.x is .Some(v) { if j < v.nums.len() { v.nums[j] } else { std.f64.NAN } } else { std.f64.NAN }
+            let y = if m.y is .Some(v) { if j < v.nums.len() { v.nums[j] } else { std.f64.NAN } } else { std.f64.NAN }
+            if !std.f64.is_finite(x + y) { continue }
+            let (l, r, up, down): (f64, f64, f64, f64) = (7.0, 7.0, 7.0, 7.0)
+            if m.shape is .Some(s) { if s.spot { let (p, q2) = range_of(s.xs[j * s.per..(j + 1) * s.per]); let (u, v) = range_of(s.ys[j * s.per..(j + 1) * s.per]); if std.f64.is_finite(p + q2 + u + v) { l = -p * k; r = q2 * k; up = v * k; down = -u * k } } }
+            out.push(place.Rect { x: x0 + (x - a.frame.x) * k - l, y: (y - a.frame.y) * k - up, w: std.f64.max(l + r, 1.0), h: std.f64.max(up + down, 1.0) })
+        }
+    }
+    out
+}
+
+/// Draws the marks over the drawing. `at` is where the drawing stands on the page.
+priv fn draw_stamps(d: data.Data, a: Art, at: place.Rect, k: f64, wide: f64, mut o: Out, mut s: Said, mut pal: Palette, mut shown: Vec<Ready>) {
+    if a.stamps.len() == 0 { return }
+    let rs: Vec<Ready> = []
+    for q in a.stamps {
+        if q.to.len() == 0 { rs.push(set_down(q, a, 13.0 / k).r.clone()); continue }
+        // Where they run is found from the shapes; the middle stands for them until then.
+        rs.push(Ready { x: .Some(numbers(Vec.filled(q.r.n, a.frame.x + a.frame.w / 2.0), "")), y: .Some(numbers(Vec.filled(q.r.n, a.frame.y + a.frame.h / 2.0), "")), ..q.r.clone() })
+    }
+    for r in rs { if r.mark != .Text && r.mark != .Rule { facts(d, r, mut s); all_numbers(d, r, mut s) }; say_size(r, pal.hold.is_some(), mut o); shown.push(r.clone()) }
+    // Words are as large as those of the drawing itself.
+    let sizes: Vec<f64> = [q.size for q in a.words]
+    sizes.sort_by({ u, v => order(u, v) })
+    let usual = if sizes.len() > 0 { sizes[sizes.len() / 2] * k } else { 13.0 }
+    let least: f64 = if wide < SLIM { 9.0 } else { 11.0 }
+    for r in mut rs { if r.mark == .Text { let own = if r.size is .Some(z) { if z.title == "" { z.nums.clone() } else { continue } } else { [] }; r.size = .Some(numbers(Vec.from_fn(r.n, { i => std.f64.max(if i < own.len() { own[i] * k } else { std.f64.min(usual, 15.0) }, least) }), "")) } }
+    let (ws, frame) = draws(d, rs, wide, mut o, mut s, mut pal)
+    let f = a.frame
+    let pan = Panel { bare: true, box: at, x: Axis { kind: .Amount, levels: [], log: false, title: "", lo: f.x, hi: f.x + f.w, ..frame.x.clone() }, y: Axis { kind: .Amount, levels: [], log: false, title: "", lo: f.y, hi: f.y + f.h, ..frame.y.clone() }, level: -1.0, scale: k }
+    pan.x.set(at.x, at.x + at.w)
+    pan.y.set(at.y, at.y + at.h)
+    for j in 0..ws.len() {
+        let w = ws[j]
+        // On a phone a figure stays large enough to be seen.
+        let p = pan.clone()
+        if w.r.shape is .Some(q) { if q.spot { let far: f64 = 0.0; for i in 0..q.xs.len() { let r = std.f64.hypot(q.xs[i], q.ys[i]); if std.f64.is_finite(r) { far = std.f64.max(far, r) } }; if far > 0.0 { p.scale = std.f64.max(k, 5.0 / far) } } }
+        if a.stamps[j].to.len() > 0 { draw_ways(d, w, a.stamps[j], a, at, k, mut o, mut s) } else { layer_on(d, w, p, ws, false, false, mut o, mut s) }
+        if w.r.color is .Some(v) { if w.r.mark != .Text { o.key(w.paint, v, if v.kind == .Num && (w.paint.job == .Which || w.paint.job == .Step) { as_levels(v).levels } else { present(v) }) } }
+    }
+}
+
+// ---- Arrows from shape to shape
+
+/// The way of an arrow: where it leaves, bends and arrives.
+priv struct Bow { priv from: (f64, f64), priv bend: (f64, f64), priv to: (f64, f64), priv bow: f64 }
+priv fn Bow.at(w: Bow, t: f64) -> (f64, f64) { let u = 1.0 - t; (u * u * w.from.0 + 2.0 * u * t * w.bend.0 + t * t * w.to.0, u * u * w.from.1 + 2.0 * u * t * w.bend.1 + t * t * w.to.1) }
+
+/// What an arrow would rather not run over: the other shapes, and the words. Ground that both of its ends stand on is no obstacle.
+priv fn in_the_way(a: Art, from: str, to: str) -> (Vec<(place.Rect, Solid)>, Vec<place.Rect>) {
+    let own: Set<u64> = Set.new()
+    for i in 0..a.named.len() { if a.named[i].0 == from || a.named[i].0 == to { for k in a.spans[i].0..a.spans[i].1 { own.insert(k) } } }
+    let ends: Vec<(f64, f64)> = [q for id in [from.clone(), to.clone()] if heart_of(a, id) is .Some(q)]
+    let out: Vec<(place.Rect, Solid)> = []
+    for k in 0..a.shapes.len() {
+        let q = a.shapes[k]
+        if own.contains(k) || (q.fill == "" && q.line == "") || q.box.w * q.box.h > a.frame.w * a.frame.h * 0.3 { continue }
+        let s = solid_of(q)
+        if ends.any({ p => lies_on_any([s.clone()], p) }) { continue }
+        out.push((q.box.clone(), s))
+    }
+    (out, [lettered_box(q) for q in a.words])
+}
+/// The straightest way from one shape to another that keeps clear of the rest. Where another arrow comes back, both bend a little to their own side.
+priv fn way_between(a: Art, from: str, to: str, gap: f64, back: bool) -> Option<Bow> {
+    let (Option.Some(p), Option.Some(q)) = (heart_of(a, from), heart_of(a, to)) else { return .None }
+    let far = std.f64.hypot(q.0 - p.0, q.1 - p.1)
+    if far < 1e-6 { return .None }
+    let (nx, ny) = (-(q.1 - p.1) / far, (q.0 - p.0) / far)
+    let (stones, words) = in_the_way(a, from, to)
+    let best: Option<Bow> = .None
+    let least = std.f64.INFINITY
+    let bows: Vec<f64> = if back { [0.12, 0.2, 0.3, 0.42, 0.55] } else { [0.0, 0.12, -0.12, 0.22, -0.22, 0.34, -0.34, 0.48, -0.48] }
+    for bow in bows {
+        let c = ((p.0 + q.0) / 2.0 + nx * bow * far, (p.1 + q.1) / 2.0 + ny * bow * far)
+        let (s, t) = (leaves(a, from, p, c), leaves(a, to, q, c))
+        let (sl, tl) = (std.f64.max(std.f64.hypot(c.0 - s.0, c.1 - s.1), 1e-6), std.f64.max(std.f64.hypot(c.0 - t.0, c.1 - t.1), 1e-6))
+        let room = std.f64.hypot(t.0 - s.0, t.1 - s.1)
+        let air = std.f64.min(gap, room * 0.2)
+        let w = Bow { from: (s.0 + (c.0 - s.0) / sl * air * 0.5, s.1 + (c.1 - s.1) / sl * air * 0.5), bend: c, to: (t.0 + (c.0 - t.0) / tl * air, t.1 + (c.1 - t.1) / tl * air), bow }
+        let cost = std.f64.abs(bow) * 14.0
+        for i in 1u64..24 {
+            let z = w.at(i.to_f64() / 24.0)
+            if z.0 < a.frame.x || z.0 > a.frame.x + a.frame.w || z.1 < a.frame.y || z.1 > a.frame.y + a.frame.h { cost += 2.0 }
+            for o in stones { if z.0 >= o.0.x - gap * 0.6 && z.0 <= o.0.x + o.0.w + gap * 0.6 && z.1 >= o.0.y - gap * 0.6 && z.1 <= o.0.y + o.0.h + gap * 0.6 { if lies_on_any([o.1.clone()], z) || std.f64.min(o.0.w, o.0.h) < gap * 4.0 { cost += 3.0; break } } }
+            for o in words { if z.0 >= o.x && z.0 <= o.x + o.w && z.1 >= o.y && z.1 <= o.y + o.h { cost += 1.5; break } }
+        }
+        if cost < least - 1e-9 { least = cost; best = .Some(w) }
+    }
+    best
+}
+/// A number closer than this to an arrow that isn't its own could be read as that one's.
+priv const LABEL_AIR: f64 = 16.0
+priv fn gap_to(b: place.Rect, p: (f64, f64)) -> f64 { std.f64.hypot(std.f64.max(std.f64.max(b.x - p.0, p.0 - b.x - b.w), 0.0), std.f64.max(std.f64.max(b.y - p.1, p.1 - b.y - b.h), 0.0)) }
+priv fn gap_of(a: place.Rect, b: place.Rect) -> f64 { std.f64.hypot(std.f64.max(std.f64.max(b.x - a.x - a.w, a.x - b.x - b.w), 0.0), std.f64.max(std.f64.max(b.y - a.y - a.h, a.y - b.y - b.h), 0.0)) }
+priv fn draw_ways(d: data.Data, w: Drawn, q: Stamp, a: Art, at: place.Rect, k: f64, mut o: Out, mut s: Said) {
+    let most: f64 = if w.r.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 }
+    o.put_on(w.r.wear)
+    let loops: u64 = 0
+    let on = Scaled { k, dx: at.x - a.frame.x * k, dy: at.y - a.frame.y * k }
+    let named: Vec<(u64, Bow, f64)> = []
+    // Where every arrow runs, so that a number stands nearer to its own than to any other.
+    let runs: Vec<Vec<(f64, f64)>> = []
+    for i in 0..w.r.n {
+        if q.on[i] == "" || q.to[i] == "" { continue }
+        if q.on[i] == q.to[i] { loops += 1; continue }
+        let back = Vec.from_fn(q.on.len(), { j => j }).any({ j => q.on[j] == q.to[i] && q.to[j] == q.on[i] })
+        let .Some(way) = way_between(a, q.on[i], q.to[i], 6.0 / k, back) else { continue }
+        let sw = if w.r.size is .Some(z) { if std.f64.is_nan(z.nums[i]) { continue }; std.f64.clamp(z.nums[i] / most * 6.0, 0.8, 6.0) } else { 1.6 }
+        let (u, c, v) = (laid_on(on, way.from), laid_on(on, way.bend), laid_on(on, way.to))
+        let path = if way.bow == 0.0 { "M${px(u.0)} ${px(u.1)}L${px(v.0)} ${px(v.1)}" } else { "M${px(u.0)} ${px(u.1)}C${px(u.0 + (c.0 - u.0) * 2.0 / 3.0)} ${px(u.1 + (c.1 - u.1) * 2.0 / 3.0)} ${px(v.0 + (c.0 - v.0) * 2.0 / 3.0)} ${px(v.1 + (c.1 - v.1) * 2.0 / 3.0)} ${px(v.0)} ${px(v.1)}" }
+        o.path(path, Look { c: hue(w, i), sw, arrow: true, id: w.r.ids[i].clone(), tip: o.tell(d, w.r, i) })
+        named.push((i, way.clone(), sw))
+        runs.push([laid_on(on, way.at(part.to_f64() / 24.0)) for part in 0u64..25])
+    }
+    let texts: Vec<(u64, str, Vec<(f64, place.Rect, f64)>)> = []
+    for j in 0..named.len() {
+        let (i, way, sw) = (named[j].0, named[j].1.clone(), named[j].2)
+        let .Some(l) = w.r.label else { break }
+        let t = label_at(l, i)
+        if t == "" { continue }
+        // Its words stand on the outer side of the bend, near the middle.
+        let (tw, th) = (width_of(t, "label"), size_of("label") + 2.0)
+        let ranked: Vec<(f64, place.Rect, f64)> = []
+        for part in [0.5f64, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8] { for side in if way.bow < 0.0 { [-1.0f64, 1.0] } else { [1.0f64, -1.0] } {
+            let (m, n) = (laid_on(on, way.at(part)), laid_on(on, way.at(part + 0.02)))
+            let long = std.f64.max(std.f64.hypot(n.0 - m.0, n.1 - m.1), 1e-6)
+            let (nx, ny) = (-(n.1 - m.1) / long * side, (n.0 - m.0) / long * side)
+            let off = std.f64.abs(nx) * tw / 2.0 + std.f64.abs(ny) * th / 2.0 + sw / 2.0 + 2.5
+            let spot = place.Rect { x: m.0 + nx * off - tw / 2.0, y: m.1 + ny * off - th / 2.0, w: tw, h: th }
+            let near = std.f64.INFINITY
+            for q in 0..runs.len() { if q != j { for p in runs[q] { near = std.f64.min(near, gap_to(spot, p)) } } }
+            ranked.push((ranked.len().to_f64() + std.f64.max(LABEL_AIR - near, 0.0) * 2.5, spot, 0.0))
+        } }
+        texts.push((i, t, ranked))
+    }
+    // Two numbers side by side read as one, so each goes where the others leave room.
+    let taken: Vec<Option<place.Rect>> = Vec.filled(texts.len(), .None)
+    for round in 0u64..3 { for j in 0..texts.len() {
+        for q in mut texts[j].2 {
+            q.2 = 0.0
+            for z in 0..taken.len() { if z != j { if taken[z] is .Some(b) { let air = gap_of(q.1, b); if air < LABEL_AIR { q.2 += (LABEL_AIR - air) * 1.2 } } } }
+        }
+        texts[j].2.sort_by({ a, b => order(a.0 + a.2, b.0 + b.2) })
+        taken[j] = .Some(texts[j].2[0].1.clone())
+    } }
+    for q in texts { o.tags.push(Tag { text: q.1.clone(), style: "label", id: w.r.ids[q.0].clone(), rank: 1e6, align: Vec.filled(q.2.len(), "middle"), spots: [z.1.clone() for z in q.2] }) }
+    for q in named {
+        let (way, sw) = (q.1.clone(), q.2)
+        for part in 1u64..8 { let m = laid_on(on, way.at(part.to_f64() / 8.0)); o.solid.push(place.Rect { x: m.0 - sw / 2.0 - 0.5, y: m.1 - sw / 2.0 - 0.5, w: sw + 1.0, h: sw + 1.0 }) }
+    }
+    o.worn = 0
+    if loops > 0 { add(mut s.look, "line ${q.at}: $loops ${if loops == 1 { "arrow goes" } else { "arrows go" }} from a shape to itself and ${if loops == 1 { "isn't" } else { "aren't" }} drawn") }
+}
+priv fn laid_on(s: Scaled, p: (f64, f64)) -> (f64, f64) { (p.0 * s.k + s.dx, p.1 * s.k + s.dy) }
+
+// ---- `person(20) at=desk dx=12`
+
+/// Whether a drawing stands further down in the same picture.
+priv fn drawn_near(lines: [str], from: u64) -> bool {
+    for l in lines[std.num.min(from, lines.len())..lines.len()] {
+        let b = l.trim()
+        if b.starts_with("<svg #") { return true }
+        if b.starts_with("---") || b.starts_with("part") || b.starts_with("step") { return false }
+    }
+    false
+}
+/// Inside the brackets of a piece `dx=` belongs to its own shape, behind them it says how far beside its place the whole of it stands on the paper.
+priv fn shifted(toks: Vec<Tok>, pieces: [Piece]) -> Vec<Tok> {
+    let out = toks.clone()
+    for i in 0..toks.len() {
+        if !stands_alone(toks, i) || !pieces.any({ p => p.drawn && p.name == lower(toks[i].s) }) { continue }
+        let k = i + 1
+        if k < toks.len() && toks[k].t == .Sym && toks[k].s == "(" { k = past_close(toks, k) }
+        let deep: u64 = 0
+        for j in k..toks.len() {
+            if toks[j].t == .Sym { if toks[j].s == "(" { deep += 1 }; if toks[j].s == ")" && deep > 0 { deep -= 1 } }
+            if deep == 0 && at_key(toks, j) && one_of(lower(toks[j].s), ["dx", "dy"]) { out[j].s = "shift ${lower(toks[j].s)}" }
+        }
+        break
+    }
+    out
+}
+
+/// Marks far beside the paper aren't drawn, and it is said. When all of them are, the numbers were meant for axes.
+priv fn on_the_paper(mut q: Stamp, a: Art, word: str, mut s: Said) fails { Fault } {
+    let off = Vec.filled(q.r.n, false)
+    let said = ""
+    for p in [(true, a.box.x, a.box.w), (false, a.box.y, a.box.h)] {
+        let ends: Vec<Vals> = [v.clone() for w in if p.0 { [q.r.x.clone(), q.r.x2.clone()] } else { [q.r.y.clone(), q.r.y2.clone()] } if w is .Some(v)]
+        for v in ends { for i in 0..std.num.min(v.nums.len(), q.r.n) {
+            if !std.f64.is_finite(v.nums[i]) || v.nums[i] >= p.1 - p.2 * 0.1 && v.nums[i] <= p.1 + p.2 * 1.1 { continue }
+            off[i] = true
+            if said == "" { let (lo, hi) = range_of(v.nums); said = "`${if p.0 { "x" } else { "y" }}=` runs from ${number(lo)} to ${number(hi)} and the paper from ${number(p.1)} to ${number(p.1 + p.2)}" }
+        } }
+    }
+    let n = off.count({ v => v })
+    if n == 0 { return }
+    if n == q.r.n { fail .Say { text: "$said, so nothing of it is on the drawing; a chart with axes goes under `part \"…\"`" } }
+    add(mut s.look, "line ${q.at}: $n of ${q.r.n} marks of `$word` stand beside the paper and aren't drawn: $said")
+    for i in 0..q.r.n { if off[i] { if q.r.x is .Some(v) { let w = v.clone(); w.nums[i] = std.f64.NAN; q.r.x = .Some(w) }; if q.r.y is .Some(v) { let w = v.clone(); w.nums[i] = std.f64.NAN; q.r.y = .Some(w) } } }
+}

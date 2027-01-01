@@ -1,0 +1,430 @@
+/// Which rows a figure goes over: those that the picture's `where` keeps, however few of them `top` shows.
+/// A test of the figure's own holds beside it. Only where no row at all passes both does it take the place of what the picture asks of the same column.
+namespace core
+
+pub struct About {
+    /// What the rows of the picture passed.
+    pub filter: Option<Expr> = .None
+    /// What tells the groups of a figure apart; none for one figure of everything. Nothing when that isn't known.
+    pub keys: Option<Vec<Expr>> = .None
+    /// The rows of the table that this figure may take at all, such as those of its name.
+    pub within: Option<Vec<u32>> = .None
+    /// The rows behind what is drawn, where `top` leaves only some of it.
+    pub shown: Option<Vec<u32>> = .None
+    /// One of several names, so one that nothing passes for has none, and that is no mistake.
+    pub many: bool = false
+    /// The figures here are of what is shown, since the words beside them name it; one with a test of its own still goes over all rows of the picture.
+    pub named: bool = false
+    /// The rows in the whole table of every name beside this one.
+    pub names: Option<Vec<u32>> = .None
+}
+
+priv const ALL: f64 = 1.0
+priv const SHOWN: f64 = 2.0
+/// `all` and `shown` behind a `where`, unless a column is called that.
+priv fn same_num(k: f64) -> Expr { .Two { op: .Eq, a: Box.new(.Num(k)), b: Box.new(.Num(k)) } }
+priv fn is_same_num(e: Expr, k: f64) -> bool { if e is .Two { op, a, b } { op == .Eq && a.view() is .Num(p) && b.view() is .Num(q) && p == k && q == k } else { false } }
+priv fn whole_words(e: Expr, odd: [str]) -> Expr {
+    match e {
+        .Name(s) => if odd.any({ o => o == lower(s) }) { e.clone() } else { match lower(s) { "all" => same_num(ALL), "shown" => same_num(SHOWN), _ => e.clone() } }
+        .Two { op, a, b } => if op == .And { .Two { op, a: Box.new(whole_words(a.view(), odd)), b: Box.new(whole_words(b.view(), odd)) } } else { e.clone() }
+        _ => e.clone()
+    }
+}
+/// `where all`: every row of the table, whatever the picture leaves out.
+priv fn takes_all(f: Expr) -> bool { let l: Vec<Expr> = []; each_test(f, mut l); l.any({ t => is_same_num(t, ALL) }) }
+priv fn takes_shown(f: Expr) -> bool { let l: Vec<Expr> = []; each_test(f, mut l); l.any({ t => is_same_num(t, SHOWN) }) }
+
+/// The columns a test looks at, and which part of a date: `year(date)` and `month(date)` are asked side by side, `date` and `year(date)` aren't.
+priv fn looks_at(d: data.Data, set: u64, e: Expr, part: str, mut out: Vec<(str, str)>) {
+    match e {
+        .Name(s) => {
+            let t = if reach(d, set, s) is .Some(r) { "${r.set}/${r.col}" } else { if many_to(d, set, s).is_some() { "/${lower(s)}" } else { return } }
+            if !out.any({ q => q.0 == t && q.1 == part }) { out.push((t, part.clone())) }
+        }
+        .Two { op, a, b } => {
+            looks_at(d, set, a.view(), part, mut out)
+            // Behind `=` a word is a value, `town=Hill`.
+            if op == .And || op == .Or || !(b.view() is .Name(_)) || op == .Lt || op == .Le || op == .Gt || op == .Ge { looks_at(d, set, b.view(), part, mut out) }
+        }
+        .Not(a) => { looks_at(d, set, a.view(), part, mut out) }
+        // A test that Etch adds itself takes no other's place.
+        .Call { f, args } => { if f == "named" && args.len() == 2 { if args[0] is .Quote(q) { if q == "" { return } } }; let own = date_part(f); for a in args { looks_at(d, set, a, if own != "" { own } else { part }, mut out) } }
+        _ => {}
+    }
+}
+priv fn date_part(f: str) -> str { match f { "year" => "year", "month" => "season", "quarter" => "season", "week" => "season", "weekday" => "weekday", "hour" => "hour", _ => "" } }
+priv fn same_matter(a: [(str, str)], b: [(str, str)]) -> bool { a.any({ p => b.any({ q => p.0 == q.0 && (p.1 == "" || q.1 == "" || p.1 == q.1) }) }) }
+
+/// The tests of the picture on other columns than `own` asks about, and those on the same.
+priv fn split_tests(d: data.Data, set: u64, filter: Option<Expr>, own: Expr) -> (Vec<Expr>, Vec<Expr>) {
+    let (kept, lost): (Vec<Expr>, Vec<Expr>) = ([], [])
+    let .Some(f) = filter else { return (kept, lost) }
+    let tests: Vec<Expr> = []
+    each_test(f, mut tests)
+    if takes_all(own) { return (kept, [t.clone() for t in tests if !is_same_num(t, ALL)]) }
+    let mine: Vec<(str, str)> = []
+    looks_at(d, set, own, "", mut mine)
+    for t in tests { let its: Vec<(str, str)> = []; looks_at(d, set, t, "", mut its); if same_matter(mine, its) { lost.push(t.clone()) } else { kept.push(t.clone()) } }
+    (kept, lost)
+}
+/// What of the picture's `where` a figure with the test `own` keeps, and what its own test stands in for: nothing where some row passes both. Settled once over the whole table, not bar by bar.
+priv fn kept_and_lost(d: data.Data, set: u64, filter: Option<Expr>, own: Expr) -> (Vec<Expr>, Vec<Expr>) {
+    let (kept, lost) = split_tests(d, set, filter, own)
+    let tests: Vec<Expr> = []
+    each_test(own, mut tests)
+    // The first and the last year of a `change()` are met with one filter: which of them it is decides nothing.
+    let asks = joined_all([t.clone() for t in tests if !added_here(t)]) ?? own.clone()
+    if lost.len() == 0 || takes_all(own) || !some_pass(d, set, filter, asks) && some_pass(d, set, joined_all(kept), asks) { return (kept, lost) }
+    tests = []
+    if filter is .Some(f) { each_test(f, mut tests) }
+    (tests, [])
+}
+priv fn added_here(e: Expr) -> bool { if e is .Call { f, args } { f == "named" && args.len() == 2 && (if args[0] is .Quote(q) { q == "" } else { false }) } else { false } }
+priv fn joined_all(l: [Expr]) -> Option<Expr> { let out: Option<Expr> = .None; for t in l { out = .Some(both(out, t)) }; out }
+priv fn some_pass(d: data.Data, set: u64, filter: Option<Expr>, own: Expr) -> bool {
+    let tests: Vec<Expr> = []
+    each_test(own, mut tests)
+    let all = filter.clone()
+    for t in tests { if !is_same_num(t, SHOWN) { all = .Some(both(all, t)) } }
+    all.is_none() || (rows_under(d, set, all) ?? []).len() > 0
+}
+/// The `where` of a `stat` or a `column`: its own, and that alone, or else that of the picture. What is shown is of the picture.
+priv fn line_where(picture: Option<Expr>, own: Option<Expr>) -> Option<Expr> { let .Some(f) = own else { return picture.clone() }; if takes_shown(f) { .Some(both(picture, f)) } else { own.clone() } }
+/// What to say of a line whose own `where` leaves the picture's aside, where both together would keep other rows.
+priv fn alone_told(d: data.Data, set: u64, who: str, picture: Option<Expr>, own: Expr) -> str {
+    let .Some(f) = picture else { return "" }
+    if takes_all(own) || takes_shown(own) { return "" }
+    let two = (rows_under(d, set, .Some(both(picture, own))) ?? []).len()
+    if two == 0 || two == (rows_under(d, set, .Some(own.clone())) ?? []).len() { return "" }
+    "$who goes by its own `where ${copyable(own)}` alone, without the picture's `${copyable(f)}`; for both put the test in the braces, `{count() where …}`"
+}
+/// A share of rows that the picture leaves out, as `count(where kind=Tea)/count()` in a picture without Tea: what stands above isn't among what stands below.
+priv fn crooked(d: data.Data, set: u64, filter: Option<Expr>, a: Expr, b: Expr) -> str {
+    let (top, low) = (bare_total(a), bare_total(b))
+    let .Call { f, args } = top else { return "" }
+    if f != "among" || args.len() != 2 || copyable(args[0]) != copyable(low) { return "" }
+    let .Call { f: g, args: of } = low else { return "" }
+    if !one_of(g, ["count", "sum", "unique"]) || is_maths(g, of.len()) || kept_and_lost(d, set, filter, args[1]).1.len() == 0 { return "" }
+    let right = if takes_all(args[1]) { "`${copyable(low)}/${copyable(top)}`" } else { "`${copyable(top)}/${copyable(held_back(low, same_num(ALL)))}`, or give both a test" }
+    "`${copyable(top)}/${copyable(low)}` is no share: the picture's `where` leaves out what it counts above and holds for what it counts below. For a share of everything write $right"
+}
+priv fn bare_total(e: Expr) -> Expr { if e is .Two { op, a, b } { if op == .Mul { if a.view() is .Num(_) { return bare_total(b.view()) }; if b.view() is .Num(_) { return bare_total(a.view()) } } }; e.clone() }
+priv fn crooked_in(d: data.Data, set: u64, filter: Option<Expr>, e: Expr) -> str {
+    match e {
+        .Two { op, a, b } => { let t = if op == .Div { crooked(d, set, filter, a.view(), b.view()) } else { "" }; if t == "" { t = crooked_in(d, set, filter, a.view()) }; if t == "" { crooked_in(d, set, filter, b.view()) } else { t } }
+        .Not(a) => crooked_in(d, set, filter, a.view())
+        .Call { f: _, args } => { for a in args { let t = crooked_in(d, set, filter, a); if t != "" { return t } }; "" }
+        _ => ""
+    }
+}
+/// The `where` that holds for a figure with a test of its own under the `where` of its picture.
+priv fn both_wheres(d: data.Data, set: u64, picture: Option<Expr>, own: Option<Expr>) -> Option<Expr> {
+    let .Some(f) = own else { return picture.clone() }
+    let out: Option<Expr> = .None
+    for t in kept_and_lost(d, set, picture, f).0 { out = .Some(both(out, t)) }
+    .Some(both(out, f))
+}
+priv fn joined_tests(l: [Expr]) -> str { std.text.join([copyable(t) for t in l], " and ") }
+
+/// The rows a figure with the test `own` goes over, and nothing where they are among those the picture has.
+priv fn own_rows(d: data.Data, sc: Scope, fr: About, own: Expr) -> Option<Vec<u32>> {
+    let (kept, lost) = kept_and_lost(d, sc.set, fr.filter, own)
+    let (all, shown) = (takes_all(own), takes_shown(own))
+    if lost.len() == 0 && !all && !shown && !fr.named { return .None }
+    let tests: Vec<Expr> = []
+    each_test(own, mut tests)
+    let asks: Option<Expr> = .None
+    for t in kept { asks = .Some(both(asks, t)) }
+    for t in tests { if !is_same_num(t, ALL) && !is_same_num(t, SHOWN) { asks = .Some(both(asks, t)) } }
+    let rows = if asks.is_none() { every_row(d.sets[sc.set]) } else { rows_under(d, sc.set, asks) ?? [] }
+    let only: Option<Vec<u32>> = if shown { fr.shown.clone() } else if all { .None } else { fr.within.clone() }
+    if shown && only.is_none() { only = if fr.filter.is_some() { rows_under(d, sc.set, fr.filter.clone()) } else { .None } }
+    if only is .Some(q) { let on: Set<u32> = Set.new(); for k in q { on.insert(k) }; rows = [k for k in rows if on.contains(k)] }
+    .Some(rows)
+}
+
+/// A total with a test of its own over rows that the picture leaves out: this year's bars with last year's figure on each.
+priv fn over_own(d: data.Data, sc: Scope, fr: About, e: Expr, own: Expr, rows: Vec<u32>, gs: Groups) -> Vals fails { Fault } {
+    let said = copyable(.Call { f: "among", args: [e.clone(), own.clone()] })
+    let zero = rows.len() == 0 && !fr.many && is_true_zero(d, sc.set, fr.filter, e, own)
+    if rows.len() == 0 && !fr.many && !zero {
+        let any = if fr.within.is_some() { (own_rows(d, sc, About { within: .None, ..fr.clone() }, own) ?? []).len() } else { 0 }
+        fail .Say { text: if any > 0 { "`$said` has nothing to go over: ${rows_said(any)}, and none of them belongs to a name that is drawn" } else { nothing_passes(d, sc.set, said, fr, own) } }
+    }
+    if sc.fields.len() > 1 || sc.items.mate.len() > 0 { fail .Say { text: "`$said` asks for rows that the picture leaves out, which can't be done where several columns are drawn as one; leave that test out of the picture's `where`" } }
+    let plain = Run { part: [], ord: [] }
+    let n = gs.first.len()
+    // Nothing is drawn, so there is nothing to put a figure on.
+    if n == 0 { return eval(d, Scope { frame: .None, ..sc.clone() }, e, .Some(gs), plain)? }
+    let none: f64 = if e is .Call { f, .. } { if f == "count" || f == "unique" || f == "sum" { 0.0 } else { std.f64.NAN } } else { std.f64.NAN }
+    // Every row, or every row shown, is the same for each name.
+    let one = takes_all(own) || takes_shown(own)
+    let of: Vec<u32> = Vec.filled(rows.len(), 0)
+    if !one {
+        let .Some(keys) = fr.keys.clone() else { fail .Say { text: "`$said` asks for rows that the picture leaves out, and here it isn't clear which name each of them belongs to; work it out in a `set` first" } }
+        if keys.len() > 0 {
+            // What tells the groups apart is worked out for the rows of the picture and the others together, so both get the same names.
+            let had = sc.items.row.len()
+            let all: Vec<u32> = sc.items.row.clone()
+            for k in rows { all.push(k) }
+            let wide = Scope { set: sc.set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
+            let ids: Vec<u32> = Vec.filled(wide.items.row.len(), 0)
+            for k in keys { split(mut ids, eval(d, wide, k, .None, plain)?) }
+            let to: Map<u32, u32> = Map.new()
+            let back: Map<u32, u32> = Map.new()
+            for i in 0..had {
+                let (a, b) = (ids[i], gs.of[i])
+                if (if to.lookup(a) is .Some(q) { q != b } else { false }) || (if back.lookup(b) is .Some(q) { q != a } else { false }) { fail .Say { text: "`$said` asks for rows that the picture leaves out, and those fall into other groups than the ones drawn; give the groups a fixed width, as in `bin(AGE,10)`" } }
+                to.insert(a, b)
+                back.insert(b, a)
+            }
+            of = [to.lookup(ids[had + i]) ?? NONE for i in 0..rows.len()]
+        }
+    }
+    let kept: Vec<u64> = [i for i in 0..rows.len() if of[i] != NONE]
+    if kept.len() == 0 && !fr.many && !zero && !cut_names(d, sc.set, fr, rows)? { fail .Say { text: "`$said` has nothing to go over: ${rows_said(rows.len())}, and none of them belongs to a name that is drawn" } }
+    let place: Vec<Option<u32>> = Vec.filled(n, Option.None)
+    let (part, first, whose): (Vec<u32>, Vec<u32>, Vec<u64>) = ([], [], [])
+    for k in 0..kept.len() {
+        let q = of[kept[k]].to_u64()
+        if place[q].is_none() { place[q] = .Some(first.len().to_u32()); first.push(k.to_u32()); whose.push(q) }
+        part.push(place[q] ?? 0)
+    }
+    let there = Scope { set: sc.set, items: Items { row: [rows[i] for i in kept], fld: Vec.filled(kept.len(), 0) }, fields: [] }
+    let v = eval(d, there, e, .Some(Groups { of: move part, first: move first }), plain)?
+    let nums: Vec<f64> = Vec.filled(n, none)
+    for k in 0..whose.len() { nums[whose[k]] = v.nums[k] }
+    if one && whose.len() > 0 { nums = Vec.filled(n, v.nums[0]) }
+    let title = title_with(v.title, own)
+    // The sum over every name is no part of anything.
+    Vals { nums: move nums, units: [], title, adds: v.adds && !(one && n > 1), ..v.clone() }
+}
+/// Whether some of these rows belong to a name that the picture has and `top` leaves out.
+priv fn cut_names(d: data.Data, set: u64, fr: About, rows: [u32]) -> bool fails { Fault } {
+    if fr.shown.is_none() { return false }
+    let had = rows_under(d, set, fr.filter) ?? []
+    let n = had.len()
+    let all = had.clone()
+    for k in rows { all.push(k) }
+    let wide = Scope { set, items: Items { fld: Vec.filled(all.len(), 0), row: move all }, fields: [] }
+    let ids: Vec<u32> = Vec.filled(wide.items.row.len(), 0)
+    for k in fr.keys ?? [] { split(mut ids, eval(d, wide, k, .None, Run { part: [], ord: [] })?) }
+    let on: Set<u32> = Set.new()
+    for i in 0..n { on.insert(ids[i]) }
+    for i in n..ids.len() { if on.contains(ids[i]) { return true } }
+    false
+}
+priv fn rows_said(n: u64) -> str { if n == 1 { "1 row passes" } else { "$n rows pass" } }
+priv fn nothing_passes(d: data.Data, set: u64, said: str, fr: About, own: Expr) -> str {
+    let (kept, lost) = kept_and_lost(d, set, fr.filter, own)
+    let why = unmet(d, set, own)
+    let more = if kept.len() > 0 && !takes_all(own) { ", with `${joined_tests(kept)}` of the picture" } else { "" }
+    let _ = lost
+    "`$said` has nothing to go over: no row of `${d.sets[set].name}` passes `${copyable(own)}`$more${if why != "" { why } else { ". If none is what you mean to say, write it in words" }}"
+}
+
+/// What stands in for what, for every figure in a formula with a test of its own.
+priv fn wheres_told(d: data.Data, set: u64, filter: Option<Expr>, e: Expr, mut out: Vec<str>) {
+    match e {
+        .Call { f, args } => {
+            // The tests in a change and behind it hold together, so together they may replace what neither does alone.
+            if f == "among" && args.len() == 2 { if args[0] is .Call { f: g, args: q } { if g == "change" && q.len() == 2 { if q[0] is .Call { f: h, args: r } { if h == "among" && r.len() == 2 {
+                wheres_told(d, set, filter, .Call { f: "among", args: [Expr.Call { f: "change", args: [r[0].clone(), q[1].clone()] }, both(.Some(r[1].clone()), args[1])] }, mut out)
+                return
+            } } } } }
+            if f == "among" && args.len() == 2 && has_agg(args[0]) {
+                let said = copyable(e)
+                let (kept, lost) = kept_and_lost(d, set, filter, args[1])
+                let same = lost.len() == 0 || same_rows(d, set, filter, args[1], kept)
+                let t = if same { "" } else if takes_all(args[1]) { "`$said` goes over every row of ${d.sets[set].name}, also those the picture leaves out" } else { in_place_of("`$said`", args[1], kept, lost) }
+                if t != "" && !out.contains(t) { out.push(t) }
+                let plain: Vec<Expr> = []
+                plain_totals(args[0], mut plain)
+                for q in plain { let z = zero_told(d, set, filter, q, args[1]); if z != "" && !out.contains(z) { out.push(z) } }
+            }
+            for a in args[0..carried(f, args.len())] { wheres_told(d, set, filter, a, mut out) }
+        }
+        .Two { op: _, a, b } => { wheres_told(d, set, filter, a.view(), mut out); wheres_told(d, set, filter, b.view(), mut out) }
+        .Not(a) => { wheres_told(d, set, filter, a.view(), mut out) }
+        _ => {}
+    }
+}
+priv fn in_place_of(who: str, own: Expr, kept: [Expr], lost: [Expr]) -> str { "$who goes by its own `${copyable(own)}` in place of the picture's `${joined_tests(lost)}`${if kept.len() > 0 { "; `${joined_tests(kept)}` holds for it too" } else { "" }}" }
+
+/// Whether what a figure's own test stands in for would have kept the same rows, so that there is nothing to say.
+priv fn same_rows(d: data.Data, set: u64, filter: Option<Expr>, own: Expr, kept: [Expr]) -> bool {
+    if takes_shown(own) { return false }
+    let asks: Option<Expr> = .None
+    for t in kept { asks = .Some(both(asks, t)) }
+    asks = .Some(both(asks, own))
+    let (a, b) = (rows_under(d, set, asks), rows_under(d, set, .Some(both(filter, own))))
+    if a is .Some(p) { if b is .Some(q) { return p.len() == q.len() } }
+    false
+}
+
+/// A total of several columns, `sum(sold*price)`, that leaves out rows where one of them is missing.
+priv fn missing_told(d: data.Data, sc: Scope, e: Expr, mut out: Vec<str>) {
+    match e {
+        .Call { f, args } => {
+            if f == "among" && args.len() == 2 && has_agg(args[0]) {
+                let rows: Vec<u32> = []
+                let there = if sc.frame is .Some(fr) { own_rows(d, sc, fr, args[1]) } else { Option<Vec<u32>>.None }
+                if there is .Some(q) { rows = q.clone() } else {
+                    let ok = try { eval(d, sc, args[1], .None, Run { part: [], ord: [] })? } catch { Fault.Say { .. } => return }
+                    rows = [sc.items.row[i] for i in 0..ok.nums.len() if ok.nums[i] == 1.0]
+                }
+                if rows.len() == 0 && takes_shown(args[1]) { if sc.frame is .Some(fr) { let l = never_together(d, sc.set, fr.filter, args[1]); if l.len() == 2 && l[0] == "shown" && none_is_zero(args[0]) { let q = "nothing that is shown has `${l[1]}`, so `${copyable(e)}` is 0"; if !out.contains(q) { out.push(q) } } } }
+                let own: Vec<str> = []
+                missing_told(d, Scope { set: sc.set, items: Items { fld: Vec.filled(rows.len(), 0), row: move rows }, fields: [] }, args[0], mut own)
+                for t in own { let q = "$t, of those `where ${copyable(args[1])}`"; if !out.contains(q) { out.push(q) } }
+                return
+            }
+            if is_agg(f) && !is_maths(f, args.len()) {
+                if args.len() != 1 || one_of(f, ["count", "unique", "first", "last"]) { return }
+                let names: Vec<str> = []
+                value_names(args[0], mut names)
+                let seen: Set<str> = Set.new()
+                let own: Vec<str> = [n.clone() for n in names if seen.insert(lower(n))]
+                if own.len() < 2 { return }
+                let none = Run { part: [], ord: [] }
+                let all = try { eval(d, sc, args[0], .None, none)? } catch { Fault.Say { .. } => return }
+                if all.kind == .Text { return }
+                let parts: Vec<Vals> = []
+                for n in own { parts.push(try { eval(d, sc, .Name(n.clone()), .None, none)? } catch { Fault.Say { .. } => return }) }
+                if parts.any({ p => p.nums.len() != all.nums.len() }) { return }
+                let lacks: Vec<u64> = Vec.filled(own.len(), 0)
+                let many: u64 = 0
+                for i in 0..all.nums.len() {
+                    if !std.f64.is_nan(all.nums[i]) { continue }
+                    let gone = [k for k in 0..parts.len() if std.f64.is_nan(parts[k].nums[i])]
+                    if gone.len() == 0 || gone.len() == parts.len() { continue }
+                    many += 1
+                    for k in gone { lacks[k] += 1 }
+                }
+                if many == 0 { return }
+                let which = [tick(own[k]) for k in 0..own.len() if lacks[k] > 0]
+                let t = "`${copyable(e)}` leaves out $many ${if many == 1 { "row" } else { "rows" }} without ${std.text.join(which, " or ")}"
+                if !out.contains(t) { out.push(t) }
+                return
+            }
+            for a in args[0..carried(f, args.len())] { missing_told(d, sc, a, mut out) }
+        }
+        .Two { op: _, a, b } => { missing_told(d, sc, a.view(), mut out); missing_told(d, sc, b.view(), mut out) }
+        .Not(a) => { missing_told(d, sc, a.view(), mut out) }
+        _ => {}
+    }
+}
+priv fn one_of_ops(op: Op) -> bool { op == .Eq || op == .Ne || op == .Lt || op == .Gt || op == .Le || op == .Ge }
+/// What the groups of the next totals are told apart by.
+priv fn go_by_keys(mut sc: Scope, keys: [Expr]) { if sc.frame is .Some(q) { if q.keys.is_some() { sc.frame = .Some(About { keys: .Some(keys.to_vec()), ..q.clone() }) } } }
+priv fn values_of(d: data.Data, set: u64, s: str, rows: [u32]) -> u64 {
+    let out: Set<str> = Set.new()
+    if reach(d, set, s) is .Some(r) { for i in rows { let at = if r.rows is .Some(q) { q[i.to_u64()] } else { i }; out.insert(if at == NONE { "" } else { cell(d.sets[r.set].cols[r.col], at.to_u64()) }) } }
+    out.len()
+}
+/// The column that words name by itself, `{town} is ahead`, where the rows shown give another name than all rows of the picture: then the words are about what is shown.
+priv fn names_shown(d: data.Data, set: u64, words: [Expr], rows: [u32], shown: [u32]) -> str {
+    if rows.len() == shown.len() { return "" }
+    let names: Vec<str> = []
+    // `{town}`, and not a column inside a formula with totals.
+    for e in words { if !has_agg(e) { bare_names(e, mut names) } }
+    for s in names {
+        if values_of(d, set, s, rows) != values_of(d, set, s, shown) { return s.clone() }
+    }
+    ""
+}
+/// Over a picture that `top` cuts short, a figure in the words is of all its rows; what it would be of those shown, and how that is written.
+priv fn shown_told(d: data.Data, m: Layer, set: u64, filter: Option<Expr>, words: [Expr], e: Expr, mut out: Vec<str>) {
+    let own: Vec<Expr> = []
+    own_wheres(e, mut own)
+    if own.len() > 0 { return }
+    let (rows, shown) = (rows_under(d, set, filter), top_rows(d, m, set))
+    if rows is .Some(a) { if shown is .Some(b) {
+        let on: Set<u32> = Set.new()
+        for k in b { on.insert(k) }
+        let t = Told { of: "", finds: [], set, rows: a.clone() }
+        let few = else_words(d, [e.clone()], t, .Some([k for k in a if on.contains(k)]))
+        if few == "" { return }
+        let all = try { told_words(d, [e.clone()], t, [], false)? } catch { Fault.Say { .. } => return }
+        let name = names_shown(d, set, words, a, [k for k in a if on.contains(k)])
+        let said = if name != "" { "`{$name}` beside it names what is shown, so `${copyable(e)}` goes over that, $few; over all rows of the picture it is $all, in words without `{$name}`" } else { "`${copyable(e)}` is $all over all rows of the picture, also those that `top` leaves out; over those shown it is $few, `${copyable(held_back(e, same_num(SHOWN)))}`" }
+        if !out.contains(said) { out.push(said) }
+    } }
+}
+
+/// A new table whose totals have tests of their own keeps the rows that these ask for: what they replace of the table's `where` holds for the other totals one by one, and in the end for which rows and names there are.
+priv fn make_room(d: data.Data, base: u64, mut m: Making) -> Vec<str> fails { Fault } {
+    let told: Vec<str> = []
+    let own: Vec<Expr> = []
+    for f in m.fields { for e in f.vals { own_wheres(e, mut own) } }
+    if m.sort is .Some(c) { own_wheres(c.vals[0], mut own) }
+    let Option.Some(filter) = m.filter.clone() else { return told }
+    let lost: Vec<Expr> = []
+    for o in own { for t in kept_and_lost(d, base, .Some(filter.clone()), o).1 { if !lost.any({ q => copyable(q) == copyable(t) }) { lost.push(t.clone()) } } }
+    if lost.len() == 0 { return told }
+    for f in m.fields { for e in f.vals { let t = crooked_in(d, base, .Some(filter.clone()), e); if t != "" { fail .Say { text: t.replace("the picture's", "the table's") } } } }
+    for f in m.fields { for e in f.vals { wheres_told(d, base, .Some(filter.clone()), e, mut told) } }
+    told = [t.replace("in place of the picture's", "in place of the table's").replace("those the picture leaves out", "those its `where` leaves out") for t in told]
+    let plain = m.fields.all({ f => f.vals.len() == 1 && f.to.is_none() && !has_own_window(f.vals[0]) })
+    if !plain || lost.any({ t => has_agg(t) || has_own_window(t) }) || m.tops.len() > 0 && !m.fields.any({ f => has_agg(f.vals[0]) }) { fail .Say { text: "`${copyable(own[0])}` asks for rows that the `where` of this table leaves out; make two tables, one for each" } }
+    let tests: Vec<Expr> = []
+    each_test(filter, mut tests)
+    m.filter = .None
+    for t in tests { if !lost.any({ q => copyable(q) == copyable(t) }) { m.filter = .Some(both(m.filter, t)) } }
+    for i in 0..m.fields.len() { m.fields[i].vals = [each_with(d, base, .Some(filter.clone()), e, lost, has_agg(e)) for e in m.fields[i].vals] }
+    if m.sort.clone() is .Some(c) { m.sort = .Some(Chan { vals: [each_with(d, base, .Some(filter.clone()), e, lost, has_agg(e)) for e in c.vals], ..c.clone() }) }
+    for t in lost { m.need = .Some(both(m.need, t)) }
+    told
+}
+/// A formula in which every total has those tests as well, but for what its own test stands in for.
+priv fn each_with(d: data.Data, set: u64, whole: Option<Expr>, e: Expr, tests: [Expr], beside: bool) -> Expr {
+    match e {
+        // A plain column beside totals is that of the same rows.
+        .Name(s) => if beside && reach(d, set, s).is_some() { let all: Option<Expr> = .None; for t in tests { all = .Some(both(all, t)) }; if all is .Some(q) { .Call { f: "among", args: [e.clone(), q.clone()] } } else { e.clone() } } else { e.clone() }
+        .Call { f, args } => {
+            let own: Option<Expr> = if f == "among" && args.len() == 2 && has_agg(args[0]) { .Some(args[1].clone()) } else { .None }
+            if own.is_none() && !(is_agg(f) && !is_maths(f, args.len())) { return .Call { f: f.clone(), args: [each_with(d, set, whole, a, tests, beside) for a in args] } }
+            let all: Option<Expr> = own.clone()
+            // `tests` are those that some total of the table does without, and this one only where no row has them beside its own.
+            let off: Vec<Expr> = if own is .Some(o) { kept_and_lost(d, set, whole, o).1 } else { [] }
+            for t in tests { let clash = off.any({ q => copyable(q) == copyable(t) }); if !clash { all = .Some(both(all, t)) } }
+            if all is .Some(q) { .Call { f: "among", args: [if own.is_some() { args[0].clone() } else { e.clone() }, q.clone()] } } else { e.clone() }
+        }
+        .Two { op, a, b } => .Two { op, a: Box.new(each_with(d, set, whole, a.view(), tests, beside)), b: Box.new(each_with(d, set, whole, b.view(), tests, beside)) }
+        .Not(a) => .Not(Box.new(each_with(d, set, whole, a.view(), tests, beside)))
+        _ => e.clone()
+    }
+}
+/// A formula with its totals `where all` worked out, while every row is there.
+priv fn all_held(d: data.Data, sc: Scope, e: Expr, mut odd: Vec<str>) -> Expr fails { Fault } {
+    match e {
+        .Call { f, args } => {
+            if f == "among" && args.len() == 2 && has_agg(args[0]) && takes_all(args[1]) {
+                let there = Scope { frame: .Some(About { keys: .Some([]) }), ..sc.clone() }
+                let one = Groups { of: Vec.filled(sc.items.row.len(), 0), first: [0] }
+                ends_told(d, there, one, 1, meant(d, sc.set, e)?, mut odd)
+                let v = eval(d, there, meant(d, sc.set, e)?, .Some(Groups { of: Vec.filled(sc.items.row.len(), 0), first: [0] }), Run { part: [], ord: [] })?
+                let x = v.nums[0]
+                return .Call { f: "named", args: [.Quote(v.title.clone()), .Call { f: "max", args: [if v.kind == .Time { Expr.When(x, x) } else { Expr.Num(x) }] }] }
+            }
+            .Call { f: f.clone(), args: { let out: Vec<Expr> = []; for a in args { out.push(all_held(d, sc, a, mut odd)?) }; move out } }
+        }
+        .Two { op, a, b } => .Two { op, a: Box.new(all_held(d, sc, a.view(), mut odd)?), b: Box.new(all_held(d, sc, b.view(), mut odd)?) }
+        .Not(a) => .Not(Box.new(all_held(d, sc, a.view(), mut odd)?))
+        _ => e.clone()
+    }
+}
+/// Drops the names of which no row passes what the table asks for.
+priv fn only_needed(mut d: data.Data, home: u64, m: Making, late: [str], need: Expr) fails { Fault } {
+    let none = Run { part: [], ord: [] }
+    let sc = scope_all(d, home)
+    let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    for f in m.fields { if late.any({ t => t == lower(f.name) }) { continue }; split(mut of, eval(d, sc, .Name(f.name.clone()), .None, none)?) }
+    for e in m.by { split(mut of, eval(d, sc, meant(d, home, e)?, .None, none)?) }
+    let v = eval(d, sc, meant(d, home, need)?, .None, none)?
+    let on: Set<u32> = Set.new()
+    for i in 0..of.len() { if v.nums[i] == 1.0 { on.insert(of[i]) } }
+    let next = rows_of(d.sets[home], [i.to_u32() for i in 0..of.len() if on.contains(of[i])])
+    d.sets[home] = move next
+}

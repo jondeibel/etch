@@ -1,0 +1,165 @@
+/// Bars as wide as an amount, bars and lines that take a share of their place, and marks that stand beside their spot.
+namespace core
+
+/// Gives every name a place as wide as its amount. `nums` has one for each of all the names.
+pub fn Axis.widen(mut x: Axis, nums: [f64]) {
+    let n = nums.len()
+    let ks: Vec<u64> = [k for k in 0..n if x.own.len() == 0 || k < x.own.len() && !std.f64.is_nan(x.own[k])]
+    if x.own.len() > 0 { ks.sort_by({ a, b => order(x.own[a], x.own[b]) }) }
+    let all: f64 = 0.0
+    for k in ks { all += std.f64.max(nums[k], 0.0) }
+    if !(all > 0.0) { return }
+    x.own = Vec.filled(n, std.f64.NAN)
+    x.broad = Vec.filled(n, 0.0)
+    let from: f64 = 0.0
+    for k in ks {
+        let w = std.f64.max(nums[k], 0.0) / all * ks.len().to_f64()
+        x.broad[k] = w
+        x.own[k] = from + w / 2.0 - 0.5
+        from += w
+    }
+}
+
+/// How many pixels the place of a name takes, also for a mark that stands a little beside its middle.
+pub fn Axis.place_of(x: Axis, v: f64) -> f64 {
+    if x.broad.len() == 0 { return x.slot() }
+    let k = std.f64.max(std.f64.ceil(v - 0.5), 0.0)
+    if k < x.broad.len().to_f64() { x.slot() * x.broad[k.to_u64()] } else { 0.0 }
+}
+/// Half the place of a name, where `half` is what it is when all are as wide.
+priv fn half_on(x: Axis, v: f64, half: f64) -> f64 { if x.broad.len() > 0 { x.place_of(v) / 2.0 } else { half } }
+
+/// Works out `wide=sum(v)`: one amount for each whole bar, with all its colours and in all panels, so that no bar has two widths.
+priv fn broad_of(d: data.Data, sc_: Scope, e: Expr, gs: Groups, grouped: bool, mut r: Ready, mut say_to: Said) fails { Fault } {
+    let up = grows_up(r)
+    let .Some(at) = (if up { r.x.clone() } else { r.y.clone() }) else { fail .Say { text: "`wide=` needs names for the bars, such as `x=region`" } }
+    let sc = sc_.clone()
+    let place: Vec<f64> = Vec.from_fn(sc.items.row.len(), { i => at.nums[if grouped { gs.of[i].to_u64() } else { i }] })
+    // A row that several columns were listed for counts once.
+    if sc.fields.len() > 1 && sc.items.fld.len() == place.len() {
+        let keep: Vec<bool> = [k == 0 for k in sc.items.fld]
+        place = [place[i] for i in 0..place.len() if keep[i]]
+        keep_items(mut sc.items, keep)
+    }
+    let of: Vec<u32> = Vec.filled(place.len(), 0)
+    split(mut of, numbers(place.clone(), ""))
+    let bars = groups_of(of)
+    sc.of = bars.of.clone()
+    let none = Run { part: [], ord: [] }
+    let ask = e.clone()
+    let title = ""
+    let adds = false
+    if !has_agg(e) {
+        let raw = eval(d, sc, e, .None, none)?
+        if raw.kind != .Num { fail .Say { text: "`wide=` takes an amount, such as `wide=sum(sales)`, or a share of the bar's place, such as `wide=.5`; ${soft(raw.title)} holds no numbers" } }
+        let same = true
+        for i in 0..raw.nums.len() { let q = raw.nums[bars.first[bars.of[i].to_u64()].to_u64()]; if raw.nums[i] != q && !(std.f64.is_nan(q) && std.f64.is_nan(raw.nums[i])) { same = false } }
+        ask = Expr.Call { f: if same { "first" } else { "sum" }, args: [e.clone()] }
+        if same { title = raw.title.clone(); adds = raw.adds } else { add(mut say_to.guess, "`wide=${copyable(e)}` as `wide=sum(${copyable(e)})`, all of a bar") }
+    }
+    let v = eval(d, sc, ask, .Some(bars), none)?
+    if v.kind != .Num { fail .Say { text: "`wide=` takes an amount, such as `wide=sum(sales)`, or a share of the bar's place, such as `wide=.5`" } }
+    if title != "" { v.title = title; v.adds = adds }
+    let known: Map<Pair, f64> = Map.new()
+    for k in 0..bars.first.len() { known.insert(Pair { a: place[bars.first[k].to_u64()].to_bits(), b: 0 }, v.nums[k]) }
+    v.nums = [known.lookup(Pair { a: x.to_bits(), b: 0 }) ?? std.f64.NAN for x in at.nums]
+    // The widest stands first, unless the names have an order or another was asked for.
+    if !r.sorted && at.kind == .Text && !at.ordered { r.turn = [0.0 - x for x in v.nums] }
+    r.broad = .Some(move v)
+}
+
+/// The names of an axis whose bars are as wide as an amount get places to match, and the reply says what the widths are.
+priv fn broaden(mut ax: Axis, ws: [Drawn], side_x: bool, telling_: bool, mut s: Said) {
+    for w in ws {
+        if w.up != side_x || w.r.mark != .Bar || w.r.broad.is_none() { continue }
+        let .Some(v) = w.r.broad.clone() else { continue }
+        if ax.kind != .Band { continue }
+        let at = if side_x { w.x.view_of() } else { w.y.view_of() }
+        let nums: Vec<f64> = Vec.filled(ax.levels.len(), 0.0)
+        let below: u64 = 0
+        for i in 0..at.len { if at[i] >= 0.0 && at[i] < nums.len().to_f64() && !std.f64.is_nan(v.nums[i]) { if v.nums[i] < 0.0 { below += 1 }; nums[at[i].to_u64()] = std.f64.max(v.nums[i], 0.0) } }
+        let all: f64 = 0.0
+        for x in nums { all += x }
+        if !(all > 0.0) { add(mut s.wrong, "line ${w.r.at}: `wide=` has nothing to go by, no ${soft(v.title)} is above zero"); return }
+        if below > 0 { add(mut s.look, "a bar can't be less than nothing wide, so those with ${soft(v.title)} below zero aren't seen") }
+        ax.widen(nums)
+        ax.by = "${if side_x { "Width" } else { "Height" }}: ${soft(v.title)}"
+        if !telling_ { return }
+        let ks: Vec<u64> = Vec.from_fn(nums.len(), { k => k })
+        ks.sort_by({ a, b => order(nums[b], nums[a]) })
+        let (a, z) = (ks[0], ks[ks.len() - 1])
+        let sums = v.adds || v.counted
+        let said = if ks.len() < 2 { "${ax.levels[a]} ${say(v, nums[a])}" } else { "${ax.levels[a]} is widest at ${if sums { "${say(v, nums[a])} (${brief_share(nums[a] / all)})" } else { say(v, nums[a]) }}, ${ax.levels[z]} narrowest at ${if sums { "${say(v, nums[z])} (${brief_share(nums[z] / all)})" } else { say(v, nums[z]) }}" }
+        add(mut s.facts, "Bars as wide as their ${soft(v.title)}${if sums { ", ${say(v, all)} in all" } else { "" }}: $said.")
+        return
+    }
+}
+
+/// `wide=` only means something on an axis of names, and `dx=` and `dy=` on one that is there.
+priv fn fits_place(ws: [Drawn], ax: Axis, ay: Axis, mut s: Said) {
+    for w in ws {
+        if w.r.wide > 0.0 || w.r.broad.is_some() {
+            let along = if w.r.mark == .Bar { if w.up { ax.kind } else { ay.kind } } else { if ax.kind == .Band { ax.kind } else { ay.kind } }
+            // Bars in even steps along dates or numbers have a place each as well, and so has a line across one.
+            let stepped = w.r.broad.is_none() && along != .Nothing && ws.any({ q => q.r.mark == .Bar && (if q.up { ax.kind } else { ay.kind }) == along })
+            if along != .Band && !stepped { add(mut s.wrong, "line ${w.r.at}: `wide=` goes by the place that each name has, and ${if along == .Time { "dates have" } else { "numbers have" }} none; `thick=12` makes each ${lower(show_mark(w.r.mark))} 12 pixels ${if w.r.mark == .Bar { "wide" } else { "thick" }}") }
+        }
+        for p in [(w.r.off_x.len() > 0, ax.kind, "x"), (w.r.off_y.len() > 0, ay.kind, "y")] { if p.0 && p.1 == .Nothing { add(mut s.wrong, "line ${w.r.at}: `d${p.2}=` moves a mark along ${p.2}, and there is no `${p.2}=` here") } }
+    }
+}
+
+/// Moves marks from their spots, once everything that goes by the spots themselves is done.
+priv fn moved_off(mut ws: Vec<Drawn>, ax: Axis, ay: Axis) {
+    for w in mut ws {
+        for side_x in [true, false] {
+            let by: Vec<f64> = if side_x { w.r.off_x.clone() } else { w.r.off_y.clone() }
+            if by.len() == 0 { continue }
+            // On an axis of dates one is a day.
+            let unit = if (if side_x { ax.kind } else { ay.kind }) == .Time { 86400000.0 } else { 1.0 }
+            for i in 0..by.len() {
+                let q = by[i] * unit
+                if std.f64.is_nan(q) { continue }
+                if side_x { if i < w.x.len() { w.x[i] += q }; if i < w.x2.len() { w.x2[i] += q } } else { if i < w.y.len() { w.y[i] += q }; if i < w.y2.len() { w.y2[i] += q } }
+            }
+        }
+    }
+}
+
+/// The names under bars of different widths: each in the middle of its bar, a second row for those that would run into the one before,
+/// and none for bars with no room there either.
+priv struct Below { priv at: f64, priv row: u64, priv lines: Vec<str> }
+priv fn names_below(ax: Axis, from: f64, to: f64) -> (Vec<Below>, Vec<str>) {
+    let (out, left): (Vec<Below>, Vec<str>) = ([], [])
+    let ends: Vec<f64> = [-1e9, -1e9]
+    let ts = ax.ticks(0.0)
+    for t in ts {
+        let place = ax.place_of(t.at)
+        if place <= 0.0 { continue }
+        let mid = ax.pos(t.at)
+        let lines: Vec<str> = [t.text.clone()]
+        if width_of(t.text, "tick") + 4.0 > place && place > 34.0 { let q = fold_in(t.text, place - 4.0, 2, "tick"); if q.len() == 2 && !q.any({ x => x.ends_with("…") }) { lines = q } }
+        let half = widest([Tick { at: 0.0, text: x.clone() } for x in lines], "tick") / 2.0
+        let x = std.f64.clamp(mid, from + half, std.f64.max(to - half, from + half))
+        let row: u64 = 9
+        for k in 0u64..2 { if row == 9 && x - half > ends[k] + 5.0 && (k == 0 || lines.len() == 1) { row = k } }
+        if row == 9 { left.push(t.text.clone()); continue }
+        // A name on two lines takes both rows.
+        ends[row] = x + half
+        if lines.len() == 2 { ends[1] = x + half }
+        out.push(Below { at: x, row, lines })
+    }
+    (out, left)
+}
+priv fn rows_below(ax: Axis, wide: f64) -> u64 {
+    let q = ax.clone()
+    q.set(0.0, wide)
+    if names_below(q, 0.0, wide).0.any({ t => t.row == 1 || t.lines.len() == 2 }) { 2 } else { 1 }
+}
+/// The names beside bars that are too low for a line of words between the ones around them.
+priv fn names_missed(ax: Axis) -> Vec<str> {
+    let low: f64 = -1000.0
+    let out: Vec<str> = []
+    for t in ax.ticks(0.0) { let y = ax.pos(t.at); if y - low < 12.5 { out.push(t.text.clone()) } else { low = y } }
+    out
+}
+priv fn names_left(left: Vec<str>) -> str { "no room for the ${if left.len() == 1 { "name" } else { "names" }} of the narrow ${if left.len() == 1 { "bar" } else { "bars" }} ${few_of(left, 4)}; the hover ${if left.len() == 1 { "card has it" } else { "cards have them" }}" }

@@ -1,0 +1,229 @@
+/// How each line of a table runs over time: where it begins and ends, how far it goes, and whether it ever jumps to another level.
+namespace core
+
+/// A line that suddenly stands on another level from item `at` on. `until` is the last item there when it goes back again, and `back` what it returns to.
+priv struct Shift { priv at: u64, priv before: f64, priv after: f64, priv until: Option<u64> = .None, priv back: f64 = 0.0 }
+
+/// Whether all of `ys` lie close to `level`.
+priv fn all_near(ys: [f64], level: f64, off: f64) -> bool { ys.all({ y => std.f64.abs(y - level) < off }) }
+/// Whether a stretch stays about where it is: its two halves hardly differ against a step of `far`.
+priv fn holds_level(ys: [f64], far: f64) -> bool { let h = ys.len / 2; h == 0 || std.f64.abs(mean_of(ys[ys.len - h..ys.len]) - mean_of(ys[0..h])) <= std.f64.abs(far) * 0.35 }
+
+/// The few places where `ys`, in the order of time, takes one step that is large for this line and then stays there.
+/// That is said only when nothing speaks against it: the step goes the way the averages do and leads from close to the one to close to the other, every reading on either side lies around the level of that side, and neither side drifts.
+/// A slow slide, a single high reading and a line that wanders are none.
+priv fn shifts_in(ys: [f64]) -> Vec<Shift> {
+    let n = ys.len()
+    if n < 8 { return [] }
+    let hops: Vec<f64> = [std.f64.abs(ys[i] - ys[i - 1]) for i in 1..n]
+    hops.sort_by({ a, b => order(a, b) })
+    let all: Vec<f64> = [y for y in ys]
+    all.sort_by({ a, b => order(a, b) })
+    let least = std.f64.max(quantile(hops, 0.5) * 5.0, (all[n - 1] - all[0]) * 0.25)
+    if !(least > 0.0) { return [] }
+    let cuts: Vec<u64> = [i for i in 3..n - 2 if std.f64.abs(ys[i] - ys[i - 1]) >= least]
+    // A line with many such steps has no levels.
+    if cuts.len() > 12 { return [] }
+    let level: Vec<f64> = []
+    while cuts.len() > 0 {
+        let ends: Vec<u64> = [0]
+        for c in cuts { ends.push(c) }
+        ends.push(n)
+        level = [mean_of(ys[ends[k]..ends[k + 1]]) for k in 0..ends.len() - 1]
+        // The cut that fits worst goes first, since the levels beside it are another's as well.
+        let (bad, worst) = (cuts.len(), 0.0f64)
+        for k in 0..cuts.len() {
+            let (hop, far) = (ys[cuts[k]] - ys[cuts[k] - 1], level[k + 1] - level[k])
+            let wide = std.f64.abs(far)
+            let (a, z) = (ys[ends[k]..ends[k + 1]], ys[ends[k + 1]..ends[k + 2]])
+            let fits = hop * far > 0.0 && a.len >= 3 && z.len >= 3 && all_near(a, level[k], wide * 0.45) && all_near(z, level[k + 1], wide * 0.45) && std.f64.abs(ys[cuts[k]] - level[k + 1]) <= wide * 0.3 && std.f64.abs(ys[cuts[k] - 1] - level[k]) <= wide * 0.3 && holds_level(a, far) && holds_level(z, far)
+            let off = std.f64.abs(hop - far) + 1.0e-12
+            if !fits && off > worst { bad = k; worst = off }
+        }
+        if bad == cuts.len() { break }
+        cuts = [cuts[k] for k in 0..cuts.len() if k != bad]
+    }
+    if cuts.len() > 4 { return [] }
+    let out: Vec<Shift> = []
+    let k: u64 = 0
+    while k < cuts.len() {
+        let (was, now) = (level[k], level[k + 1])
+        if k + 1 < cuts.len() {
+            if std.f64.abs(level[k + 2] - was) <= std.f64.abs(now - was) * 0.2 {
+                out.push(Shift { at: cuts[k], before: was, after: now, until: .Some(cuts[k + 1] - 1), back: level[k + 2] })
+                k += 2
+                continue
+            }
+        }
+        out.push(Shift { at: cuts[k], before: was, after: now })
+        k += 1
+    }
+    out
+}
+
+/// The usual distance between two readings of a line, and whether a longer one lies before item `k`.
+priv fn usual_step(x: Vals, ids: [u64]) -> f64 {
+    let hops: Vec<f64> = [x.nums[ids[i]] - x.nums[ids[i - 1]] for i in 1..ids.len]
+    hops.sort_by({ a, b => order(a, b) })
+    let half = quantile(hops, 0.5)
+    // With many months missing the usual step is not the middle one: dates that are all months are read month by month if any two follow each other.
+    let day: f64 = 86400000.0
+    let pace: f64 = match x.grain { .Month => 31.0 * day, .Quarter => 92.0 * day, .Year => 366.0 * day, _ => 0.0 }
+    if pace > 0.0 && half > pace && hops.any({ h => h <= pace }) { return pace }
+    // Days, hours and minutes: the step most of the others are whole multiples of.
+    if hops.len() > 2 && pace == 0.0 { let least = hops[0]; if least > 0.0 && half > least * 1.5 && hops.count({ h => h == least }) * 4 >= hops.len() && hops.all({ h => std.f64.abs(h / least - std.f64.round(h / least)) < 0.05 }) { return least } }
+    half
+}
+priv fn gap_before(x: Vals, ids: [u64], k: u64, usual: f64) -> bool { x.nums[ids[k]] - x.nums[ids[k - 1]] > usual * 1.5 }
+/// `in Mar 2017`, or both ends where nothing was read in between.
+priv fn step_when(x: Vals, ids: [u64], k: u64, at: str, usual: f64) -> str { if gap_before(x, ids, k, usual) { "between ${say_at(x, ids[k - 1])} and ${say_at(x, ids[k])}, with nothing read in between" } else { "$at ${say_at(x, ids[k])}" } }
+
+/// The jumps of one line in words, each with a semicolon in front. `ids` are its items in the order of time.
+priv fn shifts_told(x: Vals, y: Vals, ids: [u64], at: str) -> str {
+    let out = ""
+    let list = shifts_in([y.nums[i] for i in ids])
+    if list.len() == 0 { return out }
+    let usual = usual_step(x, ids)
+    for k in 0..list.len() {
+        let s = list[k]
+        let way = if y.nums[ids[s.at]] > y.nums[ids[s.at - 1]] { "jumps" } else { "drops" }
+        let step = "$way from ${say_at(y, ids[s.at - 1])} to ${say_at(y, ids[s.at])} ${step_when(x, ids, s.at, at, usual)}"
+        if s.until is .Some(u) { out.push("; $step, stays there until ${say_at(x, ids[u])} (${say(y, s.after)} on average) and goes back to about ${say(y, s.back)}") }
+        else { out.push("; $step${if k + 1 == list.len() { if step.ends_with("in between") { ", and stays there" } else { " and stays there" } } else { "" }}: ${say(y, s.before)} on average before, ${say(y, s.after)} ${if k + 1 == list.len() { "since" } else { "until the next change" }}") }
+    }
+    out
+}
+/// The largest step of a line that has no such jump, so nobody has to look for one.
+priv fn step_told(x: Vals, y: Vals, ids: [u64], at: str) -> str {
+    if ids.len < 4 { return "" }
+    let far: u64 = 1
+    for k in 2..ids.len { if std.f64.abs(y.nums[ids[k]] - y.nums[ids[k - 1]]) > std.f64.abs(y.nums[ids[far]] - y.nums[ids[far - 1]]) { far = k } }
+    let hop = tidy(y.nums[ids[far]] - y.nums[ids[far - 1]], y.nums[ids[far]])
+    if hop == 0.0 { return "" }
+    "; largest step ${plus_on(hop, say(y, hop))} ${step_when(x, ids, far, at, usual_step(x, ids))}"
+}
+
+/// So much of it goes into a reply, and so many names are told one by one.
+priv const MOST_COURSE: u64 = 3_600
+priv const MOST_RUNS: u64 = 40
+
+/// For whoever has yet to choose a picture: the course of each line in a table with a date in it, one reading at a time for each name.
+/// Empty for any other table.
+pub fn course(d: data.Data) -> str {
+    let .Some(k) = main_set(d) else { return "" }
+    let s = d.sets[k]
+    let .Some(date) = date_col(s) else { return "" }
+    if s.rows < 8 || s.cols.any({ c => c.hid }) { return "" }
+    let names: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Text && s.cols[i].texts.len() == s.rows]
+    // One column names the lines. With several, such as a shop and its town, it is the one with a reading for every date.
+    let by: Option<u64> = .None
+    let runs: Vec<Vec<u64>> = []
+    let titles: Vec<str> = []
+    let single = lines_by(s, date, .None)
+    if single is .Some(q) { runs = q.0.clone(); titles = q.1.clone() } else {
+        for c in names { if lines_by(s, date, .Some(c)) is .Some(q) { runs = q.0.clone(); titles = q.1.clone(); by = .Some(c); break } }
+    }
+    if runs.len() == 0 { return "" }
+    let gauges: Vec<u64> = [i for i in 0..s.cols.len() if s.cols[i].kind == .Num && measures(s.cols[i], s.rows)]
+    // What goes up and down with every day or year is told by that.
+    if gauges.len() == 0 || by.is_none() && cycles_in(d, k, date, best_measure(s)).len() > 0 { return "" }
+    let few: Vec<u64> = [g for g in gauges[0..std.num.min(gauges.len(), if by.is_some() { 3 } else { 8 })]]
+    // A year before or a plan is told by how far the other column is from it.
+    let against: Option<(u64, u64)> = .None
+    for w in few { for g in few { if against.is_none() && w != g && is_yardstick(s.cols[w].name) && !is_yardstick(s.cols[g].name) && are_alike(s.cols[g].nums, s.cols[w].nums) { against = .Some((g, w)) } } }
+    let x = Vals { kind: .Time, nums: s.cols[date].nums.clone(), levels: [], grain: grain_of(s.cols[date].nums) }
+    let at = when_word(x, true)
+    let told: Vec<(str, bool)> = []
+    for r in 0..runs.len() {
+        let parts: Vec<str> = []
+        let moves = false
+        for g in few {
+            let y = numbers(s.cols[g].nums.clone(), s.cols[g].name)
+            let off = if against is .Some(q) { q.1 == g } else { false }
+            // A difference is measured in what is measured, whatever its yardstick is called.
+            let of = if against is .Some(q) { if off { q.0 } else { g } } else { g }
+            y.unit = unit_for(s.cols[of], s.cols[of].nums)
+            if off { if against is .Some(q) { let own = s.cols[q.0].nums; y.nums = [own[i] - s.cols[g].nums[i] for i in 0..s.rows] } }
+            let ids: Vec<u64> = [i for i in runs[r] if !std.f64.is_nan(y.nums[i])]
+            if ids.len() == 0 { continue }
+            let (low, high, sum) = (ids[0], ids[0], 0.0f64)
+            for i in ids { if y.nums[i] < y.nums[low] { low = i }; if y.nums[i] > y.nums[high] { high = i }; sum += y.nums[i] }
+            let jumps = shifts_told(x, y, ids, at)
+            if jumps != "" { moves = true } else { jumps = step_told(x, y, ids, at) }
+            // A line that starts later or ends sooner than the others has its own dates.
+            let (one, two) = (if x.nums[ids[0]] > first_time(x.nums) { " $at ${say_at(x, ids[0])}" } else { "" }, if x.nums[ids[ids.len() - 1]] < last_time(x.nums) { " $at ${say_at(x, ids[ids.len() - 1])}" } else { "" })
+            let mid = "average ${say(y, sum / ids.len().to_f64())}${if tallies(lower(y.title)) { ", ${say(y, sum)} in all" } else { "" }}"
+            if off { if against is .Some(q) { let base: f64 = 0.0; for i in ids { base += s.cols[q.1].nums[i] }; parts.push(apart_told(x, y, ids, at, s.cols[g].name, sum, base, runs.len() * ids.len() <= MOST_APART && ids.len() <= 14, jumps)); continue } }
+            parts.push("${if few.len() > 1 || by.is_none() { "${s.cols[g].name} " } else { "" }}${say_at(y, ids[0])}$one to ${say_at(y, ids[ids.len() - 1])}$two ($mid, lowest ${say_at(y, low)}, highest ${say_at(y, high)})$jumps")
+        }
+        if parts.len() > 0 { told.push(("${if by.is_some() { "${titles[r]}: " } else { "" }}${std.text.join(parts, " | ")}", moves)) }
+    }
+    if told.len() == 0 { return "" }
+    let span = "${say_time(first_time(x.nums), x.grain)} to ${say_time(last_time(x.nums), x.grain)}"
+    let out = "${if by is .Some(c) { "Each ${s.cols[c].name}${if few.len() == 1 { ", ${s.cols[few[0]].name}" } else { "" }}" } else { "From first to last" }}, $span:\n"
+    // Those that jump come first when there isn't room for all.
+    let left: u64 = 0
+    let full = told.len() > MOST_RUNS
+    let long: u64 = 0
+    for t in told { long += t.0.len() + 1 }
+    for pass in 0u64..2 {
+        for t in told {
+            if (pass == 0) != (t.1 || long <= MOST_COURSE && !full) { continue }
+            if out.len() + t.0.len() > MOST_COURSE { left += 1; continue }
+            out.push("${t.0}\n")
+        }
+    }
+    if left > 0 { out.push("$left more ${if left == 1 { "line" } else { "lines" }}, which `facts` with a picture of them tells.\n") }
+    out
+}
+/// So many differences are told one by one.
+priv const MOST_APART: u64 = 240
+priv fn plus_on(x: f64, t: str) -> str { if x > 0.0 { "+$t" } else { t.clone() } }
+/// How far a line is from the year before or its plan: each time while there are few, and in all, also in percent.
+priv fn apart_told(x: Vals, y: Vals, ids: [u64], at: str, name: str, sum: f64, base: f64, each: bool, jumps: str) -> str {
+    let all = "${plus_on(sum, say(y, sum))} in all${if base > 0.0 { " (${plus_on(sum, "${number(std.f64.round(sum / base * 1000.0) / 10.0)}%")})" } else { "" }}"
+    if each {
+        // One after the other from the first date on; where one is missing each has its own.
+        let usual = usual_step(x, ids)
+        let even = x.nums[ids[0]] == first_time(x.nums) && x.nums[ids[ids.len - 1]] == last_time(x.nums) && ![k for k in 1..ids.len].any({ k => gap_before(x, ids, k, usual) })
+        return "against $name ${std.text.join(["${if even { "" } else { "${say_at(x, i)} " }}${plus_on(y.nums[i], say_at(y, i))}" for i in ids], if even { " " } else { ", " })}, $all$jumps"
+    }
+    let (low, high) = (ids[0], ids[0])
+    for i in ids { if y.nums[i] < y.nums[low] { low = i }; if y.nums[i] > y.nums[high] { high = i } }
+    "against $name ${plus_on(y.nums[ids[0]], say_at(y, ids[0]))} $at ${say_at(x, ids[0])} to ${plus_on(y.nums[ids[ids.len() - 1]], say_at(y, ids[ids.len() - 1]))} $at ${say_at(x, ids[ids.len() - 1])} (lowest ${say_at(y, low)}, highest ${say_at(y, high)}), $all$jumps"
+}
+/// Whether a column holds what another one is measured by.
+priv fn is_yardstick(name: str) -> bool {
+    for w in lower(name).replace("_", " ").replace("-", " ").split(" ") { if one_of(w, ["before", "last", "previous", "prev", "prior", "ago", "target", "plan", "planned", "budget", "goal", "forecast", "expected", "baseline", "usual", "normal"]) { return true } }
+    false
+}
+/// Whether two columns run about as high, so that one minus the other says something.
+priv fn are_alike(a: [f64], b: [f64]) -> bool {
+    let (p, q, n) = (0.0f64, 0.0f64, 0u64)
+    for i in 0..std.num.min(a.len, b.len) { if !std.f64.is_nan(a[i]) && !std.f64.is_nan(b[i]) { p += std.f64.abs(a[i]); q += std.f64.abs(b[i]); n += 1 } }
+    n * 2 >= a.len && p > 0.0 && q > 0.0 && p / q < 3.0 && q / p < 3.0
+}
+priv fn first_time(ts: [f64]) -> f64 { let m: f64 = std.f64.NAN; for t in ts { if !std.f64.is_nan(t) && !(t >= m) { m = t } }; m }
+priv fn last_time(ts: [f64]) -> f64 { let m: f64 = std.f64.NAN; for t in ts { if !std.f64.is_nan(t) && !(t <= m) { m = t } }; m }
+
+/// The rows of each line, by date, when every date has one reading at most for each name in column `by`.
+priv fn lines_by(s: data.Set, date: u64, by: Option<u64>) -> Option<(Vec<Vec<u64>>, Vec<str>)> {
+    let names: Map<str, u64> = Map.new()
+    let titles: Vec<str> = []
+    let runs: Vec<Vec<u64>> = []
+    for i in 0..s.rows {
+        if std.f64.is_nan(s.cols[date].nums[i]) { continue }
+        let t = if by is .Some(c) { s.cols[c].texts[i].clone() } else { "" }
+        let k = if names.lookup(t) is .Some(q) { q } else { if runs.len() >= 400 { return .None }; names.insert(t.clone(), runs.len()); titles.push(t); runs.push(Vec.new<u64>()); runs.len() - 1 }
+        runs[k].push(i)
+    }
+    let days = s.cols[date].nums
+    let most: u64 = 0
+    for r in mut runs {
+        r.sort_by({ a, b => order(days[a], days[b]) })
+        for i in 1..r.len() { if days[r[i]] == days[r[i - 1]] { return .None } }
+        most = std.num.max(most, r.len())
+    }
+    if most < 4 { return .None }
+    .Some((runs, titles))
+}

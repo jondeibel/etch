@@ -5,14 +5,15 @@ pub fn is_polar(r: Ready) -> bool { r.polar || (r.place == .Ring && (r.mark == .
 
 /// A slice between two radii and two angles, angles clockwise from the top.
 priv fn slice_path(cx: f64, cy: f64, r0: f64, r1: f64, a0: f64, a1: f64) -> str {
-    let end = std.f64.min(a1, a0 + std.f64.TAU - 0.0005)
-    let s0 = std.f64.sin(a0)
-    let c0 = -std.f64.cos(a0)
-    let s1 = std.f64.sin(end)
-    let c1 = -std.f64.cos(end)
-    let big = if end - a0 > std.f64.PI { 1 } else { 0u64 }
-    let out = "M${px(cx + s0 * r1)} ${px(cy + c0 * r1)}A${px(r1)} ${px(r1)} 0 $big 1 ${px(cx + s1 * r1)} ${px(cy + c1 * r1)}"
-    if r0 <= 0.5 { out.push("L${px(cx)} ${px(cy)}Z") } else { out.push("L${px(cx + s1 * r0)} ${px(cy + c1 * r0)}A${px(r0)} ${px(r0)} 0 $big 0 ${px(cx + s0 * r0)} ${px(cy + c0 * r0)}Z") }
+    let end = std.f64.min(a1, a0 + std.f64.TAU)
+    // More than half a turn goes by its middle: from a point to itself, or to one that rounds to the same, there is no arc.
+    let stops: Vec<f64> = if end - a0 > std.f64.PI * 0.99 { [a0, (a0 + end) / 2.0, end] } else { [a0, end] }
+    let out = "M${px(cx + std.f64.sin(a0) * r1)} ${px(cy - std.f64.cos(a0) * r1)}"
+    for a in stops[1..stops.len()] { out.push("A${px(r1)} ${px(r1)} 0 0 1 ${px(cx + std.f64.sin(a) * r1)} ${px(cy - std.f64.cos(a) * r1)}") }
+    if r0 <= 0.5 { out.push("L${px(cx)} ${px(cy)}Z"); return out }
+    out.push("L${px(cx + std.f64.sin(end) * r0)} ${px(cy - std.f64.cos(end) * r0)}")
+    for k in 1..stops.len() { let a = stops[stops.len() - 1 - k]; out.push("A${px(r0)} ${px(r0)} 0 0 0 ${px(cx + std.f64.sin(a) * r0)} ${px(cy - std.f64.cos(a) * r0)}") }
+    out.push("Z")
     out
 }
 
@@ -27,7 +28,7 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
         if r.x.is_none() || r.y.is_none() { add(mut s.wrong, "line ${r.at}: a round ${if r.mark == .Line { "line" } else { "picture" }} needs both `x=` (around) and `y=` (outwards)"); return 0.0 }
     }
     let (ws, f) = draws(d, move rs, 4000.0, mut o, mut s, mut pal)
-    let side = if at.h > 0.0 { std.f64.min(at.w, at.h) } else { std.f64.clamp(at.w * 0.62, 240.0, 420.0) }
+    let side = if at.h > 0.0 { std.f64.min(at.w, at.h) } else { std.f64.min(std.f64.clamp(at.w * 0.62, 240.0, 420.0) * o.tall, at.w) }
     let cx = at.x + at.w / 2.0
     let cy = at.y + side / 2.0
     // Many names stand along their spokes, where each has a line to itself.
@@ -45,9 +46,10 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
     x.set(0.0, std.f64.TAU)
     // North points up.
     let turn = if f.x.kind == .Band { if bars && !is_compass(f.x.levels) { 0.0 } else { -std.f64.PI / slots } } else { 0.0 }
+    let on_rings: Vec<(f64, str)> = []
     if !mini {
-        let ts = y.ticks(38.0)
-        for k in 0..ts.len() { let r = y.pos(ts[k].at); if r > r0 + 2.0 { o.path(slice_path(cx, cy, 0.0, r, 0.0, 7.0).replace("L${px(cx)} ${px(cy)}Z", ""), Look { c: "grid", sw: 1.0 }) } }
+        let ts = ring_ticks(y, std.f64.clamp(r1 / 4.5, 19.0, 38.0))
+        for k in 0..ts.len() { let r = y.pos(ts[k].at); if r > r0 + 2.0 { o.path(ring_path(cx, cy, r), Look { c: "grid", sw: 1.0 }); on_rings.push((r, ts[k].text.clone())) } }
         if f.x.kind == .Band {
             // As many names as fit around the rim.
             let every = if steady(f.x) { std.num.max(std.f64.ceil(slots / std.f64.max(std.f64.floor(r1 / 12.0), 4.0)).to_u64(), 1) } else { 1 }
@@ -90,8 +92,8 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
                 let c = hue(w, l[0])
                 let tip = o.tip(names[k], [(say_x(w.r, i), say_y(w.r, i)) for i in l])
                 let id = "line/${w.r.set}/${names[k]}/"
-                o.seek(id, [w.r.ids[i].clone() for i in l], [(cx + std.f64.sin(x.pos(w.x[i]) + turn) * y.pos(w.y[i]), cy - std.f64.cos(x.pos(w.x[i]) + turn) * y.pos(w.y[i])) for i in l])
-                if w.runs <= 3 && f.x.kind == .Band { o.area(path, Look { c: c.clone(), o: 0.12 }) }
+                o.seek(id, [w.r.ids[i].clone() for i in l], [(cx + std.f64.sin(x.pos(w.x[i]) + turn) * y.pos(w.y[i]), cy - std.f64.cos(x.pos(w.x[i]) + turn) * y.pos(w.y[i])) for i in l], [])
+                if w.runs <= 3 && f.x.kind == .Band { o.area(path, Look { c: c.clone(), o: o.usual(0.12) }) }
                 o.path(path, Look { c: c.clone(), sw: if w.runs > 8 { 1.2 } else { 2.0 }, id, tip })
                 if w.runs <= 4 && !mini { for i in l { let a = x.pos(w.x[i]) + turn; let r = y.pos(w.y[i]); let t = o.tell(d, w.r, i); o.dot(cx + std.f64.sin(a) * r, cy - std.f64.cos(a) * r, 4.0, Look { c: c.clone(), id: w.r.ids[i].clone(), tip: t }) } }
             }
@@ -104,9 +106,12 @@ pub fn polar_plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool,
             let tip = o.tell(d, w.r, i)
             let wide = dot_size(w.r.size, i, if w.r.size is .Some(z) { std.f64.max(range_of(z.nums).1, 1e-9) } else { 1.0 }, std.f64.clamp(std.f64.sqrt(side * side / std.f64.max(w.r.n.to_f64(), 1.0)) * 0.42, 5.0, 22.0), 4.0)
             if wide <= 0.0 { continue }
-            o.dot(cx + std.f64.sin(a) * r, cy - std.f64.cos(a) * r, wide, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip, o: 0.8 })
+            o.dot(cx + std.f64.sin(a) * r, cy - std.f64.cos(a) * r, wide, Look { c: hue(w, i), id: w.r.ids[i].clone(), tip, o: o.usual(0.8) })
         }
     }
+    // What a ring stands for is written on it, between the last place and the first.
+    let seam = if f.x.kind == .Band && !bars { -std.f64.PI / slots } else { 0.0 }
+    for q in on_rings { o.text(cx + std.f64.sin(seam) * q.0, cy - std.f64.cos(seam) * q.0, q.1, "middle", "tick", "", "") }
     if !mini { for w in ws { if w.r.color is .Some(v) { let shown = if v.kind == .Num { as_levels(v).levels } else { present(v) }; o.key(w.paint, v, shown) } } }
     side
 }
@@ -124,7 +129,7 @@ priv fn pie(d: data.Data, r: Ready, at: place.Rect, mini: bool, mut o: Out, mut 
     let many = panels.len() > 1
     let cols = if many { std.num.clamp(std.f64.floor(at.w / 170.0).to_u64(), 1, panels.len()) } else { 1 }
     let pw = at.w / cols.to_f64()
-    let side = if at.h > 0.0 { std.f64.min(at.h, pw) } else { if many { std.f64.min(pw, 190.0) } else { std.f64.min(at.w * 0.55, 300.0) } }
+    let side = if at.h > 0.0 { std.f64.min(at.h, pw) } else { if many { std.f64.min(pw, 190.0 * o.tall) } else { std.f64.min(std.f64.min(at.w * 0.55, 300.0) * o.tall, pw) } }
     let head: f64 = if many { 22.0 } else { 0.0 }
     for p in 0..panels.len() {
         let idx: Vec<u64> = [i for i in 0..r.n if v.nums[i] > 0.0 && (if r.each is .Some(e) { e.nums[i] == p.to_f64() } else { true })]
@@ -180,7 +185,7 @@ priv fn pie(d: data.Data, r: Ready, at: place.Rect, mini: bool, mut o: Out, mut 
 
 /// Rings inside rings: each ring splits the one before it.
 pub fn sunburst(d: data.Data, w: Drawn, at: place.Rect, mut o: Out, mut s: Said) -> f64 {
-    let side = if at.h > 0.0 { at.h } else { std.f64.min(at.w, 460.0) }
+    let side = if at.h > 0.0 { at.h } else { std.f64.min(at.w, 460.0 * o.tall) }
     let size = sizes_of(w.r, mut s)
     let idx: Vec<u64> = [i for i in 0..w.r.n if size[i] > 0.0]
     let total: f64 = 0.0
@@ -243,7 +248,7 @@ priv fn burst(d: data.Data, w: Drawn, size: [f64], idx: [u64], depth: u64, a0: f
         let across = std.f64.min(c.h / std.f64.max(std.f64.abs(std.f64.sin(mid)), 0.01), arc / std.f64.max(std.f64.abs(std.f64.cos(mid)), 0.01))
         let tall = std.f64.min(c.h / std.f64.max(std.f64.abs(std.f64.cos(mid)), 0.01), arc / std.f64.max(std.f64.abs(std.f64.sin(mid)), 0.01))
         let t = cut(name, across - 6.0, "inside")
-        if tall > 14.0 && across > 20.0 && (t == name || t.len() > 9) { o.text(c.x + std.f64.sin(mid) * rm, c.y - std.f64.cos(mid) * rm, t, "middle", "inside", id, color) } else { o.hidden += 1 }
+        if tall > 14.0 && across > 20.0 && (t == name || place.long_as(t) > 7) { o.text(c.x + std.f64.sin(mid) * rm, c.y - std.f64.cos(mid) * rm, t, "middle", "inside", id, color) } else { o.hidden += 1 }
         if !last { burst(d, w, size, g.idx, depth + 1, a, a + part, total, c, "$trail/${g.name}", mut o) }
         a += part
     }

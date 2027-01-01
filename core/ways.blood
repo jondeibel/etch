@@ -67,7 +67,7 @@ priv fn line_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
     let plain = if l.chan(.Y) is .Some(c) { c.vals.len() == 1 && !has_window(c.vals[0]) } else { false }
     if plain && r.x is .Some(x) {
         if x.kind == .Time && all_above(r.y, 0.0000001) {
-            if copy_of(l, .Y) is .Some(c) { way(mut out, "Growth", put(l, .Y, of_expr(Expr.Call { f: "change", args: [c.vals[0].clone()] }))) }
+            if !is_ranking(y) { if copy_of(l, .Y) is .Some(c) { way(mut out, "Growth", put(l, .Y, of_expr(Expr.Call { f: "change", args: [c.vals[0].clone()] }))) } }
         }
     }
     if (if r.color is .Some(c) { takes_in(c.levels).is_none() } else { true }) && (is_total(l, .Y) || !l.has(.Y)) && k <= MOST_PANELS && all_above(r.y, 0.0) && !l.has(.Focus) {
@@ -110,6 +110,8 @@ priv fn bar_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
     let single = n.kind == .Text && !n.ordered && distinct(n) == r.n && !l.has(.Focus) && !l.has(.By)
     let map: Option<Layer> = if single && !l.has(.Color) && on_the_map(n.levels) { let q = put(put(put(put(l, .Color, copy_of(l, ak)), .Label, copy_of(l, nk)), .X, .None), .Y, .None); q.mark = .Cell; q.place = .Map; .Some(q) } else { .None }
     if !a.adds || !all_above(amount, 0.0) { if map is .Some(q) { way(mut out, "Bars", l.clone()); way(mut out, "Map", q.clone()) }; return }
+    // A share of each bar is another figure than one of each colour, so no button may turn the one into the other.
+    if k >= 2 && !by_time(copy_of(l, nk), .Some(n.clone())) { if copy_of(l, ak) is .Some(c) { if windows_of(c).contains("share") { return } } }
     if k >= 2 && r.n > distinct(n) {
         if l.pile == .Fill { way(mut out, "Share", l.clone()) }
         let side = r.pile == .Group || (l.pile == .Auto && funnel(r).is_some())
@@ -127,7 +129,9 @@ priv fn bar_ways(l: Layer, r: Ready, mut out: Vec<Way>) {
     way(mut out, "Bars", l.clone())
     if map is .Some(q) { way(mut out, "Map", q.clone()) }
     if many <= 6 {
-        let q = put(put(put(l, .Color, copy_of(l, nk)), .Y, copy_of(l, ak)), .X, .None)
+        // A ring says the share of each by itself; a share of what has the same colour would be all of it.
+        let whole: Option<Chan> = if l.chan(ak) is .Some(c) { if c.vals.len() == 1 && c.vals[0] is .Call { f, args } { if f == "share" && args.len() == 1 { of_expr(args[0]) } else { copy_of(l, ak) } } else { copy_of(l, ak) } } else { .None }
+        let q = put(put(put(l, .Color, copy_of(l, nk)), .Y, whole), .X, .None)
         q.place = .Ring
         way(mut out, "Ring", q)
     }

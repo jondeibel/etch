@@ -6,6 +6,8 @@ const dir = process.argv[2], need = createRequire(process.env.TOOLS + '/js/x.js'
 const { default: vega } = await import('file:///' + need.resolve('vega').replace(/\\/g, '/')).then(m => ({ default: m.default ?? m })), vl = await import('file:///' + need.resolve('vega-lite').replace(/\\/g, '/'))
 const num = s => { const m = /^[^\d.-]*(-?)[^\d.]*([\d,]*\.?\d+)\s*([KMB%]?)/.exec(String(s).replace(/\u2212/g, '-')); return m ? +(m[1] + m[2].replace(/,/g, '')) * ({ K: 1e3, M: 1e6, B: 1e9 }[m[3]] || 1) : NaN }
 const ok = a => a.filter(Number.isFinite)
+/** The numbers of a Vega-Lite mark. A stacked piece only says where it starts and ends, and what it shows is the difference. */
+const sizes = d => ok(Object.entries(d).filter(([k]) => !(k.endsWith('_start') && k.replace(/_start$/, '_end') in d) && !(k.endsWith('_end') && k.replace(/_end$/, '_start') in d)).map(([, v]) => v).concat(Object.keys(d).filter(k => k.endsWith('_start')).map(k => d[k.replace(/_start$/, '_end')] - d[k])).filter(x => typeof x === 'number'))
 const b = await browser()
 for (const f of readdirSync(dir)) {
   if (process.argv[3] && !f.includes('vegalite')) continue
@@ -25,7 +27,7 @@ for (const f of readdirSync(dir)) {
       const load = vega.loader(); load.load = async u => readFileSync(`${dir}/${u.split('/').pop()}`, 'utf8')
       const v = new vega.View(vega.parse(vl.compile(spec).spec), { renderer: 'none', loader: load }); await v.runAsync()
       const lines = JSON.stringify(spec).includes('"point":true') // dots on a line repeat its numbers
-      const marks = [], walk = (i, role) => { if (i.marktype && i.marktype !== 'group') { if (i.role === 'mark' && i.marktype !== 'rule' && i.marktype !== 'text' && !(lines && i.marktype === 'symbol')) for (const k of i.items) if (k.datum) marks.push(ok(Object.values(k.datum).filter(x => typeof x === 'number'))) } else for (const k of i.items || []) walk(k) }
+      const marks = [], walk = (i, role) => { if (i.marktype && i.marktype !== 'group') { if (i.role === 'mark' && i.marktype !== 'rule' && i.marktype !== 'text' && !(lines && i.marktype === 'symbol')) for (const k of i.items) if (k.datum) marks.push(sizes(k.datum)) } else for (const k of i.items || []) walk(k) }
       walk(v.scenegraph().root); out[n] = marks
     }
     if (n.includes('-plotly-') && f.endsWith('.html')) {

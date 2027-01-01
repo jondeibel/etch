@@ -1,0 +1,69 @@
+/// A step goes on from the picture that was begun last, a line that is set in belongs to the one above it, and what a chart can't show plainly it says.
+namespace core
+
+/// A reading for every month of `years` years from 2017 on; `months_but` leaves out the ones in `lost`, counted from 0.
+priv fn month_rows(years: u64) -> str { months_but(years, Vec.new<u64>()) }
+priv fn months_but(years: u64, lost: [u64]) -> str {
+    let out = "month,riders\n"
+    for i in 0..years * 12 { if !lost.any({ k => k == i }) { out.push("${2017 + i / 12}-${if i % 12 < 9 { "0" } else { "" }}${i % 12 + 1},${200 + i * 2 + (i * 7) % 12}\n") } }
+    out
+}
+/// Where the year 2017 stands.
+priv fn first_year(scene: str) -> f64 { let p = scene.split("\"t\":\"2017\""); let h = p[0].split("\"x\":"); std.num.parse_f64(h[h.len() - 1].split(",")[0]) catch { _ => -1.0 } }
+priv fn bars_in(scene: str) -> u64 { [1u64 for p in scene.split("\"k\":\"rect\"") if p.contains("\"id\":\"")].len() }
+
+test "a step after a step of bars goes on with the bars, in the picture and in the reply" {
+    for (a, b) in [("\n", "\n"), (" ", " "), ("\n", " ")] {
+        let r = reply(month_rows(6), "line x=month y=riders\n> \"Bars\"${a}bar x=year(month) y=sum(riders)\n> \"Early\"${b}where month<2020-01")
+        assert r.ok && r.check.contains("> Early: 2019 is highest at")
+        let s = r.views[0].steps
+        assert s.len() == 3 && !s[2].scene.contains("\"id\":\"line/")
+        assert bars_in(s[1].scene) == bars_in(s[2].scene) + 3
+    }
+    // Without a new picture each step shows the first one, and none of the steps between.
+    let r = reply(month_rows(6), "line x=month y=riders\n> \"One\" where month<2019-01\n> \"Two\" where month>=2021-01")
+    assert r.check.contains("> Two: ") && r.check.contains("in Jan 2021 to")
+}
+
+test "a line that is set in belongs to the one above, and a slip in a step is told with its own line" {
+    let r = reply(month_rows(6), "line x=month y=riders\n  where month<2019-01")
+    assert r.ok && r.check.contains("in Dec 2018")
+    let q = reply(month_rows(6), "line x=month y=riders\n> \"Early\"\n    where month<2019-01")
+    assert q.ok && q.check.contains("> Early: ") && q.check.contains("in Dec 2018")
+    assert reply(month_rows(6), "line x=month y=riders\n> \"Early\"\nwhere monht<2019-01").check.contains("line 3: ")
+    assert reply(month_rows(6), "line x=month y=riders\n> \"Bars\" bar x=year(monht) y=sum(riders)").check.contains("line 2: ")
+    // A test on a column that no table has isn't left out in silence.
+    let w = reply(month_rows(6), "line x=month y=riders\nwhere rider>210").check
+    assert w.contains("line 2: ") && w.contains("Did you mean `riders`?")
+}
+
+test "a month that a year doesn't have is only partly there" {
+    for (has, second) in [(3u64, 16u64), (2, 28)] {
+        let lost: Vec<u64> = [16, second]
+        let r = reply(months_but(4, lost), "bar x=month(month) y=sum(riders)")
+        assert r.check.contains("May ($has of 4 years) is only partly in the data")
+        let c = reply(months_but(4, lost), "bar x=month(month) y=sum(riders) color=year(month)")
+        assert c.check.contains("Left out there: May ($has of 4 years)")
+    }
+    assert !reply(month_rows(4), "bar x=month(month) y=sum(riders)").check.contains("only partly")
+    assert !reply(months_but(4, [16]), "bar x=month(month) y=avg(riders)").check.contains("only partly")
+}
+
+test "times from several zones say in the picture that they are in UTC" {
+    let rows = "at,kw\n"
+    for i in 0..30u64 { rows.push("2024-10-2${6 + i / 24}T${if i % 24 < 10 { "0" } else { "" }}${i % 24}:00:00+0${if i < 27 { "2" } else { "0" }}:00,${100 + i % 5}\n") }
+    for spec in ["line x=at y=kw", "bar x=bin(at,3h) y=avg(kw)", "cell x=hour(at) y=date(at) color=avg(kw)"] { for wide in [340.0f64, 760.0] {
+        assert reply_at(rows, spec, wide).views[0].scene.contains("imes in UTC")
+    } }
+    // One zone all along is that of the reader's own rows.
+    assert !reply(rows.replace("+00:00", "+02:00"), "line x=at y=kw").views[0].scene.contains("UTC")
+}
+
+test "the scale of a step that stops early has the dates after it, and each stands under its bar" {
+    let r = reply(month_rows(8), "line x=month y=riders\n> \"Early\" where month<2020-01")
+    for y in [2020u64, 2021, 2023] { assert r.views[0].steps[1].scene.contains("\"t\":\"$y\"") }
+    // Bars of whole years: the first year isn't at the left edge of its bar.
+    let whole = first_year(reply(month_rows(8), "bar x=year(month) y=sum(riders)").views[0].scene)
+    let step = first_year(reply(month_rows(8), "bar x=year(month) y=sum(riders)\n> \"Early\" where month<2020-01").views[0].steps[1].scene)
+    assert whole > 0.0 && step >= whole
+}

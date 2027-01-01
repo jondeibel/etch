@@ -1,0 +1,72 @@
+/// A total counts everything, a stretch that is cut short decides nothing, and a step of a story shows what it says.
+namespace core
+
+/// A row for every day from January 1, 2021 on, `n` of them.
+priv fn day_rows(n: u64) -> str { let out = "date,sold\n"; for i in 0..n { out.push("${iso_day(ms_of(2021, 1, 1) + i.to_f64() * DAY)},${40 + i % 7}\n") }; out }
+
+test "a line that leaves out a month cut short still counts all its rows" {
+    for m in ["line", "area"] {
+        let a = reply(day_rows(255), "$m x=bin(date,month) y=count()")
+        assert a.check.contains("255 in all, at most 31 in Jan 2021.") && a.check.contains("Sep 2021 (to Sep 12) is only partly in the data")
+    }
+    assert reply(day_rows(243), "line x=bin(date,month) y=count()").check.contains("243 in all from Jan 2021 to Aug 2021")
+}
+
+test "months, quarters, shares and cells that are cut short aren't compared" {
+    for (spec, low) in [("bar x=month(date) y=sum(sold)", "Feb is lowest"), ("bar x=month(date) y=share(sum(sold))", "Feb is lowest"), ("bar x=quarter(date) y=sum(sold)", "Q1 is lowest"), ("bar x=month(date) y=count()", "Feb is lowest")] {
+        let a = reply(day_rows(255), spec)
+        assert a.check.contains(low) && a.check.contains("(to Sep 12) is only partly in the data")
+    }
+    assert reply(day_rows(255), "cell x=month(date) y=weekday(date) color=sum(sold)").check.contains("Sep (to Sep 12) is only partly in the data")
+    // An average is fair to a month that has only begun, and whole years have nothing to tell.
+    assert !reply(day_rows(255), "bar x=month(date) y=avg(sold)").check.contains("only partly")
+    assert !reply(day_rows(365), "bar x=month(date) y=sum(sold)").check.contains("only partly")
+    assert reply(day_rows(365 * 3 + 90), "bar x=month(date) y=sum(sold)").check.contains("Apr (3 of 4 years)")
+    // Months in a row that lack the same year say it once.
+    for w in [340.0f64, 760.0] { assert reply_at(day_rows(365 * 3 + 90), "bar x=month(date) y=sum(sold)", w).views[0].scene.split("3 of 4 years").len() == 2 }
+}
+
+test "a month that is missing in every year is told where the average over a year is drawn" {
+    let t = "at,kwh\n"
+    for i in 0u64..72 { if i % 12 != 11 { t.push("${2018 + i / 12}-${pad2((i % 12 + 1).to_i64())},${1000 + (i % 12) * 20}\n") } }
+    assert reply(t, "line x=at y=trend(kwh)").check.contains("Dec is missing in every year")
+}
+
+test "a change against a plan is a percentage also when it is measured from nothing" {
+    let t = "shop,sales,plan\nHill,120,100\nBay,90,100\nDale,130,100\n"
+    assert reply(t, "bar y=shop x=sales/plan-1 vs=0").check.contains("by 30 points")
+    assert reply(t, "bar y=shop x=sales vs=plan").check.contains("by 30.")
+}
+
+test "a filter below a step belongs to that step alone" {
+    let t = "day,town,sold\n1,North,10\n2,North,12\n3,North,15\n1,South,40\n2,South,44\n3,South,41\n"
+    let two = reply(t, "bar x=day y=sold\n> \"North\"\nwhere town=North\n> \"South\"\nwhere town=South")
+    assert two.ok && two.check.contains("> North: Day 3 is highest at 15") && two.check.contains("> South: Day 2 is highest at 44")
+    // It replaces what the picture tests that column for, like one behind the `>`.
+    for base in ["bar x=day y=sold where town=North\n", "bar x=day y=sold\nwhere town=North\n"] {
+        let a = reply(t, "$base> \"South\"\nwhere town=South")
+        let b = reply(t, "$base> \"South\" where town=South")
+        assert a.ok && a.check.contains("drew 3 bars") && a.check.contains("Sold: 37 in all") && a.check.contains("> South: Day 2 is highest at 44")
+        assert a.views[0].steps[1].scene == b.views[0].steps[1].scene
+    }
+    // The step after it goes by the picture again, a test behind the `>` holds beside it, and a step with a mark of its own keeps to its filter as well.
+    assert reply(t, "bar x=day y=sold\n> \"South\" where day>1\nwhere town=South\n> \"All\" where day>0").check.contains("> All: Day 2 and day 3 are tied for highest at 56")
+    assert reply(t, "bar x=day y=sold\n> \"South\" where day>2\nwhere town=South").check.contains("41")
+    assert reply(t, "bar x=day y=sold\nwhere town=North\n> \"South\" line x=day y=sold\nwhere town=South").check.contains("Sold: 40 at 1 to 41 at 3")
+    // Without steps it still holds for the whole picture.
+    assert reply(t, "bar x=day y=sold\nwhere town=South").check.contains("drew 3 bars")
+}
+
+test "a change over a stretch without readings says that nobody measured there" {
+    let t = "at,cups\n"
+    for i in 0u64..180 { if i < 90 || i >= 110 { t.push("${iso_day(ms_of(2024, 1, 1) + i.to_f64() * DAY)},${(if i < 90 { 160u64 } else { 120u64 }) + i % 3}\n") } }
+    assert reply(t, "line x=at y=cups").check.contains("across the gap from Mar 30, 2024 to Apr 20, 2024, where nothing was measured.")
+}
+
+test "a small circle has more than two rings" {
+    let t = "at,low,high\n"
+    for i in 0u64..365 { t.push("${iso_day(ms_of(2021, 1, 1) + i.to_f64() * DAY)},${(i % 30).to_i64() - 3},${i % 30 + 6}\n") }
+    let a = reply_at(t, "bar polar=year x=at y=low..high", 340.0)
+    let s = a.views[0].scene
+    for n in ["\"10\"", "\"20\"", "\"30\""] { assert s.contains(n) }
+}

@@ -1,0 +1,132 @@
+/// Marks for what no row says but the measure does: a running total goes on where nothing was read, and what is left starts at all of it.
+namespace core
+
+/// `1-cum(share(…))`: the part that is left.
+priv fn is_left(e: Expr) -> bool {
+    if e is .Two { op, a, b } {
+        if op != .Sub || !(if a.view() is .Num(q) { q == 1.0 } else { false }) { return false }
+        if b.view() is .Call { f, args } { return f == "cum" && args.len() == 1 && (if args[0] is .Call { f: g, args: _ } { g == "share" } else { false }) }
+    }
+    false
+}
+
+/// Whether an item is one of those, with no row of its own.
+pub fn is_added(r: Ready, i: u64) -> bool { r.single && i < r.count.len() && r.count[i] == 0 }
+
+/// Copies of some items with an amount and a spot of their own.
+priv fn with_more(r: Ready, from: [u64], spots: [f64], amounts: [f64], ahead: bool) -> Ready {
+    let n = r.n
+    let m = from.len()
+    let own: Vec<u64> = Vec.from_fn(n, { i => i })
+    let at: Vec<u64> = if ahead { from.to_vec() } else { own.clone() }
+    for i in (if ahead { own } else { from.to_vec() }) { at.push(i) }
+    let first = if ahead { 0 } else { n }
+    let q = only_these(r, at)
+    if r.turn.len() == n { q.turn = [r.turn[i] for i in at] }
+    if r.turns.len() == n { q.turns = [r.turns[i].clone() for i in at] }
+    let along_x = !(r.mark == .Bar && !grows_up(r))
+    for k in 0..m {
+        let i = first + k
+        if along_x { if q.x is .Some(v) { let w = v.clone(); w.nums[i] = spots[k]; q.x = .Some(w) }; if q.y is .Some(v) { let w = v.clone(); w.nums[i] = amounts[k]; q.y = .Some(w) } }
+        else { if q.y is .Some(v) { let w = v.clone(); w.nums[i] = spots[k]; q.y = .Some(w) }; if q.x is .Some(v) { let w = v.clone(); w.nums[i] = amounts[k]; q.x = .Some(w) } }
+        if i < q.ids.len() { q.ids[i] = "${q.ids[i]}+$k" }
+        if i < q.count.len() { q.count[i] = 0 }
+        if i < q.rows.len() { q.rows[i] = [] }
+        if i < q.part.len() { q.part[i] = "" }
+    }
+    // What a row says beside its amount isn't so where there was none.
+    let title = if along_x { if r.y is .Some(v) { v.title.clone() } else { "" } } else { if r.x is .Some(v) { v.title.clone() } else { "" } }
+    if q.label is .Some(v) { if v.kind == .Num && v.title == title { let w = v.clone(); for k in 0..m { w.nums[first + k] = amounts[k] }; q.label = .Some(w) } else { q.label = .Some(left_blank(r, v, first, m)) } }
+    q.tips = [left_blank(r, v, first, m) for v in q.tips]
+    q
+}
+
+priv fn left_blank(r: Ready, v: Vals, first: u64, m: u64) -> Vals {
+    // The line it belongs to is the same.
+    for c in [r.color.clone(), r.by.clone(), r.each.clone()] { if c is .Some(k) { if k.title == v.title && k.kind != .Num { return v.clone() } } }
+    let w = v.clone()
+    for k in 0..m { w.nums[first + k] = std.f64.NAN }
+    w
+}
+
+/// What is left of each line starts at all of it, before the first was gone.
+priv fn from_all(l: Layer, r: Ready, mut s: Said) -> Option<Ready> {
+    if l.mark != .Line && l.mark != .Area || r.live || r.polar || r.sorted || r.x2.is_some() || r.y2.is_some() { return .None }
+    let .Some(c) = l.chan(.Y) else { return .None }
+    if c.to.is_some() || c.vals.len() != 1 || !is_left(c.vals[0]) { return .None }
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return .None }
+    if x.kind != .Num || y.kind != .Num || x.unit == .Year || x.log || x.flip || x.step > 0.0 { return .None }
+    let (lo, _) = range_of(x.nums)
+    // Weeks of a calendar begin somewhere; those since the start begin with the first.
+    if !(lo >= 0.0) || r.timely && lo != 1.0 { return .None }
+    let runs = series_of(r, true)
+    let begun: Map<u32, u64> = Map.new()
+    for i in 0..r.n { if std.f64.is_nan(x.nums[i]) || std.f64.is_nan(y.nums[i]) { continue }; if begun.lookup(runs[i]) is .Some(j) { if x.nums[i] < x.nums[j] { begun.insert(runs[i], i) } } else { begun.insert(runs[i], i) } }
+    let from: Vec<u64> = [i for i in begun.values() if x.nums[i] > 0.0]
+    if from.len() == 0 { return .None }
+    add(mut s.guess, "${if begun.len() == 1 { "the line starts" } else { "each line starts" }} at 100% at ${say(x, 0.0)}, before the first was gone")
+    let zero: Vec<f64> = Vec.filled(from.len(), 0.0)
+    let all: Vec<f64> = Vec.filled(from.len(), 100.0)
+    .Some(with_more(r, from, zero, all, true))
+}
+
+/// The spots between two readings that keep to a beat, where there should have been one.
+priv fn unread_spots(at: [f64], v: Vals, r: Ready) -> Vec<f64> {
+    let step = std.f64.INFINITY
+    for k in 1..at.len() { step = std.f64.min(step, at[k] - at[k - 1]) }
+    let most = widest_step(at.to_vec(), v.nums, r)
+    // Weeks and days told by their number, most of them there.
+    if v.kind == .Num && step == 1.0 && at.all({ t => t == std.f64.floor(t) }) && at[at.len() - 1] - at[0] < at.len().to_f64() * 2.0 { most = 1.0 }
+    if most <= 0.0 { return [] }
+    let monthly = v.kind == .Time && step >= 28.0 * DAY && at.all({ t => civil(t).d == 1 })
+    let months: i64 = 12
+    if monthly { for k in 1..at.len() { let (a, b) = (civil(at[k - 1]), civil(at[k])); months = std.num.min(months, (b.y - a.y) * 12 + b.m - a.m) } }
+    let office = v.kind == .Time && step == DAY && !at.any({ t => free_day(t) })
+    let out: Vec<f64> = []
+    for k in 1..at.len() {
+        if at[k] - at[k - 1] <= most && !office { continue }
+        let t = at[k - 1]
+        while out.len() < 400 {
+            if monthly { let c = civil(t); let m = c.y * 12 + c.m - 1 + months; t = ms_of(m / 12, m % 12 + 1, 1) } else { t += step }
+            if t >= at[k] - (if monthly { 0.0 } else { step / 2.0 }) { break }
+            if !(office && free_day(t)) { out.push(t) }
+        }
+    }
+    out
+}
+priv fn free_day(t: f64) -> bool { let k = (std.f64.floor(t / DAY).to_i64() + 3) % 7; k == 5 || k == 6 }
+
+/// Bars of a running total stand as high as before where nothing was read, up to the last spot of the picture.
+priv fn stays_up(r: Ready, mut s: Said) -> Option<Ready> {
+    if r.mark != .Bar || !r.keeps || !r.timely || r.live || r.polar || r.x2.is_some() || r.y2.is_some() || r.n < 2 { return .None }
+    let up = grows_up(r)
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return .None }
+    let (at, v) = if up { (x, y) } else { (y, x) }
+    if v.kind != .Num || at.kind == .Text && !at.ordered { return .None }
+    let spots: Vec<f64> = [q for q in at.nums if !std.f64.is_nan(q)]
+    spots.sort_by({ a, b => order(a, b) })
+    spots.dedup()
+    if spots.len() < 2 { return .None }
+    if at.kind != .Text { for q in unread_spots(spots, at, r) { spots.push(q) }; spots.sort_by({ a, b => order(a, b) }) }
+    let runs = series_of(r, true)
+    let lists: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..r.n { if !std.f64.is_nan(at.nums[i]) && !std.f64.is_nan(v.nums[i]) { lists.push_entry(runs[i], i) } }
+    let (from, to, amounts): (Vec<u64>, Vec<f64>, Vec<f64>) = ([], [], [])
+    for one in lists.values() {
+        let ids = one.clone()
+        ids.sort_by({ a, b => order(at.nums[a], at.nums[b]) })
+        let k: u64 = 0
+        let last: Option<u64> = .None
+        for q in spots {
+            if k < ids.len() && at.nums[ids[k]] == q { while k < ids.len() && at.nums[ids[k]] == q { last = .Some(ids[k]); k += 1 }; continue }
+            if last is .Some(i) { from.push(i); to.push(q); amounts.push(v.nums[i]) }
+        }
+    }
+    if from.len() == 0 || from.len() > r.n * 3 { return .None }
+    let named: Vec<f64> = to.clone()
+    named.sort_by({ a, b => order(a, b) })
+    named.dedup()
+    let few = std.text.join([({ let t = say(at, named[k]); if is_number(t) && at.title != "" && !lower(at.title).ends_with("year") { "${soft(at.title)} $t" } else { t } }) for k in 0..std.num.min(named.len(), 3)], ", ")
+    add(mut s.look, "the running total stays level where nothing adds to it: $few${if named.len() > 3 { " and ${named.len() - 3} more" } else { "" }}")
+    .Some(with_more(r, from, to, amounts, false))
+}

@@ -1,0 +1,151 @@
+/// Changes that point at a line by its words, texts that were meant right and said almost right, and the jumps in a run of readings.
+namespace core
+
+priv const HERDS: str = "day,barn,state,milk,dry\n2026-01-01,North,dry,20,1\n2026-01-02,North,wet,24,0\n2026-01-03,North,dry,21,1\n2026-01-01,South,wet,11,0\n2026-01-02,South,dry,12,1\n2026-01-03,South,wet,16,0\n"
+priv const HERD_PAGE: str = "\"South gives more every day\" \"From 11 to 16 litres\"\nline x=day y=milk color=barn \"Milk\" \"litres\"\nnote red \"South's best day\" where barn=South and day=2026-01-03\nnote \"North dips\" where barn=North and day=2026-01-03\npart \"By barn\" \"All days\"\nbar y=barn x=sum(milk)\nfoot \"Two barns\""
+priv fn herds() -> data.Data { try { data.read(HERDS, "herds")? } catch { _ => data.Data { sets: [], notes: [] } } }
+priv fn herd_change(by: str) -> Change { changed_spec(herds(), HERD_PAGE, by) }
+priv fn herd_page(from: str, to: str) -> str { HERD_PAGE.replace(from, to) }
+
+test "a line goes by its own words, and nothing else moves" {
+    for by in ["-note \"South’s best day\"", "-\"South's best day\"", "- note red \"South's best day\" where barn=South and day=2026-01-03", "-note red \"South's best day\""] {
+        let c = herd_change(by)
+        assert c.wrong == "" && c.text == herd_page("note red \"South's best day\" where barn=South and day=2026-01-03\n", "")
+    }
+    // The words of a chart go without the chart, and a part goes with all that is in it.
+    assert herd_change("-\"Milk\"").text.contains("line x=day y=milk color=barn \"litres\"")
+    assert herd_change("-part \"By barn\"").text == herd_page("part \"By barn\" \"All days\"\nbar y=barn x=sum(milk)\n", "")
+    assert herd_change("-note").text == herd_page("note red \"South's best day\" where barn=South and day=2026-01-03\nnote \"North dips\" where barn=North and day=2026-01-03\n", "")
+    // Words that stand nowhere change nothing, and least of all the title.
+    let none = herd_change("-note \"East is best\"")
+    assert none.wrong.contains("no `note` in this picture says \"East is best\"") && none.text == HERD_PAGE
+    assert herd_change("- line x=day y=dry").wrong.contains("no line reads like that")
+}
+
+test "a note or part that says the same again takes the place of the old one" {
+    let a = herd_change("note red \"North dips\" \"on the third\" where barn=North and day=2026-01-03")
+    assert a.wrong == "" && a.text == herd_page("note \"North dips\" where", "note red \"North dips\" \"on the third\" where")
+    let b = herd_change("part \"By barn\" \"Three days added up\"")
+    assert b.text == herd_page("\"All days\"", "\"Three days added up\"")
+    let c = herd_change("part \"By barn\" \"Three days\"\nbar y=barn x=max(milk)")
+    assert c.text == herd_page("\"All days\"\nbar y=barn x=sum(milk)", "\"Three days\"\nbar y=barn x=max(milk)")
+    let d = herd_change("part \"By barn\"\nnote \"Half as much\" where barn=South")
+    assert d.text.contains("bar y=barn x=sum(milk)\nnote \"Half as much\" where barn=South\nfoot")
+}
+
+test "a number that isn't the line that was meant shows the lines" {
+    for by in ["1: label=none", "5: North=#2f6f9f", "9: thick=2", "-9"] {
+        let c = herd_change(by)
+        assert c.text == HERD_PAGE && c.wrong.contains("Its lines are:\n1: \"South gives more every day\"") && c.wrong.contains("\n5: part \"By barn\"")
+    }
+    assert herd_change("1: label=none").wrong.starts_with("line 1 is the title, which can't take `label=none`")
+    assert herd_change("5: wide=1/3").wrong == "" && herd_change("1: \"South leads\"").wrong == ""
+}
+
+test "colours for names on a line of their own hold for the page" {
+    let spec = "line x=day y=milk color=barn"
+    let (a, b) = (draw(herds(), "North=#d62839 South=teal\n$spec", 720.0, ""), draw(herds(), "style North=#d62839 South=teal\n$spec", 720.0, ""))
+    assert a.ok && a.views[0].scene == b.views[0].scene
+    assert draw(herds(), "$spec\nNorth=#d62839", 720.0, "").ok
+    assert !draw(herds(), "$spec\nNorth=5", 720.0, "").ok
+    let c = changed_spec(herds(), "North=red\n$spec", "South=teal")
+    assert c.wrong == "" && draw(herds(), c.text, 720.0, "").ok
+}
+
+priv fn footed(t: str) -> Answer { draw(herds(), "bar y=barn x=sum(milk)\nfoot \"From the farm\"$t", 720.0, "") }
+test "small print stands where it is asked to, and says what it can't take" {
+    assert footed("").ok && footed(" align=right").ok && footed(" right").ok && footed(" align=center").ok
+    assert footed(" align=right").views[0].scene != footed("").views[0].scene && footed(" align=left").views[0].scene == footed("").views[0].scene
+    let bad = footed(" size=20")
+    assert !bad.ok && bad.check.contains("`foot` can't take `size=`") && !bad.check.contains("Did you mean")
+}
+
+test "a value of the filtered column wins over another column's name" {
+    let a = draw(herds(), "bar y=barn x=sum(milk) where state=dry", 720.0, "")
+    assert a.ok && a.check.contains("drew 2 bars from 3 rows")
+    assert draw(herds(), "bar y=barn x=sum(milk) where state!=dry", 720.0, "").check.contains("from 3 rows")
+    assert draw(herds(), "bar y=barn x=sum(milk) where state=dry,wet", 720.0, "").check.contains("from 6 rows")
+}
+
+/// Weekly readings of two wells: one falls for a while and comes back, one rises for good, one only drifts.
+priv fn wells() -> str {
+    let out = "week,well,level\n"
+    for k in 0u64..60 { for w in 0u64..3 {
+        let wave = [0.0f64, 0.3, -0.2, 0.4, -0.3, 0.1, -0.1][(k * 3 + w * 2) % 7]
+        let v = if w == 0 { if k >= 20 && k < 30 { 12.0 } else { 20.0 } } else if w == 1 { if k >= 35 { 34.0 } else { 25.0 } } else { 10.0 + k.to_f64() * 0.1 }
+        out.push("${iso_day(ms_of(2024, 1, 1) + k.to_f64() * 7.0 * DAY)},${["Mill", "Hill", "Dune"][w]},${number(v + wave)}\n")
+    } }
+    out
+}
+
+test "facts tell which lines jump to another level, and whether they stay there" {
+    let d = try { data.read(wells(), "wells")? } catch { _ => data.Data { sets: [], notes: [] } }
+    let t = course(d)
+    assert t.contains("Each well, level, Jan 1, 2024 to Feb 17, 2025:")
+    assert t.contains("Hill: ") && t.contains("jumps from ") && t.contains(" on Sep 2, 2024 and stays there: 25.03 on average before, 34.02 since")
+    assert t.contains("drops from ") && t.contains(" on May 20, 2024, stays there until Jul 22, 2024 (12.03 on average) and goes back to about 20.02")
+    assert t.contains("Dune: ") && t.contains("largest step +0.5 on Jan 15, 2024")
+    for l in t.lines() { if l.starts_with("Dune") { assert !l.contains("jumps") && !l.contains("drops") } }
+    // The same stands behind each line that is drawn.
+    let a = draw(d, "line x=week y=level color=well", 720.0, "")
+    assert a.check.contains("on Sep 2, 2024 and stays there")
+}
+
+test "one high reading, a slide and a line that jumps all the time are no jumps" {
+    let flat: Vec<f64> = [10.0f64 + [0.0f64, 0.2, -0.1, 0.3, -0.2][i % 5] for i in 0u64..40]
+    assert shifts_in(flat).len() == 0
+    let spike = flat.clone()
+    spike[20] = 30.0
+    assert shifts_in(spike).len() == 0
+    assert shifts_in([i.to_f64() for i in 0u64..40]).len() == 0
+    assert shifts_in([if i % 4 < 2 { 1.0f64 } else { 9.0f64 } for i in 0u64..40]).len() == 0
+    assert shifts_in([if i < 38 { 1.0f64 } else { 9.0f64 } for i in 0u64..40]).len() == 0
+    let up = shifts_in([if i < 12 { 1.0f64 } else { 9.0f64 } for i in 0u64..40])
+    assert up.len() == 1 && up[0].at == 12 && up[0].before == 1.0 && up[0].after == 9.0
+}
+
+test "a bar labelled with its figure is still called by its name" {
+    let shops = "town,sales\nHarbour,270\nMill,230\nHill,60\n"
+    for l in ["label=sales", "label=\"{sales/1000:.1f} t\"", "label=\"$${sales:.2f}\""] {
+        assert reply(shops, "bar y=town x=sales $l").check.contains("Harbour is highest at 270")
+    }
+}
+
+test "a part with another title and nothing to draw is the one that sounds most like it" {
+    let c = herd_change("part \"By barn and day\" \"Added up\"")
+    assert c.wrong == "" && c.text == herd_page("part \"By barn\" \"All days\"", "part \"By barn and day\" \"Added up\"")
+    // One that is like none of them isn't added without anything in it.
+    let d = herd_change("part \"What the weather did\"")
+    assert d.text == HERD_PAGE && d.wrong.contains("no part of this picture has a title like that") && d.wrong.contains(": part \"New title\"`")
+    // A new one with its chart comes in as before, however it is called.
+    assert herd_change("part \"By barn again\"\nbar y=barn x=max(milk)").text.contains("part \"By barn again\"\nbar y=barn x=max(milk)")
+}
+
+test "a name of several words takes a colour without quotes" {
+    let shops = "town,sales\nIvy Lane,270\nMill,230\nHill,60\n"
+    for l in ["Ivy Lane=blue Mill=red", "Mill=red, Ivy Lane=blue"] {
+        let (a, b) = (reply(shops, "bar y=town x=sales color=town\n$l"), reply(shops, "bar y=town x=sales color=town\nstyle ${l.replace("Ivy Lane", "\"Ivy Lane\"").replace(",", "")}"))
+        assert a.ok && a.views[0].scene == b.views[0].scene && a.views[0].scene != reply(shops, "bar y=town x=sales color=town").views[0].scene
+    }
+    assert reply(shops, "bar y=town x=sales color=town\nbar x=red").check.contains("WRONG")
+}
+
+test "facts measure a column by its year before, its plan or its target" {
+    let t = "month,clinic,visits,year_before\n"
+    for m in 1u64..13 {
+        let mm = if m < 10 { "0$m" } else { "$m" }
+        t.push("2025-$mm,Fern,${if m < 6 { 600 + m } else { 400 + m }},600\n2025-$mm,Moss,${300 + m * 2},290\n")
+    }
+    let a = reply(t, "").check
+    assert a.contains("against year_before +1 +2 +3 +4 +5 -194 -193 ") && a.contains(" -188, -1,322 in all (-18.4%); drops from 5 to -194 in Jun 2025") && a.contains("against year_before +12 +14 ") && a.contains("+276 in all (+7.9%)")
+    // Two columns that have nothing to do with each other stay as they are.
+    assert !reply(t.replace("year_before", "staff"), "").check.contains("against")
+}
+
+test "a colour for a name reaches bars and dots that stand under it, without color=" {
+    let shops = "town,sales\nHarbour,270\nMill,230\nHill,60\n"
+    for m in ["bar y=town x=sales", "dot y=town x=sales", "bar x=town y=sales"] {
+        let a = reply(shops, "$m\nHarbour=#d62839 Mill=#00a088")
+        assert a.ok && a.views[0].scene.contains("#d62839") && a.views[0].scene.contains("#00a088") && !a.check.contains("isn't used")
+    }
+}

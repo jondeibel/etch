@@ -1,0 +1,32 @@
+/// `table y=NAME` with `column` lines: figures and words side by side where there is nothing to draw.
+namespace core
+
+/// Writes the names, the headings and the columns, and gives back how tall they are.
+priv fn write_table(all: Vec<Column>, lit: Vec<(str, str)>, names: [str], at: place.Rect, mut o: Out) -> f64 {
+    let q = side_of(all, lit, names, at.w, true, o.hues.clone())
+    let w = if q.folded { at.w } else { std.f64.min(q.left + q.right, at.w) }
+    let top = at.y + q.head + (if q.head > 0.0 { 4.0 } else { 0.0 })
+    let high = std.f64.max(q.high, 31.0)
+    let rows: Vec<(str, f64, f64)> = [(names[k].clone(), top + high * k.to_f64(), high) for k in 0..names.len()]
+    row_bands(q, rows, at.x, w, mut o)
+    if q.head > 0.0 { o.rect(place.Rect { x: at.x, y: top - 0.5, w, h: 1.0 }, Look { c: "axis" }) }
+    write_rows(q, rows, at.x, w, top, "", at.x, mut o)
+    let shaded = if o.shade_told { "" } else { shaded_says(q) }
+    let low = top + high * names.len().to_f64() - at.y + 4.0
+    if shaded == "" { return low }
+    // What the shading means stands in the empty corner over the names, or else under the table.
+    if q.head > 0.0 && width_of(shaded, "quiet") < q.left - 8.0 { o.text(at.x, top - 11.0, shaded, "start", "quiet", "", ""); return low }
+    o.text(at.x, at.y + low + 9.0, shaded, "start", "quiet", "", "")
+    low + 20.0
+}
+
+/// A table without `column` lines has a column for each of the first few other columns of the data.
+priv fn own_columns(d: data.Data, main: Layer, by: Expr) -> Vec<Layer> {
+    let set = set_for(d, main, .None)
+    let out: Vec<Layer> = []
+    for c in d.sets[set].cols {
+        if out.len() >= 6 || lower(c.name) == lower(expr_name(by)) { continue }
+        out.push(Layer { at: main.at, depth: 0, chans: [], kids: [], col: 1, words: [Expr.Name(c.name.clone())], more: [[Expr.Quote(pretty(c.name))]], set: .Some(set) })
+    }
+    out
+}

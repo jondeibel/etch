@@ -1,0 +1,217 @@
+/// Which row is the first and which the last: by the date the picture uses, or the only one there is, and never by where a row happens to stand in the file without a word about it.
+namespace core
+
+/// The moment of each row of a table, and what it is called: the date the picture goes by, else the only date there is, else years with their months or quarters. Nothing where the table has no such thing, or several dates and no picture that says which.
+priv fn when_of(d: data.Data, set: u64) -> Option<(str, Vec<f64>)> {
+    let s = d.sets[set]
+    let at: Vec<u64> = if s.runs_by is .Some(k) { [k] } else { dates_in(s) }
+    if at.len() > 1 { return .None }
+    if at.len() == 1 { let c = s.cols[at[0]]; return .Some((c.name.clone(), if c.hid { c.true_nums.clone() } else { c.nums.clone() })) }
+    let (year, part): (Option<u64>, Option<(u64, Vec<f64>)>) = (.None, .None)
+    for k in 0..s.cols.len() {
+        let c = s.cols[k]
+        if c.run || c.aid { continue }
+        let v = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+        if c.kind == .Num && year.is_none() && (c.years || lower(c.name) == "year") && v.len() == s.rows && v.all({ x => std.f64.is_nan(x) || x >= 1000.0 && x < 3000.0 }) { year = .Some(k) }
+        if part.is_none() { if parts_of_year(c) is .Some(p) { part = .Some((k, p)) } }
+    }
+    let had = year is .Some(k) && (if part is .Some(p) { p.0 != k } else { false })
+    if year is .Some(k) {
+        let v = if s.cols[k].hid { s.cols[k].true_nums.clone() } else { s.cols[k].nums.clone() }
+        if had { if part is .Some(p) { return .Some(("${s.cols[k].name} and ${s.cols[p.0].name}", Vec.from_fn(s.rows, { i => v[i] * 100.0 + p.1[i] }))) } }
+        return .Some((s.cols[k].name.clone(), v))
+    }
+    if part is .Some(p) { .Some((s.cols[p.0].name.clone(), p.1.clone())) } else { .None }
+}
+priv fn dates_in(s: data.Set) -> Vec<u64> { [k for k in 0..s.cols.len() if s.cols[k].kind == .Time && !s.cols[k].run && !s.cols[k].aid] }
+/// A column of Jan, Feb, Mar or of Q1, Q2, Q3 as numbers.
+priv fn parts_of_year(c: data.Col) -> Option<Vec<f64>> {
+    let texts = if c.hid { c.true_texts.view_of() } else { c.texts.view_of() }
+    if c.kind != .Text || texts.len() == 0 { return .None }
+    let months: Vec<str> = [lower(month_name(m)) for m in 1i64..13]
+    for names in [months, ["q1", "q2", "q3", "q4"]] {
+        let known: Map<str, f64> = Map.new()
+        let ok = true
+        for t in texts {
+            if t == "" || known.lookup(t).is_some() { continue }
+            let k = turn_of(names, t)
+            if k < 0.0 || known.len() > 24 { ok = false; break }
+            known.insert(t.clone(), k)
+        }
+        if ok && known.len() > 0 { return .Some([known.lookup(t) ?? std.f64.NAN for t in texts]) }
+    }
+    .None
+}
+/// Of each group the value of its first or last moment, and how many rows of that moment say something else. Two rows of one moment go in the order of the file.
+priv fn at_ends(v: [f64], when: [f64], gs: Groups, last: bool, n: u64) -> (Vec<f64>, Vec<u64>) {
+    let at: Vec<Option<u64>> = Vec.filled(n, Option.None)
+    for i in 0..v.len() {
+        if std.f64.is_nan(v[i]) || std.f64.is_nan(when[i]) { continue }
+        let g = gs.of[i].to_u64()
+        if at[g] is .Some(j) { if if last { when[i] >= when[j] } else { when[i] < when[j] } { at[g] = .Some(i) } } else { at[g] = .Some(i) }
+    }
+    let same: Vec<u64> = Vec.filled(n, 0)
+    let odd: Vec<bool> = Vec.filled(n, false)
+    for i in 0..v.len() { let g = gs.of[i].to_u64(); if at[g] is .Some(j) { if when[i] == when[j] && !std.f64.is_nan(v[i]) { same[g] += 1; if v[i] != v[j] { odd[g] = true } } } }
+    ([if q is .Some(j) { v[j] } else { std.f64.NAN } for q in at], [if odd[g] { same[g] } else { 0 } for g in 0..n])
+}
+/// Where `first()` or `last()` had to choose: the order of the file for want of a date, or one of several rows of the same date.
+priv fn ends_told(d: data.Data, sc: Scope, gs: Groups, n: u64, e: Expr, mut out: Vec<str>) {
+    match e {
+        .Two { op: _, a, b } => { ends_told(d, sc, gs, n, a.view(), mut out); ends_told(d, sc, gs, n, b.view(), mut out) }
+        .Not(a) => { ends_told(d, sc, gs, n, a.view(), mut out) }
+        .Call { f, args } => {
+            if f == "among" && args.len() == 2 {
+                if !has_agg(args[0]) { return }
+                let direct = if args[0] is .Call { f: g, args: q } { is_agg(g) && !is_maths(g, q.len()) } else { false }
+                if !direct { if !has_window(args[0]) { ends_told(d, sc, gs, n, held_back(args[0], args[1]), mut out) }; return }
+                if sc.frame is .Some(fr) { if own_rows(d, sc, fr, args[1]) is .Some(rows) {
+                    let there = Scope { set: sc.set, items: Items { fld: Vec.filled(rows.len(), 0), row: rows.clone() }, fields: [] }
+                    let of: Vec<u32> = Vec.filled(rows.len(), 0)
+                    if !takes_all(args[1]) && !takes_shown(args[1]) { for k in fr.keys ?? [] { split(mut of, try { eval(d, there, k, .None, still())? } catch { Fault.Say { .. } => return }) } }
+                    let own = groups_of(of)
+                    let many = own.first.len()
+                    ends_told(d, there, own, many, args[0], mut out)
+                    return
+                } }
+                let ok = try { eval(d, sc, args[1], .None, still())? } catch { Fault.Say { .. } => return }
+                let kept: Vec<u64> = [i for i in 0..ok.nums.len() if ok.nums[i] == 1.0]
+                let few = Scope { set: sc.set, items: Items { row: [sc.items.row[i] for i in kept], fld: Vec.filled(kept.len(), 0) }, fields: [] }
+                ends_told(d, few, Groups { of: [gs.of[i] for i in kept], first: [] }, n, args[0], mut out)
+                return
+            }
+            if !one_of(f, ["first", "last"]) || args.len() != 1 { if !is_agg(f) || is_maths(f, args.len()) { for a in args[0..carried(f, args.len())] { ends_told(d, sc, gs, n, a, mut out) } }; return }
+            let what = copyable(e)
+            if out.any({ t => t.starts_with("`$what`") }) { return }
+            if many_for(d, sc.set, .Some(args[0].clone()), .None) is .Some(q) {
+                let t = rows_there(d, sc, gs, q.0)
+                if t.row.len() == 0 { return }
+                let there = Scope { set: q.0.set, items: Items { fld: Vec.filled(t.row.len(), 0), row: t.row.clone() }, fields: [] }
+                let own = Expr.Call { f: f.clone(), args: [q.1 ?? args[0].clone()] }
+                ends_told(d, there, Groups { of: t.of.clone(), first: [] }, t.first.len(), own, mut out)
+                return
+            }
+            if once_of(args[0]).1 { if far_rows(d, sc, once_of(args[0]).0) is .Some(q) {
+                let t = each_once(q.1, gs)
+                ends_told(d, Scope { set: q.0, items: Items { fld: Vec.filled(t.row.len(), 0), row: t.row.clone() }, fields: [] }, Groups { of: t.of.clone(), first: [] }, t.whose.len(), .Call { f: f.clone(), args: [once_of(args[0]).0] }, mut out)
+                return
+            } }
+            let v = try { eval(d, Scope { set: sc.set, items: Items { row: sc.items.row.clone(), fld: Vec.filled(sc.items.row.len(), 0) }, fields: [] }, once_of(args[0]).0, .None, still())? } catch { Fault.Say { .. } => return }
+            let s = d.sets[sc.set]
+            let .Some(m) = when_of(d, sc.set) else {
+                // One value all along is the same from either end.
+                let one: Vec<f64> = Vec.filled(n, std.f64.NAN)
+                let odd = false
+                for i in 0..v.nums.len() { let g = gs.of[i].to_u64(); if !std.f64.is_nan(v.nums[i]) { if std.f64.is_nan(one[g]) { one[g] = v.nums[i] } else if one[g] != v.nums[i] { odd = true } } }
+                if !odd { return }
+                let all = dates_in(s)
+                out.push("`$what` goes by the order of the file, since ${s.name} ${if all.len() == 0 { "has no date" } else { let l: Vec<str> = [tick(s.cols[k].name) for k in all]; "has several dates (${std.text.join(l, ", ")}) and the picture uses none of them; it goes by the one on x, y or in `sort=`, such as `sort=${l[0]}`" }}")
+                return
+            }
+            let (_, odd) = at_ends(v.nums, [m.1[k.to_u64()] for k in sc.items.row], gs, f == "last", n)
+            let some = [k for k in odd if k > 0]
+            if some.len() == 0 { return }
+            let most: u64 = 0
+            for k in some { most = std.num.max(most, k) }
+            out.push("`$what` is one of $most rows of its date, the ${f} of them in the file${if v.kind == .Text { "; tell them apart with a `where`" } else { "; to have them all, take `sum(${copyable(args[0])})` or an average for each ${m.0}, or tell them apart with a `where`" }}")
+        }
+        _ => {}
+    }
+}
+/// The date that the first chart of a picture goes by, for each table that has several.
+priv fn go_by(mut d: data.Data, layers: [Layer]) {
+    for l in layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { let s = set_for(d, l, .None); if s < d.sets.len() { d.sets[s].on_page = true } } }
+    for s in 0..d.sets.len() {
+        let all = dates_in(d.sets[s])
+        if all.len() < 2 { continue }
+        let found: Option<u64> = .None
+        for l in layers {
+            if found.is_some() || l.mark == .Rule || l.mark == .Text || l.mark == .Arrow || set_for(d, l, .None) != s { continue }
+            for key in [Key.X, Key.Y, Key.Sort] { if l.chan(key) is .Some(c) { for e in c.vals {
+                let names: Vec<str> = []
+                names_in(e, mut names)
+                for q in names { if found.is_none() { if find_col(d.sets[s], q) is .Some(k) { if all.contains(k) { found = .Some(k) } } } }
+            } } }
+        }
+        if found.is_some() { d.sets[s].runs_by = found }
+    }
+}
+/// Whether two such notes are about the same figure, whatever number of rows each names.
+priv fn alike_ends(a: str, b: str) -> bool { a.split(" is one of ")[0] == b.split(" is one of ")[0] }
+/// Rows as time goes, those without a date behind the others.
+priv fn in_time_order(d: data.Data, set: u64, rows: [u32]) -> Vec<u32> {
+    let .Some(m) = when_of(d, set) else { return rows.to_vec() }
+    let at: Vec<u64> = Vec.from_fn(rows.len(), { i => i })
+    at.sort_by({ a, b => let (p, q) = (m.1[rows[a].to_u64()], m.1[rows[b].to_u64()]); if p == q || std.f64.is_nan(p) && std.f64.is_nan(q) { a.cmp(b) } else if std.f64.is_nan(p) { .Greater } else if std.f64.is_nan(q) { .Less } else { order(p, q) } })
+    [rows[i] for i in at]
+}
+/// `month(date)` over several years: which years it puts together, and how they are kept apart. Nothing where a year or the date itself stands beside it.
+priv fn years_told(d: data.Data, sc: Scope, all: [Expr], mut out: Vec<str>) {
+    let parts: Vec<Expr> = []
+    let apart = false
+    // How far a month lies above the others is asked of all years.
+    for e in all { let q: Vec<Expr> = []; calls_in(e, mut q); if q.any({ w => if w is .Call { f, .. } { f == "season" } else { false } }) { return } }
+    for e in all { parts_in(e, mut parts); if e is .Name(_) || e is .Call { f: "date", .. } || e is .Call { f: "year", .. } || e is .Call { f: "time", .. } { let v = try { eval(d, sc, e, .None, still())? } catch { Fault.Say { .. } => continue }; if v.kind == .Time || v.unit == .Year || all_years(v) { apart = true } } }
+    if apart { return }
+    for p in parts {
+        let .Call { f, args } = p else { continue }
+        if out.any({ t => t.starts_with("`${copyable(p)}`") }) { continue }
+        let v = try { eval(d, sc, args[0], .None, still())? } catch { Fault.Say { .. } => continue }
+        if v.kind != .Time { continue }
+        let (lo, hi) = range_of([x for x in v.nums if std.f64.is_finite(x)])
+        if !std.f64.is_finite(lo) || civil(lo).y == civil(hi).y { continue }
+        out.push("`${copyable(p)}` puts the same $f of every year together, ${civil(lo).y} to ${civil(hi).y}; `color=year(${copyable(args[0])})` or a `where` keeps the years apart, and `${copyable(args[0])}` itself has them one after the other")
+    }
+}
+priv fn parts_in(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Call { f, args } => { if one_of(f, ["month", "quarter"]) && args.len() == 1 { out.push(e.clone()) } else { for a in args { parts_in(a, mut out) } } }
+        .Two { op: _, a, b } => { parts_in(a.view(), mut out); parts_in(b.view(), mut out) }
+        .Not(a) => { parts_in(a.view(), mut out) }
+        _ => {}
+    }
+}
+/// Where `prev()` or `next()` reaches over steps that have no data, so that a change from month to month is one over several.
+priv fn reach_told(l: Layer, r: Ready, mut say_to: Said) {
+    let which = ""
+    for c in l.chans { for e in c.vals { let q: Vec<Expr> = []; calls_in(e, mut q); for w in q { if w is .Call { f, .. } { if which == "" && (f == "prev" || f == "next") { which = f.clone() } } } } }
+    if which == "" { return }
+    for side_x in [true, false] {
+        let .Some(v) = r.on(side_x) else { continue }
+        let holes: Vec<str> = []
+        if v.kind == .Time { holes = holes_in(Vec.from_fn(r.n, { i => i }), Ready { x: .Some(v.to_owned()), y: .None, ..r.clone() }, v, "") } else if v.kind == .Text && v.ordered {
+            let at: Vec<f64> = [q for q in v.nums if std.f64.is_finite(q)]
+            at.sort_by({ a, b => order(a, b) })
+            at.dedup()
+            holes = ["between ${v.levels[at[k - 1].to_u64()]} and ${v.levels[at[k].to_u64()]}" for k in 1..at.len() if at[k] - at[k - 1] > 1.0]
+        }
+        if holes.len() > 0 { add(mut say_to.look, "`$which()` takes the nearest step that has data, and there is none ${three_of(holes)}, so the comparison there is one over several steps") }
+    }
+}
+/// A test of a name that more rows, or fewer, pass than one might think: capitals make no difference to it, and `!=` keeps the rows that have no name.
+priv fn tests_told(d: data.Data, set: u64, rows: [u32], e: Expr, mut out: Vec<str>) {
+    match e {
+        .Two { op, a, b } => {
+            if op == .Eq || op == .Ne { if a.view() is .Name(n) && (b.view() is .Name(_) || b.view() is .Quote(_)) {
+                let want = expr_name(b.view())
+                let k = find_col(d.sets[set], n) ?? return
+                let c = d.sets[set].cols[k]
+                if c.kind != .Text || want == "" || blank_word(b.view()) { return }
+                let texts = if c.hid { c.true_texts.view_of() } else { c.texts.view_of() }
+                let (none, ways): (u64, Vec<str>) = (0, [])
+                let low = lower(want)
+                for i in rows { if i.to_u64() >= texts.len() { break }; let t = texts[i.to_u64()]; if t == "" { none += 1 } else if t.len() == low.len() && !ways.contains(t) && lower(t) == low { ways.push(t.clone()) } }
+                let said = copyable(e)
+                if ways.len() > 1 && !out.any({ t => t.starts_with("`$said` means") }) { out.push("`$said` means ${std.text.join(ways, " and ")} alike, since capitals make no difference to a test") }
+                if op == .Ne && none > 0 && !out.any({ t => t.starts_with("`$said` keeps") }) { out.push("`$said` keeps the $none ${if none == 1 { "row" } else { "rows" }} without ${tick(c.name)}; `and ${tick(c.name)}!=null` leaves them out") }
+                return
+            } }
+            tests_told(d, set, rows, a.view(), mut out)
+            tests_told(d, set, rows, b.view(), mut out)
+        }
+        .Not(a) => { tests_told(d, set, rows, a.view(), mut out) }
+        .Call { f: _, args } => { for a in args { tests_told(d, set, rows, a, mut out) } }
+        _ => {}
+    }
+}
+priv fn every_row(s: data.Set) -> Vec<u32> { Vec.from_fn(s.rows, { i => i.to_u32() }) }

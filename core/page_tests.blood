@@ -1,0 +1,220 @@
+/// Columns beside rows, words at the ends of lines, trends through dots, and steps.
+namespace core
+
+priv const RENTS: str = "district,year,rent\nHarbour,2019,900\nHarbour,2026,1800\nHill,2019,700\nHill,2026,750\nNorth,2019,600\nNorth,2026,480\n"
+priv fn scene_for(rows: str, spec: str) -> str { reply(rows, spec).views[0].scene.clone() }
+
+test "a column stands beside every row, with its heading over it" {
+    let spec = "\"Harbour doubled\"\nbar y=district x=avg(rent)\ncolumn left \"{count()} years\"\ncolumn \"{first(rent)} → {last(rent)}\" \"Rent\" \"since 2019\"\ncolumn red \"Too dear\" \"Verdict\" where district=Harbour\ncolumn \"Fine\" \"Verdict\" where district!=Harbour"
+    let a = reply(RENTS, spec)
+    assert a.ok
+    // Lines with one heading fill one column.
+    assert a.check.contains("Column Verdict: Harbour Too dear") && a.check.contains("Hill Fine")
+    let s = a.views[0].scene
+    assert s.contains("\"t\":\"900 → 1,800\"") && s.contains("\"t\":\"2 years\"") && s.contains("\"t\":\"since 2019\"")
+    assert s.split("\"t\":\"Verdict\"").len() == 2
+    // The same goes for small pictures and for the ends of lines.
+    assert scene_for(RENTS, "bar x=year y=rent each=district\ncolumn \"{max(rent)}\" \"Highest\"").contains("\"t\":\"1,800\"")
+    assert scene_for(RENTS, "line x=year y=rent color=district\ncolumn \"{count()} readings\"").contains("\"t\":\"2 readings\"")
+}
+
+test "a column without rows to stand beside says so" {
+    let a = reply(RENTS, "dot x=year y=rent\ncolumn \"{count()}\"")
+    assert !a.ok && a.check.contains("stands beside rows")
+    assert reply(RENTS, "bar y=district x=avg(rent)\ncolumn").check.contains("WRONG")
+}
+
+test "the end of a line says where it came from and how far it got" {
+    let s = scene_for(RENTS, "line x=year y=rent color=district")
+    assert s.contains("\"t\":\"900 → 1,800\"") && s.contains("\"t\":\"600 → 480\"")
+}
+
+test "figures side by side have as many decimals as they need and no false ones" {
+    assert shared_depth([25.2, 34.38]) == 0 && shared_depth([1.5, 2.25]) == 1 && shared_depth([12.0, 480.0]) == 0
+    assert shared_depth([25.2, 25.4]) == 1
+    // 643 and 48.2 are 643 and 48, never 643.0.
+    let s = scene_for("m,v\na,642.5\nb,48.2\nc,300.25\n", "bar y=m x=v")
+    assert !s.contains(".0\"") && s.contains("\"t\":\"48\"")
+}
+
+test "a share before a percent sign loses what nobody reads" {
+    assert tidy_share("65.32") == "65" && tidy_share("is 65.32") == "is 65" && tidy_share("99.95") == "99.95" && tidy_share("0.4") == "0.4" && tidy_share("no") == "no"
+}
+
+test "a title speaks of a name in the plural" {
+    assert speaks_of("Gentoos are the heavy ones", "Gentoo") && !speaks_of("The gentooster", "Gentoo") && !speaks_of("Hills", "Hi")
+}
+
+/// Readings that jump up and down around a slow rise, a day each.
+priv fn noisy_days(n: u64) -> str { let t = "day,v\n"; for i in 0..n { let m = i / 28 + 1; t.push("2025-${if m < 10 { "0" } else { "" }}$m-${if i % 28 + 1 < 10 { "0" } else { "" }}${i % 28 + 1},${i + (if i % 2 == 0 { 30 } else { 0 })}\n") }; t }
+
+test "many jumpy dots over time get a trend, and a smooth run doesn't" {
+    let a = reply(noisy_days(80), "dot x=day y=v")
+    assert a.check.contains("a trend runs through the dots") && a.views[0].scene.contains("\"o\":0.5")
+    assert !reply(noisy_days(20), "dot x=day y=v").check.contains("a trend runs")
+    assert !reply(noisy_days(80), "dot x=day y=v opacity=1").check.contains("a trend runs")
+    let smooth = "day,v\n"
+    for i in 0..60 { smooth.push("2025-0${i / 28 + 1}-${if i % 28 + 1 < 10 { "0" } else { "" }}${i % 28 + 1},${i * 3}\n") }
+    assert !reply(smooth, "dot x=day y=v").check.contains("a trend runs")
+}
+
+test "the small picture the title names keeps its colour" {
+    let s = scene_for(RENTS, "\"Harbour doubled\"\nbar x=year y=rent each=district")
+    assert s.contains("\"c\":\"s1\"") && s.contains("\"c\":\"other\"")
+}
+
+priv const LOCK: str = "{\"low\":[{\"place\":\"River\",\"m\":1},{\"place\":\"Chamber\",\"m\":1},{\"place\":\"Canal\",\"m\":4}],\"level\":[{\"place\":\"River\",\"m\":1},{\"place\":\"Chamber\",\"m\":4},{\"place\":\"Canal\",\"m\":4}]}"
+
+/// How many things of a kind have a colour.
+priv fn how_many_in(s: str, kind: str, c: str) -> u64 { let n: u64 = 0; for t in s.split("{\"k\":") { if t.starts_with("\"$kind\"") && t.contains("\"c\":\"$c\"") && t.contains("\"id\"") { n += 1 } }; n }
+
+test "steps are numbered, and only what changed has the colour" {
+    let a = reply(LOCK, "\"A lock lifts a boat\"\nstep \"In\" \"The gate is open.\"\nlow bar x=place y=m\nstep \"Up\" \"The valve is open.\"\nstat \"+3 m\"\nlevel bar x=place y=m")
+    assert a.ok && a.check.contains("Steps: 1 In; 2 Up.")
+    let s = a.views[0].scene
+    for t in ["1", "2", "In", "The gate is open.", "+3", "m"] { assert s.contains("\"t\":\"$t\"") }
+    // The chamber alone rose.
+    assert how_many_in(s, "rect", "s1") == 1 && how_many_in(s, "rect", "other") == 5
+    // And nothing changes its place: the names come as the data has them, twice.
+    let names: Vec<str> = [t.split("\"")[0].clone() for t in s.split("\"t\":\"") if one_of(t.split("\"")[0], ["River", "Chamber", "Canal"])]
+    assert names == ["River", "Chamber", "Canal", "River", "Chamber", "Canal"]
+}
+
+test "a box and a link that are new in a step have the colour" {
+    let s = scene_for("{\"a\":[{\"from\":\"Order\",\"to\":\"Stock\"},{\"from\":\"Stock\",\"to\":\"Truck\"}],\"b\":[{\"from\":\"Order\",\"to\":\"Stock\"},{\"from\":\"Stock\",\"to\":\"Truck\"},{\"from\":\"Order\",\"to\":\"Shop\"}]}", "step beside \"Before\"\na arrow layers\nstep beside \"After\"\nb arrow layers")
+    assert how_many_in(s, "rect", "s1") == 1 && how_many_in(s, "path", "s1") == 1
+}
+
+test "steps of words alone need nothing else" {
+    let a = reply("words\n1", "\"Tides\"\nstep \"The moon pulls\" \"Water rises.\"\nstep \"The earth turns\" \"Twice a day.\"\nfoot \"By the coast.\"")
+    assert a.ok
+    for t in ["The moon pulls", "The earth turns", "Twice a day.", "By the coast."] { assert a.views[0].scene.contains("\"t\":\"$t\"") }
+    // A step is no step of a story, and a column may be called step.
+    assert reply("step,v\n1,2\n2,3\n", "line x=step y=v").ok
+}
+
+test "a table has a row for each name and nothing drawn" {
+    let a = reply(RENTS, "table y=district sort=-rent where year=2026\ncolumn \"{rent}\" \"Rent\"\ncolumn \"Went up twice as fast as anywhere else in the whole of the town did\" \"Verdict\" where district=Harbour")
+    assert a.ok
+    let s = a.views[0].scene
+    for t in ["Harbour", "Hill", "North", "Rent", "Verdict", "1,800", "750", "480"] { assert s.contains("\"t\":\"$t\"") }
+    // Long words go on to the next line and are not cut off.
+    assert !s.contains("…") && how_many_in(s, "rect", "s1") == 0
+}
+
+test "a table without columns shows what tells its rows apart" {
+    let s = scene_for(RENTS, "table y=district where year=2026")
+    assert s.contains("\"t\":\"Rent\"") && s.contains("\"t\":\"1,800\"") && !s.contains("\"t\":\"Year\"")
+    assert reply(RENTS, "table").check.contains("WRONG")
+}
+
+test "a column of figures has no more decimals than most of them need" {
+    let a = reply("n,v\na,11.25\nb,0.269\nc,2.68\n", "table y=n\ncolumn \"{v}\" \"V\"")
+    for t in ["11.25", "0.27", "2.68"] { assert a.views[0].scene.contains("\"t\":\"$t\"") }
+}
+
+priv const TILL: str = "time,sold\n2025-03-03 08:00,5\n2025-03-03 19:00,40\n2025-03-03 20:00,30\n2025-03-04 08:00,6\n2025-03-04 19:00,50\n2025-06-08 20:00,20\n2025-07-08 19:00,9\n"
+
+test "a bare number beside clock times means that hour" {
+    assert reply("clock,sold\n08:00,5\n19:00,40\n20:00,30\n", "bar x=clock y=sold where clock>=19").check.contains("70 in all")
+    assert reply(TILL, "bar x=hour(time) y=sum(sold) where hour(time)>=19").check.contains("149 in all")
+}
+
+test "days and months answer to their full names" {
+    assert reply(TILL, "bar x=hour(time) y=sum(sold) where weekday(time)=Monday").check.contains("75 in all")
+    assert reply(TILL, "bar x=hour(time) y=sum(sold) where month(time)=June..August").check.contains("29 in all")
+}
+
+test "a name on the line of a mark gives it its colour" {
+    let s = scene_for(RENTS, "line x=year y=rent color=district Hill=ink North=red")
+    assert s.contains("\"c\":\"ink\"") && s.contains("\"c\":\"#dc3c3d\"") && s.contains("\"c\":\"s1\"")
+    assert reply(RENTS, "line x=year y=rent color=district Hill=wobble").check.contains("WRONG")
+}
+
+test "a name keeps its colour from step to step, whatever the step is called" {
+    let rows = "t,Sun,Moon\n0,1,2\n1,3,1\n2,2,4\n"
+    let s = scene_for(rows, "step \"The sun\"\nline x=t y=Sun color=\"Sun\"\nstep \"The moon\"\nline x=t y=Sun,Moon color=field Moon=ink")
+    assert s.contains("\"c\":\"s1\"") && s.contains("\"c\":\"ink\"") && !s.contains("\"c\":\"other\"")
+}
+
+test "money in a sentence has one sign, and an average has no cents" {
+    let s = scene_for("m,cost\na,250.35\nb,265.24\n", "\"About $${avg(cost)} a month\"\nbar y=m x=cost")
+    assert s.contains("About $$258 a month") && !s.contains("$$$$")
+}
+
+test "dots in one place stand side by side" {
+    let s = scene_for("n,k,v\na,x,5\na,y,5\nb,x,1\nb,y,9\nc,x,2\nc,y,7\n", "dot x=v y=n color=k")
+    let seen: Vec<str> = []
+    for t in s.split("{\"k\":") { if t.starts_with("\"dot\"") && t.contains("\"id\"") { let at = t.split("\"r\"")[0].clone(); assert !seen.contains(at); seen.push(at) } }
+    assert seen.len() == 6
+}
+
+test "bars below zero have a colour of their own" {
+    let s = scene_for("n,change\na,5\nb,-3\nc,-4\nd,2\n", "bar y=n x=change")
+    assert how_many_in(s, "rect", "s1") == 2 && how_many_in(s, "rect", "s2") + how_many_in(s, "rect", "bad") == 2
+}
+
+test "a note on one dot doesn't take the names from the others" {
+    let s = scene_for("n,a,b\nOak,1,9\nElm,5,2\nAsh,8,7\nFir,3,4\n", "dot x=a y=b label=n\nnote \"The tallest\" where n=Oak")
+    for t in ["Oak", "Elm", "Ash", "Fir"] { assert s.contains("\"t\":\"$t\"") }
+}
+
+test "a bar's figure is the one in the data" {
+    let s = scene_for("n,v\na,12.23\nb,-12.48\nc,4.61\n", "bar y=n x=v")
+    assert s.contains("\"t\":\"12.2\"") && s.contains("\"t\":\"-12.5\"") && s.contains("\"t\":\"4.6\"")
+}
+
+test "a title works out its formulas over the rows of its picture" {
+    let a = reply(RENTS, "\"Rents rose by {last(rent)-first(rent)}\"\nline x=year y=rent color=district where district=Harbour\nfoot \"{count()} readings of the {id} kind.\"")
+    // A formula beside a word that is no column says so.
+    assert a.check.contains("WRONG") && a.check.contains("no `id`")
+    let b = reply(RENTS, "\"Rents rose by {last(rent)-first(rent)}\"\nline x=year y=rent color=district where district=Harbour\nfoot \"{count()} readings.\"")
+    assert b.ok && b.check.contains("The words say: Rents rose by 900 | 2 readings.")
+    assert b.views[0].scene.contains("\"title\":\"Rents rose by 900\"")
+    // Braces that hold no formula are only braces.
+    assert scene_for(RENTS, "\"The {id} route\"\nline x=year y=rent color=district").contains("The {id} route")
+}
+
+test "figures beside each other have the digits that tell them apart" {
+    assert same_digits(["0.859", "1.26", "1.55", "1.54", "2.45"]) == ["0.86", "1.26", "1.55", "1.54", "2.45"]
+    assert same_digits(["91.89", "66.56", "48.27"]) == ["92", "67", "48"]
+    assert same_digits(["62%", "71.94%", "34.9%"]) == ["62%", "72%", "35%"]
+    // Money has its cents or none.
+    assert same_digits(["$4.5", "$12"]) == ["$4.50", "$12.00"] && same_digits(["$1,234.56", "$99.5"]) == ["$1,235", "$100"]
+    // Nothing becomes all or none by rounding, and words stay words.
+    assert same_digits(["99.95%", "42.3%"]) == ["99.95%", "42%"] && same_digits(["1.2K", "3 h"]) == ["1.2K", "3 h"]
+    // One near tie gives nobody a third decimal, but all alike do need one.
+    assert shared_depth([2.571, 2.573, 0.62]) == 2 && shared_depth([2.571, 2.573]) == 3
+}
+
+test "a label that the spec rounds keeps its digits" {
+    assert scene_for("n,v\na,91.894\nb,48.271\n", "bar y=n x=v label=round(v,2)").contains("\"t\":\"91.89\"")
+    assert scene_for("n,v\na,91.894\nb,48.271\n", "bar y=n x=v label=v").contains("\"t\":\"92\"")
+}
+
+test "words given as a colour and a label stay words when a column has that name" {
+    let a = reply("t,tea,milk\n1,4,8\n2,6,9\n3,5,12\n", "set p = table a=tea/4 b=milk/8\np line x=t y=a color=\"Tea\" label=\"Tea\"\np line x=t y=b color=\"Milk\" label=\"Milk\"")
+    assert a.ok && a.check.contains("drew 1 line from 3 rows")
+    assert a.views[0].scene.contains("\"t\":\"Tea") && a.views[0].scene.contains("\"t\":\"Milk")
+}
+
+test "a handful of dots are all named when one of them is picked" {
+    let s = scene_for("n,a,b\nOak,1,9\nElm,5,2\nAsh,8,7\nFir,3,4\n", "dot x=a y=b label=n focus=Oak")
+    for t in ["Oak", "Elm", "Ash", "Fir"] { assert s.contains("\"t\":\"$t\"") }
+}
+
+test "bars side by side are wide enough for their figures" {
+    let s = scene_for("n,k,v\na,x,62\na,y,31\na,z,81\nb,x,71\nb,y,52\nb,z,84\nc,x,35\nc,y,34\nc,z,37\nd,x,55\nd,y,50\nd,z,72\n", "bar x=n y=v color=k group")
+    for t in ["62", "31", "81", "71", "52", "84", "35", "34", "37", "55", "50", "72"] { assert s.contains("\"t\":\"$t\"") }
+}
+
+test "a title that names what `top` shows is about that, and one that doesn't is about all rows" {
+    let few = "bush,berries\nWillow,12\nSlope,31\nGate,7\nPond,24\n"
+    let a = reply(few, "def twice = berries*2\n\"{bush}: {twice}\" \"{sum(berries)} berries\"\nbar y=bush x=berries top 1 by twice")
+    assert a.ok && a.check.contains("The words say: Slope: 62 | 74 berries") && a.check.contains("over those shown it is 31")
+    // The largest by total, and not the largest row.
+    let b = reply("bush,berries\nWillow,12\nWillow,25\nSlope,31\nGate,7\n", "\"{bush} gave {sum(berries)} in {count()} pickings\"\nbar y=bush x=sum(berries) top 1 bush by sum(berries)")
+    assert b.ok && b.check.contains("Willow gave 37 in 2 pickings")
+    let c = reply(few, "\"{count()} bushes\"\nbar y=bush x=berries top 3")
+    assert c.check.contains("4 bushes") && c.check.contains("`count(where shown)`")
+}

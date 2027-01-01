@@ -1,0 +1,91 @@
+/// Bars that take a share of their place or are as wide as an amount, and marks beside their spot.
+namespace core
+
+priv const GROVE: str = "valley,tree,ha\nHollin,Oak,420\nHollin,Beech,310\nHollin,Spruce,170\nMarl,Oak,120\nMarl,Beech,90\nMarl,Spruce,540\nWath,Oak,40\nWath,Beech,130\nWath,Spruce,180\n"
+priv const HEARTHS: str = "oven,loaves,good,planned\nStone,412,500,450\nDeck,365,500,340\nRack,288,500,400\n"
+/// Left, top, width and height of the bars, and their colours.
+priv fn bars_at(s: str) -> Vec<(f64, f64, f64, f64, str)> {
+    let bits: Vec<str> = [q.clone() for q in s.split("{") if q.starts_with("\"k\":\"rect\"") && q.contains("\"id\":")]
+    [(number_after(q, "\"x\":"), number_after(q, "\"y\":"), number_after(q, "\"w\":"), number_after(q, "\"h\":"), if q.contains("\"c\":\"") { q.split("\"c\":\"")[1].split("\"")[0].clone() } else { "" }) for q in bits]
+}
+priv fn much_as(a: f64, b: f64, by: f64) -> bool { std.f64.abs(a - b) <= by }
+
+test "a share of its place makes a bar thin and keeps it in the middle" {
+    let s = reply(HEARTHS, "bar y=oven x=0..good wide=.8 color=#e6eaef\nbar y=oven x=loaves wide=.3\nrule y=oven x=planned wide=.6 thick=3").views[0].scene
+    let all = bars_at(s)
+    assert all.len() == 6
+    let (shade, bar) = (all[0].clone(), all[3].clone())
+    let slot = all[1].1 - shade.1
+    assert much_as(shade.3, slot * 0.8, 0.3) && much_as(bar.3, slot * 0.3, 0.3)
+    assert much_as(shade.1 + shade.3 / 2.0, bar.1 + bar.3 / 2.0, 0.2)
+    // Without a width two rows of bars stand beside each other, with the same one too.
+    let two = bars_at(reply(HEARTHS, "bar y=oven x=loaves\nbar y=oven x=planned").views[0].scene)
+    assert two[0].1 != two[3].1
+    assert bars_at(reply(HEARTHS, "bar y=oven x=loaves wide=.8\nbar y=oven x=planned wide=.8").views[0].scene)[0].1 != bars_at(reply(HEARTHS, "bar y=oven x=loaves wide=.8\nbar y=oven x=planned wide=.8").views[0].scene)[3].1
+}
+
+test "bars as wide as an amount fill the axis, and a stack has one width" {
+    let a = reply(GROVE, "bar x=valley y=share(sum(ha)) color=tree wide=sum(ha)")
+    assert a.ok && a.check.contains("Bars as wide as their total ha, 2,000 in all: Hollin is widest at 900 (45%), Wath narrowest at 350 (17.5%).")
+    let all = bars_at(a.views[0].scene)
+    assert all.len() == 9
+    let xs: Vec<f64> = []
+    let sum: f64 = 0.0
+    for q in all { if !xs.any({ x => much_as(x, q.0, 0.2) }) { xs.push(q.0); sum += q.2 + 2.0 } }
+    // Three stacks, the widest first, side by side with two pixels between them.
+    assert xs.len() == 3
+    let (lo, _) = range_of(xs)
+    let far = range_of([q.0 + q.2 for q in all]).1
+    assert much_as(sum, far - lo + 2.0, 1.0)
+    let first = [q.clone() for q in all if much_as(q.0, lo, 0.2)]
+    assert first.len() == 3 && first.all({ q => much_as((q.2 + 2.0) / sum, 0.45, 0.005) })
+    assert a.views[0].scene.contains("Width: total ha") && a.views[0].scene.contains("Total ha, the whole bar")
+}
+
+test "an amount per row is added up, one that is the same all over is taken once" {
+    let t = "town,kind,cars,people\nEast,Red,5,100\nEast,Blue,7,100\nWest,Red,9,300\nWest,Blue,2,300\n"
+    let a = reply(t, "bar x=town y=sum(cars) wide=people")
+    assert a.ok && a.check.contains("Bars as wide as their people, 400 in all: West is widest at 300 (75%)")
+    assert reply(t, "bar x=town y=max(cars) wide=cars").check.contains("`wide=cars` as `wide=sum(cars)`")
+    // The names keep an order that was asked for.
+    let s = reply(t, "bar x=town y=sum(cars) wide=people sort=town").views[0].scene
+    let (e, w) = (text_at(s, "East"), text_at(s, "West"))
+    assert e.0 < w.0
+}
+
+test "what `wide=` can't do is said in words" {
+    assert reply(GROVE, "dot x=valley y=ha wide=.5").check.contains("`size=` makes a dot larger")
+    assert reply(GROVE, "bar x=valley y=sum(ha) wide=20").check.contains("for pixels write `thick=20`")
+    assert reply(GROVE, "bar x=valley y=sum(ha) wide=tree").check.contains("tree holds no numbers")
+    assert reply(GROVE, "rule x=valley y=sum(ha) wide=sum(ha)").check.contains("only bars are as wide as an amount")
+    let days = "day,least,most\n2026-03-02,4,9\n2026-03-03,5,8\n2026-03-04,3,7\n"
+    assert reply(days, "bar x=day y=most wide=sum(most)").check.contains("dates have none")
+    // Along dates each bar has a day for its place, and a share of that is fine.
+    let a = reply(days, "bar x=day y=least..most wide=.5")
+    let q = bars_at(a.views[0].scene)
+    assert a.ok && much_as(q[0].2, (q[1].0 - q[0].0) * 0.5, 0.5)
+}
+
+test "marks move in the numbers of their axis, and one is the place of a name" {
+    let (still, moved) = (bars_at(reply(HEARTHS, "bar x=oven y=loaves wide=.4").views[0].scene), bars_at(reply(HEARTHS, "bar x=oven y=loaves wide=.4 dx=.25").views[0].scene))
+    let slot = still[1].0 - still[0].0
+    assert much_as(moved[0].0 - still[0].0, slot * 0.25, 0.3) && much_as(moved[0].1, still[0].1, 0.2)
+    // Two layers with places of their own stand side by side.
+    let two = bars_at(reply(HEARTHS, "bar x=oven y=loaves wide=.4 dx=-.2\nbar x=oven y=planned wide=.4 dx=.2").views[0].scene)
+    assert much_as(two[3].0 - two[0].0, (two[1].0 - two[0].0) * 0.4, 0.4)
+    // Along amounts it is so much of them, and the axis makes room.
+    let t = "h,v\n0,4\n1,6\n2,10\n"
+    let line = reply(t, "line x=h y=v dy=5")
+    assert line.ok && line.check.contains("4 at 0 to 10 at 2")
+    assert reply(GROVE, "cell x=valley y=tree color=ha dx=1").check.contains("moves a dot, bar, line, area or text")
+    assert reply(GROVE, "dot y=valley x=ha dy=.2,.3").check.contains("`dy=` is one number")
+}
+
+test "a width and a move are changed like any other key" {
+    let base = "bar x=region y=sum(sales) color=product where year=2024"
+    assert after(base, "wide=.5") == "bar x=region y=sum(sales) color=product wide=.5 where year=2024"
+    assert after("bar x=region y=sum(sales) wide=.5", "wide=sum(sales)") == "bar x=region y=sum(sales) wide=sum(sales)"
+    assert after("bar x=region y=sum(sales) wide=.5", "-wide") == "bar x=region y=sum(sales)"
+    assert after("bar x=region y=sum(sales) dx=.2", "dx=.1") == "bar x=region y=sum(sales) dx=.1"
+    assert still_draws(base, "wide=sum(sales)")
+}

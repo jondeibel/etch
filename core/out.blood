@@ -5,6 +5,21 @@ namespace core
 pub struct Tag { pub text: str, pub style: str, pub id: str, pub rank: f64, pub spots: Vec<place.Rect>, pub align: Vec<str>, pub color: str = "", pub must: bool = false, pub lines: Vec<str> = [] }
 
 pub struct Out {
+    /// The side the small print stands on.
+    pub foot_side: str = ""
+    /// How large the smallest drawing on it stands, against its own paper.
+    pub drawn_at: f64 = 0.0
+    /// What was drawn since `tracing` is on, so that an inset finds the place without marks. `homeless` are those that found none.
+    pub tracing: bool = false
+    pub traces: Vec<Trace> = []
+    pub homeless: Vec<u64> = []
+    /// Letters are a size smaller and a scale has three numbers at most, as in a picture that lies on another.
+    pub less: bool = false
+    pub known: str = ""
+    /// The page is only drawn to be measured, so insets are left out.
+    pub dry: bool = false
+    /// How the paper of the last drawing lies on the page: its scale and where its zero is.
+    pub paper: Option<(f64, f64, f64)> = .None
     pub items: str
     pub n: u64
     pub tips: str
@@ -42,6 +57,9 @@ pub struct Out {
     pub shown: u64
     /// The least room to the left of a plot, so plots under each other line up.
     pub inset: f64 = 0.0
+    /// How many times as high as usual the next picture is, and how much of what was drawn grows with that.
+    pub tall: f64 = 1.0
+    pub grew: f64 = 0.0
     /// Labels offered while this is on are drawn even when nothing is free, in the last of their spots.
     pub must: bool = false
     /// Names of shapes go under them and not inside.
@@ -84,19 +102,78 @@ pub struct Out {
     pub sought: Map<str, Vec<u64>>
     pub rooms: Vec<str> = []
     pub flame: str = ""
+    /// The colour of the words written while it is set.
+    pub ink: str = ""
+    /// Whether the shapes that are drawn now were given an `opacity=`.
+    pub see_through: bool = false
+    /// How solid the words that are written now are.
+    pub faint: f64 = 1.0
+    /// Goes before every name of a thing, so that parts of one page that show the same rows stay apart.
+    pub pre: str = ""
+    /// Notes have their words in the picture, beside what they are about.
+    pub stand: bool = false
+    /// Stretches of the axis that notes mark may be written into the picture, however narrow it is.
+    pub zoned: bool = false
+    /// Colours of names on this page: column, name and colour. And those that large figures were given.
+    pub tones: Vec<(str, str, str)> = []
+    pub asked: Vec<(str, str)> = []
+    /// Every name that has a colour in a picture of this page, its colour, and whether it is a line, so that a table can show the same.
+    pub hues: Vec<(str, str, bool)> = []
+    /// The title and the line under it, as the agent wrote them.
+    pub above: str = ""
+    /// Whether times from several zones are shown in UTC, which no reader could guess from the axis.
+    pub utc: bool = false
+    /// Whether the chart has a name of its own over it.
+    pub titled: bool = false
+    /// Whether the words around the picture say themselves what is shaded.
+    pub shade_told: bool = false
+    /// Whether the thick lines of before and after carry their names, so that a key would repeat them.
+    pub named_steps: bool = false
+    /// Whether every small picture has the figures of before and after on its lines, since nothing beside its name says them.
+    pub steps_inside: bool = false
+    /// Small print under the picture.
+    pub foots: Vec<str> = []
+    /// Whether the picture that is drawn next stands under a larger one that gives the answer.
+    pub minor: bool = false
+    /// Columns that a hover card would have had in a chat.
+    pub left: Vec<str> = []
+    /// Where the plots of the parts of a row stand, the part that is drawn now, and what it takes over from its neighbours.
+    pub rims: Vec<Rim> = [], pub part: u64 = 0, pub part_asked: bool = false, pub bond: Option<Bond> = .None, pub row_keys: Vec<(str, str)> = [],
+    /// The names down the side of each part, in their order, and the part whose order the next one keeps.
+    pub orders: Vec<(u64, Vec<str>)> = [], pub after: Option<u64> = .None,
+    /// The pictures of this page that stand on one axis, and the stretches of `x` that are in a colour here.
+    pub joined: Option<Joined> = .None
+    pub lit: Vec<Lit> = []
+    /// What stands beside the rows of the picture that is drawn next, and the rows it is about.
+    pub columns: Vec<Column> = []
+    pub meant: Vec<(str, str)> = []
 }
 
 /// Words about parts of a picture. `c` is a colour of its own; `ids` are the marks they are about, and `at` the stretches of lines, as JSON.
 pub struct Noted { pub t: str, pub say: str = "", pub c: str = "", pub only: bool = false, pub on: Aim = Aim {}, pub goal: Aim = Aim {},
     /// Which of the lines it was written on, what it draws, the sections it marks, and whether bars lie on their side there.
-    pub line: u64 = 0, pub drawn: Vec<str> = [], pub spans: Vec<str> = [], pub flat: bool = false, pub tall: bool = false }
+    pub line: u64 = 0, pub drawn: Vec<str> = [], pub spans: Vec<str> = [], pub flat: bool = false, pub tall: bool = false,
+    /// Room was made for its words under the row it is about.
+    pub under: bool = false,
+    /// What it says when it stands right beside what it is about.
+    pub near: str = "",
+    /// How far down its stretch goes when more pictures stand on the same axis.
+    pub run: f64 = 0.0,
+    /// Which part of the page it was written in.
+    pub pre: str = "",
+    /// It marks a stretch of `x` and nothing else.
+    pub zone: bool = false,
+    /// Its stretch is drawn already, and its words stand in the list beside the colour of it.
+    pub keyed: bool = false,
+    /// Its words are part of the picture already. It keeps its place in the list, since others are known by theirs.
+    pub gone: bool = false }
 /// What a note points at.
 pub struct Aim { pub ids: Vec<str> = [], pub at: Vec<str> = [], pub has: Set<str> = Set.new() }
 pub fn Aim.add(mut a: Aim, id: str) -> bool { if !a.has.insert(id.clone()) { return false }; a.ids.push(id.clone()); true }
 /// A section of the picture that the note on line `line` marks.
 pub fn Out.span(mut o: Out, line: u64, at: place.Rect) {
     let t = "[${px(at.x)},${px(at.y)},${px(at.x + at.w)},${px(at.y + at.h)}]"
-    for k in 0..o.notes.len() { if o.notes[k].line == line { if !o.notes[k].spans.contains(t) { o.notes[k].spans.push(t) }; return } }
+    for k in 0..o.notes.len() { if o.notes[k].line == line && o.notes[k].pre == o.pre { if !o.notes[k].spans.contains(t) { o.notes[k].spans.push(t) }; return } }
 }
 /// The room of a plot, when a note wants to fill it from one side to the other.
 pub fn Out.room(mut o: Out, at: place.Rect) {
@@ -106,9 +183,10 @@ pub fn Out.room(mut o: Out, at: place.Rect) {
 }
 
 /// Marks the stretch of a line that notes ask for. `id` is the whole line, `spots` where each of its points lies.
-pub fn Out.seek(mut o: Out, id: str, ids: [str], spots: [(f64, f64)]) {
+/// `mids`, for a band that lies on others, is where one point of it alone is marked: inside it, since its upper edge belongs to the next one as much.
+pub fn Out.seek(mut o: Out, id: str, ids: [str], spots: [(f64, f64)], mids: [(f64, f64)], kept: str = "") {
     if o.sought.len() == 0 { return }
-    let hits: Vec<Vec<u64>> = [if o.sought.get_cloned_str(q) is .Some(l) { l.clone() } else { [] } for q in ids]
+    let hits: Vec<Vec<u64>> = [if o.sought.get_cloned_str("$kept$q") is .Some(l) { l.clone() } else { [] } for q in ids]
     // Even numbers are what a note is about, odd ones what its arrow goes to.
     for k in 0..o.notes.len() * 2 {
         let n = hits.count({ h => h.contains(k) })
@@ -119,12 +197,14 @@ pub fn Out.seek(mut o: Out, id: str, ids: [str], spots: [(f64, f64)]) {
         while i < ids.len() && n < ids.len() {
             if !hits[i].contains(k) { i += 1; continue }
             let path = ""
+            let from = i
             while i < ids.len() && hits[i].contains(k) {
                 if std.f64.is_finite(spots[i].0) && std.f64.is_finite(spots[i].1) { path.push("${if path == "" { "M" } else { "L" }}${px(spots[i].0)} ${px(spots[i].1)}") }
                 to.add(ids[i])
                 i += 1
             }
-            if path != "" { to.at.push("[${quoted(id)},${quoted(path)}]") }
+            if i == from + 1 && mids.len() == ids.len() && path != "" { path = "M${px(mids[from].0)} ${px(mids[from].1)}" }
+            if path != "" { to.at.push("[${quoted("${o.pre}$id")},${quoted(path)}]") }
         }
         if k % 2 == 1 { o.notes[k / 2].goal = move to } else { o.notes[k / 2].on = move to }
     }
@@ -141,6 +221,7 @@ pub fn quoted(s: str) -> str {
         if c == 92 { out.push("\\\\"); continue }
         if c == 10 { out.push("\\n"); continue }
         if c < 32 { out.push(" "); continue }
+        if c == ON || c == OFF { continue }
         if c == 60 { out.push("\\u003c"); continue }
         out.push(std.text.from_scalar(c))
     }
@@ -158,7 +239,7 @@ pub fn px(x: f64) -> str {
 }
 
 /// How one shape looks and what it stands for. `tip` is one more than its tooltip's number.
-pub struct Look { pub c: str, pub id: str = "", pub tip: u64 = 0, pub o: f64 = 1.0, pub r: f64 = 0.0, pub round: str = "", pub sw: f64 = 0.0, pub dash: bool = false, pub arrow: bool = false, pub ends: str = "", pub sh: u64 = 0, pub own: str = "" }
+pub struct Look { pub c: str, pub id: str = "", pub tip: u64 = 0, pub o: f64 = 1.0, pub r: f64 = 0.0, pub round: str = "", pub sw: f64 = 0.0, pub dash: bool = false, pub arrow: bool = false, pub ends: str = "", pub sh: u64 = 0, pub own: str = "", pub lay: bool = false }
 
 /// Keeps something for later while the picture is being lifted.
 priv fn Out.keep(mut o: Out, kind: str, at: place.Rect, d: str, l: Look) { o.bits.push(Bit { kind: kind.clone(), at, d: d.clone(), look: l.clone(), wear: o.worn }) }
@@ -171,6 +252,7 @@ priv fn Out.open(mut o: Out, kind: str) {
 
 /// From here on shapes wear this look, until the next call.
 pub fn Out.put_on(mut o: Out, w: Wear) {
+    o.see_through = w.fade > 0.0
     let t = if o.small < 1.0 && w.thick > 0.0 { Wear { thick: thinner(o, w.thick), ..w.clone() }.json() } else { w.json() }
     o.worn = 0
     if t == "" { return }
@@ -179,13 +261,16 @@ pub fn Out.put_on(mut o: Out, w: Wear) {
     o.worn = o.wears.len()
 }
 
+/// How solid a mark is that nobody said it of. With `opacity=` it is as solid as that says, and not that much of the usual.
+pub fn Out.usual(o: Out, solid: f64) -> f64 { if o.see_through { 1.0 } else { solid } }
+
 /// Lines get thinner with the drawing, though never so thin that they are lost.
 priv fn thinner(o: Out, sw: f64) -> f64 { if o.small < 1.0 { std.f64.max(sw * std.f64.sqrt(o.small), std.f64.min(sw, 0.7)) } else { sw } }
 
 priv fn Out.look(mut o: Out, l: Look) {
     o.items.push(",\"c\":\"${l.c}\"")
     if o.worn > 0 && !one_of(l.c, ["grid", "axis", "frame", "row", "card", "land", "surface"]) { o.items.push(",\"wr\":${o.worn}") }
-    if l.id != "" { o.items.push(",\"id\":${quoted(l.id)}") }
+    if l.id != "" { o.items.push(",\"id\":${quoted("${o.pre}${l.id}")}") }
     if l.tip > 0 { o.items.push(",\"tip\":${l.tip - 1}") }
     // Greyed for now, though it still has a colour of its own.
     if l.own != "" && l.own != l.c { o.items.push(",\"own\":\"${l.own}\"") }
@@ -193,9 +278,10 @@ priv fn Out.look(mut o: Out, l: Look) {
     if l.o < 1.0 { o.items.push(",\"o\":${fixed(l.o, 2)}") }
     if l.round != "" { o.items.push(",\"round\":\"${l.round}\"") }
     if l.sw > 0.0 { o.items.push(",\"sw\":${px(thinner(o, l.sw))}") }
+    if l.lay { o.items.push(",\"lay\":1") }
     if l.dash { o.items.push(",\"dash\":1") }
     if l.arrow { o.items.push(",\"arrow\":1") }
-    if l.ends != "" { o.items.push(",\"ends\":${l.ends}${if o.moving { ",\"mv\":1" } else { "" }}") }
+    if l.ends != "" { o.items.push(",\"ends\":${if o.pre == "" { l.ends.clone() } else { l.ends.replace("[\"", "[\"${o.pre}").replace("\",\"", "\",\"${o.pre}") }}${if o.moving { ",\"mv\":1" } else { "" }}") }
     o.items.push("}")
 }
 
@@ -218,17 +304,20 @@ pub fn Out.rect(mut o: Out, whole: place.Rect, l: Look) {
     }
     if l.tip > 0 { o.middles.push((r.x + r.w / 2.0, r.y + r.h / 2.0)) }
     o.open("rect")
+    o.trace(r, "", l)
     o.items.push(",\"x\":${px(r.x)},\"y\":${px(r.y)},\"w\":${px(r.w)},\"h\":${px(r.h)}")
     if l.r > 0.0 { o.items.push(",\"r\":${px(l.r)}") }
     o.look(l)
 }
 
-pub fn Out.dot(mut o: Out, x0: f64, y0: f64, r: f64, l: Look) {
+pub fn Out.dot(mut o: Out, x0: f64, y0: f64, wide: f64, l: Look) {
+    let r = if o.less { wide * 0.72 } else { wide }
     if !std.f64.is_finite(x0) || !std.f64.is_finite(y0) { return }
     if o.lifting { o.keep("dot", place.Rect { x: x0 - r, y: y0 - r, w: r * 2.0, h: r * 2.0 }, "", l); return }
     let (x, y) = if o.bend is .Some(b) { b.at(x0, y0) } else { (x0, y0) }
     if l.tip > 0 { o.middles.push((x, y)) }
     o.open("dot")
+    o.trace(place.Rect { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0 }, "", l)
     o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"r\":${px(r)}")
     o.look(l)
 }
@@ -237,6 +326,7 @@ pub fn Out.path(mut o: Out, d: str, l: Look) {
     if d == "" { return }
     if o.lifting { o.keep("path", place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, d, l); return }
     let wound = if o.bend is .Some(b) { b.path(d) } else { d.clone() }
+    o.trace(place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, wound, Look { sw: 1.0, ..l.clone() })
     o.open("path")
     o.items.push(",\"d\":\"$wound\"")
     if l.id != "" && o.rides.len() > 0 { if o.rides.get_cloned(l.id) is .Some(q) { o.items.push(q.json()) } }
@@ -247,14 +337,38 @@ pub fn Out.area(mut o: Out, d: str, l: Look) {
     if d == "" { return }
     if o.lifting { o.keep("area", place.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, d, l); return }
     let wound = if o.bend is .Some(b) { b.path(d) } else { d.clone() }
+    o.trace(place.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, wound, l)
     o.open("area")
     o.items.push(",\"d\":\"$wound\"")
     o.look(l)
 }
 
+/// The outline of a shape in a drawing that stands for data, `of` its name there. The page paints nothing of it: it says what the pointer is on.
+pub fn Out.part_of(mut o: Out, of: str, more: bool, d: str, l: Look) {
+    o.open(if l.sw > 0.0 { "path" } else { "area" })
+    o.items.push(",\"d\":\"$d\",\"of\":${quoted(of)}${if more { ",\"more\":1" } else { "" }}")
+    o.look(l)
+}
+
+/// A drawing as someone made it. `paper` is the part of it that shows, `body` its tags as JSON.
+pub fn Out.art(mut o: Out, at: place.Rect, paper: place.Rect, body: str, over: bool) {
+    if o.lifting || body == "" { return }
+    o.open("art")
+    o.items.push(",\"x\":${px(at.x)},\"y\":${px(at.y)},\"w\":${px(at.w)},\"h\":${px(at.h)},\"vb\":\"${fixed(paper.x, 2)} ${fixed(paper.y, 2)} ${fixed(paper.w, 2)} ${fixed(paper.h, 2)}\",\"art\":$body${if over { ",\"over\":1" } else { "" }},\"c\":\"ink\"}")
+}
+
+/// A drawn piece where it stands, in the colour of its row.
+pub fn Out.print(mut o: Out, at: place.Rect, paper: place.Rect, body: str, l: Look) {
+    if o.lifting { return }
+    o.open("art")
+    o.items.push(",\"pc\":1,\"x\":${px(at.x)},\"y\":${px(at.y)},\"w\":${px(at.w)},\"h\":${px(at.h)},\"vb\":\"${fixed(paper.x, 2)} ${fixed(paper.y, 2)} ${fixed(paper.w, 2)} ${fixed(paper.h, 2)}\",\"art\":$body")
+    o.look(l)
+}
+
 /// `y` is the middle of the line of text.
-pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: str, on: str) {
+pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, given: str, id: str, on: str) {
     if t == "" { return }
+    let style = if o.less { a_size_less(given) } else { given.clone() }
     if o.lifting { o.bits.push(Bit { kind: "text", at: place.Rect { x, y, w: 0.0, h: 0.0 }, t: t.clone(), a: align.clone(), style: style.clone(), on: on.clone(), look: Look { c: "", id: id.clone() } }); return }
     if o.bend.clone() is .Some(b) {
         // The words themselves stay level, with their middle where it would be on the strip.
@@ -266,11 +380,16 @@ pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: 
         return
     }
     if t.ends_with("…") { o.clipped += 1 }
+    if o.tracing { let wide = width_of(t, style); o.traces.push(Trace { at: place.Rect { x: x - (if align == "middle" { wide / 2.0 } else if align == "end" { wide } else { 0.0 }), y: y - size_of(style) * 0.6, w: wide, h: size_of(style) * 1.2 } }) }
     o.open("text")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\"")
+    let bold = bold_bits(t)
+    if bold != "" { o.items.push(",\"b\":$bold") }
     if align != "start" { o.items.push(",\"a\":\"$align\"") }
-    if id != "" { o.items.push(",\"id\":${quoted(id)}") }
+    if id != "" { o.items.push(",\"id\":${quoted("${o.pre}$id")}") }
     if on != "" { o.items.push(",\"on\":\"$on\"") }
+    if o.ink != "" { o.items.push(",\"tc\":\"${o.ink}\"") } else if style != given && one_of(given, ["tick", "axis", "quiet"]) { o.items.push(",\"tc\":\"soft\"") }
+    if o.faint < 1.0 { o.items.push(",\"o\":${fixed(o.faint, 2)}") }
     o.items.push("}")
 }
 
@@ -278,13 +397,13 @@ pub fn Out.text(mut o: Out, x: f64, y: f64, t: str, align: str, style: str, id: 
 pub fn Out.upright(mut o: Out, x: f64, y: f64, t: str, style: str, id: str, on: str) {
     if o.lifting { o.text(x, y, t, "middle", style, id, on); return }
     o.open("text")
-    o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\",\"a\":\"middle\",\"up\":1,\"id\":${quoted(id)},\"on\":\"$on\"}")
+    o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\",\"a\":\"middle\",\"up\":1,\"id\":${quoted("${o.pre}$id")},\"on\":\"$on\"}")
 }
 
 /// Text lying on the ground of a lifted picture, along the edge that goes up to the right.
 pub fn Out.lying(mut o: Out, x: f64, y: f64, t: str, style: str, id: str) {
     o.open("text")
-    o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"t\":${quoted(t)},\"s\":\"$style\",\"iso\":1${if id == "" { "" } else { ",\"id\":${quoted(id)}" }}}")
+    o.items.push(",\"x\":${px(x)},\"y\":${px(y)},\"t\":${quoted(t)},\"s\":\"$style\",\"iso\":1${if id == "" { "" } else { ",\"id\":${quoted("${o.pre}$id")}" }}}")
 }
 
 /// Text along the spoke of a circle, `a` clockwise from the top, starting at the rim and never upside down.
@@ -295,6 +414,13 @@ pub fn Out.spoke(mut o: Out, x: f64, y: f64, t: str, a: f64, style: str) {
     let turn = a * 360.0 / std.f64.TAU - (if left { 270.0 } else { 90.0 })
     o.open("text")
     o.items.push(",\"x\":${px(x)},\"y\":${px(y + size_of(style) * 0.35)},\"t\":${quoted(t)},\"s\":\"$style\",\"rot\":${px(turn)}${if left { ",\"a\":\"end\"" } else { "" }}}")
+}
+
+/// The same letters one size smaller.
+priv fn a_size_less(style: str) -> str {
+    if !(one_of(style, ["tick", "axis", "quiet", "label", "strong", "head", "words"]) || style.starts_with("F") || style.starts_with("f")) { return style.clone() }
+    let k = size_of(style)
+    "${if bold_of(style) { "F" } else { "f" }}${(if k > 14.0 { k - 2.0 } else if k > 10.0 { k - 1.0 } else { k }).to_u64()}"
 }
 
 /// `f22` is type of 22 pixels, `F22` the same in bold.
@@ -391,7 +517,7 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
         let k: Option<u64> = if i < got.len() { got[i] } else { .None }
         // Standing up, there may be room where the flat picture has none.
         if k.is_none() && o.lifting && t.id != "" && t.spots.len() > 0 { let p = t.spots[0]; o.bits.push(Bit { kind: "text", at: place.Rect { x: p.x, y: p.y, w: 0.0, h: 0.0 }, t: t.text.clone(), a: "start", style: t.style.clone(), look: Look { c: "", id: t.id.clone() }, hs: [1.0] }); continue }
-        let .Some(at) = k else { o.hidden += 1; if !o.lost.contains(t.text) { o.lost.push(t.text.clone()) }; continue }
+        let .Some(at) = k else { if t.id.starts_with("part/") { continue }; o.hidden += 1; if !o.lost.contains(t.text) { o.lost.push(t.text.clone()) }; continue }
         let s = t.spots[at]
         let x = match t.align[at] { "end" => s.x + s.w, "middle" => s.x + s.w / 2.0, _ => s.x }
         if t.lines.len() > 1 { let step = s.h / t.lines.len().to_f64(); for q in 0..t.lines.len() { o.text(x, s.y + step * (q.to_f64() + 0.5), t.lines[q], t.align[at], t.style, t.id, "") } } else { o.text(x, s.y + s.h / 2.0, t.text, t.align[at], t.style, t.id, "") }
@@ -400,8 +526,9 @@ pub fn Out.settle(mut o: Out, page: place.Rect) {
     }
 }
 
-pub fn Out.json(o: Out, title: str, sub: str) -> str {
+pub fn Out.json(o: Out, title: str, sub: str, bold: str = "") -> str {
     let s = "{\"title\":${quoted(title)},\"sub\":${quoted(sub)},\"w\":${px(o.w)},\"h\":${px(o.h)}"
+    if bold != "" { s.push(",\"bold\":[$bold]") }
     if o.legend.len() > 0 {
         s.push(",\"legend\":[${std.text.join([legend_json(o, l) for l in o.legend], ",")}]")
     }
@@ -413,7 +540,7 @@ pub fn Out.json(o: Out, title: str, sub: str) -> str {
     if o.tint != "" && o.legend.len() > 0 { s.push(",\"tint\":${quoted(o.tint)}"); }
     if o.free { s.push(",\"free\":1") }
     if o.kin.len() > 0 { s.push(",\"kin\":[${std.text.join(o.kin, ",")}]") }
-    if o.notes.len() > 0 { s.push(",\"notes\":${o.notes_json()}") }
+    if o.notes.any({ n => !n.gone }) { s.push(",\"notes\":${o.notes_json()}") }
     if o.flame != "" { s.push(",\"flame\":${o.flame}") }
     if o.style != "" { s.push(",\"style\":${o.style}") }
     if o.wears.len() > 0 { s.push(",\"wears\":[${std.text.join(o.wears, ",")}]") }
@@ -422,17 +549,19 @@ pub fn Out.json(o: Out, title: str, sub: str) -> str {
 }
 
 pub fn Out.notes_json(o: Out) -> str {
-    "[${std.text.join(["{\"t\":${quoted(n.t)}${if n.say == "" { "" } else { ",\"say\":${quoted(n.say)}" }}${if n.c == "" { "" } else { ",\"c\":${quoted(n.c)}" }},${aim_json(n.on)}${if n.only { ",\"only\":1" } else { "" }}${markup_json(o, n)}}" for n in o.notes], ",")}]"
+    "[${std.text.join(["{\"t\":${quoted(n.t)}${if n.say == "" { "" } else { ",\"say\":${quoted(n.say)}" }}${if n.c == "" { "" } else { ",\"c\":${quoted(n.c)}" }},${aim_json(if n.keyed { Aim {} } else { n.on.clone() }, n.pre)}${if n.keyed { ",\"key\":1" } else { "" }}${if n.only { ",\"only\":1" } else { "" }}${markup_json(o, n)}}" for n in o.notes if !n.gone], ",")}]"
 }
 
-priv fn aim_json(a: Aim) -> str { "\"ids\":[${std.text.join([quoted(q) for q in a.ids], ",")}]${if a.at.len() == 0 { "" } else { ",\"at\":[${std.text.join(a.at, ",")}]" }}" }
+priv fn aim_json(a: Aim, pre: str) -> str { "\"ids\":[${std.text.join([quoted("$pre$q") for q in a.ids], ",")}]${if a.at.len() == 0 { "" } else { ",\"at\":[${std.text.join(a.at, ",")}]" }}" }
 priv fn markup_json(o: Out, n: Noted) -> str {
     if n.drawn.len() == 0 { return "" }
     let s = ",\"as\":[${std.text.join([quoted(q) for q in n.drawn], ",")}]"
     if n.spans.len() > 0 { s.push(",\"in\":[${std.text.join(n.spans, ",")}]") }
-    if n.goal.ids.len() > 0 { s.push(",\"to\":{${aim_json(n.goal)}}") }
+    if n.run > 0.0 { s.push(",\"run\":${px(n.run)}") }
+    if n.goal.ids.len() > 0 { s.push(",\"to\":{${aim_json(n.goal, n.pre)}}") }
     if n.flat { s.push(",\"flat\":1") }
     if n.tall { s.push(",\"tall\":1") }
+    if n.under { s.push(",\"under\":1") }
     if n.drawn.contains("band") && n.spans.len() == 0 && o.rooms.len() > 0 { s.push(",\"rooms\":[${std.text.join(o.rooms, ",")}]") }
     s
 }

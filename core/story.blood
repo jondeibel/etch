@@ -4,12 +4,32 @@ namespace core
 /// What must stay still while frames change: scales, sizes and colours. Filled by looking at every frame first, then obeyed.
 /// `free` names the columns a step looks closer at, whose axes may change. `x_names` and `y_names` are the slots of a table that fills up.
 /// `cell` and `cells` are how far a shape reaches and the names of the places in a `grid` of shapes.
-pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub x_title: str = "", pub y_title: str = "", pub x_names: Vec<str> = [], pub y_names: Vec<str> = [], pub free: Vec<str> = [], pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub cell_x: Option<Span> = .None, pub cell_y: Option<Span> = .None, pub tall: f64 = std.f64.NEG_INFINITY, pub cells: Vec<str> = [], pub tints: Map<str, Span> }
+pub struct Hold { pub looking: bool, pub x: Span, pub y: Span, pub x_title: str = "", pub y_title: str = "", pub x_starts: Vec<f64> = [], pub x_lasts: f64 = 0.0, pub y_starts: Vec<f64> = [], pub y_lasts: f64 = 0.0, pub x_names: Vec<str> = [], pub y_names: Vec<str> = [], pub free: Vec<str> = [], pub size: f64 = 0.0, pub crowd: f64 = 0.0, pub left: f64 = 0.0, pub right: f64 = 0.0, pub cell_x: Option<Span> = .None, pub cell_y: Option<Span> = .None, pub tall: f64 = std.f64.NEG_INFINITY, pub cells: Vec<str> = [],
+    /// How large a drawing that plays is, as a part of the most there is room for, and how far its words reach over it and down.
+    pub paper: f64 = 0.0, pub over: f64 = 0.0, pub deep: f64 = 0.0, pub tints: Map<str, Span>,
+    /// The room around the shapes of a chart, left, right, down and up, and the pixels of one unit of theirs, by the line that draws them.
+    pub around: Vec<(u64, (f64, f64, f64, f64))> = [], pub unit: Vec<(u64, f64)> = [] }
 @derive(Copy) pub struct Span { pub lo: f64, pub hi: f64 }
 
 pub fn Hold.new() -> Hold { Hold { looking: true, x: no_span(), y: no_span(), tints: Map.new() } }
 priv fn no_span() -> Span { Span { lo: std.f64.INFINITY, hi: std.f64.NEG_INFINITY } }
 pub fn Span.wider(s: Span, lo: f64, hi: f64) -> Span { Span { lo: std.f64.min(s.lo, lo), hi: std.f64.max(s.hi, hi) } }
+
+/// The room for shapes stays as it is from moment to moment, or the scales would jump: as much as the moment needs that needs most.
+pub fn Hold.room(mut h: Hold, line: u64, need: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    for q in mut h.around { if q.0 == line {
+        if h.looking { q.1 = (std.f64.max(q.1.0, need.0), std.f64.max(q.1.1, need.1), std.f64.max(q.1.2, need.2), std.f64.max(q.1.3, need.3)) }
+        return q.1
+    } }
+    if h.looking { h.around.push((line, need)) }
+    need
+}
+/// And a shape its scale, as small as where they stand closest.
+pub fn Hold.scale(mut h: Hold, line: u64, k: f64) -> f64 {
+    for q in mut h.unit { if q.0 == line { if h.looking { q.1 = std.f64.min(q.1, k) }; return q.1 } }
+    if h.looking { h.unit.push((line, k)) }
+    k
+}
 
 /// False when this axis shows something else than the held one, or the step looks closer at it.
 priv fn Hold.covers(mut h: Hold, ax: Axis, side_x: bool) -> bool {
@@ -49,6 +69,57 @@ pub fn hold_names(mut ax: Axis, mut h: Hold, side_x: bool) {
 /// `say` is what the data itself says happens then.
 pub struct Moment { pub at: str, pub rows: Vec<Option<Vec<u32>>>, pub say: str = "" }
 
+/// The first part of a formula that goes on from one to the next, and what it goes along with.
+priv fn goes_on(e: Expr) -> Option<(str, Expr)> {
+    match e {
+        .Call { f, args } => {
+            if one_of(f, ["cum", "change", "prev", "next"]) && args.len() > 0 { return .Some((f.clone(), args[0].clone())) }
+            for a in args { if goes_on(a) is .Some(q) { return .Some(q) } }
+            .None
+        }
+        .Two { a, b, .. } => { if goes_on(a.view()) is .Some(q) { return .Some(q) }; goes_on(b.view()) }
+        _ => .None
+    }
+}
+/// A formula as it is written in a spec, so that it can be copied.
+priv fn copyable(e: Expr) -> str {
+    match e {
+        .Name(s) => tick(s)
+        .Words(s) | .Quote(s) => quote_of(s)
+        .Num(x) => plain(x)
+        .When(t, _) => { let c = civil(t); "${c.y}-${pad2(c.m)}-${pad2(c.d)}" }
+        .Call { f, args } => {
+            if f == "among" && args.len() == 2 {
+                if args[0] is .Call { f: g, args: q } { if is_agg(g) { return "$g(${std.text.join([copyable(a) for a in q], ",")}${if q.len() > 0 { " " } else { "" }}where ${copyable(args[1])})" } }
+                return "(${copyable(args[0])} where ${copyable(args[1])})"
+            }
+            if f == "named" && args.len() == 2 { return copyable(args[1]) }
+            "$f(${std.text.join([copyable(a) for a in args], ",")})"
+        }
+        .Two { op, a, b } => {
+            if is_same_num(e, ALL) { return "all" }
+            if is_same_num(e, SHOWN) { return "shown" }
+            let word = op == .And || op == .Or
+            "${copyable_in(a.view())}${if word { " " } else { "" }}${sign_of(op)}${if word { " " } else { "" }}${copyable_in(b.view())}"
+        }
+        .Not(a) => "not ${copyable_in(a.view())}"
+    }
+}
+priv fn copyable_in(e: Expr) -> str { if e is .Two { .. } { "(${copyable(e)})" } else { copyable(e) } }
+priv fn quote_of(s: str) -> str { if s.contains("\"") { "'$s'" } else { "\"$s\"" } }
+
+/// The same formula over columns that were worked out before: `sales-prev(sales)` becomes `now-before`.
+priv fn with_names(e: Expr, f: str, inner: Expr, word: str) -> Expr {
+    let t = expr_text(e)
+    if t == expr_text(inner) { return .Name("now") }
+    match e {
+        .Call { f: g, args } => if g == f && args.len() > 0 && expr_text(args[0]) == expr_text(inner) { .Name(word.clone()) } else { .Call { f: g.clone(), args: [with_names(a, f, inner, word) for a in args] } }
+        .Two { op, a, b } => .Two { op, a: Box.new(with_names(a.view(), f, inner, word)), b: Box.new(with_names(b.view(), f, inner, word)) }
+        _ => e.clone()
+    }
+}
+priv fn far_is_x(l: Layer) -> bool { l.has(.X) && !l.has(.Y) }
+
 priv const MOST_FRAMES: u64 = 240
 
 /// Every moment `play=` runs through, or an empty list when no layer plays.
@@ -71,6 +142,22 @@ pub fn moments(d: data.Data, layers: [Layer]) -> Vec<Moment> fails { Fault } {
         }
         let v = eval(d, sc, c.vals[0], .None, no_run)?
         shown = v.title.clone()
+        // Each moment is drawn from its own rows, so nothing in it can go on from the moment before.
+        if l.mark == .Bar || l.mark == .Dot || l.mark == .Cell || l.mark == .Text { for q in l.chans {
+            if !(q.key == .X || q.key == .Y || q.key == .Size || q.key == .Color) || q.to.is_some() || q.vals.len() != 1 { continue }
+            let .Some((f, inner)) = goes_on(q.vals[0]) else { continue }
+            let far = copy_of(l, if q.key == .X { .Y } else { .X })
+            if far is .Some(a) { if a.vals.len() == 1 && !agg_chan(a) && !window_chan(a) { let w = eval(d, sc, a.vals[0], .None, no_run)?; if w.kind == .Text && !by_time(.Some(a.clone()), .Some(w.clone())) {
+                let (name, at, amount) = (copyable(a.vals[0]), copyable(c.vals[0]), copyable(if has_agg(inner) { inner.clone() } else { Expr.Call { f: "sum", args: [inner.clone()] } }))
+                let head = if a.vals[0] is .Name(_) { name.clone() } else { "name=$name" }
+                if a.vals[0] is .Name(_) {} else { name = "name".clone() }
+                let moment = if c.vals[0] is .Name(_) { at.clone() } else { "moment" }
+                let word = if f == "prev" { "before" } else if f == "next" { "after" } else { "so_far" }
+                let made = with_names(q.vals[0], f, inner, word)
+                let shown_as = copyable(made)
+                fail .Say { text: "with `play=` each moment is drawn from its own rows, so `$f()` can't go on from the one before. Work it out first: `set t = ${d.sets[set].name} $moment=$at $head now=$amount`, then `set u = t $word=$f(now) by=$name`, then `u ${lower(show_mark(l.mark))} ${if q.key == .X { "y=$name x" } else if q.key == .Y { "x=$name y" } else { "${if far_is_x(l) { "x" } else { "y" }}=$name ${key_word(q.key)}" }}=$shown_as play=$moment`" }
+            } } }
+        } }
         // A number the spec made up is named, as in `k = 3`.
         let name = if c.vals[0] is .Name(s) && d.sets[set].made && v.kind == .Num && v.unit == .Plain && lower(s) != "step" { "$s = " } else { "" }
         let when: Vec<str> = [if std.f64.is_nan(x) { "" } else { "$name${say(v, x)}" } for x in v.nums]
@@ -139,7 +226,7 @@ priv fn told_then(d: data.Data, l: Layer, set: u64, now: [Vec<u32>]) -> Vec<str>
             kinds.insert(t.clone())
             out.push(t)
         }
-        if out.len() == now.len() && kinds.len() * 3 > now.len() && kinds.len() > 2 && out.all({ t => t.len() <= 120 }) { return out }
+        if out.len() == now.len() && kinds.len() * 3 > now.len() && kinds.len() > 2 && out.all({ t => place.long_as(t) <= 120 }) { return out }
     }
     []
 }

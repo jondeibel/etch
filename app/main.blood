@@ -2,8 +2,15 @@
 namespace app
 
 priv const USAGE: str = r#"etch DATA "SPEC" -o page.html   draw it, print the check, write the page
+etch DATA "SPEC" -o chart.png   write a picture file; --size 1200x630 sets its pixels,
+                                and --dark draws it on a dark ground
+                                A file that isn't Etch's own stays, unless you add --replace
 etch DATA                       say what the data holds
-etch guide                      the whole language, with examples
+etch guide                      what is asked for most, and the parts of the guide
+etch guide error bars           the lines about anything, or a part by its name
+etch guide all                  the whole language, with examples
+etch guide code                 what to draw for questions about a codebase
+etch guide drawing              how to draw a thing by hand, in SVG
 etch mcp                        serve agents over stdin and stdout
 etch update                     get the newest version
 etch --version                  say which version this is
@@ -19,17 +26,25 @@ pub fn main() -> u8 needs { std.sys.FsSys } fails { std.sys.IoError } {
         if words.len() == 1 && words[0] == "mcp" {
             update_soon()
             let inside = ["T3CODE_CLI_PATH", "T3CODE_DESKTOP_HOST_SCOPE", "T3CODE_THREAD_ID"].any({ n => (std.sys.Env.var(n) ?? "") != "" })
-            serve(home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }), inside)?
+            let cam = Camera.new()
+            let ran = try { serve(home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }), inside, mut cam)? }
+            cam.done()
+            ran?
             return 0
         }
+        // Only the server starts this one. It isn't for people.
+        if words.len() == 3 && words[0] == "keeper" && words[1] == "halves" { provide { std.os.Libc, Win } { clear_halves(words[2]) }; return 0 }
+        if words.len() == 4 && words[0] == "keeper" && words[1] == "sweep" { provide { std.os.Libc, Win } { sweep_all(words[2], std.num.parse_u64(words[3]) catch { _ => 0 }) }; return 0 }
+        if words.len() == 4 && words[0] == "keeper" { provide { std.os.Libc, Win } { keep_browser(words[1], words[2], std.num.parse_u64(words[3]) catch { _ => 0 }, ways(words[2])) }; return 0 }
         run(words, home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }))?
     }
 }
 
 /// 0 when it was drawn; 1 when the data couldn't be read or the check says WRONG; 2 when the command makes no sense.
-pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let words: Vec<str> = []
     let page = ""
+    let (size, dark, replace) = ("", false, false)
     let i: u64 = 0
     while i < args.len() {
         let a = args[i].clone()
@@ -42,12 +57,32 @@ pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys
             i += 1
             continue
         }
+        if a == "--size" {
+            if i == args.len() { std.sys.Stdio.eprintln("--size needs the pixels, such as 1200x630."); return 2 }
+            size = args[i].clone()
+            i += 1
+            continue
+        }
+        if a == "--dark" || a == "--light" { dark = a == "--dark"; continue }
+        if a == "--replace" { replace = true; continue }
+        if a == "--rows" { std.sys.Stdio.eprintln("--rows isn't there yet."); return 2 }
         if a.len() > 1 && a.starts_with("-") && words.len() == 0 { std.sys.Stdio.eprintln("There is no option $a.\n\n$USAGE"); return 2 }
         words.push(a)
     }
+    if words.len() > 1 && words[0] == "guide" { std.sys.Stdio.write_out("${guide_about(std.text.join(words[1..words.len()].to_vec(), " "))}\n")?; return 0 }
     if words.len() == 0 || words.len() > 2 { std.sys.Stdio.eprintln(USAGE); return 2 }
-    if words.len() == 1 && words[0] == "mcp" { serve(home, root)?; return 0 }
-    if words.len() == 1 && words[0] == "guide" { std.sys.Stdio.write_out("$GUIDE\n")?; return 0 }
+    if words.len() == 1 && words[0] == "guide" { std.sys.Stdio.write_out("$START\n")?; return 0 }
+    let (sort, odd) = if page == "" { (Sort.Page, "") } else { sort_of(page) }
+    if odd != "" {
+        let folder = page.ends_with("/") || page.ends_with("\\") || (try { std.sys.Fs.stat(page)?.kind == .Dir } catch { _ => false })
+        std.sys.Stdio.eprintln(if folder { unwritten(page, .IsDir) } else { odd })
+        return 2
+    }
+    let png = sort == .Picture
+    if page != "" { page = whole_path(page, root) }
+    if (size != "" || dark) && !png { std.sys.Stdio.eprintln("--size and --dark are for picture files, so they need -o with a name that ends in .png. A page fits any width and follows the reader's own light or dark."); return 2 }
+    let (wide, high, wrong) = size_in(size)
+    if wrong != "" { std.sys.Stdio.eprintln(wrong); return 2 }
     let desk = Desk.new()
     let spec = if words.len() > 1 { words[1].clone() } else { "" }
     // Text from stdin is data whatever it looks like; a line break at the end says so.
@@ -55,9 +90,41 @@ pub fn run(args: Vec<str>, home: str = "", root: str = "") -> u8 needs { std.sys
     let at = try { desk.draw(from, spec)? } catch { NoData { why } => { std.sys.Stdio.eprintln(why); return 1 } }
     let d = desk.drawn[at]
     let bad = d.check.starts_with("WRONG")
-    if page != "" && !bad { std.sys.write_text(page, page_of(d.payload))? }
+    let said = ""
+    let well = true
+    if png && !bad {
+        let cam = Camera.new()
+        let f = desk.framed(at, Order { file: page.clone(), wide, high, dark, replace }, mut cam)
+        cam.done()
+        said = f.said.clone()
+        well = f.well
+    } else if page != "" && !bad {
+        let q = try { desk.kept(at)? } catch { NoData { why } => { std.sys.Stdio.eprintln(why); return 1 } }
+        let (_, why) = written(page, std.bytes.of_str(signed_page(q.page)), .Page, replace)
+        if why != "" { std.sys.Stdio.eprintln(by_hand(why)); return 1 }
+        halves_go(page)
+        said = q.said
+    }
     std.sys.Stdio.write_out(d.check)?
     if !d.check.ends_with("\n") { std.sys.Stdio.write_out("\n")? }
-    if page != "" && bad { std.sys.Stdio.write_out("No page was written.\n")? }
+    if !well { std.sys.Stdio.eprintln(by_hand(said)); return 1 }
+    if said != "" { std.sys.Stdio.write_out("$said\n")? }
+    if page != "" && bad { std.sys.Stdio.write_out("No ${if png { "picture file" } else { "page" }} was written.\n")? }
     if bad { 1 } else { 0 }
+}
+
+/// On the command line there is a word for replacing what is there.
+priv fn by_hand(why: str) -> str { if why.contains("is there already") { "$why To replace it, add --replace." } else { why.clone() } }
+
+/// Why a page couldn't be written, and what to do about it.
+priv fn unwritten(page: str, kind: std.sys.IoKind, what: str = "page") -> str needs { std.sys.Fs } {
+    let to = page.replace("\\", "/")
+    let cut_at: u64 = 0
+    for i in 0..to.len() { if to.byte(i) == 47 { cut_at = i } }
+    let folder = page[0..cut_at].clone()
+    let is_folder = try { std.sys.Fs.stat(page)?.kind == .Dir } catch { _ => false }
+    if is_folder { return "No $what was written: $page is a folder. Give -o a file in it, such as ${if to.ends_with("/") { page.clone() } else { "$page/" }}${if what == "page" { "page.html" } else { "chart.png" }}." }
+    let there = folder == "" || (std.sys.Fs.exists(folder) catch { _ => false })
+    if !there { return "No $what was written: there is no folder $folder. Make it first, or give -o a file in a folder that is there." }
+    "No $what was written: couldn't write $page (${kind.message()}). Close whatever has it open, or give -o another name."
 }

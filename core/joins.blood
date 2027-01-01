@@ -1,0 +1,193 @@
+/// Totals over a table whose rows belong to the names of this one: the orders of each customer. What stands several times on both sides goes with no one row, and is refused.
+namespace core
+
+/// Another table that shares its names with this one and has several rows for some of them. `keys` pairs the columns, ours first. `sure` when each name stands once here, so that every row there belongs to one row here.
+priv struct Many { priv set: u64, priv keys: Vec<(u64, u64)>, priv sure: bool }
+
+/// The table that `name` is a column of, when no single row of it goes with a row of `set`.
+priv fn many_to(d: data.Data, set: u64, name: str) -> Option<Many> {
+    if d.sets.len() < 2 || d.sets[set].link.is_some() || reach(d, set, name).is_some() { return .None }
+    let dot = std.text.find_byte_from(name, 0, { c => c == 46 }) ?? 0
+    let head = if dot > 0 { squash(name[0..dot]) } else { "" }
+    let tail = if dot > 0 { name[dot + 1..name.len()].clone() } else { name.clone() }
+    let found: Option<Many> = .None
+    for of in 0..d.sets.len() {
+        if of == set || d.sets[of].name == KEY_SET || d.sets[of].link.is_some() { continue }
+        let called = head != "" && (squash(d.sets[of].name) == head || single_word(d.sets[of].name) == head)
+        if d.sets[of].made && !called { continue }
+        let .Some(c) = find_col(d.sets[of], if called { tail } else { name }) else { continue }
+        let one = shared_key(d, of, set)
+        let keys: Vec<(u64, u64)> = if one is .Some(k) { [(k.1, k.0)] } else { twin_keys(d, set, of, c) }
+        if keys.len() == 0 { continue }
+        let q = Many { set: of, keys, sure: one.is_some() }
+        if called { return .Some(q) }
+        // Two tables with such a column: only a name with its table says which.
+        if found.is_some() { return .None }
+        found = .Some(q)
+    }
+    found
+}
+/// The columns both tables have by which their rows go together: names and times called the same, with a value in both.
+priv fn twin_keys(d: data.Data, set: u64, of: u64, but: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..d.sets[set].cols.len() {
+        let a = d.sets[set].cols[i]
+        let w = squash(a.name)
+        if one_of(w, ["id", "key", "index", "row"]) { continue }
+        for k in 0..d.sets[of].cols.len() {
+            let b = d.sets[of].cols[k]
+            if k == but || squash(b.name) != w || a.kind != b.kind || !(a.kind == .Text || a.kind == .Time || one_of(w, ["year", "quarter", "month", "week", "day", "date"]) || w.ends_with("id")) { continue }
+            let had: Set<str> = Set.new()
+            for q in 0..d.sets[of].rows { let t = true_cell(b, q); if t != "" { had.insert(t) } }
+            let hit = false
+            for q in 0..d.sets[set].rows { if had.contains(true_cell(a, q)) { hit = true; break } }
+            if hit { out.push((i, k)); break }
+        }
+    }
+    out
+}
+/// What rows go together by, or nothing where one of the columns is empty.
+priv fn key_text(d: data.Data, set: u64, cols: [u64], row: u64) -> str {
+    let out = ""
+    for c in cols { let t = true_cell(d.sets[set].cols[c], row); if t == "" { return "" }; out.push(t); out.push("\n") }
+    out
+}
+/// `sum(once(target))`: what stands between the inner brackets, and whether they were there.
+priv fn once_of(e: Expr) -> (Expr, bool) {
+    match e {
+        .Call { f, args } => {
+            if f == "once" && args.len() == 1 { return (args[0].clone(), true) }
+            if f == "among" && args.len() == 2 { let q = once_of(args[0]); if q.1 { return (.Call { f: f.clone(), args: [q.0.clone(), args[1].clone()] }, true) } }
+            (e.clone(), false)
+        }
+        _ => (e.clone(), false)
+    }
+}
+/// The other table a total goes over row by row, if one of its names, or of its test, leads there.
+priv fn many_for(d: data.Data, set: u64, e: Option<Expr>, passes: Option<Expr>, each: bool = false) -> Option<(Many, Option<Expr>)> {
+    if d.sets.len() < 2 { return .None }
+    let (arg, once) = if e is .Some(q) { let o = once_of(q); (Option.Some(o.0.clone()), o.1) } else { (Option<Expr>.None, each) }
+    let names: Vec<str> = []
+    if arg is .Some(q) { names_in(q, mut names) }
+    if passes is .Some(q) { tested_in(q, mut names) }
+    for n in names { if many_to(d, set, n) is .Some(m) { if m.sure || once { return .Some((m, arg)) } } }
+    .None
+}
+/// The rows of the other table that belong to each group, each of them once: which row, whose group in a count of its own, the first of each such group, and which group of ours it is.
+priv struct There { priv row: Vec<u32>, priv of: Vec<u32>, priv first: Vec<u32>, priv whose: Vec<u64>, priv spread: bool }
+priv fn rows_there(d: data.Data, sc: Scope, gs: Groups, m: Many) -> There {
+    let (ours, theirs): (Vec<u64>, Vec<u64>) = ([k.0 for k in m.keys], [k.1 for k in m.keys])
+    let rows: Map<str, Vec<u32>> = Map.new()
+    for i in 0..d.sets[m.set].rows { let t = key_text(d, m.set, theirs, i); if t != "" { rows.push_entry(t, i.to_u32()) } }
+    let had: Set<str> = Set.new()
+    let home: Map<u32, u32> = Map.new()
+    let place: Map<u32, u32> = Map.new()
+    let out = There { row: [], of: [], first: [], whose: [], spread: false }
+    for i in 0..sc.items.row.len() {
+        let t = key_text(d, sc.set, ours, sc.items.row[i].to_u64())
+        let g = gs.of[i]
+        if t == "" || !had.insert("$g/$t") { continue }
+        let .Some(l) = rows.get_cloned_str(t) else { continue }
+        for q in l {
+            if home.lookup(q) is .Some(k) { if k != g { out.spread = true } } else { home.insert(q, g) }
+            if place.lookup(g).is_none() { place.insert(g, out.first.len().to_u32()); out.first.push(out.row.len().to_u32()); out.whose.push(g.to_u64()) }
+            out.of.push(place.lookup(g) ?? 0)
+            out.row.push(q)
+        }
+    }
+    // In the order they have there, which is what is first and last without a date.
+    let l: Vec<(u32, u32)> = [(out.of[i], out.row[i]) for i in 0..out.row.len()]
+    l.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    out.of = [q.0 for q in l]
+    out.row = [q.1 for q in l]
+    let k: u64 = 0
+    for i in 0..l.len() { if i == 0 || l[i].0 != l[i - 1].0 { out.first[k] = i.to_u32(); k += 1 } }
+    out
+}
+/// The rows that `once()` takes of a table whose rows each go with several here, in the order they have there.
+priv fn each_once(from: [u32], gs: Groups) -> There {
+    let l: Vec<(u32, u32)> = [(gs.of[i], from[i]) for i in 0..from.len() if from[i] != NONE]
+    l.sort_by({ a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } })
+    let out = There { row: [], of: [], first: [], whose: [], spread: false }
+    for i in 0..l.len() {
+        if i > 0 && l[i].0 == l[i - 1].0 && l[i].1 == l[i - 1].1 { continue }
+        if out.whose.len() == 0 || out.whose[out.whose.len() - 1] != l[i].0.to_u64() { out.whose.push(l[i].0.to_u64()); out.first.push(out.row.len().to_u32()) }
+        out.of.push((out.whose.len() - 1).to_u32())
+        out.row.push(l[i].1)
+    }
+    out
+}
+priv fn over_rows(d: data.Data, f: str, arg: Expr, set: u64, t: There, n: u64) -> Vals fails { Fault } {
+    let there = Scope { set, items: Items { fld: Vec.filled(t.row.len(), 0), row: t.row.clone() }, fields: [] }
+    let v = eval(d, there, .Call { f: f.clone(), args: [arg.clone()] }, .Some(Groups { of: t.of.clone(), first: t.first.clone() }), Run { part: [], ord: [] })?
+    let nums: Vec<f64> = Vec.filled(n, std.f64.NAN)
+    for k in 0..t.whose.len() { nums[t.whose[k]] = v.nums[k] }
+    Vals { nums: move nums, units: [], ..v.clone() }
+}
+/// `f` over the rows of the other table that belong to each group, each of them once.
+priv fn over_many(d: data.Data, sc: Scope, f: str, arg: Option<Expr>, passes: Option<Expr>, gs: Groups, m: Many) -> Vals fails { Fault } {
+    let none: f64 = if one_of(f, ["count", "unique", "sum"]) { 0.0 } else { std.f64.NAN }
+    let nums: Vec<f64> = Vec.filled(gs.first.len(), none)
+    let e = Expr.Call { f: f.clone(), args: if arg is .Some(q) { [q.clone()] } else { [] } }
+    if passes is .Some(p) { e = .Call { f: "among", args: [move e, p.clone()] } }
+    let t = rows_there(d, sc, gs, m)
+    if t.row.len() == 0 { return numbers(nums, copyable(e)) }
+    let there = Scope { set: m.set, items: Items { fld: Vec.filled(t.row.len(), 0), row: t.row.clone() }, fields: [] }
+    let v = eval(d, there, e, .Some(Groups { of: t.of.clone(), first: t.first.clone() }), Run { part: [], ord: [] })?
+    for k in 0..t.whose.len() { nums[t.whose[k]] = v.nums[k] }
+    Vals { nums: move nums, units: [], adds: v.adds && !t.spread, counted: v.counted && !t.spread, ..v.clone() }
+}
+/// Why a name of another table has no value for a row here, and what to write instead.
+priv fn many_told(d: data.Data, set: u64, name: str) -> str {
+    let .Some(m) = many_to(d, set, name) else { return "" }
+    // A table that is being made is spoken of by the one it is made from.
+    let (here, there) = (if d.sets[set].made && d.sets[set].up is .Some(u) { d.sets[u.set].name.clone() } else { d.sets[set].name.clone() }, d.sets[m.set].name.clone())
+    let bare = tick(bare_tail(d, m.set, name))
+    let k = m.keys[0]
+    for q in m.keys { if d.sets[m.set].cols[q.1].kind == .Text { k = q; break } }
+    let ours: Set<str> = Set.new()
+    for i in 0..d.sets[set].rows { ours.insert(true_cell(d.sets[set].cols[k.0], i)) }
+    let many: Map<str, u64> = Map.new()
+    for i in 0..d.sets[m.set].rows { let t = true_cell(d.sets[m.set].cols[k.1], i); if ours.contains(t) { many.insert(t.clone(), (many.lookup(t) ?? 0) + 1) } }
+    let (who, times) = ("", 1u64)
+    for q in many.entries() { if q.1 > times { who = q.0.clone(); times = q.1 } }
+    let key = tick(d.sets[m.set].cols[k.1].name)
+    if m.sure { return "$who stands $times times in $there, so a row of $here has several $bare; take a total of them, as in `sum($there.$bare)`" }
+    let own = if d.sets.any({ s => s.name == "one" }) { "each" } else { "one" }
+    "$who stands $times times in $there, so a row of $here has no one $bare. To keep one for each $key: `set $own = $there $key $bare=last($bare)` and then `$own.$bare`. For a figure of $there by itself, each of its rows once: `avg(once($bare))`, `sum(once($bare))`, with `where $there.$key=…` for some of them"
+}
+/// Whether a formula has values of this table and of another one.
+priv fn two_tables(d: data.Data, set: u64, e: Expr) -> bool {
+    let names: Vec<str> = []
+    value_names(e, mut names)
+    let of: Set<u64> = Set.new()
+    for n in names { if reach(d, set, n) is .Some(r) { of.insert(r.set) } }
+    of.len() > 1
+}
+/// Beside a total a column stands for what the rows have in common, as `sum(sales)/people` does with one number of people for each town. Where they differ, no one value is the right one.
+priv fn one_valued(d: data.Data, sc: Scope, e: Expr, gs: Groups) fails { Fault } {
+    let kids: Vec<Expr> = match e {
+        .Two { op: _, a, b } => [a.view().to_owned(), b.view().to_owned()]
+        .Call { f, args } => if f == "if" || is_maths(f, args.len()) || one_of(f, ["round", "abs", "floor", "ceil", "sqrt"]) { args.clone() } else { return }
+        _ => return
+    }
+    if gs.of.len() != sc.items.row.len() || !kids.any({ k => has_agg(k) }) { return }
+    for k in kids {
+        if has_agg(k) || has_own_window(k) { continue }
+        let names: Vec<str> = []
+        value_names(k, mut names)
+        if names.len() == 0 || !names.all({ n => find_col(d.sets[sc.set], n).is_some() || reach(d, sc.set, n).is_some() }) { continue }
+        let v = try { eval(d, sc, k, .None, Run { part: [], ord: [] })? } catch { Fault.Say { .. } => continue }
+        if v.nums.len() != gs.of.len() { continue }
+        let had: Vec<f64> = Vec.filled(gs.first.len(), std.f64.NAN)
+        for i in 0..v.nums.len() {
+            let q = gs.of[i].to_u64()
+            if q >= had.len() || !std.f64.is_finite(v.nums[i]) { continue }
+            if std.f64.is_nan(had[q]) { had[q] = v.nums[i] }
+            if had[q] == v.nums[i] || std.f64.abs(had[q] - v.nums[i]) <= 1e-12 * std.f64.abs(had[q]) { continue }
+            let t = copyable(k)
+            let ways = if v.kind != .Num { "`first($t)`, `last($t)` or a `where`" } else { if far_rows(d, sc, k).is_some() { "`sum(once($t))`, `avg(once($t))` or `sum($t)`" } else { "`sum($t)`, `avg($t)` or `max($t)`" } }
+            fail .Say { text: "`${copyable(e)}`: `$t` has several values among these rows, ${say(v, had[q])} and ${say(v, v.nums[i])} for example; say which is meant: $ways" }
+        }
+    }
+}

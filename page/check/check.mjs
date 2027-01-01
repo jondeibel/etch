@@ -16,7 +16,7 @@ const ok = (v, what) => { if (!v) throw new Error(what) }
 const TIP = `((document.querySelector('.tip.on')||{}).innerText||'')`
 const FADE = `+(document.querySelector('.main').style.opacity||1)`
 const LIT = `[...document.querySelectorAll('.over g:not(.out) > *')].length`
-const LITTEXT = `[...document.querySelectorAll('.over g:not(.out) > text')].map(t=>t.textContent).sort()`
+const LITTEXT = `[...document.querySelectorAll('.over g:not(.out) > text:not(.still)')].map(t=>t.textContent).sort()`
 const SELECTED = `document.querySelector('[role=tab][aria-selected=true]')?.dataset.t`
 /** Puts the page's clock in the test's hands: `window.T` is the time, so a move can be looked at halfway. */
 const CLOCK = { html: h => h.replace('<body>', `<body><script>window.T=0;performance.now=()=>T;const raf=requestAnimationFrame.bind(window);window.requestAnimationFrame=f=>raf(()=>f(T))</script>`) }
@@ -39,6 +39,29 @@ test('dots: hovering reads the nearest one and fades the rest', 'scatter', async
   await t.move(...await spot(t, dot.x, dot.y - 60))
   await t.until(`!(${TIP})`, 'the tooltip goes')
   is(await t.eval(FADE), 1, 'fade ends')
+})
+const LISTS = { wide: [{ name: 'Lists', spec: '', made: false, scene: { w: 600, h: 200, title: 'Lists', items: [
+  { k: 'path', d: 'M120 60L300 60', c: 'link', id: 'link:0', sw: 2, arrow: 1, ends: ['a', 'b'] },
+  ...[['a', 20], ['b', 300]].flatMap(([id, x]) => [{ k: 'rect', x, y: 20, w: 100, h: 90, r: 7, c: 'card', id, tip: 0 }, { k: 'text', x: x + 9, y: 36, t: 'Box ' + id, s: 'strong', id },
+    { k: 'rect', x: x + 4, y: 47, w: 92, h: 18, r: 4, c: 'row', id: id + ':0', tip: 1 }, { k: 'text', x: x + 10, y: 60, t: 'row in ' + id, s: 'label', id: id + ':0' }])], tips: [['Box'], ['Row']] } }], narrow: [], data: '', spec: '' }
+const THIN = { wide: [{ name: 'Thin', spec: '', made: false, scene: { w: 600, h: 200, title: 'Thin', wears: [{ fade: 0.4 }, { fade: 0.95 }], items: [1, 2].flatMap(k => [
+  { k: 'rect', x: k * 200 - 180, y: 20, w: 180, h: 150, r: 4, c: 's1', id: 'n' + k, tip: 0, wr: k }, { k: 'text', x: k * 200 - 170, y: 60, t: 'Word ' + k, s: 'strong', id: 'n' + k, on: 's1' }]), tips: [['Box']] } }], narrow: [], data: '', spec: '' }
+test('words on a mark that lets the paper through are dark or light by what is seen', THIN, async t => {
+  const light = await t.eval(`[...document.querySelectorAll('.main text')].filter(e => /^Word/.test(e.textContent)).map(e => Math.min(...getComputedStyle(e).fill.match(/\\d+/g).slice(0, 3).map(Number)) > 200)`)
+  is(light, [false, true], 'white only on the solid one')
+})
+test('lists: a box that lights up keeps its rows, whether pointed at, linked or picked', LISTS, async t => {
+  const both = ['Box a', 'Box b', 'row in a', 'row in b']
+  for (const [x, y, what] of [[30, 28, 'a box'], [210, 60, 'the link']]) {
+    await t.move(...await spot(t, x, y))
+    await t.until(LIT + ' > 0', what + ' lights up')
+    is(await t.eval(LITTEXT), both, 'words over ' + what)
+    await t.move(2, 2)
+    await t.until(LIT + ' === 0', 'the light goes')
+  }
+  await t.click(...await spot(t, 30, 28))
+  await t.until(LIT + ' > 0', 'the pick lights up')
+  is(await t.eval(LITTEXT), both, 'words over a picked box')
 })
 test('dots: a click keeps the choice, Escape clears it', 'scatter', async (t, p) => {
   const dot = p.wide[0].scene.items.find(i => i.k === 'dot')
@@ -117,7 +140,7 @@ test('map: hovering a group shows its members', 'files', async (t, p) => {
 })
 test('tabs: the same rows move, resize and recolour, and can be turned round halfway', 'files', async (t, p) => {
   const D = `(()=>{const o={};document.querySelectorAll('.main .shape').forEach((e,i)=>{o[i]=e.getAttribute('d')});return o})()`
-  const tab = i => t.eval(`document.querySelectorAll('[role=tab]')[${i}].click()`)
+  const tab = i => t.hit('[role=tab]', i)
   is(await t.eval(`[...document.querySelectorAll('[role=tab]')].map(b=>b.dataset.t)`), ['Map', 'Largest'], 'tabs')
   await t.shot(at('out/check/move-0.png'))
   await tab(1)
@@ -143,7 +166,7 @@ test('tabs: the same rows move, resize and recolour, and can be turned round hal
 test('tabs: a kept choice survives the move', 'files', async (t, p) => {
   const r = find(p.wide[0].scene, 'files:3')
   await t.click(...await spot(t, ...middle(r)))
-  await t.eval(`document.querySelectorAll('[role=tab]')[1].click()`)
+  await t.hit('[role=tab]', 1)
   await t.wait(30); await quiet(t); await t.wait(30)
   is(await t.eval(LITTEXT), [p.wide[0].scene.tips[3][1][1], p.wide[0].scene.tips[3][0]].sort(), 'still that file')
 })
@@ -163,19 +186,20 @@ test('keys: tabs', 'files', async t => {
   is([await t.eval(SELECTED), await t.eval(`document.activeElement.dataset.t`)], ['Largest', 'Largest'], 'moved')
 })
 test('data: the table holds every row, the spec is there to read but not to run', 'scatter', async (t, p) => {
-  await t.eval(`document.querySelector('.more button').click()`)
+  await t.hit('.more button')
   is(await t.eval(`document.querySelectorAll('.rows tbody tr').length`), p.wide[0].scene.tips.length, 'rows')
   is(await t.eval(`document.querySelectorAll('.panel textarea,.panel .go').length`), 0, 'no editing without a host')
   ok((await t.eval(`document.querySelector('.panel pre').textContent`)).includes('dot x=Horsepower'), 'spec')
   await t.wait(50); await t.shot(at('out/check/table.png'))
 })
-test('resize: narrow scene under 520, no sideways scrolling at any width', 'files', async (t, p) => {
-  for (const w of [1100, 728, 600, 521, 519, 390, 320, 700]) {
+test('resize: narrow scene under 520, a margin on both sides, no sideways scrolling at any width', 'files', async (t, p) => {
+  for (const w of [1100, 728, 600, 553, 551, 390, 320, 700]) {
     await t.size(w)
-    await t.until(`innerWidth===${w} && document.querySelector('.main').viewBox.baseVal.width===${w < 520 ? 360 : 720} && document.querySelector('.stage').getBoundingClientRect().right<=${w}`, 'the scene for ' + w)
+    await t.until(`innerWidth===${w} && document.querySelector('.main').viewBox.baseVal.width===${w - 32 < 520 ? 360 : 720} && document.querySelector('.stage').getBoundingClientRect().right<=${w}`, 'the scene for ' + w)
+    is(await t.eval(`document.querySelector('.stage').getBoundingClientRect().left`), w < 800 ? 16 : 32, 'a margin beside the picture at ' + w)
     await quiet(t)
     const [box, wide] = await t.eval(`[+document.querySelector('.main').viewBox.baseVal.width, document.documentElement.scrollWidth]`)
-    is(box, w < 520 ? 360 : 720, 'scene at ' + w)
+    is(box, w - 32 < 520 ? 360 : 720, 'scene at ' + w)
     ok(wide <= w, `scrolls sideways at ${w}: ${wide}`)
   }
 })
@@ -188,7 +212,7 @@ test('theme: T3 page variables decide when present', { ...fixture('layers') }, a
   is(await t.eval(`getComputedStyle(document.documentElement).getPropertyValue('--surface')+getComputedStyle(document.documentElement).colorScheme`), 'rgb(20,22,30)dark', 'surface')
 }, { html: h => h.replace('<style>', '<style>:root{--background:#14161e;--foreground:oklch(0.9 0.01 260);--muted-foreground:#8a90a0}</style><style>') })
 test('reduced motion: views change at once', 'files', async t => {
-  await t.eval(`document.querySelectorAll('[role=tab]')[1].click()`)
+  await t.hit('[role=tab]', 1)
   is(await t.eval(`[document.querySelector('.stage').hasAttribute('aria-busy'),document.querySelectorAll('.main .shape').length]`), [false, 20], 'at once')
 }, { calm: true })
 test('touch: a tap keeps, a tap on empty clears', 'layers', async (t, p) => {
@@ -240,11 +264,11 @@ test('ways: another way to see one picture sits beside its title, not among the 
   is([await list('.tabs'), await list('.ways')], [['Map', 'Largest'], ['Map', 'Dots']], 'tabs and ways')
   const [r, w] = await t.eval(`[document.querySelector('.ways').getBoundingClientRect().right,innerWidth]`)
   ok(r <= w, `cut off at the right: ${r}`)
-  await t.eval(`document.querySelectorAll('.ways button')[1].click()`)
+  await t.hit('.ways button', 1)
   await t.wait(40); await quiet(t)
   is(await t.eval(`document.querySelectorAll('.main .shape').length`), 118, 'the other way is drawn')
   is(await t.eval(`document.querySelector('.tabs [aria-selected=true]').dataset.t`), 'Map', 'the tab stays')
-  await t.eval(`document.querySelectorAll('.tabs button')[1].click()`)
+  await t.hit('.tabs button', 1)
   await t.wait(40); await quiet(t)
   is(await t.eval(`document.querySelector('.ways').hidden`), true, 'no ways for the other tab')
 })
@@ -263,12 +287,12 @@ test('looks: each view wears its own, a move between them settles, and the theme
   ok(await t.eval(`document.querySelectorAll('.main .edged[fill^="url(#hatch"]').length`) > 20, 'nothing is hatched')
   ok(await t.eval(`[...document.querySelectorAll('.main .edged')].every(e=>{const u=/#(hatch\\d+)/.exec(e.getAttribute('fill'));return !u||document.getElementById(u[1])})`), 'a pattern is missing')
   ok((await t.eval(`getComputedStyle(document.querySelector('.stage text')).fontFamily`)).includes('mono'), 'the letters')
-  await t.eval(`document.querySelectorAll('[role=tab]')[1].click()`)
+  await t.hit('[role=tab]', 1)
   await t.wait(60); await quiet(t)
   is(await t.eval(SURFACE), 'rgb(14,16,32)', 'the paper of the second view')
   is(await t.eval(`document.querySelectorAll('.main .edged[fill="none"]').length`), 20, 'hollow marks')
   ok(await t.eval(`(()=>{const l=c=>{const v=c.match(/[\\d.]+/g).slice(0,3).map(x=>{x/=255;return x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4});return 0.2126*v[0]+0.7152*v[1]+0.0722*v[2]},s=getComputedStyle(document.documentElement),a=l(s.getPropertyValue('--soft')),b=l(s.getPropertyValue('--surface'));return (Math.max(a,b)+.05)/(Math.min(a,b)+.05)})()`) >= 4.4, 'dark ink on dark paper stays too dark to read')
-  await t.eval(`document.querySelectorAll('[role=tab]')[0].click()`)
+  await t.hit('[role=tab]', 0)
   await t.wait(60); await quiet(t); await t.theme(true)
   await t.until(`${SURFACE}==='rgb(36,32,28)'`, 'dark paper')
 })
@@ -293,7 +317,7 @@ test('moving: a lap, the clock and its pause', GOING, async t => {
   await t.wait(120)
   ok(await t.eval(`document.querySelector('.legend .now').textContent`) === '3 May', 'the clock reads the last day')
   await t.eval(`document.querySelector('.main').unpauseAnimations()`)
-  await t.eval(`document.querySelector('.legend .clock').click()`)
+  await t.hit('.legend .clock')
   is(await t.eval(`document.querySelector('.main').animationsPaused()`), true, 'a press on the clock stops it')
 })
 test('moving: with reduced motion everything stands still and whole', GOING, async t => {
@@ -400,6 +424,14 @@ test('notes: words above, their marks bright and numbered, one alone under the p
   await t.click(x, y); await quiet(t)
   ok(!(await t.eval(WORDS)).includes('← Show everything'), 'and back')
 })
+// How well each word can be read on what lies under it, once the layer it is in has stepped back.
+const READ = `(()=>{const main=document.querySelector('.main'),o=+(main.style.opacity||1),n=c=>c.match(/[\\d.]+/g).slice(0,3).map(Number),L=c=>{const [r,g,b]=c.map(v=>(v/=255)<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*r+.7152*g+.0722*b},paper=n(getComputedStyle(document.documentElement).getPropertyValue("--surface")),mix=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k),over=[...document.querySelectorAll('.over g:not(.out) > *')],in_=(e,x,y)=>{if(e.tagName==='text'||!e.getBBox||getComputedStyle(e).fill==='none')return false;const b=e.getBBox();return x>b.x&&x<b.x+b.width&&y>b.y&&y<b.y+b.height};return [...main.querySelectorAll('text')].map(t=>{const b=t.getBBox(),x=b.x+b.width/2,y=b.y+b.height/2,top=over.filter(e=>in_(e,x,y)).at(-1),low=[...main.children].filter(e=>in_(e,x,y)).at(-1),back=top?n(getComputedStyle(top).fill):low?mix(paper,n(getComputedStyle(low).fill),o):paper,twin=over.filter(e=>e.tagName==='text'&&e.textContent===t.textContent&&Math.abs(e.getBBox().x-b.x)<1&&Math.abs(e.getBBox().y-b.y)<1).at(-1),ink=twin?n(getComputedStyle(twin).fill):mix(back,n(getComputedStyle(t).fill),o),l=[L(ink),L(back)].sort((a,b)=>b-a);return [t.textContent,+((l[0]+.05)/(l[1]+.05)).toFixed(2),!!top]})})()`
+for (const dark of [false, true]) test(`notes: the words of what steps back can still be read, ${dark ? 'dark' : 'light'}`, 'flame', async t => {
+  is(await t.eval(FADE), 0.35, 'the rest steps back')
+  const all = (await t.eval(READ)).filter(q => !q[2])
+  ok(all.length > 3, 'there are words')
+  is(all.filter(q => q[1] < 4.4), [], 'words that can hardly be read')
+}, { dark })
 test('notes: what is too small to see opens closer', 'flame_small', async t => {
   const words = await t.eval(WORDS)
   ok(words.includes('← Show everything') && words.some(w => w.startsWith('flush')), 'opens with what it lies in: ' + words)
@@ -430,7 +462,7 @@ test('notes: what a note draws, its words beside it and not above, on nothing it
   is(await t.eval(`document.querySelector('.notes').getBoundingClientRect().height`), 0, 'no room kept above')
   const hits = await t.eval(`(()=>{const b=e=>e.getBoundingClientRect(),over=(a,c)=>a.left<c.right-1&&c.left<a.right-1&&a.top<c.bottom-1&&c.top<a.bottom-1,all=[...document.querySelectorAll('.markup .callout')].map(b),words=[...document.querySelectorAll('.front > text, .back > text, .over g:not(.out) > text')].map(b);return [all.some((a,i)=>all.some((c,j)=>j>i&&over(a,c))),all.some(a=>words.some(c=>over(a,c)))]})()`)
   is(hits, [false, false], 'words on words')
-  is(await t.eval(FADE), 0.5, 'the rest steps back a little')
+  is(await t.eval(FADE), 1, 'the rest stays as it is')
   // Pointing at one note leaves only that one bright; pointing at a bar still tells about the bar.
   const dim = `[...document.querySelectorAll('.markup > g')].map(g=>g.style.opacity)`
   const [x, y] = await t.eval(`(()=>{const r=document.querySelectorAll('.callout')[1].getBoundingClientRect();return [r.left+20,r.top+8]})()`)
@@ -456,13 +488,145 @@ test('notes: on bars, hovering and pinning still work', 'notes', async (t, p) =>
   await t.move(...await spot(t, bar.x + 5, bar.y + bar.h / 2))
   await t.until(TIP + `.includes('Jam')`)
   await t.move(2, 2); await t.wait(80)
-  is(await t.eval(FADE), 0.35, 'the notes come back')
+  is(await t.eval(FADE), 1, 'all of it again')
+})
+/** The scenes of a fixture with their pictures changed by `f`. */
+const altered = (name, f) => { const q = fixture(name); for (const v of [...q.wide, ...q.narrow]) f(v.scene); return q }
+test('notes: a chart keeps its colours until a note is pointed at', 'notes', async t => {
+  is(await t.eval(FADE), 1, 'at rest')
+  const [x, y] = await t.eval(`(()=>{const r=document.querySelectorAll('.note')[1].getBoundingClientRect();return [r.left+40,r.top+8]})()`)
+  await t.move(x, y); await t.wait(60)
+  is(await t.eval(FADE), 0.35, 'one of them')
+  await t.move(2, 2); await t.wait(80)
+  is(await t.eval(FADE), 1, 'all again')
+})
+test('notes: words that find no place in the picture stand above it', altered('notes', s => { Object.assign(s, { h: 40, items: [{ k: 'rect', x: 0, y: 0, w: s.w, h: 40, c: 's1', id: 'p:0', tip: 0 }], notes: [{ t: 'It takes all of it', say: 'and leaves no room', ids: ['p:0'], as: ['mark'] }] }) }), async t => {
+  is(await t.eval(`document.querySelectorAll('.markup .callout').length`), 0, 'none in the picture')
+  ok(await t.eval(`document.querySelector('.note:not(.unseen)').getBoundingClientRect().height`) > 10, 'the words can be read')
+})
+// Parts of two bars side by side, with their numbers inside.
+const PARTS = s => { const part = (i, x, w, y, c) => [{ k: 'rect', x, y, w, h: 24, c, id: 'b:' + i, tip: 0 }, { k: 'text', x: x + w / 2, y: y + 12, t: '7.' + i, s: 'inside', a: 'middle', id: 'b:' + i }]; return { w: 700, h: 240, legend: undefined, cuts: undefined, items: [...part(0, 40, 100, 30, 's1'), ...part(1, 141, 160, 30, 's2'), ...part(2, 302, 120, 30, 's3'), ...part(3, 40, 90, 150, 's1'), ...part(4, 131, 150, 150, 's2'), ...part(5, 282, 90, 150, 's3')] } }
+const FROM = `(()=>{const r=document.querySelector('.stage').getBoundingClientRect(),k=r.width/document.querySelector('.main').viewBox.baseVal.width;return [r.left,r.top,k]})()`
+test('notes: words about parts of a bar stand in the room under it, with a line under each of those parts', altered('notes', s => { Object.assign(s, PARTS(s), { notes: [{ t: 'These two', say: 'belong together', c: '#f47230', ids: ['b:0', 'b:1'], as: ['mark'], flat: 1, under: 1 }] }) }), async t => {
+  const [left, top, k] = await t.eval(FROM), [y, bars] = await t.eval(`[document.querySelector('.markup .callout').getBoundingClientRect().top,[...document.querySelectorAll('.markup > g > path')].map(e=>{const b=e.getBoundingClientRect();return [b.left,b.right,b.top]})]`)
+  ok((y - top) / k > 54, 'under the bar')
+  is(bars.length, 1, 'one line under parts that touch')
+  ok(Math.abs((bars[0][0] - left) / k - 42) < 4 && Math.abs((bars[0][1] - left) / k - 299) < 4 && (bars[0][2] - top) / k > 54, 'as long as both: ' + bars)
+})
+test('notes: the line from one to its dot runs through the words of no other', altered('notes', s => { Object.assign(s, { w: 660, h: 373, tips: [], legend: undefined, sizes: [{ k: 'dot', t: 'Games a day', lo: '40', hi: '1,500' }], cuts: [{ box: [32.8, 39, 660, 303] }],
+  items: [[204.5,219.4,13.1],[102.3,303,13.1],[106.4,229.2,13.1],[167.7,283.3,13.1],[257.7,288.2,13.1],[81.9,303,13.1],[376.2,283.3,13.1],[372.1,298.1,13.1],[143.2,303,13.1],[65.6,303,9.6],[294.5,248.9,9.6],[396.7,234.1,9.6],[77.8,194.8,9.6],[225,239,9.6],[184.1,234.1,9.6],[155.5,303,9.6],[310.8,244,9.6],[53.3,283.3,9.6],[212.7,253.8,9.6],[368,239,5.9],[45.1,244,5.9],[188.2,239,5.9],[69.6,303,5.9],[65.6,248.9,5.9],[131,303,5.9],[257.7,234.1,5.9],[126.9,303,5.9],[53.3,278.4,5.9],[139.1,170.2,5.9],[163.7,273.5,5.9],[77.8,303,5.9],[45.1,303,5.9],[323.1,273.5,5.9],[175.9,303,3.7],[245.4,219.4,3.7],[212.7,229.2,3.7],[245.4,248.9,3.7],[143.2,278.4,3.7],[225,303,3.7],[86,244,3.7],[81.9,303,3.7],[61.5,224.3,3.7],[86,283.3,3.7],[61.5,303,3.7],[196.4,298.1,3.7],[253.6,135.7,3],[208.6,258.7,3],[601,234.1,3],[73.7,293.2,3],[53.3,283.3,3],[106.4,303,3],[245.4,199.7,3],[94.2,303,3],[135,303,3],[151.4,303,3],[294.5,244,3],[98.3,209.5,3],[77.8,303,3],[36.9,303,3],[502.9,66.8,13.1],[102.3,121,13.1],[61.5,180,13.1],[613.3,150.5,13.1],[65.6,155.4,9.6]].map(([x, y, r], i) => ({ k: 'dot', x, y, r, c: 's1', id: 'p:' + i })),
+  notes: [['T112, School Lane', '18 m lane, last polished March 2021', 59], ['T138, Station Garden', '20 m wooden lane, last polished October 2020', 62], ['T125, Upper Avenue', '1,500 games a day, waxed April 2025', 60], ['T107, Upper Avenue', '800 games a day, not waxed since January 2020', 63], ['T137, Mill Lane', '1,500 games a day', 61]].map(([t, say, i]) => ({ t, say, ids: ['p:' + i], as: ['mark'] })) }) }), async t => {
+  const [seen, hit] = await t.eval(`(()=>{const all=[...document.querySelectorAll('.markup > g')],words=all.map(g=>[...g.querySelectorAll('.callout text')].map(e=>e.getBoundingClientRect())),hit=[];let seen=0
+    all.forEach((g,i)=>{for(const p of g.querySelectorAll('path')){if(p.closest('.callout'))continue;const m=p.getScreenCTM(),n=p.getTotalLength();if(n>12)seen++;for(let a=0;a<=n;a+=1){const q=p.getPointAtLength(a).matrixTransform(m);words.forEach((w,j)=>{if(j!==i&&w.some(b=>q.x>b.left&&q.x<b.right&&q.y>b.top&&q.y<b.bottom))hit.push(i+' on '+j)})}}})
+    return [seen,[...new Set(hit)]]})()`)
+  ok(seen >= 2, 'lines to look at: ' + seen)
+  is(hit, [], 'lines on words')
+})
+test('notes: no line runs through another part or its number, and words that have to leave keep a number in their colour', altered('notes', s => { const p = PARTS(s); Object.assign(s, p, { h: 84, items: [...p.items.slice(0, 6), { k: 'rect', x: 0, y: 56, w: 700, h: 28, c: 's4', id: 'c:0', tip: 0 }, { k: 'rect', x: 0, y: 0, w: 700, h: 28, c: 's4', id: 'c:1', tip: 0 }], notes: [{ t: 'The middle one', say: 'of all three', c: '#dd3c3c', ids: ['b:1'], as: ['mark'], flat: 1 }] }) }), async t => {
+  is(await t.eval(`document.querySelectorAll('.markup .callout').length`), 0, 'none in the picture')
+  is(await t.eval(`[...document.querySelectorAll('.note:not(.unseen) i')].map(e=>[e.textContent,getComputedStyle(e).backgroundColor])`), [['1', 'rgb(221, 60, 60)']], 'its number above')
+  is(await t.eval(`[...document.querySelectorAll('.over g:not(.out) .badge')].map(e=>e.textContent)`), ['1'], 'and at the part')
+})
+test('notes: a stretch runs on through the pictures under it, and its words have a rim and no box', altered('notes', s => { Object.assign(s, { h: 400, tips: [], items: [{ k: 'path', d: 'M20 160L300 170L600 150', c: 'base', id: 'p:0', sw: 2 }, { k: 'path', d: 'M20 300L300 340L600 320', c: 's1', id: 'q:0', sw: 2 }], notes: [{ t: 'The climb', say: '', ids: [], as: ['band'], c: 's8', in: [[200, 10, 420, 180]], run: 360 }] }) }), async t => {
+  const low = await t.eval(`(()=>{const r=document.querySelector('.stage').getBoundingClientRect(),k=r.width/document.querySelector('.main').viewBox.baseVal.width;return Math.max(...[...document.querySelectorAll('.back path, .markup path')].map(e=>e.getBoundingClientRect()).filter(b=>b.width>150*k&&b.width<300*k&&b.height>50*k).map(b=>(b.bottom-r.top)/k))})()`)
+  ok(low > 350 && low < 370, 'the stretch ends at ' + low)
+  is(await t.eval(`[...document.querySelectorAll('.markup .callout')].map(g=>[g.textContent,g.querySelector('path').getAttribute('fill-opacity'),+g.querySelector('text').getAttribute('stroke-width')>2])`), [['The climb', '0', true]], 'the words')
+})
+test('notes: words fit into a narrow stretch, and a filled area counts only where it is', altered('notes', s => { Object.assign(s, { h: 300, tips: [], items: [{ k: 'area', d: 'M20 250L260 240L320 30L380 240L620 250L620 280L20 280Z', c: 's1', o: 0.2 }, { k: 'path', d: 'M20 250L260 240L320 30L380 240L620 250', c: 's1', id: 'p:0', sw: 2 }], notes: [{ t: 'The house is asleep', say: 'yet it goes on', ids: [], as: ['band'], c: 's8', in: [[100, 10, 170, 280]] }] }) }), async t => {
+  const [x, w] = await t.eval(`(()=>{const r=document.querySelector('.stage').getBoundingClientRect(),k=r.width/document.querySelector('.main').viewBox.baseVal.width,b=document.querySelector('.markup .callout').getBoundingClientRect();return [((b.left+b.right)/2-r.left)/k,b.width/k]})()`)
+  ok(Math.abs(x - 135) < 4 && w < 110, `the words are ${w} wide around ${x}`)
+})
+test('notes: words about one panel fold to stay in it', altered('notes', s => { Object.assign(s, { w: 720, h: 150, tips: [], cuts: [{ box: [40, 40, 350, 140] }, { box: [390, 40, 720, 140] }], items: [
+  { k: 'text', x: 40, y: 26, t: 'desktop', s: 'strong' }, { k: 'text', x: 390, y: 26, t: 'mobile', s: 'strong' },
+  ...[[40, 45, 270], [40, 95, 290]].map(([x, y, w], i) => ({ k: 'rect', x, y, w, h: 40, c: 's1', id: 'a:' + i })), ...[[390, 45, 180], [390, 95, 150]].map(([x, y, w], i) => ({ k: 'rect', x, y, w, h: 40, c: 's1', id: 'b:' + i }))],
+  notes: [{ t: 'Nineteen percent more buyers per visitor', say: '', ids: ['b:0'], as: ['mark'] }] }) }), async t => {
+  const [a, z] = await t.eval(`(()=>{const r=document.querySelector('.stage').getBoundingClientRect(),k=r.width/document.querySelector('.main').viewBox.baseVal.width,b=document.querySelector('.markup .callout').getBoundingClientRect();return [(b.left-r.left)/k,(b.right-r.left)/k]})()`)
+  ok(a > 370 && z <= 721, `the words reach from ${a} to ${z}`)
+})
+const GIVEN = altered('notes', s => { Object.assign(s, { h: 120, notes: [], tips: [], items: [{ k: 'rect', x: 20, y: 20, w: 80, h: 40, c: '#eef4ea', id: 'a:0' }, { k: 'rect', x: 120, y: 20, w: 80, h: 40, c: '#cc2222', id: 'a:1' },
+  { k: 'text', x: 20, y: 90, t: 'Opened in August', b: [['Opened in ', 0], ['August', 1]], s: 'label' }] }) })
+const FILLS = `[...document.querySelectorAll('.main .shape, .main .edged')].map(e=>getComputedStyle(e).fill).filter(c=>c!=='none')`
+test('colours: what was given is what is filled, and a pale one keeps an edge to be seen by', GIVEN, async t => {
+  const fills = await t.eval(FILLS)
+  ok(fills.includes('rgb(238, 244, 234)') && fills.includes('rgb(204, 34, 34)'), 'filled with ' + fills)
+  ok(await t.eval(`[...document.querySelectorAll('.main path')].some(e=>{const s=getComputedStyle(e);return s.stroke!=='none'&&parseFloat(s.strokeWidth)>0&&s.fill!=='rgb(204, 34, 34)'})`), 'no edge around the pale one')
+})
+test('text: words in bold stand in the same line as the rest', GIVEN, async t => {
+  is(await t.eval(`[...document.querySelectorAll('.stage text tspan')].map(e=>[e.textContent,+getComputedStyle(e).fontWeight>=600])`), [['Opened in ', false], ['August', true]], 'the words')
+  is(await t.eval(`[...document.querySelectorAll('.stage text')].map(e=>e.textContent)`), ['Opened in August'], 'the line')
 })
 test('empty: no picture and no host leaves an empty page, not an error', { wide: [], narrow: [], data: '', spec: '' }, async t => is(await t.eval(`document.body.innerText.trim()`), '', 'text'))
 
 let failed = 0
 // The program carries its own copy of the page.
+// Two lamps drawn by hand as marks, the second sent as what differs from the first.
+const LAMPS = altered('notes', s => { const at = (i, x, c, more) => [{ k: 'art', pc: 1, x, y: 20, w: 40, h: 60, vb: '-10 -28 20 30', ...more, c, id: 'l:' + i }, { k: 'area', d: `M${x} 20L${x + 40} 20L${x + 40} 80L${x} 80L${x} 20Z`, of: '*', c, id: 'l:' + i, tip: i }]
+  Object.assign(s, { w: 700, h: 120, notes: [], legend: undefined, cuts: undefined, items: [...at(0, 100, 's1', { art: ['g', {}, [['rect', { x: '-1', y: '-14', width: '2', height: '14', fill: '#667788' }], ['circle', { cy: '-20', r: '7', fill: '=own' }]]] }), ...at(1, 300, 's2', { same: 0, set: [[2, { r: '4' }]] })], tips: [['Porch', ['Watt', '7']], ['Cellar', ['Watt', '4']]] }) })
+test('own marks: each in the colour of its row, on dark pages too, only what differs is sent, and one is lit whole', LAMPS, async t => {
+  const seen = `[...document.querySelectorAll('.main .piece circle')].map(e=>[getComputedStyle(e).fill,e.getAttribute('r')])`, light = await t.eval(seen)
+  is(light.map(q => q[1]), ['7', '4'], 'their own size')
+  ok(light[0][0] !== light[1][0] && light.every(q => /^rgb/.test(q[0])), 'their own colour: ' + light)
+  const [x, y] = await t.eval(`(()=>{const r=document.querySelectorAll('.main .piece')[1].getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()`)
+  await t.move(x, y); await t.wait(80)
+  ok((await t.eval(TIP)).startsWith('Cellar'), 'says which: ' + await t.eval(TIP))
+  is(await t.eval(`[...document.querySelectorAll('.over .piece circle')].map(e=>e.getAttribute('r'))`), ['4'], 'the lit one')
+  await t.move(2, 2); await t.theme(true); await t.until(`getComputedStyle(document.documentElement).colorScheme==='dark'`, 'dark'); await t.wait(60)
+  ok((await t.eval(seen)).every((q, i) => q[0] !== light[i][0]), 'the colours of a dark page')
+})
 if (!halves().every(h => readFileSync(at('app/page_text.blood'), 'utf8').includes(h))) { failed++; console.log('FAIL  app/page_text.blood is out of date: run page/build.mjs') }
+// A picture with another one lying on it: a dot of each, close together on both sides of the plate's edge.
+const PLATED = altered('notes', s => Object.assign(s, { w: 700, h: 200, notes: [], legend: undefined, cuts: undefined, tips: [['Behind', ['Load', '4']], ['On top', ['Load', '9']]], items: [{ k: 'dot', x: 392, y: 60, r: 5, c: 's1', id: 'a:0', tip: 0 },
+  { k: 'area', d: 'M400 20L600 20L600 140L400 140L400 20Z', c: 'surface', lay: 1 }, { k: 'dot', x: 440, y: 60, r: 5, c: 's2', id: 'b:0', tip: 1 }] }))
+test('insets: on the plate the pointer reads what is on it, beside the plate what lies under', PLATED, async t => {
+  await t.move(...await spot(t, 408, 60)); await t.wait(200)
+  ok(!(await t.eval(TIP)).startsWith('Behind'), 'on the plate it read what lies outside')
+  await t.move(...await spot(t, 436, 62)); await t.wait(200)
+  ok((await t.eval(TIP)).startsWith('On top'), 'on the plate: ' + await t.eval(TIP))
+  await t.move(...await spot(t, 390, 62)); await t.wait(200)
+  ok((await t.eval(TIP)).startsWith('Behind'), 'beside it: ' + await t.eval(TIP))
+})
+// A line across a bar in a colour of its own, which stays pale on a dark page.
+const PALE = altered('notes', s => Object.assign(s, { w: 700, h: 100, notes: [], legend: undefined, cuts: undefined, tips: [], items: [{ k: 'rect', x: 20, y: 20, w: 400, h: 24, c: '#ffe9b0', id: 'a:0' },
+  { k: 'path', d: 'M300 22V42', c: 'ink', sw: 3, id: 'a:0' }, { k: 'path', d: 'M600 22V42', c: 'ink', sw: 3, id: 'a:1' }] }))
+test('lines: one across a pale bar is dark on a dark page too', PALE, async t => {
+  await t.theme(true); await t.until(`getComputedStyle(document.documentElement).colorScheme==='dark'`, 'dark'); await t.wait(60)
+  const [on, off] = await t.eval(`[...document.querySelectorAll('.main path')].filter(e=>/^M[36]00/.test(e.getAttribute('d'))).map(e=>+getComputedStyle(e).stroke.match(/\\d+/)[0])`)
+  ok(on < 80 && off > 180, `over the bar ${on}, on the page ${off}`)
+})
+// A picture that plays: bars with their numbers, and a drawing with a clock and a count, at six moments.
+const PLAYED = kind => {
+  const scene = (w, i) => ({ w, h: 160, title: 'Playing', sub: 'Hour by hour', tips: [], legend: [], items: kind === 'chart'
+    ? [{ k: 'text', x: 60, y: 44, t: 'Dock', s: 'label', a: 'end' }, { k: 'rect', x: 70, y: 30, w: 30 + i * 30, h: 20, c: 's1', id: 'a' }, { k: 'text', x: 106 + i * 30, y: 44, t: `${i * 17} boats`, s: 'label', id: 'a' }, { k: 'text', x: 0, y: 110, t: `${i * 17}`, s: 'F30' }]
+    : [{ k: 'art', x: 0, y: 0, w: 300, h: 150, vb: '0 0 300 150', art: ['g', {}, [['rect', { x: '0', y: String(120 - i * 12), width: '120', height: '30', fill: '#2f7fd6' }]]], c: 'ink' }, { k: 'text', x: 160, y: 40, t: `${6 + i}:30`, s: 'F20' }, { k: 'text', x: 160, y: 70, t: `${i % 2 ? 'Filling' : 'Emptying'} ${i}.0`, s: 'label', ...(i === 3 ? {} : { tc: 's1' }) }] })
+  const at = w => [{ name: 'Playing', spec: 'bar', made: false, scene: {}, steps: Array.from({ length: 6 }, (_, i) => ({ say: 'Hour by hour', at: `${6 + i}:30`, scene: scene(w, i) })) }]
+  return { wide: at(720), narrow: at(360), data: 'C:/data/dock.csv', spec: 'bar' }
+}
+for (const kind of ['chart', 'drawing']) test(`playing: at every moment the words of a ${kind} are solid, and they are those of the moment on the clock`, PLAYED(kind), async t => {
+  const seen = JSON.parse(await t.eval(`new Promise(done=>{
+    const all=[],end=performance.now()+2600,solid=e=>{let o=1;for(let n=e;n&&n.nodeType===1;n=n.parentNode)o*=+getComputedStyle(n).opacity;return o}
+    document.querySelector('button.play').click()
+    const tick=()=>{all.push([document.querySelector('.clock').textContent,[...document.querySelectorAll('.stage text')].filter(e=>e.textContent&&!e.closest('.over')&&!e.matches('.ghost')).map(e=>[e.textContent,Math.round(solid(e)*100)/100])]);performance.now()<end?requestAnimationFrame(tick):done(JSON.stringify(all))}
+    requestAnimationFrame(tick)})`))
+  const p = PLAYED(kind).wide[0].steps, met = new Set(seen.map(f => f[0]))
+  ok(seen.length > 60 && met.size >= 3, `it didn't play: ${seen.length} frames, ${[...met]}`)
+  for (const [clock, words] of seen) {
+    const q = p.find(s => clock.includes(s.at)); if (!q) throw new Error('the clock says ' + clock)
+    is(words.map(w => w[0]).sort(), q.scene.items.filter(i => i.k === 'text').map(i => i.t).sort(), `the words at ${clock}`)
+    ok(words.every(w => w[1] > 0.95), `faint at ${clock}: ${JSON.stringify(words)}`)
+  }
+}, { calm: false })
+// Three layouts of one chart, told apart by their titles, and what fits the width is on the page.
+const LAID = (() => { const p = fixture('files'), as = (l, w, t) => l.slice(0, 1).map(v => ({ ...v, scene: { ...v.scene, w: v.scene.w < w ? v.scene.w : w, title: t } })); return { ...p, wide: p.wide.map(v => ({ ...v, scene: { ...v.scene, title: 'Wide' } })), middle: as(structuredClone(p.wide), 520, 'Middle'), narrow: p.narrow.map(v => ({ ...v, scene: { ...v.scene, title: 'Narrow' } })) } })()
+for (const [width, want] of [[1000, 'Wide'], [600, 'Middle'], [560, 'Middle'], [390, 'Narrow']]) test(`layouts: a page of ${width} pixels gets its own, ${want}`, LAID, async t => {
+  ok((await t.eval(`document.body.innerText`)).includes(want), 'the title on the page')
+}, { width })
+// A pale grey somebody chose stays paler than the line that matters, on dark paper too.
+const GREYS = altered('notes', s => Object.assign(s, { w: 700, h: 120, notes: [], legend: undefined, cuts: undefined, items: [{ k: 'line', d: 'M10 60L600 60', c: '#c9ced4', w: 1.5 }, { k: 'line', d: 'M10 90L600 90', c: 's1', w: 2.5 }] }))
+test('pale grey: quiet on a dark page as on a light one', GREYS, async t => {
+  await t.theme(true); await t.until(`getComputedStyle(document.documentElement).colorScheme==='dark'`, 'dark'); await t.wait(80)
+  const [grey, main] = await t.eval(`[...document.querySelectorAll('.main path')].map(e=>getComputedStyle(e).stroke).filter(q=>/^rgb/.test(q)).map(q=>q.match(/\\d+/g).slice(0,3).reduce((a,b)=>a+ +b,0))`)
+  ok(grey < 330 && grey < main, `grey ${grey}, line ${main}`)
+})
 const only = process.argv[2], names = tests.filter(t => !only || t.name.includes(only))
 const began = Date.now()
 const queue = [...names.entries()]

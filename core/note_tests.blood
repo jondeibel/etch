@@ -50,7 +50,7 @@ test "a note says what is wrong with it" {
     assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" box").check.contains("what should the `box` go around?")
     assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" to product=Tea").check.contains("starts somewhere")
     assert reply(GOODS, "bar y=product x=sales\nnote \"Big\" where product=Tea to product=Coffee").check.contains("goes to nothing")
-    assert reply(GOODS, "bar x=product y=sales\nnote \"Big\" x=99").check.contains("`99` isn't there: Tea, Milk, Jam, Rice")
+    assert reply(GOODS, "bar x=product y=sales\nnote \"Big\" x=99").check.contains("`x=99` on this `note` is no place on the x axis, which has Tea, Milk, Jam, Rice; write one of these, as in `x=Tea`")
     assert reply(GOODS, "box pack size=sales label=product\nnote \"Big\" x=0..3").check.contains("this picture has none there")
     assert reply(GOODS, "bar y=product x=sales\nnote \"{nope}\" where region=EU").check.contains("no `nope`")
 }
@@ -146,8 +146,8 @@ test "a note draws boxes, circles and arrows on what it is about, in any order a
     // Without words it only draws, and a band is told how far the plot goes.
     let band = marked(TRADE, "${bars}note band where product=Tea")
     assert band.contains("\"t\":\"\"") && band.contains("\"as\":[\"band\"]") && band.contains("\"flat\":1") && band.contains("\"rooms\":[[")
-    // The figure still stands beside the words, and a bare name doesn't.
-    assert band.contains("\"say\":\"Tea: 90, 43% of all\"")
+    // The figure stands beside the words without the name again, and a bare name doesn't.
+    assert band.contains("\"say\":\"90\"")
     assert !marked(PLANT, "box layers\narrow\nnote \"n\" box where name=API").contains("\"say\"")
     // Outside of a note these are still marks.
     assert reply(TRADE, "box size=sales label=product\nnote \"n\" box where product=Tea").check.contains("drew 8 boxes")
@@ -204,4 +204,36 @@ test "notes hold on every kind of picture" {
         let lit = (if a.views[0].steps.len() > 0 { a.views[0].steps[0].scene } else { a.views[0].scene }).split("\"notes\":[")[1].split("\"ids\":[")[1].split("]")[0].clone()
         assert lit != ""
     }
+}
+
+test "notes leave a full chart free, colour what they name, and don't repeat a number" {
+    let full = reply(TRADE, "bar y=product x=share(sales) by=product color=region\nnote \"n\" where product=Tea and region=EU")
+    // Its words stand in room made for them under the bar, never on it.
+    assert full.ok && full.views[0].scene.contains("\"as\":[\"mark\"],\"flat\":1,\"under\":1")
+    let up = reply(TRADE, "bar x=product y=share(sales) by=product color=region\nnote \"n\" where product=Tea and region=EU")
+    assert up.ok && !up.views[0].scene.contains("\"as\":[\"mark\"]")
+    let bars = reply(TRADE, "bar y=product x=sum(sales)\nnote red \"Tea sold 90\" where product=Tea")
+    assert bars.ok && bars.views[0].scene.contains("\"as\":[\"mark\"]") && bars.views[0].scene.contains("\"c\":\"other\"") && !bars.views[0].scene.contains("\"say\":\"90\"")
+    // The same thing keeps its colour in every picture of the page.
+    let page = reply(TRADE, "line x=month y=sum(sales) color=product focus=Tea\nnote red \"n\" where product=Tea and month=2026-01\npart \"In all\"\nbar y=product x=sum(sales) focus=Tea")
+    assert page.ok && !page.views[0].scene.contains("\"c\":\"s1\"")
+    assert reply(TRADE, "bar y=product x=sum(sales) label=x").views[0].scene.contains("\"t\":\"90\"")
+}
+
+test "a page has figures, parts and small print, and says what is in each" {
+    let a = reply(TRADE, "\"Tea carries it\" \"Sales in 2026\"\nstat \"{sum(sales)}\" \"Tea\" \"{count()} orders\" where product=Tea\nstat red \"{sum(sales)}\" \"Rice\" where product=Rice\nbar y=product x=sum(sales)\npart \"By region\" \"The same sales\"\nbar y=region x=sum(sales)\npart beside \"By month\"\nline x=month y=sum(sales)\nfoot \"Without tax.\"")
+    assert a.ok && a.views.len() == 1 && a.check.contains("Figures: Tea 90 (2 orders); Rice 14.") && a.check.contains("Part \"By region\"") && a.check.contains("Part \"By month\"")
+    for t in ["Tea", "By region", "The same sales", "By month", "Without tax.", "90"] { assert a.views[0].scene.contains("\"$t\"") }
+    assert reply(TRADE, "stat \"{sum(sales)}\" \"Sold\"").ok && !reply(TRADE, "stat \"{sum(sales)}\" by=month where sales>1000\nbar y=product x=sum(sales)").ok
+}
+
+test "before and after is grey and a colour that says which way it went" {
+    let rows = "at,ms,v\n"
+    for i in 0..24 { rows.push("$i,${if i < 12 { 100 + i % 3 } else { 300 + i % 3 }},${if i < 12 { "v1" } else { "v2" }}\n") }
+    let a = reply(rows, "line x=at y=ms color=v")
+    assert a.ok && a.check.contains("Average of v1 → v2, drawn as thick lines: 101 → 301.") && a.views[0].scene.contains("\"bad\"") && a.views[0].scene.contains("\"past\"") && a.views[0].scene.contains("Thick lines are averages.")
+    // What climbs all the way has no level.
+    let climbs = "at,ms,v\n"
+    for i in 0..24 { climbs.push("$i,${i * 10},${if i < 12 { "v1" } else { "v2" }}\n") }
+    assert !reply(climbs, "line x=at y=ms color=v").check.contains("thick lines")
 }

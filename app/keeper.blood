@@ -1,0 +1,214 @@
+/// `etch keeper`: a process of its own that starts the hidden browser, ends it and clears up after it, whatever becomes of the server.
+/// The browser talks through the keeper's own stdin and stdout, so it opens no port. It ends by itself when these are shut, and one that doesn't is ended.
+namespace app
+
+/// The parts of Windows that hand two pipes to a program and make sure that none of its children outlive it. The other systems do this in a shell.
+extern service Win {
+    fn std_handle(which: i32) -> u64 = "GetStdHandle"
+    fn share(handle: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation"
+    fn new_job(safety: u64, name: u64) -> u64 = "CreateJobObjectW"
+    fn limit_job(job: u64, class: i32, @ptr info: [u8], len: u32) -> i32 = "SetInformationJobObject"
+    fn start(app: u64, @ptr mut line: [u16], safety: u64, thread_safety: u64, inherit: i32, flags: u32, env: u64, folder: u64, @ptr how: [u8], @ptr mut made: [u8]) -> i32 = "CreateProcessW"
+    fn into_job(job: u64, process: u64) -> i32 = "AssignProcessToJobObject"
+    fn go(thread: u64) -> u32 = "ResumeThread"
+    fn wait(handle: u64, ms: u32) -> u32 = "WaitForSingleObject"
+    fn end_job(job: u64, code: u32) -> i32 = "TerminateJobObject"
+    fn end(process: u64, code: u32) -> i32 = "TerminateProcess"
+    fn server(rights: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn shut(handle: u64) -> i32 = "CloseHandle"
+    fn times(process: u64, @ptr mut born: [u8], @ptr mut died: [u8], @ptr mut kernel: [u8], @ptr mut user: [u8]) -> i32 = "GetProcessTimes"
+    fn drop_key(root: u64, @ptr path: [u16]) -> i32 = "RegDeleteTreeW"
+}
+
+/// The file in a profile that says whose it is, and by its age when it was last used. The server takes it away when it is done with the browser.
+pub const MARK: str = "etch.txt"
+/// The file in a profile that says which browser was started with it.
+priv const USED: str = "etch-browser.txt"
+/// Nobody drew for so long: the browser closes and starts anew when it is wanted.
+priv const IDLE_NS: i64 = 120_000_000_000
+/// How long a browser may take to end by itself once nobody talks to it.
+priv const GRACE: u64 = 4
+priv const TICK_MS: u32 = 250
+/// The name of a profile: this, the process of its server, when it was made in milliseconds, and a number.
+pub const PROFILE: str = "etch-browser-"
+/// A profile of a server that runs, but that nobody used for so long, lost its keeper. One that lives ends its browser far earlier.
+priv const LEFT_NS: i64 = 900_000_000_000
+
+/// Runs until the browser has ended, by itself or by force, and its profile is gone.
+pub fn keep_browser(browser: str, profile: str, server: u64, page_args: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, Win } {
+    let _ = try std.sys.write_text("$profile/$USED", browser)
+    if std.os.target() is .Windows { on_windows(browser, profile, server, page_args) } else { on_unix(browser, profile, server, page_args) }
+    forget(profile, browser)
+    // A file may be held for a moment longer.
+    for _ in 0u64..120 {
+        let gone = try { std.sys.Fs.remove_tree(profile)?; true } catch { _ => false }
+        if gone { return }
+        std.sys.Clock.sleep(std.time.millis(250))
+    }
+}
+
+priv fn idle(profile: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let used = try { std.sys.Fs.stat("$profile/$MARK")?.modified.ns } catch { _ => return true }
+    std.sys.Clock.wall().ns - used > IDLE_NS
+}
+
+/// One argument in quotes. None of these has a quote in it or ends in a backslash.
+priv fn in_quotes(a: str) -> str { "\"$a\"" }
+priv fn put(mut b: [u8], at: u64, len: u64, x: u64) { let v = x; for i in 0..len { b[at + i] = (v % 256).to_u8(); v = v / 256 } }
+priv fn taken(b: [u8], at: u64) -> u64 { let v: u64 = 0; for i in 0u64..8 { v = v * 256 + b[at + 7 - i].to_u64() }; v }
+
+priv fn on_windows(browser: str, profile: str, server: u64, page_args: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, Win } {
+    if !(std.os.target() is .Windows) { return }
+    let (from, to) = (Win.std_handle(-10), Win.std_handle(-11))
+    if Win.share(from, 1, 1) == 0 || Win.share(to, 1, 1) == 0 { return }
+    let words: Vec<str> = [in_quotes(browser.replace("/", "\\")), "--remote-debugging-pipe", "--remote-debugging-io-pipes=$from,$to"]
+    for a in page_args { words.push(in_quotes(a)) }
+    let line = std.utf16.utf8_to_utf16(std.text.join(words, " "))
+    line.push(0)
+    // A STARTUPINFO of nothing but its size, and room for a PROCESS_INFORMATION.
+    let how: Vec<u8> = Vec.filled(104, 0)
+    put(mut how.view_of_mut(), 0, 4, 104)
+    let made: Vec<u8> = Vec.filled(24, 0)
+    // JOBOBJECT_EXTENDED_LIMIT_INFORMATION with KILL_ON_JOB_CLOSE: should the keeper itself be ended, the browser goes with it.
+    let limits: Vec<u8> = Vec.filled(144, 0)
+    put(mut limits.view_of_mut(), 16, 4, 0x2000)
+    let job = Win.new_job(0, 0)
+    if job == 0 || Win.limit_job(job, 9, limits.view_of(), 144) == 0 { return }
+    let temp = profile[0..profile.len() - file_name(profile).len() - 1].clone()
+    // Suspended until it is in the job, and without a window.
+    if Win.start(0, mut line.view_of_mut(), 0, 0, 1, 0x0800_0004, 0, 0, how.view_of(), mut made.view_of_mut()) == 0 { let _ = Win.shut(job); return }
+    let (process, thread) = (taken(made.view_of(), 0), taken(made.view_of(), 8))
+    if Win.into_job(job, process) == 0 { let _ = Win.end(process, 1) }
+    let _ = Win.go(thread)
+    let _ = Win.shut(thread)
+    // Only the browser holds the pipes from here on, so the server hears at once when it ends.
+    let _ = Win.shut(from)
+    let _ = Win.shut(to)
+    // Asking the pipe itself would wait for the browser, which always reads from it.
+    let owner = Win.server(0x10_0000, 0, server.to_u32())
+    let left = GRACE
+    let _ = sweep_profiles(temp, file_name(profile), server)
+    while Win.wait(process, TICK_MS) != 0 {
+        // A server that can't be found any more died before this one was up.
+        if left == GRACE && owner != 0 && Win.wait(owner, 0) != 0 && !idle(profile) { continue }
+        left -= 1
+        if left == 0 { break }
+    }
+    let _ = Win.end_job(job, 1)
+    if owner != 0 { let _ = Win.shut(owner) }
+    let _ = Win.wait(process, 5000)
+    let _ = Win.shut(process)
+    let _ = Win.shut(job)
+}
+
+/// Whether nobody holds the other end of stdin any more. Nothing is read, since it belongs to the browser.
+priv fn hung_up() -> bool needs { std.os.Libc } {
+    let none = std.os.PollFd { fd: -1, events: 0, revents: 0 }
+    let all = std.os.PollBatch { items: [none; 16] }
+    all.items[0] = std.os.PollFd { fd: 0, events: 0, revents: 0 }
+    let n = std.os.Libc.poll(mut all, std.ffi.CNfds.from_u64(1), 0) catch { _ => return false }
+    n > 0 && (all.items[0].revents & std.os.POLLHUP) != 0
+}
+
+priv fn on_unix(browser: str, profile: str, server: u64, page_args: [str]) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, Win } {
+    if std.os.target() is .Windows { return }
+    let c = std.sys.command("/bin/sh")
+    c.args = ["-c", "exec \"$$0\" \"$$@\" 3<&0 4>&1 </dev/null >/dev/null", browser.clone(), "--remote-debugging-pipe"]
+    for a in page_args { c.args.push(a.clone()) }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Null, own_group: true, reset_sigpipe: true }) catch { _ => return }
+    // Only the browser writes from here on, so the server hears at once when it ends.
+    std.os.close_quiet(std.os.from_raw(1))
+    let left = GRACE
+    let _ = sweep_profiles(profile[0..profile.len() - file_name(profile).len() - 1], file_name(profile), server)
+    while true {
+        let ended = child.wait_within(TICK_MS.to_u64() * 1_000_000) catch { _ => .None }
+        if ended.is_some() { break }
+        if left == GRACE && !hung_up() && !idle(profile) { continue }
+        left -= 1
+        if left == 0 { break }
+    }
+    child.abort()
+}
+
+/// Whose a profile is and when it was made, from its name: the process and the milliseconds.
+pub fn made_by(name: str) -> Option<(u64, u64)> {
+    if !name.starts_with(PROFILE) { return .None }
+    let rest = name[PROFILE.len()..name.len()].clone()
+    let p: Vec<str> = [q.clone() for q in rest.split("-")]
+    if p.len() != 3 { return .None }
+    let pid = std.num.parse_u64(p[0]) catch { _ => return .None }
+    let at = std.num.parse_u64(p[1]) catch { _ => return .None }
+    .Some((pid, at))
+}
+
+/// Clears up after a crash: every profile whose server is gone. `mine` is in use, and anything else of its server has lost its keeper. False when something is still held.
+pub fn sweep_profiles(temp: str, mine: str, server: u64) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, Win } {
+    let all = std.sys.Fs.list(temp) catch { _ => return true }
+    let clean = true
+    let now = std.sys.Clock.wall().ns
+    for e in all {
+        if e.name == mine { continue }
+        let .Some(who) = made_by(e.name) else { continue }
+        let path = "$temp/${e.name}"
+        // Swept beside a server that runs, its newest folder is the one its browser is just starting in.
+        if who.0 == server && mine == "" && still_runs(who.0, who.1) { continue }
+        if who.0 != server && still_runs(who.0, who.1) {
+            let used = try { std.sys.Fs.stat("$path/$MARK")?.modified.ns } catch { _ => (try { std.sys.Fs.stat(path)?.modified.ns } catch { _ => continue }) }
+            if now - used < LEFT_NS { continue }
+        }
+        forget(path, std.sys.Fs.read_text("$path/$USED") catch { _ => "" })
+        if (try std.sys.Fs.remove_tree(path)) is .Err(_) { clean = false }
+    }
+    clean
+}
+/// The same as a process of its own, which has the time to wait until a browser that is just ending lets go of its files.
+pub fn sweep_all(temp: str, server: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, Win } {
+    for _ in 0u64..60 { if sweep_profiles(temp, "", server) { return }; std.sys.Clock.sleep(std.time.millis(500)) }
+}
+
+/// Whether the process that made something at `at`, in milliseconds, still runs. Another program that has its number by now started later than that.
+priv fn still_runs(pid: u64, at: u64) -> bool needs { std.sys.Process, std.sys.Clock, Win } {
+    if std.os.target() is .Windows {
+        let p = Win.server(0x10_1000, 0, pid.to_u32())
+        if p == 0 { return false }
+        let (born, died, kernel, user): (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) = (Vec.filled(8, 0), Vec.filled(8, 0), Vec.filled(8, 0), Vec.filled(8, 0))
+        let known = Win.times(p, mut born.view_of_mut(), mut died.view_of_mut(), mut kernel.view_of_mut(), mut user.view_of_mut()) != 0
+        let there = Win.wait(p, 0) != 0
+        let _ = Win.shut(p)
+        // Counted from 1601 in tenths of a microsecond.
+        return there && (!known || taken(born.view_of(), 0) / 10_000 <= at + 11_644_473_600_000)
+    }
+    let c = std.sys.command("ps")
+    c.args = ["-o", "etime=", "-p", "$pid"]
+    let said = std.sys.Process.run(c) catch { _ => return true }
+    if said.stdout.trim() == "" { return false }
+    std.sys.Clock.wall().ns / 1_000_000 - (seconds_in(said.stdout.trim()) * 1000).to_i64() <= at.to_i64() + 1500
+}
+/// `2-03:04:05`, `03:04:05` or `04:05` as `ps` writes how long a process has run.
+pub fn seconds_in(t: str) -> u64 {
+    let days: u64 = 0
+    let rest = t.clone()
+    if (try t.find("-")) is .Ok(i) { days = std.num.parse_u64(t[0..i]) catch { _ => 0 }; rest = t[i + 1..t.len()].clone() }
+    let n: u64 = 0
+    for p in rest.split(":") { n = n * 60 + (std.num.parse_u64(p) catch { _ => 0 }) }
+    days * 86_400 + n
+}
+
+/// Where a browser keeps its signs of a profile in the registry of Windows. One that isn't in its usual folder may be any of the three.
+pub fn signs_of(browser: str) -> Vec<str> {
+    let path = browser.replace("\\", "/").lower()
+    let all = [("google/chrome/", "Google\\Chrome"), ("bravesoftware/brave-browser/", "BraveSoftware\\Brave-Browser"), ("chromium/", "Chromium")]
+    for (folder, key) in all { if path.contains("/${folder}application/") { return ["Software\\$key\\PreferenceMACs"] } }
+    ["Software\\$key\\PreferenceMACs" for (_, key) in all]
+}
+/// Takes away what the browser wrote into the registry about this profile. It stands under the name of the profile, so nothing of a person's is touched.
+priv fn forget(profile: str, browser: str) needs { Win } {
+    if !(std.os.target() is .Windows) || made_by(file_name(profile)).is_none() { return }
+    for at in signs_of(browser) {
+        let key = std.utf16.utf8_to_utf16("$at\\${file_name(profile)}")
+        key.push(0)
+        // HKEY_CURRENT_USER
+        let _ = Win.drop_key(0xFFFF_FFFF_8000_0001, key.view_of())
+    }
+}
+priv fn file_name(path: str) -> str { let from: u64 = 0; for i in 0..path.len() { let b = path.byte(i); if b == '/' || b == '\\' { from = i + 1 } }; path[from..path.len()].clone() }

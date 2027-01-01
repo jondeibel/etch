@@ -1,0 +1,141 @@
+/// What was clearly meant is drawn and told, and what could mean two things is still refused.
+namespace core
+
+priv const STALLS: str = "shop,town,kind,opened,wait_time_min,price,visits\nA,Old Town,\"Tea, green\",2024-01-05,5,8.3,10\nB,Old Town,Coffee 10% off,2024-02-07,7,9.1,20\nC,Hill,\"Tea, green\",2024-03-09,9,7.5,30\nD,Hill,Coffee 10% off,2024-04-11,4,6,25\nE,Hill,Vega-Lite,2024-05-11,6,5,22\nF,Hill,🍵 Matcha,2024-06-11,6,5,12\n"
+priv fn stalls() -> data.Data { data.read(STALLS, "stalls.csv") ?? data.Data { sets: [], notes: [] } }
+/// The text as it was read, with ` | ` between its lines, or `NO` when it is refused all the same.
+priv fn as_read(spec: str) -> str { let m = draw_meant(stalls(), spec, 660.0); if m.answer.ok { m.spec.replace("\n", " | ") } else { "NO ${m.answer.check}" } }
+priv fn took_it(spec: str) -> str { std.text.join(draw_meant(stalls(), spec, 660.0).took, "; ") }
+
+test "a name of several words may stand before its colour without quotes" {
+    let bar = "bar y=shop x=visits color=kind"
+    for (spec, want) in [
+        ("$bar Tea, green=red Coffee 10% off=grey", "$bar \"Tea, green\"=red \"Coffee 10% off\"=grey")
+        ("$bar\nTea, green=red Coffee 10% off=grey Vega-Lite=blue", "$bar | style \"Tea, green\"=red \"Coffee 10% off\"=grey \"Vega-Lite\"=blue")
+        ("$bar\nstyle night Vega-Lite=blue, 🍵 Matcha=green", "$bar | style night \"Vega-Lite\"=blue \"🍵 Matcha\"=green")
+        ("bar y=shop x=visits color=town Old Town=grey Hill=#8aa", "bar y=shop x=visits color=town \"Old Town\"=grey Hill=#8aa")
+        ("bar y=shop x=visits color=if(visits>15,\"Busy, over 15\",\"Quiet\") Busy, over 15=red Quiet=grey", "bar y=shop x=visits color=if(visits>15,\"Busy, over 15\",\"Quiet\") \"Busy, over 15\"=red Quiet=grey")
+        ("bar y=town x=visits Old Town=grey", "bar y=town x=visits | style \"Old Town\"=grey")
+    ] { assert as_read(spec) == want }
+    assert took_it("$bar Tea, green=red").contains("\"Tea, green\" is a name")
+    // `Old Hill` isn't there and `Hill` is, so nobody knows which of them is meant.
+    assert as_read("bar y=shop x=visits color=town Old Hill=red").starts_with("NO")
+    // What works is read as ever.
+    assert took_it("bar y=shop x=visits color=town Hill=red") == "" && took_it("$bar\nOld Town=grey") == ""
+}
+
+test "quotes with a backslash are quotes, and in words they are quotation marks" {
+    let bar = "bar y=shop x=visits"
+    assert as_read("\"{avg(price) where town=\\\"Old Town\\\"} there\" \"They call it \\\"old\\\" town\"\n$bar") == "\"{avg(price) where town=\"Old Town\"} there\" \"They call it “old” town\" | $bar"
+    assert as_read("\\\"Title\\\" \\\"Below\\\"\n$bar") == "\"Title\" \"Below\" | $bar"
+}
+
+test "a figure in words may have a bracket too few, a value of several words and the name of its table" {
+    let bar = "bar y=shop x=visits"
+    for (words, want) in [
+        ("{round(avg(price) where town=Hill)}", "{round(avg(price) where town=Hill)}")
+        ("{avg(price where town=Hill}", "{avg(price where town=Hill)}")
+        ("{avg(price) where town=Old Town and visits>10}", "{avg(price) where town=\"Old Town\" and visits>10}")
+        ("{avg(stalls.price)} for {count(stalls)}", "{avg(stalls.price)} for {count()}")
+    ] { assert as_read("\"$words\"\n$bar") == "\"$want\" | $bar" }
+    // A bracket that could stand in two places is asked for.
+    for words in ["{round(sum(visits where town=Hill)/sum(visits)}", "{sum(visits where town=Hill)/sum(visits}", "{round(avg(price) where town=Hill}", "{sum(visits where visits>10 / 2}", "{avg(price) where town=Older Town}", "{avg(shops.weight)}", "{avg(prise)}", "It is {prise} there"] { assert as_read("\"$words\"\n$bar").starts_with("NO") }
+}
+
+test "a table that isn't there is the only one there is" {
+    assert as_read("sales bar y=shop x=visits\nsales rule x=20") == "stalls bar y=shop x=visits | stalls rule x=20"
+    let two = data.read("{\"boxes\":[{\"id\":\"a\"},{\"id\":\"b\"}],\"links\":[{\"from\":\"a\",\"to\":\"b\"}]}", "two.json") ?? data.Data { sets: [], notes: [] }
+    assert draw_meant(two, "boxes box layers label=id\ncalls arrow", 660.0).spec.contains("links arrow") && !draw_meant(two, "parts box layers label=id", 660.0).answer.ok
+    // A value or a column in front of a mark may mean only its rows.
+    for spec in ["Hill bar y=shop x=visits", "hill bar y=shop x=visits", "Old bar y=shop x=visits", "price bar y=shop x=visits"] { assert as_read(spec).starts_with("NO") }
+    assert as_read("Hill bar y=shop x=visits").contains("`Hill` is in `town`: for its rows end the line with `where town=\"Hill\"`")
+    // With a table made on the page there are two.
+    assert as_read("set busy = stalls where visits>15\nsales bar y=shop x=visits").starts_with("NO")
+}
+
+test "columns are known by another form of their words, never by another number or a word less" {
+    for (asked, want) in [("wait_minutes", "wait_time_min"), ("opening", ""), ("date", "opened"), ("vists", ""), ("prise", ""), ("shops.price", "price"), ("floor_price", ""), ("wait_mins", "wait_time_min")] {
+        let got = as_read("dot y=shop x=$asked")
+        if want == "" { assert got.starts_with("NO") } else { assert got == "dot y=shop x=$want" }
+    }
+    let years = data.read("shop,sales_2024,arrived_at,income\nA,1,2024-01-02,3\nB,2,2024-02-03,4\n", "y.csv") ?? data.Data { sets: [], notes: [] }
+    assert !draw_meant(years, "bar y=shop x=sales_2025", 660.0).answer.ok && !draw_meant(years, "bar y=shop x=incoming", 660.0).answer.ok
+}
+
+test "keys, functions and marks with a slip, or as another program calls them" {
+    for (spec, want) in [
+        ("bar y=shop x=visits lable=visits", "bar y=shop x=visits label=visits")
+        ("bar y=town x=averge(visits)", "bar y=town x=average(visits)")
+        ("barh y=shop x=visits", "bar y=shop x=visits")
+        ("scatter x=visits y=price", "dot x=visits y=price")
+        ("bar y=shop x=visits, color=town", "bar y=shop x=visits color=town")
+        ("bar(y=shop, x=visits)", "bar y=shop x=visits")
+        ("- bar y=shop x=visits", "bar y=shop x=visits")
+        ("bar y=shop x=visits title=\"Visits\"", "bar y=shop x=visits \"Visits\"")
+        ("title 'Visits by shop'\nbar y=shop x=visits", "\"Visits by shop\" | bar y=shop x=visits")
+        ("bar y=shop x=visits\nannotate \"Most\" where shop=C", "bar y=shop x=visits | note \"Most\" where shop=C")
+        ("bar y=shop x=visits color=town color=town", "bar y=shop x=visits color=town")
+        ("bar x=town y=avg(visits", "bar x=town y=avg(visits)")
+        ("bar x=town y=avg(visits))", "bar x=town y=avg(visits)")
+        ("bar y=shop x=visits where town=\"Old Town", "bar y=shop x=visits where town=\"Old Town\"")
+        ("style paper=auto ink=auto\nbar y=shop x=visits", " | bar y=shop x=visits")
+        ("stalls bar y=shop x=visits\nstalls \"Visits by shop\" \"in a week\"", "stalls bar y=shop x=visits \"Visits by shop\" \"in a week\" | ")
+        ("bar y=town x=stdev(visits)", "bar y=town x=stdev(visits)")
+    ] { assert as_read(spec) == want }
+    // Two readings, so neither is taken.
+    for spec in ["bar y=shop x=visits color=town color=kind", "bar x=shop y=visits x=town", "bar x=town y=round(avg(visits", "bar x=shop y=pay(visits)", "bar y=shop x=visits limit 3"] { assert as_read(spec).starts_with("NO") }
+}
+
+test "what can be put right is, also when something else is still wrong" {
+    let m = draw_meant(stalls(), "bar y=shop x=visits color=town Old Town=grey\nrule x=weight", 660.0)
+    assert !m.answer.ok && m.spec.starts_with("bar y=shop x=visits color=town \"Old Town\"=grey\n") && m.took.len() == 1 && m.answer.check.contains("line 2: ")
+}
+
+test "a column without rows beside it doesn't take the picture away" {
+    // Bars that stand up lie down for it, and one line has one figure.
+    assert as_read("bar x=shop y=visits\ncolumn \"{avg(price)}\" \"Price\"") == "bar y=shop x=visits | column \"{avg(price)}\" \"Price\""
+    assert as_read("line x=opened y=visits\ncolumn \"{avg(price)}\" \"Price\"") == "line x=opened y=visits | stat \"{avg(price)}\" \"Price\""
+    let m = draw_meant(stalls(), "bar x=month(opened) y=sum(visits)\ncolumn \"{avg(price)}\" \"Price\"", 660.0)
+    assert m.answer.ok && m.gone.len() == 1 && m.gone[0].starts_with("left out the `column`, which stand")
+    // Words that need more height at the ends of lines get it.
+    let rows: Vec<str> = []
+    for t in 0u64..8 { for k in ["Ash", "Birch", "Cedar", "Elm", "Fir", "Oak"] { rows.push("2024-0${t + 1}-01,$k,${t * 3 + k.len() * 7}") } }
+    let woods = data.read("day,wood,n\n${std.text.join(rows, "\n")}\n", "woods.csv") ?? data.Data { sets: [], notes: [] }
+    let tall = draw_meant(woods, "line x=day y=avg(n) color=wood\ncolumn \"{avg(n)}\" \"Mean\"\ncolumn \"{max(n)}\" \"Most\"\ncolumn \"{min(n)}\" \"Least\"", 660.0)
+    assert tall.answer.ok && tall.gone.len() == 0 && tall.took.len() == 1 && tall.took[0].contains("`high=")
+}
+
+test "a whole line behind a number takes the place of that line, and less changes only what it names" {
+    let base = "\"Sales\" \"By town\"\nbar y=region x=sum(sales) color=product \"Sales\" \"euros\"\nnote \"Most\" where region=EU\npart \"Costs\"\nbar y=region x=sum(cost)"
+    assert after(base, "2: bar y=product x=sum(cost)") == base.replace("\n", " | ").replace("bar y=region x=sum(sales) color=product \"Sales\" \"euros\"", "bar y=product x=sum(cost)")
+    assert after(base, "2: color=year").contains("bar y=region x=sum(sales) color=year \"Sales\" \"euros\"") && after(base, "2: line").contains("line y=region x=sum(sales) color=product")
+    assert after(base, "3: note red \"Least\" where region=US").contains("| note red \"Least\" where region=US |") && after(base, "3: \"Largest\"").contains("| note \"Largest\" where region=EU |")
+    // Even one that can't be read goes in, and is told of when it is drawn.
+    assert after(base, "2: bar y=region x=sum(sales) color=product Green, tea=red").contains("| bar y=region x=sum(sales) color=product Green, tea=red |")
+    // One number off, but only one line is drawn just so.
+    assert after(base, "4: bar y=region x=sum(cost) color=product").ends_with("part \"Costs\" | bar y=region x=sum(cost) color=product") && told_after(base, "4: bar y=region x=sum(cost) color=product").contains("so this is line 5")
+    assert after(base, "4: cell x=year y=region").starts_with("NO line 4 is `part`")
+    assert after(base, "3:") == after(base, "-3") && told_after(base, "3:").contains("takes line 3 out")
+}
+
+test "a new title may follow one with quotes in its figures" {
+    let base = "\"Teas\" \"{sum(sales) where product=\"Tea\"} of tea\"\nbar y=region x=sum(sales)"
+    assert after(base, "\"Tea\" \"More of it\"") == "\"Tea\" \"More of it\" | bar y=region x=sum(sales)"
+}
+
+test "a name with a slip is never another column, and words that change a meaning are asked about" {
+    let d = data.read("town,units_on,units_off,price_target,price_eur,sales\nHill,1,2,3,4,5\nVale,2,3,4,5,6\n", "u.csv") ?? data.Data { sets: [], notes: [] }
+    for name in ["units_in", "units", "sale_plan", "towm"] { assert !draw_meant(d, "bar y=town x=$name", 660.0).answer.ok }
+    assert draw_meant(d, "bar y=town x=units_in", 660.0).answer.check.contains("Did you mean `units_on`?")
+    // The only target there is, whatever it is a target of.
+    assert draw_meant(d, "bar y=town x=target", 660.0).took.contains("`target` is `price_target`")
+    let one = data.read("town,price_target\nHill,3\nVale,4\n", "u.csv") ?? data.Data { sets: [], notes: [] }
+    assert !draw_meant(one, "bar y=town x=price", 660.0).answer.ok
+    let two = data.read("town,price_eur\nHill,3\nVale,4\n", "u.csv") ?? data.Data { sets: [], notes: [] }
+    assert draw_meant(two, "bar y=town x=price", 660.0).took.contains("`price` is `price_eur`")
+}
+
+test "a price in another money than its name says is told" {
+    assert took_it("\"Tea at {avg(price)} ct\"\nbar y=shop x=visits") == "`price` is in ¢, as the words beside its figure say"
+    assert took_it("\"Tea at {avg(price)}\"\nbar y=shop x=visits") == ""
+}

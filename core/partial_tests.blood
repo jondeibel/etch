@@ -1,0 +1,84 @@
+/// A month that has only begun is no low month.
+namespace core
+
+/// Every day from `from` on sells `n + i % 3`, for `days` days and three stalls.
+priv fn stall_days(from: f64, days: u64) -> str {
+    let out = "day,stall,sold\n"
+    for i in 0..days { for (k, s) in [(0u64, "Harbour"), (1u64, "Mill"), (2u64, "Lark")] { out.push("${iso_day(from + i.to_f64() * DAY)},$s,${20u64 + k * 9u64 + i % 3u64}\n") } }
+    out
+}
+
+test "a last month that has only begun decides nothing, and is dashed or pale with its last day" {
+    let t = stall_days(ms_of(2025, 1, 1), 160)
+    let a = reply(t, "line x=bin(day,month) y=sum(sold)")
+    assert a.ok && a.check.contains("Jun 2025 (to Jun 9) is only partly in the data, so it is drawn dashed and not compared above.")
+    assert a.check.contains("Jan 2025 to") && a.check.contains("in May 2025") && !a.check.contains("down 7") && !a.check.contains("low 8")
+    assert a.views[0].scene.contains("\"dash\"") && a.views[0].scene.contains("\"to Jun 9\"")
+    let b = reply(t, "bar x=bin(day,month) y=sum(sold)")
+    assert b.check.contains("drawn pale") && b.check.contains("Feb 2025 is lowest at") && b.views[0].scene.contains("\"to Jun 9\"")
+    // What there is in all still counts every row.
+    let all: u64 = 0
+    for i in 0u64..160 { all += 87u64 + i % 3u64 * 3u64 }
+    assert b.check.contains("${number(all.to_f64())} in all") && !b.check.contains("of it shown")
+    assert reply(t, "area x=bin(day,month) y=sum(sold) color=stall").check.contains("is only partly in the data, so it is marked")
+    // Weeks and years, and a first one that begins late.
+    let c = reply(stall_days(ms_of(2025, 1, 8), 75), "bar x=bin(day,week) y=count()")
+    assert c.check.contains("Jan 6, 2025 (from Jan 8)") && !c.check.contains("Jan 6, 2025 is lowest")
+    assert reply(stall_days(ms_of(2022, 1, 1), 1200), "line x=year(day) y=sum(sold)").check.contains("2025 (to Apr 14) is only partly")
+}
+
+test "whole months, averages and a filter of one's own are left as they are" {
+    let whole = stall_days(ms_of(2025, 1, 1), 151)
+    assert !reply(whole, "line x=bin(day,month) y=sum(sold)").check.contains("only partly")
+    let t = stall_days(ms_of(2025, 1, 1), 160)
+    // An average of nine days can stand beside one of thirty.
+    assert !reply(t, "line x=bin(day,month) y=avg(sold)").check.contains("only partly")
+    // Workdays alone: a month that ends on a Sunday is over with its last Friday.
+    let work = "day,sold\n"
+    for i in 0u64..150 { let d = ms_of(2025, 1, 1) + i.to_f64() * DAY; if (i + 2) % 7 < 5 { work.push("${iso_day(d)},10\n") } }
+    assert !reply(work, "bar x=bin(day,month) y=sum(sold)").check.contains("only partly")
+    // Dates that are months already say nothing about their days.
+    assert !reply(swinging_months(3), "line x=at y=kwh").check.contains("only partly")
+}
+
+test "with fewer than two whole months nothing is claimed about a rise or a fall" {
+    let a = reply(stall_days(ms_of(2025, 1, 15), 40), "line x=bin(day,month) y=sum(sold)")
+    assert a.check.contains("nothing can be said about a rise or a fall") && !a.views[0].scene.contains("%")
+    // The figures are there to read, and none is called highest or down.
+    for m in ["line", "bar", "area"] { let b = reply(stall_days(ms_of(2025, 1, 15), 40), "$m x=bin(day,month) y=sum(sold)").check; assert b.contains(" in all.") && b.contains("Every value") && !b.contains("highest") && !b.contains(", down ") && !b.contains(", up ") }
+}
+
+test "a page to send says the same about a month that has only begun" {
+    let d = try { data.read(stall_days(ms_of(2025, 1, 1), 160), "stalls")? } catch { _ => data.Data { sets: [], notes: [] } }
+    for spec in ["line x=bin(day,month) y=sum(sold)", "bar x=bin(day,month) y=sum(sold)"] {
+        let (open, sent) = (draw(d, spec, 720.0, ""), draw(to_send(d), spec, 720.0, ""))
+        assert sent.views[0].scene.contains("\"to Jun 9\"")
+        assert open.views[0].scene.contains("up ") == sent.views[0].scene.contains("up ") && !sent.views[0].scene.contains("down ")
+    }
+}
+
+test "a figure of a month that has only begun has its last day under it, and one that compares it is told" {
+    let t = stall_days(ms_of(2025, 1, 1), 160)
+    let a = reply(t, "stat \"{sum(sold)}\" \"June\" where day=2025-06\nline x=day y=sum(sold)")
+    assert a.ok && a.check.contains("(to Jun 9).") && !a.check.contains("Look: line 1")
+    assert !reply(t, "stat \"{sum(sold)}\" \"May\" where day=2025-05\nline x=day y=sum(sold)").check.contains("(to ")
+    assert reply(t, "bar y=stall x=sum(sold)\ncolumn \"{sum(sold)}\" \"June\" where day=2025-06").check.contains("Column June (to Jun 9):")
+    // A table of months knows which of them is short, and so does everything drawn from it.
+    let made = "set m = etch month=bin(day,month) sold=sum(sold)\n"
+    let name = try { data.read(t, "x")? } catch { _ => data.Data { sets: [], notes: [] } }
+    let whole = made.replace("etch", name.sets[0].name)
+    let line = draw(name, "${whole}m line x=month y=sold", 720.0, "")
+    assert line.check.contains("Jun 2025 (to Jun 9) is only partly") && line.check.contains("in May 2025")
+    let b = draw(name, "${whole}stat \"{round((last(sold)/first(sold)-1)*100)}%\" \"Change\"\nm line x=month y=sold", 720.0, "")
+    assert b.check.contains("takes in Jun 2025, which the data covers only to Jun 9") && b.check.contains("where month!=2025-06")
+    let c = draw(name, "${whole}stat \"{round((last(sold)/first(sold)-1)*100)}%\" \"Change\" where month!=2025-06\nm line x=month y=sold", 720.0, "")
+    assert !c.check.contains("takes in") && !c.check.contains("Change -7")
+    // The last month alone is what it is.
+    let last = draw(name, "${whole}stat \"{last(sold)}\" \"Last month\"\nm line x=month y=sold", 720.0, "")
+    assert last.check.contains("(to Jun 9)") && !last.check.contains("takes in")
+}
+
+test "a distance from another is told over whole months, and the short one is marked" {
+    let a = reply(stall_days(ms_of(2025, 1, 1), 160), "bar x=bin(day,month) y=sum(sold) color=stall vs=Mill where stall!=Lark")
+    assert a.ok && a.check.contains("Jun 2025 (to Jun 9) is only partly") && !a.check.contains("biggest step")
+}

@@ -1,0 +1,616 @@
+/// What `rank`, `share`, `cum`, `change` and `prev` compare. The code below follows this table, and page/check/sweep_rule.mjs checks every cell of it against sums of its own.
+///
+/// Time is dates, years, clock times and words of time: Jan, Mon, Q1, Week 1, 2022/23. Lines are what colour, `by=` or, without those, panels tell apart. Rows at one spot are added up first, or averaged where they don't add up.
+///
+/// | in a picture of            | rank: 1 is the highest of     | share: part of the total of     | cum, change, prev: along                             |
+/// |----------------------------|-------------------------------|---------------------------------|------------------------------------------------------|
+/// | several lines over time    | the lines at the same time    | all lines at the same time      | its own line, from its first                         |
+/// | one line over time         | all times                     | all times                       | the line                                             |
+/// | a heatmap of time and name | the names at the same time    | all names at the same time      | the time, for each name                              |
+/// | a heatmap of time and time | all cells                     | all cells                       | one stretch where years or dates tell the order, else the finer within each coarser |
+/// | a heatmap of names         | all cells                     | all cells                       | x within each y                                      |
+/// | bars or dots by name       | all names                     | all names                       | the names as they stand                              |
+/// | the same split by colour   | the colours of the same name  | the bar; side by side the colour | the names as they stand, for each colour            |
+/// | panels of names            | the panel                     | the panel                       | the panel                                            |
+///
+/// What isn't the whole picture is said in the title: "within each month". One inside another: `cum(share(v))` and `change(share(v))` first take the share, `rank(cum(v))` and `share(cum(v))` first the running total. The share in a running total is one of the line that it runs along, so it ends at 100%. In `where`, `rank(v)` compares the rows, at the same time where there is one, and `rank(sum(v))` whole things.
+namespace core
+
+/// Whether these values are times, or steps of one such as the month of a date.
+priv fn by_time(c: Option<Chan>, v: Option<Vals>) -> bool {
+    let .Some(w) = v else { return false }
+    if w.untimed { return false }
+    if w.timed { return true }
+    if w.kind == .Time || w.unit == .Year { return true }
+    // Hours of the day at which many things happen; how long each of them took is no time.
+    if w.kind == .Num && parts_of(w.unit) > 0 && distinct(w) * 2 <= w.nums.len() { return true }
+    if w.kind == .Text && w.levels.len() > 0 && time_words(w.levels) { return true }
+    let .Some(k) = c else { return false }
+    if k.vals.len() != 1 { return false }
+    match k.vals[0] {
+        .Call { f, .. } => one_of(f, ["year", "quarter", "month", "week", "weekday", "day", "hour", "date"])
+        .Name(n) => w.kind == .Num && w.nums.all({ q => std.f64.is_nan(q) || q == std.f64.floor(q) }) && one_of(lower(n), ["year", "month", "week", "day", "quarter", "season", "round", "hour", "weekday", "step", "lap", "epoch", "wave", "period", "sprint"])
+        _ => false
+    }
+}
+
+priv const TIME_WORDS: [str; 34] = ["spring", "summer", "autumn", "fall", "winter", "morning", "afternoon", "evening", "night", "noon", "week", "wk", "day", "quarter", "qtr", "month", "year", "yr", "hour", "fy", "half", "am", "pm", "phase", "step", "stage", "round", "sprint", "wave", "season", "lap", "epoch", "period", "cycle"]
+
+/// Whether all of these are words for times: Jan, Tuesday, Q1 2024, W07, Week 3, 08:00, 2022/23, 1990s, Winter 2023.
+pub fn time_words(levels: [str]) -> bool {
+    let some = false
+    for l in levels { if l.trim() == "" { continue }; if !says_time(l) { return false }; some = true }
+    some
+}
+priv fn says_time(l: str) -> bool {
+    let w = lower(l.trim())
+    if data.moment(w).is_some() { return true }
+    let parts: Vec<str> = [p.clone() for p in std.text.split_whitespace(w.replace("–", " ").replace("-", " ").replace("/", " ").replace("_", " ").replace(".", " ").replace("'", " ").replace(",", " "))]
+    let (named, years) = (false, 0u64)
+    let numbers_: Vec<f64> = []
+    for p in parts {
+        if is_calendar_word(p) || one_of(p, TIME_WORDS) { named = true; continue }
+        let b = std.bytes.of_str(p)
+        let digits: u64 = 0
+        while digits < b.len() && b[digits] >= 48 && b[digits] <= 57 { digits += 1 }
+        if digits == b.len() { numbers_.push(std.num.parse_f64(p) ?? 0.0); if digits == 4 && b[0] >= 49 && b[0] <= 50 { years += 1 }; continue }
+        let tail = p[digits..p.len()].clone()
+        // 1990s, 8am, 8:00, 2024q1
+        if digits == 4 && tail == "s" || digits > 0 && digits < 3 && (tail == "am" || tail == "pm" || tail == "h") { named = true; continue }
+        if data.clock_of(p).is_some() { named = true; continue }
+        if digits != 0 && digits != 4 { return false }
+        let c = tail.byte(0)
+        // No word for a time begins with a letter from outside the alphabet that is left by now, and such a letter can't be cut in two.
+        if c >= 128 { return false }
+        let rest = tail[1..tail.len()].clone()
+        if tail.starts_with("fy") && is_number(tail[2..tail.len()]) { named = true; continue }
+        let k = if rest != "" && std.bytes.of_str(rest).all({ q => q >= 48 && q <= 57 }) { std.num.parse_f64(rest) ?? 0.0 } else { 0.0 }
+        if c == 113 && k >= 1.0 && k <= 4.0 || c == 104 && k >= 1.0 && k <= 2.0 || c == 119 && k >= 1.0 && k <= 53.0 { named = true; continue }
+        return false
+    }
+    if named { return true }
+    // 2022/23 and 2022-2023
+    if numbers_.len() != 2 || years == 0 { return false }
+    numbers_[1] == numbers_[0] + 1.0 || numbers_[1] < 100.0 && numbers_[1] == (numbers_[0] + 1.0) % 100.0
+}
+/// Where times in words come that say their year, such as `H1 2023`, `Q3'24`, `Mar 24` and `Winter 2023`, or their half of the day, such as `8:30 am`.
+/// Two things can be read in two ways: 24 behind a month is a year or a day, and a winter begins its year or ends it. The way in which the names already stand in order is the one that was meant.
+pub fn dated_words(levels: [str]) -> Option<Vec<f64>> {
+    let first: Option<Vec<f64>> = .None
+    for way in 0u64..4 {
+        let at: Vec<f64> = []
+        let kind: u64 = 0
+        for l in levels {
+            if l.trim() == "" { at.push(1e12); continue }
+            let .Some((k, x)) = dated_word(lower(l.trim()), way % 2 == 1, way > 1) else { return .None }
+            if kind != 0 && k != kind { return .None }
+            kind = k
+            at.push(x)
+        }
+        if kind == 0 { return .None }
+        if [i for i in 1..at.len() if at[i] < at[i - 1]].len() == 0 { return .Some(at) }
+        if first.is_none() { first = .Some(at) }
+    }
+    first
+}
+/// What kind of time a word is, and where it comes among its kind.
+priv fn dated_word(w: str, days: bool, winter_first: bool) -> Option<(u64, f64)> {
+    if w.ends_with("am") || w.ends_with("pm") {
+        let half: f64 = if w.ends_with("pm") { 12.0 } else { 0.0 }
+        let bits = w[0..w.len() - 2].trim().replace(".", ":").split(":")
+        if bits.len() > 2 || bits.any({ b => !(b.len() > 0 && b.len() < 3 && std.bytes.of_str(b).all({ q => q >= 48 && q <= 57 })) }) { return .None }
+        let hour = std.num.parse_f64(bits[0]) ?? 0.0
+        let minute = if bits.len() > 1 { std.num.parse_f64(bits[1]) ?? 0.0 } else { 0.0 }
+        return if hour > 12.0 || minute > 59.0 { .None } else { .Some((1, (hour % 12.0 + half) * 60.0 + minute)) }
+    }
+    let (kind, year, part, wants): (u64, f64, f64, u64) = (0u64, 0.0, 0.0, 0u64)
+    for p in std.text.split_whitespace(w.replace("–", " ").replace("-", " ").replace("/", " ").replace("_", " ").replace("'", " ").replace("’", " ").replace(",", " ")) {
+        let b = std.bytes.of_str(p)
+        let digits: u64 = 0
+        while digits < b.len() && b[digits] >= 48 && b[digits] <= 57 { digits += 1 }
+        let tail = p[digits..p.len()].clone()
+        if digits > 0 {
+            let n = std.num.parse_f64(p[0..digits]) ?? 0.0
+            if digits == 4 && year == 0.0 && n >= 1000.0 && n < 3000.0 { year = n } else if tail == "" && digits < 3 && wants > 0 { kind = wants; part = n; wants = 0 } else if tail == "" && digits < 3 && kind > 0 && year == 0.0 {
+                if kind == 5 && days { year = 1.0; part += n / 100.0 } else { year = n + (if n < 70.0 { 2000.0 } else { 1900.0 }) }
+            } else { return .None }
+            if tail == "" { continue }
+        }
+        if kind != 0 || wants != 0 { return .None }
+        let at = std.bytes.of_str(tail)
+        let n = if tail.len() > 1 && at[1..at.len()].all({ q => q >= 48 && q <= 57 }) { std.num.parse_f64(tail[1..tail.len()]) ?? 0.0 } else { 0.0 }
+        if n > 0.0 && (at[0] == 104 && n < 3.0 || at[0] == 113 && n < 5.0 || at[0] == 119 && n < 54.0) { kind = if at[0] == 104 { 2 } else if at[0] == 113 { 3 } else { 4 }; part = n; continue }
+        if one_of(tail, ["week", "wk"]) { wants = 4; continue }
+        if one_of(tail, ["quarter", "qtr"]) { wants = 3; continue }
+        if tail == "half" { wants = 2; continue }
+        if natural_rank(tail) is .Some(k) { if k <= 12.0 { kind = 5; part = k; continue } }
+        let season: f64 = match tail { "spring" => 1.0, "summer" => 2.0, "autumn" => 3.0, "fall" => 3.0, "winter" => if winter_first { 0.0 } else { 4.0 }, _ => -1.0 }
+        if season < 0.0 { return .None }
+        kind = 6
+        part = season
+    }
+    if kind == 0 || year == 0.0 || wants != 0 { .None } else { .Some((kind, year * 100.0 + part)) }
+}
+/// A month or a day of the week, whole or cut to three letters or more.
+priv fn is_calendar_word(w: str) -> bool { if natural_rank(w) is .Some(k) { k <= 12.0 || k > 20.0 && k < 28.0 } else { false } }
+
+/// How long the steps of these times are, from hours (1) to years (7).
+priv fn coarseness(c: Option<Chan>, v: Vals) -> f64 {
+    let word = ""
+    if c is .Some(k) { if k.vals.len() == 1 { word = match k.vals[0] { .Call { f, .. } => f.clone(), .Name(n) => lower(n), _ => "" } } }
+    if v.kind == .Time && word != "week" { return match v.grain { .Year => 7.0, .Quarter => 6.0, .Month => 5.0, .Week => 4.0, .Day => 3.0, _ => 1.0 } }
+    if v.unit == .Year { return 7.0 }
+    if v.kind == .Num && parts_of(v.unit) > 0 { return 1.0 }
+    if v.kind == .Text && v.levels.len() > 0 {
+        let l = lower(v.levels[0].trim())
+        if natural_rank(l) is .Some(k) { if k <= 12.0 { return 5.0 }; if k > 20.0 && k < 28.0 { return 2.0 } }
+        if data.clock_of(l).is_some() || l.ends_with("am") || l.ends_with("pm") { return 1.0 }
+        for (t, k) in [("week", 4.0f64), ("w", 4.0), ("quarter", 6.0), ("q", 6.0), ("h1", 6.5), ("h2", 6.5), ("month", 5.0), ("day", 3.0), ("hour", 1.0), ("fy", 7.0), ("year", 7.0), ("1", 7.0), ("2", 7.0)] { if l.starts_with(t) { return k } }
+    }
+    for (t, k) in [("hour", 1.0f64), ("weekday", 2.0), ("day", 3.0), ("date", 3.0), ("week", 4.0), ("month", 5.0), ("quarter", 6.0), ("season", 6.0), ("year", 7.0)] { if word == t { return k } }
+    3.5
+}
+
+/// Every window an expression holds, by name.
+priv fn windows_in(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Call { f, args } => { if is_window(f) && !out.contains(f) { out.push(f.clone()) }; for a in args { windows_in(a, mut out) } }
+        .Two { a, b, .. } => { windows_in(a.view(), mut out); windows_in(b.view(), mut out) }
+        .Not(a) => windows_in(a.view(), mut out)
+        _ => {}
+    }
+}
+priv fn windows_of(c: Chan) -> Vec<str> { let out: Vec<str> = []; for e in c.vals { windows_in(e, mut out) }; if c.to is .Some(t) { windows_in(t, mut out) }; out }
+
+/// Whether two rows share a number in `of`.
+priv fn any_share(of: [u32]) -> bool { let seen: Set<u32> = Set.new(); !of.all({ k => seen.insert(k) }) }
+
+/// What tells the things in a picture apart, apart from where they stand: colour, `by=` and names.
+priv fn set_apart(r: Ready, at: Option<Vals>) -> Vec<u32> {
+    let of: Vec<u32> = Vec.filled(r.n, 0)
+    for v in [r.color.clone(), r.by.clone(), r.label.clone()] {
+        let .Some(w) = v else { continue }
+        if at is .Some(a) { if a.title == w.title && a.nums == w.nums { continue } }
+        if w.kind == .Text || w.kind == .Flag || r.mark == .Line && distinct(w) <= 40 { split(mut of, w) }
+    }
+    of
+}
+
+/// Whether an axis of this picture is one of time. On a line, a bar or a cell the hours stand for themselves, however few things there are at each.
+priv fn axis_by_time(l: Layer, r: Ready, k: Key) -> bool {
+    let v = if k == .X { r.x.clone() } else { r.y.clone() }
+    if by_time(copy_of(l, k), v.clone()) { return true }
+    if v is .Some(w) { !w.untimed && w.kind == .Num && parts_of(w.unit) > 0 && (r.mark == .Line || r.mark == .Bar || r.mark == .Area || r.mark == .Cell) } else { false }
+}
+
+/// The axis things are compared at: the one across from what is worked out, or else the one with the time on it.
+priv fn compared_at(l: Layer, r: Ready) -> (Option<Vals>, bool, Key) {
+    let up = l.chans.any({ c => c.key == .Y && window_chan(c) })
+    let side = l.chans.any({ c => c.key == .X && window_chan(c) })
+    if up && side { return (.None, false, .X) }
+    if up { return (r.x.clone(), axis_by_time(l, r, .X), .X) }
+    if side { return (r.y.clone(), axis_by_time(l, r, .Y), .Y) }
+    let (tx, ty) = (axis_by_time(l, r, .X), axis_by_time(l, r, .Y))
+    if tx != ty { return (if tx { r.x.clone() } else { r.y.clone() }, true, if tx { .X } else { .Y }) }
+    if r.mark == .Bar || r.mark == .Area || r.mark == .Line {
+        if r.x is .Some(x) { if x.kind == .Text { if r.y is .Some(y) { if y.kind != .Text { return (.Some(x.clone()), false, .X) } } } }
+        if r.y is .Some(y) { if y.kind == .Text { if r.x is .Some(x) { if x.kind != .Text { return (.Some(y.clone()), false, .Y) } } } }
+    }
+    (.None, false, .X)
+}
+
+/// The names of what tells lines apart, for "within each town and region".
+priv fn names_of_lines(r: Ready, panels: bool) -> str {
+    let out: Vec<str> = []
+    for v in [r.color.clone(), r.by.clone(), if panels { r.each.clone() } else { .None }] { if v is .Some(w) { let t = soft(w.title); if t != "" && !out.contains(t) && distinct(w) > 1 { out.push(t) } } }
+    std.text.join(out, " and ")
+}
+
+/// Which whole each share is a part of, what one such whole is called, and the channels that make it. Nothing when it is a share of everything.
+priv fn whole_of_share(r: Ready, at: Option<Vals>, timed: bool, key: Key, run: Run, mut loose: bool) -> (Vec<u32>, str, Vec<Key>) {
+    let one: Vec<u32> = Vec.filled(r.n, 0)
+    let apart = set_apart(r, at.clone())
+    let several = apart.any({ k => k != apart[0] })
+    let panels = if r.each is .Some(e) { distinct(e) > 1 } else { false }
+    let by_panel = one.clone()
+    if r.each is .Some(e) { split(mut by_panel, e) }
+    let panel = if r.each is .Some(e) { e.title.clone() } else { "" }
+    let beside = r.mark == .Cell || r.mark == .Dot && several
+    if at is .Some(a) {
+        let spot = one.clone()
+        split(mut spot, a)
+        let name = if a.title == "" { if timed { "step" } else { "bar" } } else { a.title.clone() }
+        if timed && (several || beside || panels) {
+            let both = spot.clone()
+            if r.each is .Some(e) { split(mut both, e) }
+            if panels && (several || beside) && any_share(both) { return (both, if panel != "" { "$name and ${soft(panel)}" } else { name }, [key, .Each]) }
+            // A line in each panel is a line among the others. Lines that never meet have no total in common.
+            if any_share(spot) { return (spot, name, [key]) }
+        }
+        if !timed && several && r.pile != .Group && (r.mark == .Bar || r.mark == .Area || r.mark == .Line) {
+            let both = spot.clone()
+            if r.each is .Some(e) { split(mut both, e) }
+            if any_share(both) { return (both, if panels && panel != "" { "$name and ${soft(panel)}" } else { name }, [key, .Each]) }
+        }
+        // Side by side, each colour is a whole of its own. A colour made by a formula, one to each bar, only paints it: the bars are still parts of one whole.
+        let named = names_of_lines(r, true)
+        let both = spot.clone()
+        if r.each is .Some(e) { split(mut both, e) }
+        let paints = named == "" && !any_share(both)
+        if named == "" { named = "colour" }
+        if !paints && !timed && several && (a.kind == .Text || r.mark == .Dot) && run.part.len() == r.n { if any_share(run.part) { loose = true; return (run.part.clone(), named, [.Color, .By, .Each]) } }
+    }
+    if panels { return (by_panel, panel, [.Each]) }
+    (one, "", [])
+}
+
+/// Which things a rank is taken among, and the words for it. A rank over time compares the lines at each time, never a line with its own past.
+priv fn rank_among(l: Layer, r: Ready, mut say_to: Said) -> (Vec<u32>, str) fails { Fault } {
+    let (at, timed, _) = compared_at(l, r)
+    let apart = set_apart(r, at.clone())
+    let several = apart.any({ k => k != apart[0] })
+    let zero: Vec<u32> = Vec.filled(r.n, 0)
+    let when: Option<Vals> = .None
+    let clock = timed
+    if timed { when = at.clone() } else {
+        for (k, v) in [(Key.Color, r.color.clone()), (Key.By, r.by.clone()), (Key.Each, r.each.clone())] { if when.is_none() && by_time(copy_of(l, k), v.clone()) { when = v.clone(); clock = true } }
+        if when.is_none() { if at is .Some(a) { if several && (a.kind == .Text || r.mark == .Line || r.mark == .Area || distinct(a) * 2 <= r.n) { when = .Some(a) } } }
+    }
+    let whole = zero.clone()
+    let words = ""
+    if when is .Some(w) {
+        split(mut whole, w)
+        if any_share(whole) { words = "within each ${soft(if w.title == "" { "step" } else { w.title })}" } else {
+            // Lines that never meet have nothing to be ranked among.
+            if clock && r.mark == .Line && r.n > 1 && (several || r.each.is_some()) {
+                fail .Say { text: "`rank` compares the lines at the same time, and no two of them have a value at the same one; bring them onto the same dates first, as in `x=month(DATE) y=rank(avg(VALUE))`" }
+            }
+            whole = zero.clone()
+        }
+    }
+    if r.each is .Some(e) {
+        let q = whole.clone()
+        split(mut q, e)
+        if any_share(q) && q != whole { whole = move q; let t = soft(e.title); if t != "" && !words.ends_with(t) { words = if words == "" { "within each $t" } else { "$words and $t" } } }
+    }
+    if words != "" && clock { if uneven_ranks(r, whole, apart) is .Some(s) { add(mut say_to.guess, s) } }
+    if l.tops.len() > 0 { words = if words == "" { "among those shown" } else { "$words, among those shown" } }
+    (whole, words)
+}
+
+/// Where some of the lines have no value, the others are ranked without them.
+priv fn uneven_ranks(r: Ready, whole: Vec<u32>, apart: Vec<u32>) -> Option<str> {
+    let who = apart.clone()
+    if !who.any({ k => k != who[0] }) { if r.each is .Some(e) { split(mut who, e) } }
+    let names: Set<u32> = Set.new()
+    for k in who { names.insert(k) }
+    if names.len() < 2 || names.len() > 60 { return .None }
+    let n: Map<u32, u64> = Map.new()
+    for k in whole { n.insert(k, (n.lookup(k) ?? 0) + 1) }
+    let short = n.entries().count({ q => q.1 < names.len() })
+    if short == 0 { return .None }
+    .Some("in $short of ${n.len()} not all ${names.len()} have a value, so the rank there is among those that do")
+}
+
+/// Along what a running total goes in a heatmap or in the words at a bar: the time, for each name by itself.
+priv fn runs_beside(d: data.Data, l: Layer, r: Ready, mut run: Run) {
+    run.mine = names_of_lines(r, true)
+    if l.chans.any({ c => (c.key == .X || c.key == .Y) && window_chan(c) }) { return }
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return }
+    let (cx, cy) = (copy_of(l, .X), copy_of(l, .Y))
+    let (tx, ty) = (axis_by_time(l, r, .X), axis_by_time(l, r, .Y))
+    let part: Vec<u32> = if run.part.len() == r.n { run.part.clone() } else { Vec.filled(r.n, 0) }
+    if !tx && !ty {
+        if r.mark != .Cell { return }
+        // Names have no order of time, so a row of the picture is what can be gone along, unless only the other way has an order.
+        let down = y.ordered && !(x.ordered || x.kind != .Text) || x.kind == .Text && y.kind != .Text
+        let (along, other) = if down { (y, x) } else { (x, y) }
+        split(mut part, other)
+        run.part = part
+        run.ord = along.nums.clone()
+        run.within = " along ${soft(along.title)} within each ${soft(other.title)}"
+        run.mine = soft(other.title)
+        return
+    }
+    if tx && ty {
+        let (a, b) = (coarseness(cx, x), coarseness(cy, y))
+        let (fine, coarse) = if b < a { (y, x) } else { (x, y) }
+        // Quarters beside years are one stretch of time, read in its order.
+        if same_dates(d, l, r) is .Some(at) { run.ord = move at; run.part = part; return }
+        if std.f64.max(a, b) == 7.0 && a != b && [cx, cy].all({ c => plain_time(c) }) {
+            run.ord = [coarse.nums[i] * 1.0e5 + fine.nums[i] for i in 0..r.n]
+            run.part = part
+            return
+        }
+        split(mut part, coarse)
+        run.part = part
+        run.ord = fine.nums.clone()
+        if r.mark == .Cell { run.within = " within each ${soft(coarse.title)}"; run.mine = soft(coarse.title) }
+        return
+    }
+    let (time, other) = if tx { (x, y) } else { (y, x) }
+    if other.kind == .Text || r.mark == .Cell { split(mut part, other); if r.mark == .Cell { run.mine = soft(other.title) } }
+    run.part = part
+    run.ord = time.nums.clone()
+}
+/// A column that is just called year or month, and not the year in which something else began.
+priv fn plain_time(c: Option<Chan>) -> bool {
+    let .Some(k) = c else { return false }
+    if k.vals.len() != 1 { return false }
+    match k.vals[0] { .Name(n) => one_of(lower(n), ["year", "yr", "month", "quarter", "week", "weekday", "day", "season", "half"]), _ => false }
+}
+priv fn same_dates(d: data.Data, l: Layer, r: Ready) -> Option<Vec<f64>> {
+    let named: Vec<str> = []
+    let long = false
+    for k in [Key.X, Key.Y] {
+        let .Some(c) = copy_of(l, k) else { return .None }
+        if c.vals.len() != 1 { return .None }
+        match c.vals[0] {
+            .Call { f, args } => { if args.len() == 0 { return .None }; if one_of(f, ["year", "date", "week"]) { long = true }; names_in(args[0], mut named) }
+            .Name(n) => { long = true; named.push(n.clone()) }
+            _ => return .None
+        }
+    }
+    if !long || named.len() == 0 || !named.all({ n => lower(n) == lower(named[0]) }) || r.row.len() != r.n { return .None }
+    let .Some(k) = find_col(d.sets[r.set], named[0]) else { return .None }
+    if d.sets[r.set].cols[k].kind != .Time { return .None }
+    .Some([d.sets[r.set].cols[k].nums[i.to_u64()] for i in r.row])
+}
+
+/// What all of it comes to for each thing drawn, when `top` leaves only some of it in the picture: the share of the largest five is one of everything.
+priv fn full_sums(d: data.Data, sc: Scope, l: Layer, r: Ready, keys: Vec<Key>) -> Vec<f64> fails { Fault } {
+    if l.tops.len() == 0 || sc.pool.len() <= sc.items.row.len() || sc.fields.len() > 1 || r.row.len() != r.n { return [] }
+    let inner: Option<Expr> = .None
+    for c in l.chans { for e in c.vals { if inner.is_none() { inner = shared_out(e) } } }
+    let .Some(e) = inner else { return [] }
+    let none = Run { part: [], ord: [] }
+    let all = Scope { set: sc.set, items: Items { row: sc.pool.clone(), fld: Vec.filled(sc.pool.len(), 0) }, fields: [] }
+    let v: Vec<f64> = match e {
+        .Call { f, args } => { if f == "count" && args.len() == 0 { Vec.filled(sc.pool.len(), 1.0) } else { if f == "sum" && args.len() == 1 { eval(d, all, args[0], .None, none)?.nums } else { return [] } } }
+        .Name(_) => eval(d, all, e, .None, none)?.nums
+        _ => return []
+    }
+    let of: Vec<u32> = Vec.filled(sc.pool.len(), 0)
+    for k in keys { if copy_of(l, k) is .Some(c) { if c.vals.len() != 1 || c.to.is_some() { return [] }; split(mut of, eval(d, all, c.vals[0], .None, none)?) } }
+    let sums: Map<u32, f64> = Map.new()
+    let place: Map<u32, u32> = Map.new()
+    for i in 0..of.len() { place.insert(sc.pool[i], of[i]); if !std.f64.is_nan(v[i]) { sums.insert(of[i], (sums.lookup(of[i]) ?? 0.0) + v[i]) } }
+    [if place.lookup(k) is .Some(p) { sums.lookup(p) ?? std.f64.NAN } else { std.f64.NAN } for k in r.row]
+}
+/// The first `share(…)` in an expression: what it takes a share of.
+priv fn shared_out(e: Expr) -> Option<Expr> {
+    match e {
+        .Call { f, args } => { if f == "share" && args.len() == 1 { return .Some(args[0].clone()) }; for a in args { if shared_out(a) is .Some(q) { return .Some(q) } }; .None }
+        .Two { op: _, a, b } => { if shared_out(a.view()) is .Some(q) { return .Some(q) }; shared_out(b.view()) }
+        _ => .None
+    }
+}
+
+/// `y=rank(sales)` over months with a row for every day is the rank of the month's total: rows that share a spot are added up first.
+priv fn wrap_inside(e: Expr, f: str) -> Option<Expr> {
+    match e {
+        .Num(_) => .Some(e.clone())
+        .Name(_) => .Some(.Call { f: f.clone(), args: [e.clone()] })
+        .Two { op, a, b } => {
+            if !has_window(e) { return if names_none(e) { .Some(e.clone()) } else { .Some(.Call { f: f.clone(), args: [e.clone()] }) } }
+            let (Option.Some(p), Option.Some(q)) = (wrap_inside(a.view(), f), wrap_inside(b.view(), f)) else { return .None }
+            .Some(.Two { op, a: Box.new(p), b: Box.new(q) })
+        }
+        .Call { f: g, args } => {
+            if !has_window(e) { return .Some(.Call { f: f.clone(), args: [e.clone()] }) }
+            if args.len() != 1 && !(args.len() == 2 && args[1] is .Num(_)) { return .None }
+            let .Some(p) = wrap_inside(args[0], f) else { return .None }
+            let out: Vec<Expr> = [move p]
+            if args.len() == 2 { out.push(args[1].clone()) }
+            .Some(.Call { f: g.clone(), args: out })
+        }
+        _ => .None
+    }
+}
+priv fn names_none(e: Expr) -> bool { let l: Vec<str> = []; names_in(e, mut l); l.len() == 0 }
+priv fn settle_windows(d: data.Data, sc: Scope, mut l: Layer, mut say_to: Said) fails { Fault } {
+    if !(l.mark == .Bar || l.mark == .Line || l.mark == .Area || l.mark == .Cell) || sc.fields.len() > 1 || sc.items.row.len() < 2 { return }
+    if l.chans.any({ c => c.key != .Sort && agg_chan(c) }) || !l.has(.X) || !l.has(.Y) { return }
+    let none = Run { part: [], ord: [] }
+    let which: Option<u64> = .None
+    let used: Vec<str> = []
+    for i in 0..l.chans.len() {
+        let c = l.chans[i]
+        if c.to.is_some() && (c.key == .X || c.key == .Y) { return }
+        if !(c.key == .X || c.key == .Y || l.mark == .Cell && c.key == .Color) || !window_chan(c) { continue }
+        if which.is_some() || c.vals.len() != 1 || !has_own_window(c.vals[0]) { return }
+        which = .Some(i)
+        used = windows_of(c)
+    }
+    let .Some(i) = which else { return }
+    if used.any({ f => one_of(f, ["smooth", "fit", "trend", "season"]) }) { return }
+    let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+    let place: Option<Vals> = .None
+    let place_at: Option<Chan> = .None
+    for c in l.chans {
+        if one_of_keys(c.key, [.Sort, .Focus, .Tip, .Label]) || window_chan(c) { continue }
+        for e in c.vals {
+            let v = eval(d, sc, e, .None, none)?
+            if c.key == .X || c.key == .Y { place = .Some(v.clone()); place_at = .Some(c.clone()) }
+            split(mut of, v)
+        }
+    }
+    if !any_share(of) { return }
+    let e = l.chans[i].vals[0].clone()
+    let names: Vec<str> = []
+    names_in(e, mut names)
+    if names.len() == 0 { return }
+    let v = eval(d, sc, .Name(names[0].clone()), .None, none)?
+    if v.kind != .Num { return }
+    if place is .Some(p) { if l.mark == .Bar && p.kind == .Text && !p.ordered && !by_time(place_at, .Some(p.clone())) && used.any({ f => one_of(f, ["change", "prev", "next"]) }) {
+        let q = expr_name(.Name(names[0].clone()))
+        let ax = if l.chans[i].key == .X { "x" } else { "y" }
+        fail .Say { text: "`${used[0]}` goes along an axis from one to the next, and ${soft(p.title)} is no order of time. From the first to the last of each: `$ax=last($q)/first($q)-1`" }
+    } }
+    let f = if v.adds { "sum" } else { "avg" }
+    let .Some(w) = wrap_inside(e, f) else { return }
+    l.chans[i].vals = [move w]
+    if l.mark == .Line || l.mark == .Bar { l.chans.retain({ c => c.key != .Label }) }
+    add(mut say_to.guess, "several rows share a spot, so ${v.title} is the ${if f == "sum" { "total" } else { "average" }} of them first (write `avg()`, `sum()` or `median()` inside to choose)")
+}
+
+/// Whether a formula holds a running total and nothing that goes up and down.
+priv fn stays_level(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => f == "cum" && args.len() == 1 || f == "round" && args.len() > 0 && stays_level(args[0])
+        .Two { a, b, .. } => stays_level(a.view()) && b.view() is .Num(_) || stays_level(b.view()) && a.view() is .Num(_)
+        _ => false
+    }
+}
+
+/// Whether a test asks about totals next to each other, as `rank(sum(sales))<=2` does.
+priv fn weighs_totals(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => is_window(f) && args.any({ a => has_agg(a) }) || args.any({ a => weighs_totals(a) })
+        .Two { a, b, .. } => weighs_totals(a.view()) || weighs_totals(b.view())
+        .Not(a) => weighs_totals(a.view())
+        _ => false
+    }
+}
+
+/// Keeps the rows that pass `f`.
+priv fn keep_passing(d: data.Data, mut sc: Scope, l: Layer, f: Expr, mut say_to: Said) fails { Fault } {
+    let no_run = Run { part: [], ord: [] }
+    if weighs_totals(f) {
+        // The things that are compared as a whole: the names on an axis, or else those with a colour, or else what the axis holds.
+        let who: Option<Vals> = .None
+        let place = Key.X
+        for round in 0u64..2 { for k in [Key.Y, Key.X, Key.Color, Key.By, Key.Label, Key.Each] {
+            if who.is_some() { continue }
+            let .Some(c) = copy_of(l, k) else { continue }
+            if c.vals.len() != 1 || c.to.is_some() || agg_chan(c) || window_chan(c) { continue }
+            let v = eval(d, sc, c.vals[0], .None, no_run)?
+            if round == 0 && (v.kind != .Text || by_time(.Some(c.clone()), .Some(v.clone()))) || round == 1 && k != .X && k != .Y { continue }
+            who = .Some(v)
+            place = k
+        } }
+        if who is .Some(w) {
+            let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+            split(mut of, w)
+            let panel = ""
+            let part: Vec<u32> = Vec.filled(of.len(), 0)
+            if place != .Each { if copy_of(l, .Each) is .Some(c) { if c.vals.len() == 1 { let v = eval(d, sc, c.vals[0], .None, no_run)?; split(mut of, v); split(mut part, v); panel = " within each ${soft(v.title)}" } } }
+            let gs = groups_of(of)
+            let near = Scope { of: gs.of.clone(), ..sc.clone() }
+            let v = eval(d, near, f, .Some(gs), Run { part: [part[i.to_u64()] for i in gs.first], ord: if by_time(copy_of(l, place), .Some(w.clone())) { [w.nums[i.to_u64()] for i in gs.first] } else { [] } })?
+            add(mut say_to.guess, "the filter compares each ${soft(w.title)} as a whole$panel")
+            keep_items(mut sc.items, [holds_at(v, k.to_u64()) for k in gs.of])
+            return
+        }
+    }
+    // `where price=min(price)` compares each row with its own line, panel or name, or with everything when there is none.
+    let own = no_run.clone()
+    if has_agg(f) || has_own_window(f) {
+        own = Run { part: Vec.filled(sc.items.row.len(), 0), ord: [], wide: true }
+        let tested: Vec<str> = []
+        names_in(f, mut tested)
+        let by: Vec<str> = []
+        let tests: Vec<str> = []
+        windows_in(f, mut tests)
+        // A rank or a share over time is one among the lines at each time.
+        let ranked = ""
+        if tests.contains("rank") || tests.contains("share") {
+            for c in l.chans {
+                if ranked != "" || c.vals.len() != 1 || c.to.is_some() || !(c.key == .X || c.key == .Y) || agg_chan(c) || window_chan(c) { continue }
+                let q = eval(d, sc, c.vals[0], .None, no_run)?
+                if !by_time(.Some(c.clone()), .Some(q.clone())) { continue }
+                let at: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
+                split(mut at, q)
+                if any_share(at) { own.peers = at.clone(); own.whole = move at; ranked = soft(q.title) }
+            }
+        }
+        for c in l.chans {
+            if c.vals.len() != 1 || !(c.key == .Each || c.key == .Color || c.key == .By || c.key == .X || c.key == .Y) { continue }
+            let .Name(n) = c.vals[0] else { continue }
+            if tested.any({ t => lower(t) == lower(n) }) || by.contains(lower(n)) { continue }
+            let q = eval(d, sc, c.vals[0], .None, no_run)?
+            if q.kind != .Text || (distinct(q) == sc.items.row.len() && c.key != .Each) { continue }
+            split(mut own.part, q)
+            by.push(lower(n))
+        }
+        if ranked != "" { add(mut say_to.guess, "the ${if tests.contains("rank") { "rank" } else { "share" }} in the filter is taken within each $ranked") } else { add(mut say_to.guess, if by.len() == 0 { "the filter compares with all rows" } else { "the filter compares within each ${std.text.join(by, " and ")}" }) }
+    }
+    let v = eval(d, sc, f, .None, own)?
+    // A filter on the distance to a trend must not move that trend.
+    if has_window(f) && !has_own_window(f) { sc.pool = sc.items.row.clone() }
+    keep_items(mut sc.items, [holds_at(v, k) for k in 0..v.nums.len()])
+}
+
+/// The rows that a filter takes out of lines it keeps: `v>30` leaves out readings, and `town=Mill` leaves out other towns.
+priv fn sifted_out(d: data.Data, sc: Scope, tests: Vec<Expr>) -> Vec<u32> fails { Fault } {
+    let (mine_, left): (Vec<bool>, Vec<bool>) = (Vec.filled(sc.items.row.len(), true), Vec.filled(sc.items.row.len(), true))
+    for t in tests {
+        let names: Vec<str> = []
+        names_in(t, mut names)
+        let who = names.len() > 0 && names.all({ n => if find_col(d.sets[sc.set], n) is .Some(k) { d.sets[sc.set].cols[k].kind == .Text } else { false } })
+        let v = eval(d, sc, t, .None, Run { part: [], ord: [] })?
+        for i in 0..v.nums.len() { if !holds_at(v, i) { if who { mine_[i] = false } else { left[i] = false } } }
+    }
+    [sc.items.row[i] for i in 0..left.len() if mine_[i] && !left[i]]
+}
+/// When these rows were read, and on which line they would lie.
+priv fn times_of(d: data.Data, set: u64, rows: Vec<u32>, l: Layer) -> Vec<(str, f64)> fails { Fault } {
+    let .Some(x) = copy_of(l, .X) else { return [] }
+    if x.vals.len() != 1 || agg_chan(x) || window_chan(x) { return [] }
+    let sc = Scope { set, items: Items { fld: Vec.filled(rows.len(), 0), row: rows.clone() }, fields: [] }
+    let none = Run { part: [], ord: [] }
+    let at = eval(d, sc, x.vals[0], .None, none)?
+    let who: Vec<str> = Vec.filled(at.nums.len(), "")
+    for k in [Key.Color, Key.By, Key.Each] { if copy_of(l, k) is .Some(c) { if c.vals.len() == 1 && !agg_chan(c) && !window_chan(c) { let v = eval(d, sc, c.vals[0], .None, none)?; for i in 0..who.len() { who[i] = "${who[i]}/${say_at(v, i)}" } } } }
+    [(who[i].clone(), at.nums[i]) for i in 0..who.len()]
+}
+priv fn whose(r: Ready, i: u64) -> str { let t = ""; for v in [r.color.clone(), r.by.clone(), r.each.clone()] { if v is .Some(w) { t = "$t/${say_at(w, i)}" } }; t }
+
+/// Whether these numbers are ranks, of which 1 is the best.
+pub fn is_ranking(v: Vals) -> bool { v.places || v.title.starts_with("Rank by ") }
+
+/// The column of finished ranks up the side of a line or of dots, such as `place` or `world_rank`. A rank is one by its name alone; a position or a place only where whole numbers run over time and no two lines share one, since a car has a position too.
+priv fn given_ranks(d: data.Data, l: Layer, set: u64) -> Option<str> {
+    if l.mark != .Line && l.mark != .Area && l.mark != .Dot && l.mark != .Bar || set >= d.sets.len() { return .None }
+    let (Option.Some(y), Option.Some(x)) = (l.chan(.Y), l.chan(.X)) else { return .None }
+    if y.vals.len() != 1 || y.to.is_some() || x.vals.len() != 1 { return .None }
+    let (name, mean) = match y.vals[0] { .Name(n) => (n.clone(), false), .Call { f, args } => if args.len() == 1 && one_of(f, ["avg", "median", "min", "max", "first", "last"]) && args[0] is .Name(n) { (n.clone(), true) } else { return .None }, _ => { return .None } }
+    let s = d.sets[set]
+    let .Some(at) = find_col(s, name) else { return .None }
+    let c = s.cols[at]
+    if c.kind != .Num || c.unit != "" || c.nums.any({ q => !std.f64.is_nan(q) && (q < 1.0 || q != std.f64.floor(q)) }) || c.nums.all({ q => std.f64.is_nan(q) }) { return .None }
+    let ws = plain_words(pretty(c.name).replace("_", " "))
+    if ws.any({ w => one_of(w, ["change", "score", "points", "diff", "difference", "count", "of", "id"]) }) { return .None }
+    if ws.any({ w => one_of(w, ["rank", "ranks", "ranking", "ranked", "rnk"]) }) { return .Some(name) }
+    if mean || ws.len() == 0 || !one_of(ws[ws.len() - 1], ["position", "pos", "place", "placing", "standing", "standings"]) { return .None }
+    let timely = match x.vals[0] {
+        .Name(n) => if find_col(s, n) is .Some(k) { if s.cols[k].reads != .Plain { return if s.cols[k].reads == .Times { .Some(name) } else { .None } }; s.cols[k].kind == .Time || s.cols[k].kind == .Text && time_words(s.cols[k].texts) || one_of(lower(n), ["year", "month", "week", "day", "quarter", "season", "round", "matchday", "race", "lap", "stage", "period", "date"]) } else { false }
+        .Call { f, .. } => one_of(f, ["year", "quarter", "month", "week", "weekday", "day", "hour", "date"])
+        _ => false
+    }
+    if !timely || c.nums.any({ q => q > 100.0 }) { return .None }
+    // Two at the same place at the same time are no order.
+    let seen: Set<str> = Set.new()
+    let k = if x.vals[0] is .Name(n) { find_col(s, n) ?? at } else { at }
+    if k != at && l.chan(.Each).is_none() && l.filter.is_none() { for i in 0..s.rows { if !std.f64.is_nan(c.nums[i]) && !seen.insert("${true_cell(s.cols[k], i)}|${c.nums[i]}") { return .None } } }
+    .Some(name)
+}
+
+/// An area of ranks has no amount to fill, and in a stack it would add them up, so it is drawn as lines.
+priv fn unfilled(d: data.Data, layers: Vec<Layer>) -> Vec<Layer> {
+    let out = layers.clone()
+    for l in mut out {
+        if !l.has(.X) || l.mark == .Bar { continue }
+        let .Some(y) = copy_of(l, .Y) else { continue }
+        // `-place` was how one put the first at the top.
+        if y.vals.len() == 1 && is_turned(y.vals[0]) { if y.vals[0] is .Two { b, .. } {
+            let same = l.clone()
+            for c in mut same.chans { if c.key == .Y { c.vals = [copied(b.view())] } }
+            if given_ranks(d, same, set_for(d, l, .None)).is_some() { l.chans = same.chans.clone() }
+        } }
+        if l.mark != .Area { continue }
+        let worked = y.to.is_none() && y.vals.len() == 1 && (if y.vals[0] is .Call { f, args: _ } { f == "rank" } else { false })
+        if worked || given_ranks(d, l, set_for(d, l, .None)).is_some() { l.mark = .Line; l.pile = .Auto; l.unfilled = true }
+    }
+    out
+}

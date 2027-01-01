@@ -21,7 +21,8 @@ pub const LONG_TEXT: u64 = 100_000
 /// `asked` holds pictures by their names, and `home` is the folder they are kept in, empty for none.
 /// `linked` is for apps that can't show a picture: each one is written out as a page, and the reply holds its link.
 /// `root` is the project's folder, where a file is looked for that comes without its whole path; empty for none.
-pub struct Desk { pub sources: Vec<Source>, pub texts: Vec<(str, str)>, pub drawn: Vec<Drawn>, pub shown: str, pub asked: Vec<(str, Asked)>, pub home: str, pub live: bool = false, pub root: str = "", pub linked: bool = false, pub shows: bool = false }
+/// `seer` when the agent can be sent pictures, `wakes` once it has asked for something, `look` is the finished page of this call and `looked` the data of those it was shown.
+pub struct Desk { pub seer: bool = false, pub saving: bool = false, pub order: Option<Ordered> = .None, pub wakes: bool = false, pub look: Option<Look> = .None, pub looked: Vec<str> = [], pub sources: Vec<Source>, pub texts: Vec<(str, str)>, pub drawn: Vec<Drawn>, pub shown: str, pub asked: Vec<(str, Asked)>, pub home: str, pub live: bool = false, pub root: str = "", pub linked: bool = false, pub shows: bool = false }
 pub fn Desk.new(home: str = "", root: str = "") -> Desk { Desk { sources: [], texts: [], drawn: [], shown: "", asked: [], home: home.clone(), root: root.clone() } }
 
 /// Data is written out when it has lines or starts like JSON; anything else names a file.
@@ -109,21 +110,30 @@ pub fn told_by(files: [str]) -> Vec<str> {
     for i in 0..names.len() { for j in i + 1..names.len() { if names[i] == names[j] { twice = true } } }
     if !twice { return names }
     let ways: Vec<Vec<str>> = [[s.clone() for s in f.replace("\\", "/").split("/")] for f in files]
-    let least = ways[0].len()
-    for w in ways { least = std.num.min(least, w.len()) }
-    let from: u64 = 0
-    while from + 1 < least && ways.all({ w => w[from] == ways[0][from] }) { from += 1 }
     let same_leaf = ways.all({ w => w[w.len() - 1] == ways[0][ways[0].len() - 1] })
-    [std.text.join(w.slice(from, w.len() - (if same_leaf && w.len() > from + 1 { 1 } else { 0 })), "/") for w in ways]
+    let paths: Vec<Vec<str>> = [w.slice(0, w.len() - (if same_leaf && w.len() > 1 { 1 } else { 0 })) for w in ways]
+    // No more folders than it takes, since those further up say where on this computer the files are.
+    for k in 1u64..40 {
+        let out: Vec<str> = [std.text.join(p.slice(p.len() - std.num.min(k, p.len()), p.len()), "/") for p in paths]
+        let seen: Set<str> = Set.new()
+        for t in out { seen.insert(t.clone()) }
+        if seen.len() == out.len() { return out }
+    }
+    [std.text.join(p, "/") for p in paths]
 }
 priv fn stem_of(name: str) -> str { let k = (try std.text.rfind(name, ".")) ; if k is .Ok(i) { if i > 0 { return name[0..i].clone() } }; name.clone() }
+
+priv fn one_of_homes(name: str) -> bool { let t = std.text.lower(name); t == "users" || t == "home" }
 
 /// The folder all of them are in, for a name.
 priv fn folder_of(files: [str]) -> str {
     let homes: Vec<str> = [f[0..f.len() - leaf(f).len()].clone() for f in files]
     if !homes.all({ h => h == homes[0] }) || homes[0].len() < 2 { return "" }
     let bare = homes[0][0..homes[0].len() - 1].clone()
-    leaf(bare)
+    // The folder of a person is called after them.
+    let own = leaf(bare)
+    let over = bare[0..std.num.max(bare.len() - own.len(), 1) - 1].clone()
+    if one_of_homes(leaf(over)) { "" } else { own }
 }
 
 /// Reads every file and joins them, unless none has changed since the last time.

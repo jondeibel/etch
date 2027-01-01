@@ -1,0 +1,115 @@
+/// Figures and names that were drawn wrongly without a word: each of these once came back with OK.
+namespace core
+
+const HOMES_AT: str = "town,rent\nA,11\nA,12.5\nA,19\nA,14\nA,30\nB,21\nB,22.5\nB,29\nB,24\nB,41\n"
+
+test "a box at a number for each row of a group is a box plot" {
+    let d = data.read(HOMES_AT, "homes.csv") ?? data.Data { sets: [], notes: [] }
+    let a = draw_meant(d, "box y=town x=rent where rent>1", 660.0)
+    assert a.answer.ok && a.spec.starts_with("rule y=town x=p10(rent)..p90(rent) where rent>1\nbar y=town x=p25(rent)..p75(rent) where rent>1\ndot y=town x=median(rent) where rent>1\nfoot ")
+    assert a.took.len() == 1 && a.took[0].contains("is a box plot") && a.answer.check.contains("B is highest at 24")
+    let up = draw_meant(d, "\"Rents\"\nhomes box x=town y=rent color=town\nfoot \"City survey\"", 660.0)
+    assert up.answer.ok && up.spec.contains("homes bar x=town y=p25(rent)..p75(rent) color=town") && up.spec.ends_with("foot \"City survey\"") && !up.spec.contains("middle half")
+    // Words on the line name the values, and the names go by the median, not by where the lines begin.
+    let far = data.read("shop,wait\nA,5\nA,6\nA,7\nA,8\nA,8.5\nB,1\nB,2\nB,20\nB,21.5\nB,30\n", "waits.csv") ?? data.Data { sets: [], notes: [] }
+    let named = draw_meant(far, "box y=shop x=wait \"Wait\" \"minutes\"", 660.0)
+    assert named.answer.ok && named.spec.contains("\nbar y=shop x=p25(wait)..p75(wait) \"Wait\" \"minutes\"\n") && named.answer.views[0].scene.contains("minutes")
+    assert (named.answer.views[0].scene.find("\"t\":\"B\"") ?? 999999) < (named.answer.views[0].scene.find("\"t\":\"A\"") ?? 0)
+    // Seats in a row are places, and a box with a name on it is a card.
+    let seats = data.read("row,seat\nA,1\nA,2\nA,3\nA,4\nA,5\nB,1\nB,2\nB,3\nB,4\nB,5\n", "hall.csv") ?? data.Data { sets: [], notes: [] }
+    assert draw_meant(seats, "box y=row x=seat", 660.0).took.len() == 0 && draw_meant(d, "box y=town x=rent label=rent", 660.0).took.len() == 0
+}
+
+test "a number behind smooth and trend is how many values in a row are averaged" {
+    let days = "day,visits\n${std.text.join(["2024-01-0$k,${k * k}" for k in 1u64..8], "\n")}\n"
+    for f in ["smooth", "trend"] {
+        let a = reply(days, "line x=day y=$f(visits,3)")
+        assert a.ok && a.check.contains("Visits, average of 3 in a row: 4.67 on Jan 2, 2024 to 36.67 on Jan 6, 2024")
+    }
+    // Of four, the outer two of the five around it count half: (1/2 + 4 + 9 + 16 + 25/2) / 4.
+    assert reply(days, "line x=day y=smooth(visits,4)").check.contains("10.5 on Jan 3, 2024")
+    assert reply(days, "line x=day y=smooth(visits,8)").check.contains("no line here has that many") && reply(days, "line x=day y=smooth(visits,1)").check.contains("a whole number from 2")
+    for f in ["fit", "change", "cum", "share", "norm", "rank"] { let a = reply(days, "line x=day y=$f(visits,3)"); assert !a.ok && a.check.contains("`$f` takes no number") }
+    for f in ["share", "rank"] { let a = reply(days, "line x=day y=$f(visits,visits)"); assert !a.ok && a.check.contains("`$f` takes one value") }
+}
+
+test "a colour made by a formula leaves the bars parts of one whole" {
+    let fuel = "fuel,twh\nCoal,60\nWind,30\nSolar,10\n"
+    let a = reply(fuel, "bar y=fuel x=share(sum(twh)) color=if(fuel=Coal,\"Coal\",\"Other\")")
+    assert a.ok && a.check.contains("Coal 60%") && a.check.contains("Wind 30%") && a.check.contains("Solar 10%") && !a.check.contains("within")
+    // Side by side each colour is a whole, and the title says so.
+    let two = "town,fuel,twh\nA,Coal,60\nA,Wind,30\nB,Coal,20\nB,Wind,10\n"
+    let b = reply(two, "bar y=town x=share(sum(twh)) color=if(fuel=Coal,\"Coal\",\"Other\") group")
+    assert b.ok && b.check.contains("within each colour") && b.check.contains("75%")
+}
+
+test "a price is in the money that the page's own words name" {
+    let shops = "shop,price\nA,8.3\nB,9.1\nC,7\n"
+    let a = reply_meant(shops, "\"From {min(price)}¢ to {max(price)} ct\"\nbar y=shop x=price")
+    assert a.contains("From 7¢ to 9.1 ct") && a.contains("Price (¢): B is highest at 9.1") && !a.contains("$$")
+    assert reply_meant(shops, "bar y=shop x=price \"Price\" \"cents per kWh\"").contains("Price (¢): B is highest at 9.1")
+    assert reply_meant(shops, "\"{max(price)}¢ is ${"$$"}{max(price)/100}\"\nbar y=shop x=price").contains("9.1¢ is ${"$$"}0.091")
+    // Nothing named, or dollars: as before.
+    assert reply_meant(shops, "bar y=shop x=price").contains("B is highest at ${"$$"}9.10") && reply_meant(shops, "\"Up to ${"$$"}{max(price)}\"\nbar y=shop x=price").contains("Up to ${"$$"}9.10")
+    // Cents in the cells themselves.
+    assert reply_meant("shop,price\nA,8.3¢\nB,9.1¢\nC,7¢\n", "bar y=shop x=price").contains("Price (¢): B is highest at 9.1")
+}
+priv fn reply_meant(rows: str, spec: str) -> str { draw_meant(data.read(rows, "t.csv") ?? data.Data { sets: [], notes: [] }, spec, 660.0).answer.check }
+
+const QUEUES: str = "shop,sales,wait\nHarbour,205,7\nMill Lane,239,10\nOld Town,273,13\nStation,307,16\n"
+
+test "what the title of the page names stands out in every picture of it" {
+    let a = reply(QUEUES, "\"Old Town is slow\"\nbar y=shop x=sales\ncolumn \"{wait}\" \"Wait\"\npart \"Waiting\"\nbar y=shop x=wait\ncolumn \"{sales}\" \"Sales\"")
+    let scene = a.views[0].scene
+    // One bar in the main blue in each, on a shaded row, and the columns have the name of their own bars above them.
+    assert a.ok && [1u64 for q in scene.split("\"c\":\"other\"")].len() == 7 && [1u64 for q in scene.split("\"o\":0.09")].len() >= 1
+    assert scene.contains("\"t\":\"Sales\"") && scene.contains("\"t\":\"Wait\"")
+}
+
+test "a table on a phone keeps the names of its rows" {
+    let rows = "pool,month,visits,since,cost,shut\nHarbourside,1,119348,5,3.1,4\nMillbrook,1,94311,13,3.4,6\nHarbourside,2,119000,5,3.1,4\nMillbrook,2,94000,13,3.4,6\nEastfield,1,70912,16,4.2,3\nEastfield,2,70900,16,4.2,3\n"
+    let spec = "line x=month y=visits color=pool\npart \"Compared\"\ntable y=pool\ncolumn \"{sum(visits)}\" \"Visits\"\ncolumn \"{avg(since)}\" \"Since January\"\ncolumn \"{avg(cost)}\" \"Cost a visit\"\ncolumn \"{sum(shut)}\" \"Days shut\""
+    let d = data.read(rows, "p.csv") ?? data.Data { sets: [], notes: [] }
+    for w in [280.0f64, 310.0, 330.0, 350.0, 390.0] { let low = draw(d, spec, w).views[0].scene; for t in ["Harbourside", "Millbrook", "Eastfield"] { assert low.split(quoted(t)).len() > 2 } }
+}
+
+test "a part may be only the heading of the steps under it, and keeps its words in bold" {
+    let a = reply(QUEUES, "\"Shops\"\nbar y=shop x=sales\npart \"How we count\"\nstep \"Ask\" \"Each shop\"\nstep \"Add\" \"By hand\"")
+    assert a.ok && a.views[0].scene.contains("How we count")
+    let b = reply(QUEUES, "\"Shops\"\nbar y=shop x=sales\npart \"Waiting\" \"The **Station** is slow\"\nbar y=shop x=wait")
+    assert b.ok && b.views[0].scene.contains("[\"Station\",1]") && !b.check.contains("**")
+}
+
+test "the rest of a loop needs no key, and under a title of its own a flow gets none" {
+    let flow = "A -> B\nB -> C\nC -> D\nD -> E\nD -> C\nE -> F\nF -> G\n"
+    let a = reply(flow, "box layers\narrow")
+    assert a.ok && a.views[0].scene.contains("Part of a loop") && !a.views[0].scene.contains("Not part of a loop")
+    let b = reply(flow, "\"How it runs\"\nbox layers\narrow")
+    assert b.ok && !b.views[0].scene.contains("art of a loop") && b.check.contains("C and D link to each other")
+}
+
+test "a text under the name in a box takes two lines before it is cut" {
+    let parts = "{\"parts\":[{\"name\":\"Orders\",\"does\":\"Keeps every order until it has been delivered\"},{\"name\":\"Stock\",\"does\":\"Counts\"}],\"links\":[{\"from\":\"Orders\",\"to\":\"Stock\"}]}"
+    let a = reply(parts, "parts box layers label=\"{name}\\n{does}\"\nlinks arrow")
+    assert a.ok && !a.check.contains("cut short") && !a.views[0].scene.contains("…")
+}
+
+test "a note at one of two dots in a row doesn't add up what is no whole" {
+    let two = "event,year,n\nOrgan,2023,69\nOrgan,2024,80\nJazz,2023,240\nJazz,2024,260\n"
+    assert !reply(two, "dot y=event x=sum(n) color=year\nnote \"Few\" where event=Organ and year=2023").check.contains("of all")
+    assert reply(two, "bar y=event x=sum(n)\nnote \"Few\" where event=Organ").check.contains("of all")
+}
+
+test "the scale of a narrow picture has two numbers at least" {
+    let a = reply(QUEUES, "bar y=shop x=sales\npart beside \"A\"\ndot y=shop x=wait/20\npart beside \"B\"\ndot y=shop x=wait/40\npart beside \"C\"\ndot y=shop x=wait/300")
+    assert a.ok && a.views[0].scene.contains("\"t\":\"0.2\"") && a.views[0].scene.contains("\"t\":\"0.4\"")
+}
+
+test "a width of time may be two words" {
+    let rows = "at,v\n"
+    for i in 0..96 { let h = i % 24; rows.push("2025-03-0${1 + i / 24} ${if h < 10 { "0" } else { "" }}$h:00,$i\n") }
+    let day = reply_meant(rows, "line x=bin(at,day) y=avg(v)")
+    assert day.starts_with("OK") && day.contains("11.5")
+    for w in ["1 day", "1d", "daily", "24 hours"] { assert reply_meant(rows, "line x=bin(at,$w) y=avg(v)") == day }
+    assert !reply_meant(rows, "line x=bin(at,2 beans) y=avg(v)").starts_with("OK")
+}

@@ -1,0 +1,98 @@
+/// Pictures that lie on others: where they go, what they say of the part they show closer, and what a phone makes of them.
+namespace core
+
+/// A reading that climbs from the lower left to the upper right, so two corners are free.
+priv const SPOOL: str = "turn,pull,reel\n0,2,A\n10,5,A\n20,9,B\n30,14,A\n40,20,B\n50,27,A\n60,35,B\n70,44,A\n80,54,B\n90,65,A\n100,77,B\n"
+priv const SPOOL_LINE: str = "\"The spool\"\nline x=turn y=pull"
+priv fn spool(spec: str, w: f64) -> Answer { draw(try { data.read(SPOOL, "spool")? } catch { _ => data.Data { sets: [], notes: [] } }, spec, w, "") }
+/// The plates in a scene: left, top, right and foot of each.
+priv fn plates_laid(s: str) -> Vec<(f64, f64, f64, f64)> {
+    let out: Vec<(f64, f64, f64, f64)> = []
+    for bit in s.split("{\"k\":\"area\",\"d\":\"") {
+        let .Ok(k) = (try std.text.find(bit, "\"")) else { continue }
+        if !bit[k..std.num.min(bit.len(), k + 60)].contains("\"lay\":1") { continue }
+        let .Ok(l) = (try read_path(bit[0..k])) else { continue }
+        let l = points_along(l, 2.0)[0].clone()
+        let (x, y) = (range_of([p.0 for p in l]), range_of([p.1 for p in l]))
+        out.push((x.0, y.0, x.1, y.1))
+    }
+    out
+}
+
+test "an inset goes where the picture has no marks, a corner first" {
+    let up = spool("$SPOOL_LINE\npart inset \"More\"\nbar y=reel x=count()", 720.0)
+    assert up.ok && up.check.contains("\"More\" lies at the top left")
+    let p = plates_laid(up.views[0].scene)
+    assert p.len() == 1 && p[0].0 < 80.0 && p[0].2 - p[0].0 > 150.0 && p[0].2 < 400.0
+    // Falling from the upper left, it leaves the other corner.
+    let down = spool("\"The spool\"\nline x=turn y=100-pull\npart inset \"More\"\nbar y=reel x=count()", 720.0)
+    let q = plates_laid(down.views[0].scene)
+    assert q.len() == 1 && (q[0].0 > 300.0 || q[0].1 > 100.0)
+    // Two keep off each other.
+    let two = plates_laid(spool("$SPOOL_LINE\npart inset \"More\" wide=.25\nbar y=reel x=count()\npart inset \"Words\" \"Say it.\" wide=.25", 720.0).views[0].scene)
+    assert two.len() == 2 && (two[0].2 < two[1].0 || two[1].2 < two[0].0 || two[0].3 < two[1].1 || two[1].3 < two[0].1)
+}
+
+test "an inset without a free place stands beside the picture" {
+    let a = spool("\"The spool\"\nbar x=turn y=pull+400\npart inset \"More\"\nbar y=reel x=count()\npart \"Below\"\nbar y=reel x=sum(pull)", 720.0)
+    assert a.ok && a.check.contains("\"More\" stands beside the picture") && plates_laid(a.views[0].scene).len() == 0
+    let s = a.views[0].scene
+    let (more, below) = (text_at(s, "More"), text_at(s, "Below"))
+    assert more.0 > 350.0 && more.1 < below.1 - 100.0
+}
+
+test "an inset lies on the stretch it was given" {
+    let a = spool("$SPOOL_LINE\npart inset \"More\" x=10..40 y=40..75\nbar y=reel x=count()", 720.0)
+    assert a.ok && plates_laid(a.views[0].scene).len() == 1
+    let p = plates_laid(a.views[0].scene)[0]
+    let q = plates_laid(spool("$SPOOL_LINE\npart inset \"More\" x=10..70 y=40..75\nbar y=reel x=count()", 720.0).views[0].scene)[0]
+    assert p.0 == q.0 && std.f64.abs((q.2 - q.0) - 2.0 * (p.2 - p.0)) < 1.0 && p.1 == q.1
+    let off = spool("$SPOOL_LINE\npart inset \"More\" x=90..140 y=10..40\nbar y=reel x=count()", 720.0)
+    assert off.ok && off.check.contains("was moved onto it")
+}
+
+test "a closer look says which part of the picture it shows" {
+    let near = "$SPOOL_LINE\npart inset \"The start\"\nline x=turn y=pull where turn<=30"
+    let a = spool(near, 720.0)
+    assert a.ok && a.check.contains("a thin frame marks the part it shows")
+    // One about something else has none, nor one that shows all of it again.
+    assert !spool("$SPOOL_LINE\npart inset \"More\"\nbar y=reel x=count()", 720.0).check.contains("thin frame")
+    assert !spool("$SPOOL_LINE\npart inset \"Again\"\nline x=turn y=pull", 720.0).check.contains("thin frame")
+}
+
+test "a phone shows an inset under its picture" {
+    let s = spool("$SPOOL_LINE\npart inset \"More\"\nbar y=reel x=count()\npart \"Below\"\nbar y=reel x=sum(pull)", 360.0).views[0].scene
+    let (turn, more, below) = (text_at(s, "Turn"), text_at(s, "More"), text_at(s, "Below"))
+    assert plates_laid(s).len() == 0 && more.1 > turn.1 && below.1 > more.1
+}
+
+test "an inset goes into a shape of a drawing" {
+    let desk = "\"The desk\"\n<svg viewBox='0 0 600 300'><rect id='board' x='20' y='40' width='160' height='220' fill='#ddd'/><rect id='glass' x='240' y='20' width='340' height='240' rx='12' fill='#334'/></svg>\npart inset \"Pull\" at=glass\nline x=turn y=pull"
+    for w in [720.0f64, 360.0] {
+        let a = spool(desk, w)
+        assert a.ok && a.check.contains("lies in `glass`")
+        let p = plates_laid(a.views[0].scene)
+        assert p.len() == 1 && p[0].0 > w * 0.38 && p[0].2 <= w && (p[0].2 - p[0].0) / (p[0].3 - p[0].1) > 1.2
+    }
+    // A small one has no room for a chart on a phone, so there it stands under the drawing.
+    let small = desk.replace("x='240' y='20' width='340' height='240'", "x='420' y='20' width='160' height='120'")
+    assert plates_laid(spool(small, 720.0).views[0].scene).len() == 1 && plates_laid(spool(small, 360.0).views[0].scene).len() == 0
+    assert spool(desk.replace("at=glass", "at=door"), 720.0).check.contains("no shape in the drawing is called `door`. It has board, glass")
+    assert spool("$SPOOL_LINE\npart inset \"More\" at=glass\nbar y=reel x=count()", 720.0).check.contains("lies on a chart; there it takes `x=A..B y=C..D`")
+}
+
+test "an inset needs a picture to lie on" {
+    let a = spool("part inset \"More\"\nbar y=reel x=count()", 720.0)
+    assert !a.ok && a.check.contains("line 1: an inset lies on the picture above it, and there is none")
+    assert spool("$SPOOL_LINE\npart inset \"More\" x=high,low\nbar y=reel x=count()", 720.0).check.contains("line 3: `x=` on an inset is the stretch it covers there")
+}
+
+priv fn respooled(by: str) -> str {
+    let c = changed_spec(try { data.read(SPOOL, "spool")? } catch { _ => data.Data { sets: [], notes: [] } }, "bar y=reel x=sum(pull)\npart inset \"More\"\nline x=turn y=pull", by)
+    if c.wrong != "" { c.wrong } else { c.text.replace("\n", " | ") }
+}
+test "an inset can be moved, sized and made a part of its own by an edit" {
+    assert respooled("2: above").contains("part above \"More\"") && !respooled("2: above").contains("inset")
+    assert respooled("2: wide=1/4").contains("part inset \"More\" wide=1/4") || respooled("2: wide=1/4").contains("wide=1/4")
+    assert respooled("2: x=10..20").contains("x=10..20") && respooled("2: x=10..20").contains("inset")
+}

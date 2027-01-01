@@ -1,0 +1,115 @@
+/// Sentences about data have to hold: what a line did, what a figure is, which day it was, and what a title may claim.
+namespace core
+
+priv fn months_of(vs: [f64], from: u64, till: u64) -> str {
+    let out = "month,v\n"
+    for i in 0..vs.len() { if i < from || i >= till { out.push("${2015 + i / 12}-${if i % 12 < 9 { "0" } else { "" }}${i % 12 + 1},${number(vs[i])}\n") } }
+    out
+}
+priv fn facts_of(text: str) -> str { let d = try { data.read(text, "wells")? } catch { _ => data.Data { sets: [], notes: [] } }; course(d) }
+
+test "a line that wanders never jumps, and the word fits the step" {
+    // A price that falls from one height and climbs past it again later.
+    let wander = [20.0f64, 24.0, 31.0, 45.0, 60.0, 90.0, 120.0, 170.0, 169.5, 113.7, 107.6, 92.7, 85.4, 90.1, 105.1, 125.8, 135.8, 142.4, 163.4, 168.2, 185.4, 188.5, 199.9, 210.7, 192.1, 204.6, 223.0]
+    let t = facts_of(months_of(wander, 0, 0))
+    assert !t.contains("jumps") && !t.contains("drops") && !t.contains("stays there") && t.contains("largest step -55.8 in Oct 2015")
+    let down: Vec<f64> = [if i < 14 { 80.0 + [0.0f64, 1.0, -1.0][i % 3] } else { 50.0 + [0.0f64, 1.0, -1.0][i % 3] } for i in 0u64..28]
+    let u = facts_of(months_of(down, 0, 0))
+    assert u.contains("drops from 81 to 49 in Mar 2016 and stays there: 80.07 on average before, 49.93 since") && !u.contains("jumps")
+    // One drop is no season either, though two months lie far from their average.
+    assert !u.contains("every year")
+}
+
+test "a jump over a gap names both ends of it" {
+    let up: Vec<f64> = [if i < 20 { 50.0 + (i % 3).to_f64() } else { 80.0 + (i % 3).to_f64() } for i in 0u64..40]
+    let t = facts_of(months_of(up, 20, 25))
+    assert t.contains(" between Aug 2016 and Feb 2017, with nothing read in between, and stays there")
+}
+
+test "an average is rounded once, when it is written" {
+    let t = facts_of("month,shop,price\n2015-01,A,$24.31\n2015-02,A,$24.92\n2015-03,A,$24.99\n2015-04,A,$24.74\n2015-05,A,$24.74\n2015-06,A,$24.74\n2015-07,A,$24.74\n2015-08,A,$24.74\n")
+    assert t.contains("average $$24.74")
+}
+
+test "a unit belongs to its own column" {
+    let t = facts_of("month,orders,budget\n2025-01,0,$4\n2025-02,5,$0\n2025-03,9,$6\n2025-04,2,$4\n2025-05,5,$0\n2025-06,9,$6\n2025-07,2,$4\n2025-08,5,$0\n")
+    assert t.contains("orders 0 to 5") && t.contains("against budget -4 +5 +3 -2 +5 +3 -2 +5") && !t.contains("-$$4")
+}
+
+test "differences say their months where some are missing" {
+    let t = facts_of("month,sales,last_year\n2025-01,100,90\n2025-02,103,92\n2025-04,109,96\n2025-05,112,98\n2025-07,118,102\n2025-08,121,104\n2025-09,124,106\n2025-10,127,108\n")
+    assert t.contains("Jan 2025 +10, Feb 2025 +11, Apr 2025 +13")
+}
+
+test "a rank is best at one" {
+    let a = reply("day,team,place\n2025-01-01,Fern,9\n2025-02-01,Fern,30\n2025-01-01,Moss,20\n2025-02-01,Moss,10\n", "line x=day y=rank(place) color=team")
+    assert a.ok && a.check.contains("Fern: 2 in Jan 2025 to 1 in Feb 2025; best 1 in Feb 2025, worst 2 in Jan 2025") && !a.check.contains("peak") && !a.check.contains("%")
+}
+
+test "a part needs something to show, be it a chart or words" {
+    let on = "\"T\"\nbar y=well x=sum(level)\n"
+    let rows = "well,level\nMill,3\nHill,5\n"
+    assert reply(rows, "${on}part \"By year\"").check.contains("part \"By year\" has nothing to draw; put its chart on the line under it")
+    assert reply(rows, "${on}part \"Why\" \"The pump was off.\"").ok
+}
+
+test "bands of a flow are as solid as they were asked to be" {
+    let rows = "from,to,size\nA,B,3\nA,C,5\n"
+    let plain = reply(rows, "arrow flow from=from to=to size=size").views[0].scene.clone()
+    let asked = reply(rows, "arrow flow from=from to=to size=size opacity=.9").views[0].scene.clone()
+    assert plain.contains("\"o\":0.38") && !asked.contains("\"o\":0.38") && asked.contains("\"fade\":0.9")
+}
+
+test "a line needs something to run along" {
+    let a = reply("day,level\n2025-01-01,3\n2025-01-02,5\n", "line y=level")
+    assert !a.ok && a.check.contains("a line needs something to run along: add `x=day`")
+    let b = reply("name,level\nA,3\nB,5\n", "line y=level")
+    assert !b.ok && b.check.contains("step=i+1")
+}
+
+test "a bin is as wide as it was asked to be, also where none has a neighbor" {
+    let s = reply("seen,x\n2025-03-04 09:02,a\n2025-03-04 09:40,a\n2025-03-04 11:05,a\n2025-03-04 14:20,a\n", "bar x=bin(seen,15m) y=count()").views[0].scene.replace(".0", "")
+    assert s.contains("[1741078800000,1741079700000],")
+    assert reply("v\n2\n9\n17\n", "bar x=bin(v,1) y=count()").views[0].scene.contains("\"ones\":[[2.0,3.0],[9.0,10.0],[17.0,18.0]]")
+}
+
+test "a stretch over a line is shaded however its times are written" {
+    let rows = "seen,v\n2025-03-04 09:02,3\n2025-03-04 09:40,5\n2025-03-04 11:05,2\n2025-03-04 14:20,9\n"
+    for q in ["area x=2025-03-04 09:40..2025-03-04 11:05", "area x=\"2025-03-04 09:40\"..\"2025-03-04 11:05\"", "bar x=\"2025-03-04 09:40\"..\"2025-03-04 11:05\""] {
+        let a = reply(rows, "line x=seen y=v\n$q")
+        assert a.ok && a.check.contains("1 rule") && a.views[0].scene.contains("\"time\":true") && a.check.contains("V: 3 at Mar 4, 9:02 to 9 at Mar 4, 14:20")
+    }
+}
+
+test "long amounts on bars are short, and whole on hover" {
+    let rows = "company,assets\nNorth Bank,66080959632\nMill Trust,41250330118\nHarbour,9120455021\n"
+    for q in ["", " label=assets", " label=\"{assets}\""] {
+        let s = reply(rows, "bar y=company x=assets$q").views[0].scene
+        assert s.contains("\"t\":\"66.1B\"") && s.contains("66,080,959,632") && !s.contains("\"t\":\"66,080,959,632\"")
+    }
+    assert reply(rows, "bar y=company x=assets label=\"{assets:,.0f}\"").views[0].scene.contains("\"t\":\"66,080,959,632\"")
+}
+
+priv const THREE: str = "month,name,price\n2024-01-01,Fern,$10\n2024-02-01,Fern,$18\n2024-03-01,Fern,$30\n2024-01-01,Moss,$400\n2024-02-01,Moss,$500\n2024-03-01,Moss,$700\n2024-01-01,Reed,$90\n2024-02-01,Reed,$85\n2024-03-01,Reed,$80\n"
+
+test "a title that names another winner than its chart is told, with the right words" {
+    let lines = "line x=month y=price color=name"
+    let said = reply(THREE, "\"Fern gained the most\"\n$lines").check
+    assert said.contains("\"Fern gained the most\" is true in percent (+200%), but the chart shows price, where Moss gained more: +$$300 against +$$20. So say \"in percent\" in the title")
+    assert reply(THREE, "\"Reed gained the most\"\n$lines").check.contains("the title says \"Reed gained the most\", but on this chart Moss gained the most: +$$300, and Reed -$$10")
+    assert reply(THREE, "\"Apple gained the most\"\n$lines").check.contains("on this chart Moss gained the most (+$$300), in percent it is Fern (+200%)")
+    assert reply(THREE, "\"Prices\"\n$lines\nnote \"Fern gained the most\" where name=Fern").check.contains("say \"in percent\" in the note")
+    assert reply(THREE, "\"Prices\"\n$lines\npart \"Reed has the lowest average price\"\nbar y=name x=avg(price)").check.contains("but on this chart it is Fern")
+}
+
+test "ordinary titles are left alone" {
+    let lines = "line x=month y=price color=name"
+    for t in ["Moss gained the most", "Fern gained the most in percent", "Fern grew the fastest", "Fern gained the most since February", "Fern and Moss gained the most", "Fern, Moss gained the most", "Reed lost the most", "Did Fern gain the most?", "Prices rose most of the time", "Fern tripled while Reed fell", "Fern almost gained the most", "What gained the most"] {
+        assert !reply(THREE, "\"$t\"\n$lines").check.contains("Look:")
+    }
+    assert !reply(THREE, "\"Fern gained the most\"\nline x=month y=change(price) color=name").check.contains("Look:")
+    assert !reply(THREE, "\"Prices\"\n$lines\nnote \"Fern gained the most\" where name=Fern and month=2024-02").check.contains("gained more")
+    for t in ["Moss has the highest price", "Fern has the highest price growth", "Fern has the highest price per gram", "Fern isn't where the highest price is"] {
+        assert !reply(THREE, "\"$t\"\nbar y=name x=avg(price)").check.contains("on this chart")
+    }
+}

@@ -1,0 +1,109 @@
+/// Rows of an export that are themselves the total of the others, so that a sum over the column comes out twice as large.
+namespace core
+
+/// What such a row is called in the languages exports are written in. The weaker words name other things as well, so they need the figures to agree.
+priv const TOTAL_WORDS: [str; 32] = ["total", "totals", "grand total", "sum total", "overall total", "total general", "total général", "gesamt", "gesamtsumme", "insgesamt", "summe", "totaal", "eindtotaal", "totale", "totale generale", "totais", "total geral", "итого", "всего", "合計", "総計", "合计", "总计", "總計", "합계", "총계", "toplam", "genel toplam", "ogółem", "razem", "totalt", "yhteensä"]
+priv const MAYBE_TOTAL: [str; 10] = ["all", "overall", "sum", "suma", "somme", "soma", "summa", "everything", "alle", "tous"]
+
+/// A name in a column that stands for the others together, and the rows that have it.
+priv struct TotalRow { priv col: u64, priv name: str, priv rows: Vec<u32> }
+
+priv fn total_rows(s: data.Set) -> Vec<TotalRow> {
+    let out: Vec<TotalRow> = []
+    if s.link.is_some() || s.rows < 2 { return out }
+    for k in 0..s.cols.len() {
+        let c = s.cols[k]
+        if c.run || c.aid || c.kind != .Text && c.kind != .Time { continue }
+        if c.kind == .Time {
+            let v = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+            let none: Vec<u32> = [i.to_u32() for i in 0..v.len() if std.f64.is_nan(v[i])]
+            if none.len() > 0 && none.len() < 9 && none.all({ i => sums_rest(s, i.to_u64(), k) }) { out.push(TotalRow { col: k, name: "", rows: move none }) }
+            continue
+        }
+        let texts = if c.hid { c.true_texts.view_of() } else { c.texts.view_of() }
+        let at: Map<str, u64> = Map.new()
+        let found: Vec<(u8, TotalRow)> = []
+        for i in 0..texts.len() {
+            let t = texts[i]
+            if at.lookup(t) is .Some(q) { if q > 0 { found[q - 1].1.rows.push(i.to_u32()) }; continue }
+            let sure = total_word(t)
+            if sure > 0 { found.push((sure, TotalRow { col: k, name: t.clone(), rows: [i.to_u32()] })) }
+            at.insert(t.clone(), if sure > 0 { found.len() } else { 0 })
+        }
+        for q in found { if q.1.rows.len() < s.rows && (q.0 == 2 || q.1.rows.len() < 200 && q.1.rows.all({ i => sums_rest(s, i.to_u64(), k) })) { out.push(q.1.clone()) } }
+    }
+    out
+}
+/// 2 for a word that says it alone, 1 for one that needs the figures to say so too.
+priv fn total_word(t: str) -> u8 {
+    if t.len() > 60 { return 0 }
+    let w = lower(t.trim())
+    while w.ends_with(":") { w = w[0..w.len() - 1].trim().clone() }
+    if [q.clone() for q in TOTAL_WORDS].contains(w) { return 2 }
+    if w == "" || [q.clone() for q in MAYBE_TOTAL].contains(w) || w.starts_with("all ") || w.starts_with("total ") || w.ends_with(" total") || w.starts_with("subtotal") { 1 } else { 0 }
+}
+/// Whether one of the amounts in a row is the sum of those in the rows it could stand for: those that agree with it in every other name and date it has, or those between it and the total before.
+priv fn sums_rest(s: data.Set, row: u64, col: u64) -> bool {
+    let keys: Vec<u64> = [k for k in 0..s.cols.len() if k != col && (s.cols[k].kind == .Text || s.cols[k].kind == .Time) && true_cell(s.cols[k], row) != ""]
+    let own: Vec<str> = [true_cell(s.cols[k], row) for k in keys]
+    let near: Vec<u64> = []
+    let above: Vec<u64> = []
+    for i in 0..s.rows {
+        if i == row { continue }
+        if s.cols[col].kind == .Text { if total_word(true_cell(s.cols[col], i)) > 0 { if i < row { above = [] }; continue } }
+        if i < row { above.push(i) }
+        if [0u64 for q in 0..keys.len() if true_cell(s.cols[keys[q]], i) != own[q]].len() == 0 { near.push(i) }
+    }
+    for c in s.cols {
+        if c.kind != .Num || c.years || c.run || c.aid { continue }
+        let v = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+        if row >= v.len() || !(std.f64.abs(v[row]) > 0.0) { continue }
+        for l in [near.clone(), above.clone()] {
+            let (sum, some): (f64, u64) = (0.0, 0)
+            for i in l { if i < v.len() && !std.f64.is_nan(v[i]) { sum += v[i]; if v[i] != 0.0 { some += 1 } } }
+            if some > 1 && std.f64.abs(sum - v[row]) <= std.f64.abs(v[row]) * 1e-6 { return true }
+        }
+    }
+    false
+}
+priv fn total_note(s: data.Set, w: TotalRow) -> str {
+    let c = tick(s.cols[w.col].name)
+    let many = if w.rows.len() == 1 { "" } else { " (${w.rows.len()} rows)" }
+    if w.name == "" { return "a row without $c$many looks like a total of the others, which sums and averages then count twice; leave it out with `where $c!=null`" }
+    "`$c=${in_quotes(w.name)}`$many looks like a total of other rows, which sums and averages then count twice; leave it out with `where $c!=${in_quotes(w.name)}`"
+}
+/// The same for the facts of a file.
+priv fn totals_there(d: data.Data) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in d.sets { if !s.made { for w in total_rows(s) { let t = total_note(s, w); if !out.contains(t) { out.push(t) } } } }
+    out
+}
+/// Totals among the rows that a page draws or says something of.
+priv fn totals_told(d: data.Data, sheets: [Sheet], made: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let base = first_shown(sheets)
+    let usual = if base is .Some(l) { set_for(d, l, .None) } else { 0 }
+    let used: Vec<(u64, Layer)> = []
+    for q in sheets {
+        let lists: Vec<Vec<Layer>> = [q.layers.clone()]
+        for p in q.shots { lists.push(p.layers.clone()) }
+        for l in lists { for m in l { if m.mark != .Rule && m.mark != .Text { used.push((set_for(d, m, .None), m.clone())) } } }
+        for l in [q.stats, q.columns, q.notes] { for m in l { if m.words.any({ e => has_agg(e) }) && (m.filter.is_some() || m.set.is_some()) { used.push((m.set ?? usual, m.clone())) } } }
+    }
+    for k in 0..d.sets.len() {
+        let mine: Vec<Layer> = [u.1.clone() for u in used if u.0 == k]
+        if mine.len() == 0 { continue }
+        let all = total_rows(d.sets[k])
+        if all.len() == 0 { continue }
+        let tests: Vec<str> = []
+        for l in mine {
+            let which = filter_told(l)
+            if tests.contains(which) { continue }
+            tests.push(which)
+            let on: Set<u32> = Set.new()
+            if l.filter.is_some() { let .Some(rows) = rows_under(d, k, l.filter.clone()) else { continue }; for i in rows { on.insert(i) } }
+            for w in all { if l.filter.is_none() || w.rows.any({ i => on.contains(i) }) { let t = total_note(d.sets[k], w); if !out.contains(t) && !made.any({ m => m.contains(t) }) { out.push(t) } } }
+        }
+    }
+    out
+}

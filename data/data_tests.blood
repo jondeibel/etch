@@ -527,3 +527,52 @@ test "a line that is still being written is left for later" {
     assert d.sets[0].rows == 2 && d.notes.any({ n => n.contains("last line") })
     assert whole_lines("a\nb\nc") == "a\nb\n" && whole_lines("a\n") == ""
 }
+
+test "two sets of links don't name each other's rows" {
+    let d = read("{\"open\":[{\"from\":\"Lamp\",\"to\":\"Eye\"}],\"shut\":[{\"from\":\"Lamp\",\"to\":\"Slit\"},{\"from\":\"Slit\",\"to\":\"Eye\"}]}", "t")?
+    assert link_of(d, 0) == "from>to @ nothing" && link_of(d, 1) == "from>to @ nothing"
+}
+
+test "times on both sides of a change of the clocks read as they are written, and any other two zones in UTC" {
+    let spring = read("at,v\n2024-03-30T00:00+01:00,1\n2024-03-31T00:00+01:00,2\n2024-04-01T00:00+02:00,3\n2024-04-02T00:00+02:00,4\n", "a")?.sets[0].cols[0].clone()
+    assert spring.summer && spring.nums[2] - spring.nums[1] == 86_400_000.0 && spring.nums[0] % 86_400_000.0 == 0.0 && spring.moved == 0.0
+    // Where an hour comes twice, two readings would share it.
+    let autumn = read("at,v\n2024-10-27T01:00+02:00,1\n2024-10-27T02:00+02:00,2\n2024-10-27T02:00+01:00,3\n2024-10-27T03:00+01:00,4\n", "a")?.sets[0].cols[0].clone()
+    assert !autumn.summer && autumn.nums[2] - autumn.nums[1] == 3_600_000.0 && autumn.moved == 7_200_000.0
+    // An hour apart in June is two places, not summer time.
+    let june = read("at,v\n2024-06-10T00:00+01:00,1\n2024-06-11T00:00+02:00,2\n2024-06-12T00:00+01:00,3\n", "a")?
+    assert !june.sets[0].cols[0].summer && june.sets[0].cols[0].moved == 7_200_000.0
+}
+
+test "a year and a month in columns of their own make one date" {
+    let d = read("year,month,kwh\n2021,Jan,5\n2021,Feb,6\n2021,Sept,7\n", "a")?
+    assert d.sets[0].cols.len() == 4 && d.sets[0].cols[3].name == "date" && d.sets[0].cols[3].kind == .Time && d.sets[0].cols[3].texts[2] == "2021-09"
+    let q = read("yr,quarter,kwh\n2021,Q1,5\n2021,Q3,6\n2022,Q4,7\n", "a")?
+    assert q.sets[0].cols[3].texts[1] == "2021-07"
+    let h = read("Year,Month,Day,Hour,n\n2021,2,3,0,5\n2021,2,3,1,6\n2021,2,3,14,7\n", "a")?
+    assert h.sets[0].cols[5].texts[2] == "2021-02-03 14:00"
+    // A day that isn't there, a month alone, and a table that has its dates already.
+    assert !read("year,month,day,n\n2021,6,30,5\n2021,6,31,6\n2021,7,1,7\n", "a")?.sets[0].cols.any({ c => c.name == "date" })
+    assert !read("month,n\n1,5\n2,6\n3,7\n", "a")?.sets[0].cols.any({ c => c.name == "date" })
+    assert read("year,month,at,n\n2021,6,2021-06-01,5\n2021,7,2021-07-01,6\n2021,8,2021-08-01,7\n", "a")?.sets[0].cols.len() == 4
+}
+
+test "letters of several bytes at the edges of words in files" {
+    for a in ["é", "東京", "👩‍👧", "a\u{301}"] {
+        for t in ["gantt\n  section $a\n  $a :a1, 2025-01-01, 10d\n  x :$a, after a1, 5$a\n", "k: $a'x' # $a\nl: $a\"y\"\n", "[$a]\nx = $a'y'\n", "commit 0123456789abcdef\nAuthor: $a <a@example.com>\nDate:   Wed Jan 1 10:00:00 2025 +0000\n\n    $a\n\n$a\t$a\n"] {
+            let _ = try { let _ = data.read(t, a)?; true } catch { _ => false }
+        }
+    }
+    assert long("10d") == .Some(864000000.0) && long("5東").is_none() && long("é").is_none()
+    assert clip("東京都の人口", 6) == "東京都…" && clip("Österreich", 10) == "Österreich"
+}
+
+test "a name with a number and a sign is a heading, not an amount" {
+    for text in ["Land,€ 20,€ 21\nA,3,4\nB,5,6\n", "Land;Ö 2024;Ö 2025\nA;3;4\nB;5;6\n", "Land,20 %,30 %\nA,3,4\nB,5,6\n"] {
+        let d = read(text, "t.csv")?
+        assert d.sets[0].rows == 2 && d.sets[0].cols[0].name == "Land" && d.notes.len() == 0
+    }
+    // Amounts over amounts are still amounts.
+    assert read("€ 20,€ 21\n€ 3,€ 4\n€ 5,€ 6\n", "t.csv")?.sets[0].rows == 3
+    assert read("shop,price\nA,8.3¢\nB,9.1¢\n", "t.csv")?.sets[0].cols[1].unit == "¢"
+}

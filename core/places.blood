@@ -1,0 +1,284 @@
+/// Where a line, a stretch, words or a note stand on an axis that the data made. They never make a place of their own: what is written has to be one that is there, and October 2026 is Oct where the names are months.
+namespace core
+
+/// Which of its names an axis shows. Hours, days and months with nothing in them keep their place between the first and the last. Weekdays all do, unless few were asked for.
+priv fn kept_names(k: Vals) -> Vec<str> {
+    let w = as_levels(k)
+    let used: Vec<bool> = Vec.filled(w.levels.len(), false)
+    for n in w.nums { if !std.f64.is_nan(n) { used[n.to_u64()] = true } }
+    let between = w.ordered && k.kind == .Text && (one_of(k.title, ["Hour", "Day of the month", "Month"]) || (k.title == "Day of the week" && used.count({ u => u }) <= 3))
+    let keep_gaps = w.ordered && w.levels.len() <= 12 && k.kind == .Text && !between
+    let ends: Vec<u64> = if between { [i for i in 0..used.len() if used[i]] } else { [] }
+    [w.levels[i].clone() for i in 0..w.levels.len() if used[i] || keep_gaps || (ends.len() > 0 && i > ends[0] && i < ends[ends.len() - 1])]
+}
+
+/// The name on an axis that holds all of the time from `a` to just before `b`.
+priv fn time_called(v: Vals, a: f64, b: f64) -> Option<str> {
+    let last = std.f64.max(b - 1.0, a)
+    let (p, q) = (civil(a), civil(last))
+    let is_month = v.levels.all({ t => one_of(t, ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]) })
+    let name: Option<str> = .None
+    if is_month { if p.y == q.y && p.m == q.m { name = .Some(month_name(p.m)) } } else if v.levels.all({ t => one_of(t, ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]) }) {
+        if last - a < DAY { name = .Some(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][weekday_of(a)].clone()) }
+    } else if v.levels.all({ t => one_of(t, ["Q1", "Q2", "Q3", "Q4"]) }) {
+        if p.y == q.y && (p.m - 1) / 3 == (q.m - 1) / 3 { name = .Some("Q${(p.m - 1) / 3 + 1}") }
+    } else if v.title == "Hour" { if p.h == q.h && last - a < 3600000.0 { name = .Some("${p.h}") } } else if v.title == "Day of the month" { if last - a < DAY { name = .Some("${p.d}") } } else {
+        // "2023" and "Oct 2026" are names of a time themselves.
+        for t in v.levels { if data.whole(t.replace(",", "")) is .Some(z) { if a >= z.0 && (last < z.1 || a == z.0 && last <= z.1) { return .Some(t.clone()) } } }
+    }
+    if name is .Some(n) { for t in v.levels { if t == n { return .Some(n) } } }
+    .None
+}
+
+/// The name on an axis of names that `e` means, if there is one.
+priv fn name_meant(v0: Vals, e: Expr) -> Option<str> {
+    let v = as_levels(v0)
+    if v.levels.len() == 0 { return .None }
+    if level_at(v, e) is .Some(k) { return .Some(v.levels[k].clone()) }
+    let t = match e { .Name(n) => n.clone(), .Quote(s) => s.clone(), _ => "" }
+    if t != "" {
+        if calendar_place(t) is .Some(p) { for q in v.levels { if calendar_place(q) is .Some(z) { if z == p { return .Some(q.clone()) } } } }
+        if v.title == "Hour" { if data.clock_of(t) is .Some(m) { let h = "${std.f64.floor(m / 60.0).to_u64()}"; if v.levels.contains(h) { return .Some(h) } } }
+    }
+    if month_told(e) is .Name(m) { if e is .Num(_) && v.levels.contains(m) && !v.levels.any({ q => is_number(q) }) { return .Some(m) } }
+    if as_moment(e) is .When(a, b) { return time_called(v, a, b) }
+    .None
+}
+
+/// Whether numbers along an axis can only be years.
+priv fn only_years(v: Vals) -> bool { let seen: Vec<f64> = [x for x in v.nums if std.f64.is_finite(x)]; v.kind == .Num && seen.len() > 0 && seen.all({ x => x >= 1000.0 && x < 3000.0 && x == std.f64.floor(x) }) }
+
+/// What was written for a place on the axis of `v`, as that axis has it. None where it has no such place.
+priv fn as_placed(v: Vals, e: Expr) -> Option<Expr> {
+    if is_name(v) { return if name_meant(v, e) is .Some(t) { .Some(Expr.Quote(t)) } else { .None } }
+    if v.kind == .Time {
+        return match e { .When(_, _) => .Some(e.clone()), .Quote(_) => if as_moment(e) is .When(a, b) { .Some(Expr.When(a, b)) } else { .None }, .Name(_) => .None, _ => .Some(e.clone()) }
+    }
+    match e {
+        .When(a, b) => if only_years(v) && civil(a).y == civil(std.f64.max(b - 1.0, a)).y { .Some(Expr.Num(civil(a).y.to_f64())) } else { .None }
+        .Quote(s) => if is_number(s.trim()) { .Some(Expr.Num(std.num.parse_f64(s.trim()) ?? 0.0)) } else if parts_of(v.unit) > 0 && data.clock_of(s) is .Some(t) { .Some(Expr.Num(t)) } else { as_placed_time(v, e) }
+        .Name(_) => .None
+        _ => .Some(e.clone())
+    }
+}
+priv fn as_placed_time(v: Vals, e: Expr) -> Option<Expr> { if as_moment(e) is .When(a, b) { as_placed(v, Expr.When(a, b)) } else { .None } }
+
+/// What someone wrote, as it was written.
+priv fn as_put(e: Expr) -> str {
+    match e {
+        .When(a, b) => { let c = civil(a); let y = "${c.y}"; if b - a > 300.0 * DAY { y } else if b - a > 80.0 * DAY { "$y-Q${(c.m - 1) / 3 + 1}" } else if b - a > 27.0 * DAY { "$y-${pad2(c.m)}" } else if a == std.f64.floor(a / DAY) * DAY { "$y-${pad2(c.m)}-${pad2(c.d)}" } else { "$y-${pad2(c.m)}-${pad2(c.d)} ${pad2(c.h)}:${pad2(c.min)}" } }
+        .Num(x) => if x == std.f64.floor(x) { "${x.to_i64()}" } else { "$x" }
+        .Name(n) => n.clone()
+        .Quote(s) => s.clone()
+        _ => "this"
+    }
+}
+/// Says that there is no such place, what there is, and what to write.
+priv fn no_place(side_x: bool, what: str, e: Expr, v: Vals) -> str {
+    let side = if side_x { "x" } else { "y" }
+    let lead = "`$side=${as_put(e)}` on this `$what` is no place on the $side axis, which has"
+    if is_name(v) {
+        let names = kept_names(v)
+        let one = names[0].clone()
+        let bare = std.text.is_ascii_alpha(std.bytes.of_str(one)[0]) && !one.contains(" ") && !one.contains("-") && !one.contains("'")
+        return "$lead ${std.text.join(names.slice(0, std.num.min(names.len(), 12)), ", ")}${if names.len() > 12 { ", …" } else { "" }}; write one of these, as in `$side=${if bare || is_number(one) && !one.contains(",") { one } else { "\"$one\"" }}`"
+    }
+    let (lo, hi) = range_of([x for x in v.nums if std.f64.is_finite(x)])
+    if v.kind == .Time { return "$lead dates from ${say(v, lo)} to ${say(v, hi)}; write one, as in `$side=${if v.grain == .Year { "${civil(lo).y}" } else if hi - lo < 2.0 * DAY { "'${as_put(Expr.When(lo, lo))}'" } else { as_put(Expr.When(std.f64.floor(lo / DAY) * DAY, std.f64.floor(lo / DAY) * DAY + DAY)) }}`" }
+    "$lead numbers from ${as_put(Expr.Num(lo))} to ${as_put(Expr.Num(hi))}; write one, as in `$side=${as_put(Expr.Num(lo))}`"
+}
+
+priv fn only_marks(m: Mark) -> bool { m == .Rule || m == .Text || m == .Arrow }
+/// What the data has along an axis, from everything that is drawn there but lines, stretches and words. Names of several marks are taken together.
+priv fn along_of(rs: [Ready], side_x: bool) -> Option<Vals> {
+    let out: Option<Vals> = .None
+    for r in rs {
+        if only_marks(r.mark) || r.about.is_some() || r.rail || r.n == 0 { continue }
+        let .Some(v) = r.on(side_x) else { continue }
+        if out is .Some(had) {
+            if !is_name(had) || !is_name(v) { continue }
+            let (a, b) = (as_levels(had), as_levels(v))
+            let more = [t.clone() for t in kept_names(b) if !a.levels.contains(t)]
+            if more.len() == 0 { continue }
+            let nums = a.nums.clone()
+            let levels = a.levels.clone()
+            for t in more { nums.push(levels.len().to_f64()); levels.push(t.clone()) }
+            out = .Some(Vals { nums: move nums, levels: move levels, ..a.clone() })
+        } else { out = .Some(v.to_owned()) }
+    }
+    out
+}
+
+priv fn both_ends(c: Chan) -> Vec<Expr> { let out: Vec<Expr> = [as_one(c.vals[0])]; if c.to is .Some(t) { out.push(as_one(t)) }; out }
+/// `2026-Q3` is a quarter and not a subtraction.
+priv fn as_one(e: Expr) -> Expr { if e is .Two { op, a, b } { if op == .Sub { if a.view() is .Num(y) { if b.view() is .Name(q) { if one_of(lower(q), ["q1", "q2", "q3", "q4"]) { let m = ((q.byte(1).to_u64() - 48) * 3).to_i64() - 2; let from = ms_of(y.to_i64(), m, 1); return Expr.When(from, step_from(from, .Quarter, 1)) } } } } }; e.clone() }
+
+/// Whether `e` is a value written out, and not a column or something to work out.
+priv fn is_written(d: data.Data, set: u64, e: Expr) -> bool { match e { .Num(_) | .Quote(_) | .When(_, _) => true, .Name(n) => reach(d, set, n).is_none(), _ => false } }
+
+/// A line, a stretch or words with the places that are written out put as the axis has them.
+priv fn placed(d: data.Data, given: Layer, set: u64, rs: [Ready]) -> Layer fails { Fault } {
+    let l = given.clone()
+    for i in 0..l.chans.len() {
+        let c = l.chans[i].clone()
+        if c.key != .X && c.key != .Y || c.vals.len() != 1 || !both_ends(c).all({ e => is_written(d, set, e) }) { continue }
+        let side = c.key == .X
+        let .Some(v) = along_of(rs, side) else { continue }
+        let kept: Vec<str> = if is_name(v) { kept_names(v) } else { [] }
+        let what = match l.mark { .Text => "text", .Arrow => "arrow", _ => "rule" }
+        let ends: Vec<Expr> = []
+        for e in both_ends(c) {
+            // A name that is no place may still mean something else; what is wrong with it is told when it can't be read.
+            if e is .Name(_) { if as_placed(v, e).is_none() { ends = []; break } }
+            let .Some(p) = as_placed(v, e) else { fail .Say { text: no_place(side, what, e, v) } }
+            if p is .Quote(t) { if is_name(v) && !kept.contains(t) { fail .Say { text: no_place(side, what, e, v) } } }
+            ends.push(p)
+        }
+        if ends.len() == 0 { continue }
+        l.chans[i] = Chan { key: c.key, vals: [ends[0].clone()], to: if ends.len() > 1 { .Some(ends[1].clone()) } else { .None }, down: c.down }
+    }
+    l
+}
+
+/// What to write instead of a name that is neither a column nor a place on the axis.
+priv fn place_wanted(d: data.Data, l: Layer, set: u64, rs: [Ready]) -> Option<str> {
+    for c in l.chans {
+        if c.key != .X && c.key != .Y || c.vals.len() != 1 { continue }
+        let .Some(v) = along_of(rs, c.key == .X) else { continue }
+        for e in both_ends(c) {
+            // Half the name of a column is that column.
+            if e is .Name(n) { if is_written(d, set, e) && as_placed(v, e).is_none() && near_col(d, reachable(d, set), n).is_none() { return .Some(no_place(c.key == .X, match l.mark { .Text => "text", .Arrow => "arrow", _ => "rule" }, e, v)) } }
+        }
+    }
+    .None
+}
+
+/// The section of a note has to be a place on its axis too.
+priv fn note_stands(d: data.Data, n: Layer, set: u64, rs: [Ready]) fails { Fault } {
+    for c in n.span {
+        let side = c.key == .X
+        let .Some(v) = along_of(rs, side) else { continue }
+        for e in both_ends(c) {
+            if !is_written(d, set, e) { continue }
+            let p = as_placed(v, e)
+            let there = match p { .Some(q) => !is_name(v) || (if q is .Quote(t) { kept_names(v).contains(t) } else { false }), .None => false }
+            if !there { fail .Say { text: no_place(side, "note", e, v) } }
+        }
+        // Cells for dates are names in the end, and the note has to meet one of them.
+        let Option.Some(k) = cells_named(rs, side) else { continue }
+        let ends: Vec<f64> = []
+        for e in both_ends(c) { if as_placed(k, e) is .Some(q) { match q { .When(a, _) => ends.push(a), .Num(x) => ends.push(if k.kind == .Time && x >= 1000.0 && x < 3000.0 { ms_of(x.to_i64() + ends.len().to_i64(), 1, 1) } else { x }), _ => {} } } }
+        if ends.len() != both_ends(c).len() { continue }
+        let met = if ends.len() == 1 { cell_holding(k, ends[0]).is_some() } else { cells_between(k, ends[0], ends[1]) }
+        if !met { fail .Say { text: no_place(side, "note", both_ends(c)[0], k) } }
+    }
+}
+
+/// The dates or numbers along an axis that become names because cells stand on them.
+priv fn cells_named(rs: [Ready], side_x: bool) -> Option<Vals> {
+    for r in rs {
+        if r.mark != .Cell || r.about.is_some() { continue }
+        let .Some(v) = r.on(side_x) else { continue }
+        if v.kind != .Time && v.kind != .Num { continue }
+        let one = r.clone()
+        let quiet = Said.new()
+        tidy_cells(mut one, mut quiet)
+        if one.on(side_x) is .Some(w) { if w.kind == .Text { return .Some(v.to_owned()) } }
+    }
+    .None
+}
+/// The cell that a moment or a number falls in: May 2026 is in the one for 2026.
+priv fn cell_holding(v: Vals, x: f64) -> Option<f64> {
+    let seen: Vec<f64> = [q for q in v.nums if std.f64.is_finite(q)]
+    if v.kind != .Time { return if seen.contains(x) { .Some(x) } else { .None } }
+    let from: Option<f64> = .None
+    for q in seen { if q <= x && q > (from ?? -std.f64.INFINITY) { from = .Some(q) } }
+    let at = from?
+    let wide = step_of(.Some(v.clone()), seen)
+    let end = if v.grain == .Month || v.grain == .Quarter || v.grain == .Year { step_from(at, v.grain, 1) } else { at + wide }
+    if x == at || x < end { .Some(at) } else { .None }
+}
+priv fn cells_between(v: Vals, a: f64, b: f64) -> bool { cell_holding(v, a).is_some() || cell_holding(v, b).is_some() || v.nums.any({ q => q >= std.f64.min(a, b) && q <= std.f64.max(a, b) }) }
+priv fn as_value(v: Vals, x: f64) -> Expr { if v.kind == .Time { Expr.When(x, if v.grain == .Year && civil(x).m == 1 && civil(x).d == 1 { x + 365.0 * DAY } else { x }) } else { Expr.Num(x) } }
+/// Moves a line or words beside such cells to the one they fall in.
+priv fn seat_on_cells(mut r: Ready, v: Vals, side_x: bool) fails { Fault } {
+    // 2026 beside dates is that whole year.
+    if v.kind == .Time {
+        if r.on(side_x) is .Some(n) { if all_years(n) {
+            let new = start_of(n, 0)
+            let far: Option<Vals> = if r.far(side_x) is .Some(z) { .Some(start_of(z, 1)) } else { .None }
+            if side_x { r.x = .Some(move new); r.x2 = move far } else { r.y = .Some(move new); r.y2 = move far }
+        } }
+    }
+    let .Some(own) = r.on(side_x) else { return }
+    if own.kind != v.kind { return }
+    let w = own.to_owned()
+    let what = match r.mark { .Text => "text", .Arrow => "arrow", _ => "rule" }
+    if r.far(side_x) is .Some(z) {
+        for i in 0..w.nums.len() { if std.f64.is_finite(w.nums[i] + z.nums[i]) && !cells_between(v, w.nums[i], z.nums[i]) { fail .Say { text: no_place(side_x, what, as_value(v, w.nums[i]), v) } } }
+        return
+    }
+    let nums: Vec<f64> = []
+    for x in w.nums {
+        if !std.f64.is_finite(x) { nums.push(x); continue }
+        let .Some(q) = cell_holding(v, x) else { fail .Say { text: no_place(side_x, what, as_value(v, x), v) } }
+        nums.push(q)
+    }
+    let new = Vals { nums: move nums, ..w.clone() }
+    if side_x { r.x = .Some(move new) } else { r.y = .Some(move new) }
+}
+
+/// Puts every line and all words on the names that the data has along each axis, in the order they have there.
+priv fn seat_all(mut rs: Vec<Ready>, mut s: Said) {
+    for side_x in [true, false] {
+        let .Some(main) = along_of(rs, side_x) else { continue }
+        let cells: Option<Vals> = if is_name(main) { .None } else { cells_named(rs, side_x) }
+        if !is_name(main) && cells.is_none() { continue }
+        let bad: Vec<u64> = []
+        for i in 0..rs.len() {
+            if !only_marks(rs[i].mark) || rs[i].about.is_some() || rs[i].rail || rs[i].from.is_some() || rs[i].on(side_x).is_none() { continue }
+            try { if cells is .Some(v) { seat_on_cells(mut rs[i], v, side_x)? } else { seat_values(mut rs[i], main, side_x)? } } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${rs[i].at}: $why"); bad.push(i) } }
+        }
+        if bad.len() > 0 { rs = [rs[i].clone() for i in 0..rs.len() if !bad.contains(i)] }
+    }
+}
+
+/// A number written for a line is one of the axis: 2023 among years, $450 among prices, and is written as those are.
+priv fn told_as_axis(mut rs: Vec<Ready>) {
+    for side_x in [true, false] {
+        let .Some(main) = along_of(rs, side_x) else { continue }
+        if main.kind != .Num || main.units.len() > 0 { continue }
+        for r in mut rs {
+            if r.mark != .Rule || r.about.is_some() { continue }
+            let .Some(v) = r.on(side_x) else { continue }
+            if v.kind != .Num || v.title != "" || v.unit != .Plain || v.units.len() > 0 || v.step > 0.0 { continue }
+            let new = Vals { title: main.title.clone(), unit: main.unit, pct: main.pct, ..v.to_owned() }
+            if side_x { r.x = .Some(move new) } else { r.y = .Some(move new) }
+        }
+    }
+}
+
+/// Lines and words from a table of their own go to the names of the axis too: an event of 2026-10-14 stands at Oct.
+priv fn seat_values(mut r: Ready, main: Vals, side_x: bool) fails { Fault } {
+    let what = match r.mark { .Text => "text", .Arrow => "arrow", _ => "rule" }
+    let kept = kept_names(main)
+    let alone = (if side_x { r.y.is_none() } else { r.x.is_none() })
+    for far in [false, true] {
+        let own: Option<Vals> = if far { if side_x { r.x2.clone() } else { r.y2.clone() } } else { if side_x { r.x.clone() } else { r.y.clone() } }
+        let .Some(v) = own else { continue }
+        // Names beside names may be a row of their own, such as a target for something that has no bar yet.
+        if is_name(v) && !alone && kept_names(v).any({ t => !kept.contains(t) }) { continue }
+        let w = as_levels(main)
+        let nums: Vec<f64> = []
+        for i in 0..v.nums.len() {
+            if std.f64.is_nan(v.nums[i]) { nums.push(std.f64.NAN); continue }
+            let e = if v.kind == .Time { Expr.When(v.nums[i], v.nums[i]) } else if v.kind == .Num { Expr.Num(v.nums[i]) } else { Expr.Quote(say_at(v, i)) }
+            let at: Option<f64> = .None
+            if name_meant(w, e) is .Some(t) { if kept.contains(t) { for k in 0..w.levels.len() { if w.levels[k] == t { at = .Some(k.to_f64()) } } } }
+            let .Some(k) = at else { fail .Say { text: no_place(side_x, what, if v.kind == .Text { e } else { Expr.Quote(say_at(v, i)) }, main) } }
+            nums.push(k)
+        }
+        let new = Vals { nums: move nums, title: v.title.clone(), ..w.clone() }
+        if side_x { if far { r.x2 = .Some(move new) } else { r.x = .Some(move new) } } else { if far { r.y2 = .Some(move new) } else { r.y = .Some(move new) } }
+    }
+}

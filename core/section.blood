@@ -1,0 +1,110 @@
+/// Where the section of an axis that a note marks begins and ends. Bars and cells take up a stretch of their own, so a day, a month or an hour is all of its bar and never the gap beside it.
+namespace core
+
+/// What the bars or cells of a picture take up along one axis: where each begins, from left to right, and how wide they are.
+priv struct Slots { priv from: Vec<f64>, priv wide: f64 }
+
+/// None where they stand on names, or around plain numbers.
+priv fn slots_on(rs: [Ready], side_x: bool) -> Option<Slots> {
+    for r in rs {
+        if r.about.is_some() || r.mark == .Rule || r.far(side_x).is_some() { continue }
+        let .Some(v) = r.on(side_x) else { continue }
+        // A line or a dot takes up a stretch only where it stands for a bin.
+        if r.mark != .Cell && !(r.mark == .Bar && grows_up(r) == side_x) && !(one_of_kinds(r.mark) && v.kind == .Num && v.step > 0.0 && !v.mid) { continue }
+        if v.kind != .Time && !(v.kind == .Num && v.step > 0.0) { continue }
+        let wide = step_of(.Some(v.to_owned()), v.nums)
+        if !(wide > 0.0) || !std.f64.is_finite(wide) { continue }
+        let from: Vec<f64> = [if v.mid { x - wide / 2.0 } else { x } for x in v.nums if std.f64.is_finite(x)]
+        from.sort_by({ a, b => order(a, b) })
+        from.dedup()
+        if from.len() > 0 { return .Some(Slots { from, wide }) }
+    }
+    .None
+}
+
+/// Where what was written ends: `2026-10` runs to the first of November, `2023` on an axis of dates to the end of that year. A moment and a plain number end where they begin.
+priv fn ends_at(e: Expr, x: f64, dates: bool) -> f64 {
+    if !dates { return x }
+    match e {
+        .When(_, past) => std.f64.max(past, x)
+        .Quote(s) => if data.whole(s) is .Some(w) { std.f64.max(w.1, x) } else { x }
+        .Num(n) => if n >= 1000.0 && n < 3000.0 && n == std.f64.floor(n) { std.f64.max(ms_of(n.to_i64() + 1, 1, 1), x) } else { x }
+        _ => x
+    }
+}
+
+/// Puts the edges of a section where the marks that it takes in begin and end.
+priv fn lay_edges(mut q: Ready, span: [Chan], rs: [Ready]) {
+    if q.n == 0 { return }
+    for c in span {
+        let side = c.key == .X
+        let main: Option<Vals> = .None
+        for r in rs { if main.is_none() && r.about.is_none() && r.mark != .Rule && r.mark != .Text && r.mark != .Arrow { if r.on(side) is .Some(v) { main = .Some(v.to_owned()) } } }
+        let .Some(m) = main else { continue }
+        let .Some(own) = q.on(side) else { continue }
+        // The names of hours or months keep their order when a note marks some of them.
+        if m.kind == .Text && m.ordered && own.kind == .Text {
+            if side { if q.x is .Some(v) { q.x = .Some(Vals { ordered: true, ..v.clone() }) } } else { if q.y is .Some(v) { q.y = .Some(Vals { ordered: true, ..v.clone() }) } }
+            continue
+        }
+        if m.kind != .Time && m.kind != .Num || own.kind != .Time && own.kind != .Num { continue }
+        let v = own.to_owned()
+        let dates = m.kind == .Time
+        let (lo, last) = (v.nums[0], if q.far(side) is .Some(z) { z.nums[0] } else { v.nums[0] })
+        let (first_e, last_e) = (c.vals[0].clone(), if c.to is .Some(t) { t.clone() } else { c.vals[0].clone() })
+        if last < lo { std.mem.swap(mut lo, mut last); std.mem.swap(mut first_e, mut last_e) }
+        if !std.f64.is_finite(lo) || !std.f64.is_finite(last) { continue }
+        let hi = ends_at(last_e, last, dates)
+        // October of data that begins on the 5th begins there too.
+        let seen: Vec<f64> = [x for x in m.nums if std.f64.is_finite(x)]
+        if seen.len() == 0 { continue }
+        let (least, most) = range_of(seen)
+        if least > lo && least < ends_at(first_e, lo, dates) { lo = least }
+        if slots_on(rs, side) is .Some(s) {
+            let near = s.wide * 0.1
+            let begin: Option<f64> = .None
+            for f in s.from { if f <= lo + s.wide * 1e-9 { begin = .Some(f) } }
+            if begin is .Some(f) { if lo < f + s.wide - s.wide * 1e-9 { lo = f } }
+            // Ages 20 to 40 end where the bar from 40 on begins; the hours 9 to 12 take in the hour of 12.
+            let shut = hi <= last && (dates || s.wide <= 1.0 || hi <= lo)
+            let stop: Option<f64> = .None
+            for f in s.from { if f < hi - s.wide * 1e-9 || shut && f <= hi + s.wide * 1e-9 { stop = .Some(f) } }
+            // A short month ends where the next one begins, and not a day into it.
+            if stop is .Some(f) { if hi < f + s.wide + near { hi = f + s.wide; for q in s.from { if q > f && q < hi { hi = q } } } }
+            hi = std.f64.max(std.f64.min(hi, std.f64.max(s.from[s.from.len() - 1] + s.wide, last)), lo)
+            if side { q.full_x = true } else { q.full_y = true }
+        } else {
+            // Lines and dots stand at a moment, so the section reaches to the last of them.
+            if !dates || hi <= last { continue }
+            let end = last
+            for x in seen { if x < hi { end = std.f64.max(end, x) } }
+            hi = end
+            if hi <= last && lo == v.nums[0] { continue }
+        }
+        let (a, z) = (Vals { nums: Vec.filled(q.n, lo), ..v.clone() }, Vals { nums: Vec.filled(q.n, hi), ..v.clone() })
+        if side { q.x = .Some(a); q.x2 = .Some(z) } else { q.y = .Some(a); q.y2 = .Some(z) }
+    }
+}
+
+/// The test for what lies between the edges of a section, once they are known.
+priv fn within_edges(q: Ready, side_x: bool) -> Option<Expr> {
+    if !(if side_x { q.full_x } else { q.full_y }) || q.n == 0 { return .None }
+    let (.Some(a), .Some(z)) = (q.on(side_x), q.far(side_x)) else { return .None }
+    let (lo, hi) = if a.kind == .Time { (Expr.When(a.nums[0], a.nums[0]), Expr.When(z.nums[0], z.nums[0])) } else { (Expr.Num(a.nums[0]), Expr.Num(z.nums[0])) }
+    let axis = Expr.Name(if side_x { "x" } else { "y" })
+    .Some(both(.Some(against(axis, .Ge, lo)), against(axis, .Lt, hi)))
+}
+
+/// Where the bars or cells of a panel begin along an axis of dates, and how wide they are. None where nothing stands for a stretch of time.
+priv fn time_slots(ws: [Drawn], ax: Axis, side_x: bool) -> Option<Slots> {
+    if ax.kind != .Time { return .None }
+    slots_on([w.r.clone() for w in ws if w.r.mark == .Cell || w.r.mark == .Bar && w.up == side_x], side_x)
+}
+/// Where `x=A..B` on a `rule` ends: when both are days, or both the beginning of a bar, it takes in all of the bar at B. Any other moment is that moment.
+priv fn past_slot(s: Slots, from: f64, to: f64) -> f64 {
+    if std.f64.abs(s.wide - DAY) < 1.0 && at_midnight(from) && at_midnight(to) { return to + DAY }
+    if !s.from.contains(from) || !s.from.contains(to) { return to }
+    for f in s.from { if f > to { return std.f64.min(f, to + s.wide * 1.1) } }
+    to + s.wide
+}
+priv fn at_midnight(x: f64) -> bool { x == std.f64.floor(x / DAY) * DAY }

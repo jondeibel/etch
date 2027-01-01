@@ -1,0 +1,49 @@
+/// A date that a table keeps in pieces, such as a year in one column and a month in the next.
+namespace data
+
+
+/// The year, the month and the day together are a column `date`, which is what goes along an axis.
+priv fn join_dates(mut s: Set) {
+    if s.rows < 3 || s.cols.any({ c => c.kind == .Time || plain_name(c.name) == "date" }) { return }
+    let (year, month, quarter, day, hour) = (part_col(s, ["year", "yr"], 1000.0, 2999.0), part_col(s, ["month", "mon", "monthnumber", "monthname"], 1.0, 12.0), part_col(s, ["quarter", "qtr"], 1.0, 4.0), part_col(s, ["day", "dayofmonth", "dom", "mday"], 1.0, 31.0), part_col(s, ["hour", "hr", "hourofday"], 0.0, 23.0))
+    let .Some((y, years)) = year else { return }
+    let by_month = month.is_some()
+    let .Some((m, months)) = (if by_month { month } else { quarter }) else { return }
+    let from: Vec<str> = [s.cols[y].name.clone(), s.cols[m].name.clone()]
+    let nums: Vec<f64> = []
+    let deep: u64 = 7
+    let days: Vec<f64> = []
+    if by_month { if day is .Some((k, xs)) { days = xs.clone(); deep = 10; from.push(s.cols[k].name.clone()) } }
+    let hours: Vec<f64> = []
+    if days.len() > 0 { if hour is .Some((k, xs)) { hours = xs.clone(); deep = 16; from.push(s.cols[k].name.clone()) } }
+    for i in 0..s.rows {
+        let (a, b) = (years[i], months[i])
+        let c = if days.len() > 0 { days[i] } else { 1.0 }
+        if a.is_nan() || b.is_nan() || c.is_nan() { nums.push(std.f64.NAN); continue }
+        let first = if by_month { b.to_u64() } else { (b.to_u64() - 1) * 3 + 1 }
+        // The 31st of June is a mistake somewhere, and no first of July.
+        let .Some(t) = day_ms(a.to_u64(), first, c.to_u64()) else { return }
+        nums.push(t + (if hours.len() > 0 && !hours[i].is_nan() { hours[i] * 3_600_000.0 } else { 0.0 }))
+    }
+    if nums.count({ x => !x.is_nan() }) * 10 < s.rows * 9 { return }
+    s.cols.push(Col { name: "date", kind: .Time, texts: [if x.is_nan() { "" } else { day_text(x, deep) } for x in nums], nums, from })
+}
+
+/// The column with one of these names whose values all lie in a range, as numbers. Months may be written out.
+priv fn part_col(s: Set, names: [str], lo: f64, hi: f64) -> Option<(u64, Vec<f64>)> {
+    for k in 0..s.cols.len() {
+        let c = s.cols[k]
+        if !names.any({ n => n == plain_name(c.name) }) { continue }
+        let xs: Vec<f64> = if c.kind == .Num { c.nums.clone() } else { if c.kind == .Text { [part_number_of(t, hi) for t in c.texts] } else { continue } }
+        if c.kind == .Text && c.texts.any({ t => t != "" && part_number_of(t, hi).is_nan() }) { continue }
+        if xs.len() < s.rows || xs.all({ x => x.is_nan() }) || xs.any({ x => !x.is_nan() && (x < lo || x > hi || x != x.floor()) }) { continue }
+        return .Some((k, move xs))
+    }
+    .None
+}
+priv fn part_number_of(t: str, hi: f64) -> f64 {
+    let q = plain_name(t)
+    if hi == 4.0 { for k in 1u64..5 { if q == "q$k" { return k.to_f64() } } }
+    if hi == 12.0 && q.len() >= 3 && q.len() <= 9 { for k in 0..12 { if q.starts_with(MONTHS[k]) || MONTHS[k].starts_with(q) { return k.to_f64() + 1.0 } } }
+    std.f64.NAN
+}

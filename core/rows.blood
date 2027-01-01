@@ -1,0 +1,68 @@
+/// Several dots on each row of a list: a line joins them, and those that lie on each other move apart so that every one is seen.
+namespace core
+
+/// The dots of each row or column in order, or nothing where this isn't such a picture: one dot of each colour on a row, and at most six.
+priv fn dots_in_rows(w: Drawn, p: Panel, idx: [u64], xs: [f64], ys: [f64]) -> Vec<Vec<u64>> {
+    let flat = p.y.kind == .Band && p.x.kind != .Band && p.x.kind != .Nothing
+    if !flat && !(p.x.kind == .Band && p.y.kind != .Band && p.y.kind != .Nothing) { return [] }
+    let .Some(c) = w.r.color else { return [] }
+    if c.kind != .Text || w.r.size.is_some() || w.r.canvas || w.r.live || w.r.wear.words.len() > 0 { return [] }
+    let rows: Map<u64, Vec<u64>> = Map.new()
+    for i in idx { if std.f64.is_finite(xs[i]) && std.f64.is_finite(ys[i]) { rows.push_entry((if flat { w.y[i] } else { w.x[i] }).to_bits(), i) } }
+    let out: Vec<Vec<u64>> = []
+    let many: u64 = 0
+    for l in rows.values_view() {
+        let seen: Set<u64> = Set.new()
+        if l.len() > 6 || !l.all({ i => seen.insert(c.nums[i].to_bits()) }) { return [] }
+        if l.len() > 1 { many += 1 }
+        let order_in: Vec<u64> = [i for i in l]
+        order_in.sort_by({ a, b => order(if flat { xs[a] } else { ys[a] }, if flat { xs[b] } else { ys[b] }) })
+        out.push(move order_in)
+    }
+    if many * 2 < out.len() || many == 0 { [] } else { out }
+}
+
+/// Joins the dots of each row and spreads the ones that would hide each other across it.
+priv fn join_rows(w: Drawn, p: Panel, idx: [u64], mut xs: Vec<f64>, mut ys: Vec<f64>, r: f64, mut o: Out) -> bool {
+    let rows = dots_in_rows(w, p, idx, xs, ys)
+    if rows.len() == 0 { return false }
+    let flat = p.y.kind == .Band
+    let room = std.f64.max((if flat { p.y.slot() } else { p.x.slot() }) / 2.0 - r - 1.0, 0.0)
+    for l in rows {
+        let (a, b) = (l[0], l[l.len() - 1])
+        if a != b { o.path("M${px(xs[a])} ${px(ys[a])}L${px(xs[b])} ${px(ys[b])}", Look { c: "axis", sw: 2.5 }); if line_box(xs[a], ys[a], xs[b], ys[b]) is .Some(q) { o.solid.push(q) } }
+        let at: Vec<f64> = [if flat { xs[i] } else { ys[i] } for i in l]
+        let k: u64 = 0
+        while k < l.len() {
+            let e = k
+            while e + 1 < l.len() && at[e + 1] - at[e] < r * 1.1 { e += 1 }
+            let n = (e - k + 1).to_f64()
+            if e > k {
+                let step = std.f64.min(r * 1.7, room * 2.0 / (n - 1.0))
+                for q in k..e + 1 { let off = ((q - k).to_f64() - (n - 1.0) / 2.0) * step; if flat { ys[l[q]] += off } else { xs[l[q]] += off } }
+            }
+            k = e + 1
+        }
+    }
+    true
+}
+
+/// Whether the lines swing to and fro, as waves do. Where such a line happens to stop says nothing about it.
+priv fn swinging(w: Drawn) -> bool {
+    let runs: Map<u64, Vec<u64>> = Map.new()
+    for i in 0..w.r.n { if !std.f64.is_nan(w.y[i]) && !std.f64.is_nan(w.x[i]) { runs.push_entry(w.run[i].to_u64(), i) } }
+    let waves: u64 = 0
+    for l in runs.values_view() {
+        if l.len() < 12 { return false }
+        let (lo, hi) = range_of([w.y[i] for i in l])
+        if hi <= lo { return false }
+        let mid = (lo + hi) / 2.0
+        let (over, turns): (u64, u64) = (0, 0)
+        for k in 1..l.len() { if (w.y[l[k]] > mid) != (w.y[l[k - 1]] > mid) { over += 1 } }
+        for k in 2..l.len() { if (w.y[l[k]] - w.y[l[k - 1]]) * (w.y[l[k - 1]] - w.y[l[k - 2]]) < 0.0 { turns += 1 } }
+        if over < 2 || turns > over + 3 { return false }
+        if turns > 1 { waves += 1 }
+    }
+    waves > 0
+}
+priv fn first_line(t: str) -> str { t[0..t.find("\n") ?? t.len()].clone() }

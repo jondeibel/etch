@@ -1,0 +1,148 @@
+/// A `where` belongs to the part of a formula it is written in, and rows of another table are counted once.
+namespace core
+
+priv const TEA_ROWS: str = "town,kind,opened,month,visits,price,cost\nHill,Tea,2024-01-05,1,10,2.5,30\nHill,Coffee,2024-02-07,2,20,3.5,40\nVale,Tea,2024-03-09,3,30,4,50\nVale,Coffee,2024-04-11,4,40,6,61\n"
+priv fn tea_rows() -> data.Data { data.read(TEA_ROWS, "teas.csv") ?? data.Data { sets: [], notes: [] } }
+priv const PLAN_ROWS: str = "{\"orders\":[{\"town\":\"Hill\",\"qty\":3},{\"town\":\"Hill\",\"qty\":4},{\"town\":\"Vale\",\"qty\":5},{\"town\":\"Vale\",\"qty\":6}],\"plans\":[{\"town\":\"Hill\",\"target\":100},{\"town\":\"Vale\",\"target\":272}]}"
+/// What the words of a title over plain bars say, or `NO` and why.
+priv fn says_there(d: data.Data, words: str, bars: str = "bar y=town x=sum(visits)") -> str {
+    let a = draw_meant(d, "\"$words\"\n$bars", 660.0).answer
+    if !a.ok { return "NO ${a.check}" }
+    for l in a.check.lines() { if l.starts_with("The words say: ") { return l[15..l.len()].clone() } }
+    ""
+}
+
+test "a test inside a formula is about its own part" {
+    for (words, want) in [
+        ("{round(100*sum(visits where town=Hill)/sum(visits))}% are in Hill", "30% are in Hill")
+        ("{(avg(price) where town=Hill)-avg(price)}", "-$$1")
+        ("{avg(price where town=Hill)-avg(price where town=Vale)}", "-$$2")
+        ("{sum(visits where town=Hill and kind=Tea)}", "10")
+        ("{count(where town=Hill)} of {count()}", "2 of 4")
+        ("{round(avg(price) where town=Hill,1)}", "$$3")
+        ("{share(visits where town=Hill)}", "30%")
+        ("{share(visits) where town=Hill}", "30%")
+        ("{max(visits where month=(1,2))}", "20")
+        ("{sum(visits where town=Nowhere or kind=Tea)}", "40")
+        ("{avg(cost) where kind=\"Tea\"}", "$$40")
+        ("{sum(visits)-sum(visits where town=Hill)} elsewhere", "70 elsewhere")
+    ] { assert says_there(tea_rows(), words) == want }
+}
+
+test "a figure is rounded once" {
+    let d = data.read("town,score,visits\nHill,17.54,300\nVale,17.54,30\n", "s.csv") ?? data.Data { sets: [], notes: [] }
+    assert draw(d, "stat \"{avg(score)-max(visits)}\" \"Now\"\nbar y=town x=visits", 660.0).check.contains("Now -282.")
+}
+
+test "a value of several words inside brackets is read whole or asked about" {
+    let d = data.read("town,kind,visits\nHill,Tea,10\nHill,Hot soup,20\nOld Town,Tea,30\nVale,Coffee,40\n", "s.csv") ?? data.Data { sets: [], notes: [] }
+    for (words, want) in [("{sum(visits where kind!=Hot soup)}", "80"), ("{sum(visits where kind=Hot soup or town=Old Town)}", "50"), ("{100*sum(visits where town=Old Town)/sum(visits)}", "30"), ("{(sum(visits) where kind=Hot soup)-1}", "19")] { assert says_there(d, words) == want }
+    assert says_there(d, "{sum(visits where kind!=Hot stew)}").starts_with("NO") && says_there(d, "{share(visits where kind=Hot soup and kind=Tea)}").contains("has nothing to go over")
+}
+
+test "a figure that has nothing to say is asked about, and never left out of its sentence" {
+    let why = says_there(tea_rows(), "It is {avg(price) where town=Hill and price>100} there")
+    assert why.starts_with("NO") && why.contains("has nothing to go over") && why.contains("price>100")
+    // None is said in words, since a nought looks like an answer where the test is a slip.
+    assert says_there(tea_rows(), "{count() where town=Hill and price>100} are dear").contains("write it in words")
+}
+
+test "a month is compared with a month, and with a month of one year" {
+    for (test_, want) in [("month(opened)>2024-03", "40"), ("month(opened)>=2024-03", "70"), ("month(opened)!=2024-03", "70"), ("month(opened)=2024-03", "30"), ("month(opened)<2024-03", "30"), ("month(opened)>3", "40")] {
+        assert says_there(tea_rows(), "{sum(visits) where $test_}") == want
+    }
+    // No weekday is a date.
+    assert says_there(tea_rows(), "{sum(visits) where weekday(opened)=2024-03-09}").starts_with("NO")
+}
+
+test "a value of another table counts at every row here, and with once() for each row there" {
+    let d = data.read(PLAN_ROWS, "p.json") ?? data.Data { sets: [], notes: [] }
+    assert says_there(d, "{sum(plans.target)} and {sum(once(plans.target))}", "orders bar y=town x=sum(qty)") == "744 and 372"
+    let a = draw(d, "orders bar y=town x=sum(once(plans.target))", 660.0)
+    assert a.ok && a.check.contains("Total target: 372 in all. Vale is highest at 272 (73%); Hill is lowest at 100")
+    let b = draw(d, "orders bar y=town x=sum(plans.target)", 660.0)
+    assert b.ok && b.check.contains("Total target: 744 in all") && b.check.contains("what is given once for each row of plans, such as a target, is `sum(once(plans.target))`, 372")
+    // What mixes both tables goes by the rows here.
+    assert says_there(d, "{sum(qty*plans.target)}", "orders bar y=town x=sum(qty)") == "3,692"
+}
+
+priv fn tea_change(was: str, by: str) -> Change { changed_spec(tea_rows(), was, by) }
+
+test "lines behind a drawing of several lines keep their numbers over every change" {
+    let art = "<svg viewBox=\"0 0 100 50\">\n<rect x=\"1\" y=\"1\" width=\"50\" height=\"20\"/>\n</svg>"
+    let page = "\"Title\"\nbar y=kind x=sum(visits)\nstep \"One\"\n$art\nnote \"First\" \"why\" x=10 y=10\nfoot \"a\"\nstep \"Two\"\n$art\nnote \"Second\" \"why\" x=20 y=10\nfoot \"b\""
+    let one = tea_change(page, "2: bar y=kind x=sum(cost)")
+    assert one.wrong == "" && one.text == page.replace("sum(visits)", "sum(cost)")
+    let two = tea_change(one.text, "13: note \"Later\" \"why\" x=20 y=10")
+    assert two.wrong == "" && two.text == one.text.replace("\"Second\"", "\"Later\"")
+    // Behind the drawing is behind its last line, and behind its first one too.
+    for n in ["4", "6"] { let q = tea_change(page, "$n+ note \"New\" \"x\" x=30 y=30"); assert q.wrong == "" && q.text == page.replace("$art\nnote \"First\"", "$art\nnote \"New\" \"x\" x=30 y=30\nnote \"First\"") }
+    // A line inside a drawing is no line to take out, and a number that isn't there lists all there are.
+    let inside = tea_change(page, "-11")
+    assert inside.wrong.contains("line 11 is inside the drawing that begins on line 10")
+    let far = tea_change(page, "99: x=a")
+    for w in ["lines 1 to 14", "10: <svg", "13: note \"Second\"", "14: foot \"b\""] { assert far.wrong.contains(w) }
+    // A new drawing takes the place of the one that begins on its line, and the numbers told are those of now.
+    let tall = "<svg viewBox=\"0 0 100 50\">\n<rect x=\"1\" y=\"1\" width=\"50\" height=\"20\"/>\n<rect x=\"9\" y=\"9\" width=\"5\" height=\"2\"/>\n</svg>"
+    let new = tea_change(page, "4: $tall")
+    assert new.wrong == "" && new.text == page.replace("step \"One\"\n$art", "step \"One\"\n$tall") && new.said.contains("8: note \"First\"") && new.said.contains("15: foot \"b\"")
+    assert tea_change(page, "7: $tall").wrong.contains("no drawing begins on line 7")
+    // Without its drawing the page has fewer lines, and the rest is as it was.
+    assert tea_change(page, "-10").text == page.replace("step \"Two\"\n$art\n", "step \"Two\"\n")
+}
+
+test "every way to write a drawing goes back as it was" {
+    for spec in [
+        "<svg viewBox=\"0 0 9 9\"/></svg>\nnote \"a\""
+        "\"T\"\n<svg>\n<rect/>\n</svg>\n\nnote \"a\"\n"
+        "step \"One\" <svg>\n<rect/>\n</svg>\nnote \"a\""
+        "def cup = <svg>\n<rect/>\n</svg>\nbar x=a\n<svg>\n</svg>\n<svg>\n\n</svg>\nfoot \"z\""
+        "\"T\"\n<svg></svg>\n\n\nnote \"b\""
+    ] { let q = art_apart(spec); assert art_back(q.bare, q, q.arts) == spec }
+    // Placeholders that were taken out before are no drawings.
+    assert take_art("a\n<svg #0>\nb\n<svg #1>").1.len() == 0
+}
+
+priv fn shop_rows() -> data.Data { data.read("shop,kind,sales,cost\nHill,tea,20,10\nVale,milk,30,20\nIves,tea,50,10\n", "s.csv") ?? data.Data { sets: [], notes: [] } }
+priv fn till_rows() -> data.Data { data.read("{\"sales\":[{\"item\":\"tea\",\"day\":1},{\"item\":\"tea\",\"day\":1},{\"item\":\"tea\",\"day\":2},{\"item\":\"tea\",\"day\":2},{\"item\":\"tea\",\"day\":3},{\"item\":\"cake\",\"day\":3}],\"items\":[{\"item\":\"tea\",\"price\":3,\"n\":4},{\"item\":\"cake\",\"price\":5,\"n\":6}]}", "t.json") ?? data.Data { sets: [], notes: [] } }
+
+test "a test inside a total holds where each name has one row" {
+    for l in ["bar y=shop x=sum(sales where kind=tea)", "dot y=shop x=(sum(sales) where kind=tea)", "line x=shop y=sum(sales where kind=tea)"] {
+        let a = draw(shop_rows(), l, 660.0).check
+        assert a.contains("Hill 20") && a.contains("Ives 50") && !a.contains("100")
+    }
+    assert draw(shop_rows(), "bar y=shop x=max(sales where kind=tea)", 660.0).check.contains("Ives is highest at 50; Hill is lowest at 20")
+    assert draw(shop_rows(), "bar y=shop x=sum(sales where kind=tea)/sum(sales)", 660.0).check.contains("Total sales where kind is tea as a share of total sales")
+}
+
+test "a value of a second table is taken at every row, named with its table or not" {
+    let bars = "bar y=day x=count()"
+    for (words, want) in [("{sum(price)} and {avg(price)}", "$$20 and $$3.33"), ("{sum(items.price)} and {avg(items.price)}", "$$20 and $$3.33"), ("{sum(once(price))} and {avg(once(items.price))}", "$$8 and $$4"), ("{sum(once(items.n))}", "10")] { assert says_there(till_rows(), words, bars) == want }
+    // Each place where a figure can stand says how it was counted, and how to get the other.
+    for l in ["\"{sum(price)}\"\n$bars", "stat \"{sum(price)}\" \"Now\"\n$bars", "bar y=item x=count()\ncolumn \"{sum(price)}\" \"Price\""] {
+        assert draw(till_rows(), l, 660.0).check.contains("`sum(price)` takes the value at every row of sales, $$20 in all, as is right for a price; what is given once for each row of items, such as a target, is `sum(once(price))`, $$8")
+    }
+    assert draw(till_rows(), "bar y=item x=sum(price)", 660.0).check.contains("`sum(price)` counts each row of items once; `sales bar …` takes the value at every row of sales")
+}
+
+test "a test inside brackets keeps its second value" {
+    for words in ["{round(count() where shop=Hill,\"Ives\")}", "{round(count() where shop=Hill,Ives)}", "{(count() where shop=Hill,Ives)}"] { assert says_there(shop_rows(), words, "bar y=shop x=sales") == "2" }
+    assert says_there(shop_rows(), "{round(avg(sales) where shop=Hill,Ives,1)}", "bar y=shop x=sales") == "35"
+}
+
+test "a test with nothing to go by gives nothing" {
+    assert says_there(shop_rows(), "{if(max(sales where cost>50)>avg(cost),1,2)}", "bar y=shop x=sales").contains("has nothing to go over")
+    assert says_there(shop_rows(), "{if(max(sales where cost>5)>avg(cost),1,2)}", "bar y=shop x=sales") == "1"
+}
+
+test "what a line with an old number took the place of is told" {
+    let page = "\"T\"\nbar y=town x=sum(visits)\npart \"P\"\nbar y=kind x=sum(cost)"
+    let c = tea_change(page, "2: line x=month y=avg(price)")
+    assert c.wrong == "" && c.said.contains("Line 2 was `bar y=town x=sum(visits)`, which is gone now.")
+    assert !tea_change(page, "2: bar y=town x=sum(cost)").said.contains("is gone now")
+}
+
+test "equal results are tied, whatever order their numbers were added in" {
+    let d = data.read("town,points\nA,12\nA,12\nA,0\nB,5\nB,5\nB,0\nC,0\nC,5\nC,5\nD,1\nD,9\nD,7\n", "s.csv") ?? data.Data { sets: [], notes: [] }
+    assert draw(d, "bar y=town x=sd(points)/median(points)", 660.0).check.contains("3 share the lowest, 0.577")
+}

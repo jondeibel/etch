@@ -72,14 +72,14 @@ priv fn near_in(d: data.Data, spec: str, said: str) -> Option<(str, str)> {
     // A table that is being made is told by its own name, and has the columns of the one it is made from.
     let from = if is_set_line(lines[no - 1]) { let l = lines[no - 1].trim().clone(); lower(first_word(l[std.num.min(outside(l, 61) + 1, l.len())..l.len()].trim())) } else { table }
     let set = set_of(from, sets) ?? (if is_set_line(lines[no - 1]) && d.sets.count({ s => s.up.is_none() }) == 1 { 0 } else { return .None })
-    let name = near_col(reachable(d, set), asked)?
+    let name = near_col(d, reachable(d, set), asked)?
     let line = with_name(d, lines[no - 1], asked, name)?
     lines[no - 1] = line
     .Some((std.text.join(lines, "\n"), "`$asked` is `$name`"))
 }
 
 /// The one column whose name has every word of `asked` in it. Names of totals mean the total.
-pub fn near_col(names: [str], asked: str) -> Option<str> {
+pub fn near_col(d: data.Data, names: [str], asked: str) -> Option<str> {
     if asked.len() < 3 || one_of(lower(asked), ["count", "sum", "avg", "average", "mean", "median", "min", "max", "first", "last", "total", "share"]) { return .None }
     let want = name_words(asked)
     if want.len() == 0 { return .None }
@@ -90,8 +90,55 @@ pub fn near_col(names: [str], asked: str) -> Option<str> {
         if one.is_some() { return .None }
         one = .Some(n.clone())
     }
-    one
+    let n = one ?? return .None
+    let has = name_words(n)
+    if same_thing(d, n, [w.clone() for w in has if !want.contains(w)], want.contains(has[has.len() - 1]), asked) { .Some(n) } else { .None }
 }
+
+/// Whether the words that the column `name` has beside those asked for leave its meaning as it is. `price` is `price_eur` and `Unit price`,
+/// but not `price_last_year`, `max_price` or `price_target`: such a name is refused, and the complaint says what there is.
+/// `head` says that its last word was asked for, as in `home_town` for `town`.
+priv fn same_thing(d: data.Data, name: str, more: [str], head: bool, asked: str) -> bool {
+    if more.len() == 0 { return true }
+    let (kind, days): (Option<data.Kind>, u64) = (.None, 0)
+    let own: Vec<str> = []
+    for s in d.sets { if kind.is_some() { break }; for c in s.cols { if c.name == name { kind = .Some(c.kind); days = s.cols.count({ q => q.kind == .Time && !q.aid }); own = name_words(s.name) } } }
+    let many = asked.ends_with("s")
+    // Behind `area` in `floor area, m²` stands only its unit.
+    let all = name_words(name)
+    while all.len() > 1 && is_measure(all[all.len() - 1]) { let _ = try all.remove(all.len() - 1) }
+    let end = all[all.len() - 1].clone()
+    let ends = !more.any({ w => w == end || w == stem(end).0 })
+    let spans = name_words(name).any({ w => w == "time" || w == "wait" || w == "duration" })
+    let plain = more.all({ w => own.contains(w) || one_of(w, ["name", "nm", "id", "code", "value", "amount", "amt", "unit"]) || many && one_of(w, ["count", "number", "num", "qty"]) })
+    // Who asks for `less` has said which amount it is, and `energy` in `% less energy` is only what it is of.
+    // What stands behind `more` in `% more sales` is what there is more of, whatever it is; `target savings` is another amount than the savings.
+    if asked_kind(asked) {
+        let whole = name_words(name)
+        let at = whole.len()
+        for k in 0..whole.len() { if at == whole.len() && !more.any({ m => m == whole[k] }) { at = k } }
+        if whole[0..at].all({ w => !other_kind(w) }) && whole[at..whole.len()].all({ w => !one_of(w, ["target", "goal", "plan", "budget", "forecast", "limit", "error", "rank"]) }) { return true }
+    }
+    match kind {
+        .Some(.Time) => days == 1 || more.all({ w => one_of(w, ["date", "at", "time", "day", "on", "timestamp"]) })
+        .Some(.Text) => head || plain
+        // `floor area` is an area, and `target area` another thing than the area.
+        _ => plain || more.all({ w => own.contains(w) || one_of(w, ["name", "value", "amount", "amt", "unit"]) || is_measure(w) || spans && (is_span(w) || w == "time") || ends && !other_kind(w) })
+    }
+}
+/// Whether a name says itself how an amount compares, as `less` and `saved` do.
+priv fn asked_kind(asked: str) -> bool { name_words(asked).any({ w => one_of(w, ["less", "more", "fewer", "saved", "saving", "savings", "gained", "lost", "change", "growth", "extra"]) }) }
+/// Words in front that make another amount of it.
+priv fn other_kind(w: str) -> bool {
+    one_of(w, ["old", "new", "prev", "previous", "prior", "last", "first", "next", "past", "former", "max", "min", "maximum", "minimum", "highest", "lowest", "peak", "avg", "average", "mean", "median", "typical", "usual", "total", "sum", "cum", "cumulative", "running"
+        "target", "goal", "plan", "planned", "budget", "forecast", "expected", "estimated", "est", "actual", "real", "adjusted", "raw", "net", "gross", "before", "after", "ex", "excl", "incl", "tax", "vat", "discount", "discounted", "sale", "list", "base", "per", "pct", "percent", "share", "relative", "rel", "log", "change", "diff", "delta", "gap", "growth", "extra"
+        "lost", "missed", "failed", "cancelled", "canceled", "returned", "refunded", "repeat", "unique", "distinct", "open", "closed", "paid", "unpaid", "free", "no", "non", "not", "without", "other", "own", "sd", "std", "var", "error", "low", "high", "lower", "upper", "rank"])
+}
+priv fn is_measure(given: str) -> bool {
+    let w = given.replace("²", "").replace("³", "")
+    unit_word("a $w") != "" && w != "pct" && w != "percent" || coin_named(w) != "" && w != "p" || one_of(w, ["day", "hour", "minute", "second", "hr", "sec", "watt", "mile"])
+}
+priv fn is_span(w: str) -> bool { one_of(w, ["duration", "wait", "elapsed", "min", "minute", "minutes", "sec", "second", "seconds", "ms", "hr", "hour", "hours"]) }
 
 /// `ticketCount`, `ticket_counts` and `Ticket count` are all ticket, count.
 priv fn name_words(name: str) -> Vec<str> {

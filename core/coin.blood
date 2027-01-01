@@ -1,0 +1,114 @@
+/// In which money the page's own words say a column is. A column called `price` is shown in dollars, unless the words around its figures say something else.
+namespace core
+
+/// Said of a figure that is worked out from the column in another money.
+priv const TURNED: str = "?"
+
+/// The money that a word names, as it is written behind a column: `ct` is ¢.
+priv fn coin_named(w: str) -> str {
+    match lower(w) {
+        "¢" => "¢", "ct" => "¢", "cts" => "¢", "cent" => "¢", "cents" => "¢", "pence" => "p"
+        "€" => "€", "eur" => "€", "euro" => "€", "euros" => "€"
+        "£" => "£", "gbp" => "£", "¥" => "¥", "jpy" => "¥", "yen" => "¥", "₹" => "₹", "inr" => "₹", "rupees" => "₹"
+        "kr" => "kr", "sek" => "SEK", "nok" => "NOK", "dkk" => "DKK", "chf" => "CHF", "pln" => "PLN", "zł" => "zł", "czk" => "CZK", "kč" => "Kč", "huf" => "HUF"
+        "₩" => "₩", "krw" => "KRW", "₽" => "₽", "₺" => "₺", "r$$" => "R$$", "brl" => "BRL", "cny" => "CNY", "rmb" => "RMB", "฿" => "฿"
+        _ => ""
+    }
+}
+
+/// The word that begins at `from`, with one blank before it at most. "8.3 ct/kWh" and "€/kg" are ct and €.
+priv fn coin_after(t: str, from: u64) -> str {
+    let i = if from < t.len() && t.byte(from) == 32 { from + 1 } else { from }
+    let j = i
+    while j < t.len() && wordy(t.byte(j)) { j += 1 }
+    // "8.3¢ and": the sign needs no blank behind it.
+    coin_named(t[i..j])
+}
+
+priv fn coin_before(t: str, to: u64) -> str {
+    let j = if to > 0 && t.byte(to - 1) == 32 { to - 1 } else { to }
+    let i = j
+    while i > 0 && wordy(t.byte(i - 1)) { i -= 1 }
+    let c = coin_named(t[i..j])
+    // "The cents {price}" names no unit; a sign or a code before a number does.
+    if c == "" || c == "¢" || c == "p" || t[i..j].len() > 3 { "" } else { c }
+}
+
+/// The data with that money in its columns, where the words around the figures or the words at an axis name one and nothing says dollars. Nothing when they don't.
+pub fn paid_in(d: data.Data, spec: str) -> Option<data.Data> {
+    if !d.sets.any({ s => s.cols.any({ c => guessed_dollar(c) }) }) { return .None }
+    let (bare, _) = take_art(spec)
+    let lines: Vec<str> = [l.trim().clone() for l in bare.replace(";; ", "\n").replace(";;", "\n").lines()]
+    let out: Option<data.Data> = .None
+    for i in 0..d.sets.len() { for k in 0..d.sets[i].cols.len() {
+        let c = d.sets[i].cols[k]
+        if !guessed_dollar(c) { continue }
+        let coins: Vec<str> = []
+        for l in lines { if lower(l).contains(lower(c.name)) { for q in coins_said(l, c.name) { if !coins.contains(q) { coins.push(q.clone()) } } } }
+        // `${price/100}` beside `{price}¢` turns the one into the other.
+        coins.retain({ q => q != "$$" })
+        if coins.len() == 0 { continue }
+        let q = out ?? d.clone()
+        if coins.len() == 1 && coins[0] != TURNED { q.sets[i].cols[k].unit = coins[0].clone() } else { q.sets[i].cols[k].coinless = true }
+        out = .Some(q)
+    } }
+    out
+}
+/// What to say about the columns that are in another money than their names say.
+priv fn coins_told(was: data.Data, now: data.Data) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..was.sets.len() { for k in 0..was.sets[i].cols.len() {
+        let (a, b) = (was.sets[i].cols[k].clone(), now.sets[i].cols[k].clone())
+        if a.unit != b.unit { out.push("`${a.name}` is in ${b.unit}, as the words beside its figure say") } else if b.coinless && !a.coinless { out.push("`${a.name}` is shown without a sign, since the words beside its figures name more than one money") }
+    } }
+    out
+}
+priv fn guessed_dollar(c: data.Col) -> bool { c.kind == .Num && c.unit == "" && !c.name.contains("$$") && !lower(c.name).ends_with("usd") && unit_for(c, c.nums) == .Dollar }
+
+/// What a line says about the money of one column, `$$` too.
+priv fn coins_said(line: str, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) != 123 { i += 1; continue }
+        let z = i + 1
+        while z < line.len() && line.byte(z) != 125 { z += 1 }
+        if names_column(line[i + 1..z], name) {
+            let c = coin_after(line, std.num.min(z + 1, line.len()))
+            if c == "" { c = if i > 0 && line.byte(i - 1) == 36 { "$$" } else { coin_before(line, i) } }
+            // `{price/100} €` says nothing of what the column itself is in, only that it isn't dollars.
+            if c != "" && c != "$$" && (line[i + 1..z].contains("/") || line[i + 1..z].contains("*")) { c = TURNED }
+            if c != "" && !out.contains(c) { out.push(c) }
+        }
+        i = z + 1
+    }
+    // `bar y=shop x=price "Price" "cents per kWh"`: the second words are the unit of the axis.
+    let open = open_ground(line)
+    let quotes: Vec<str> = []
+    let head = ""
+    let k: u64 = 0
+    while k < line.len() {
+        if line.byte(k) != 34 { k += 1; continue }
+        let z = k + 1
+        while z < line.len() && line.byte(z) != 34 { z += 1 }
+        if head == "" { head = line[0..k].clone() }
+        if k > 0 && blank(line.byte(k - 1)) && open[k - 1] { quotes.push(line[k + 1..z].clone()) }
+        k = z + 1
+    }
+    if quotes.len() == 2 && ["x", "y"].any({ q => names_column(value_on(head, q), name) }) {
+        let w = quotes[1].trim()
+        let c = coin_after(if lower(w).starts_with("in ") { w[3..w.len()].clone() } else { w.clone() }, 0)
+        if c != "" && !out.contains(c) { out.push(c) }
+    }
+    out
+}
+
+/// Whether a formula has this column in it, as a word of its own.
+priv fn names_column(e: str, name: str) -> bool {
+    let (t, n) = (lower(e), lower(name))
+    if n == "" || t.len() < n.len() { return false }
+    for i in 0..t.len() - n.len() + 1 {
+        if t.is_char_boundary(i) && t.is_char_boundary(i + n.len()) && t[i..i + n.len()] == n && (i == 0 || !wordy(t.byte(i - 1)) && !digit(t.byte(i - 1))) && (i + n.len() == t.len() || !wordy(t.byte(i + n.len())) && !digit(t.byte(i + n.len()))) { return true }
+    }
+    false
+}

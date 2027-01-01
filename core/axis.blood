@@ -24,28 +24,48 @@ pub struct Axis {
     pub same: bool = false
     /// In a panel that lists only its own names, the slot each of all the names has there. Empty when every name has one.
     pub own: Vec<f64> = []
+    /// How many slots it is long when some names take more than one, as a row with words under it does. Zero when each takes one.
+    pub long: f64 = 0.0
+    /// How many slots the place of each of all the names takes, where bars are as wide as an amount, and what says so. Empty when each takes one.
+    pub broad: Vec<f64> = []
+    pub by: str = ""
+    /// How far its numbers lie apart, when that is settled already, as for rows that share one scale. Zero lets the axis choose.
+    pub pace: f64 = 0.0
     /// The one value there is, when there is only one.
     pub lone: Option<f64> = .None
     /// On a picture that is wound up, places go by how much of a turn has passed: a leap year is as long as any other.
     pub wind: Option<Wind> = .None
+    /// The dates of a few bars, each where its bar begins, with what they are called; `half` is how far their middles lie from there.
+    pub dates: Vec<(f64, str)> = []
+    pub half: f64 = 0.0
+    /// These dates run down the side.
+    pub side: bool = false
+    /// Where the bars begin that stand along the dates, and how long each lasts, so that a date is written at its bar.
+    pub starts: Vec<f64> = []
+    pub lasts: f64 = 0.0
+    /// The first stands at the top, as in a ranking.
+    pub down: bool = false
 }
 
 pub struct Tick { pub at: f64, pub text: str }
 
 pub fn no_axis() -> Axis { Axis { kind: .Nothing, levels: [], like: numbers([], "") } }
 
-pub fn Axis.set(mut x: Axis, a: f64, b: f64) { x.a = a; x.b = b }
+pub fn Axis.set(mut x: Axis, a: f64, b: f64) { if x.down { x.a = b; x.b = a } else { x.a = a; x.b = b } }
 
 /// Width of one slot, without sign.
-pub fn Axis.slot(x: Axis) -> f64 { std.f64.abs(x.b - x.a) / std.f64.max(x.levels.len().to_f64(), 1.0) }
+pub fn Axis.slot(x: Axis) -> f64 { std.f64.abs(x.b - x.a) / x.slots() }
+pub fn Axis.slots(x: Axis) -> f64 { if x.long > 0.0 { x.long } else { std.f64.max(x.levels.len().to_f64(), 1.0) } }
 
 /// Where a value sits. On a band axis the value is a level number and the answer is the slot's middle.
 pub fn Axis.pos(x: Axis, v: f64) -> f64 {
     match x.kind {
         .Nothing => (x.a + x.b) / 2.0
         .Band => {
-            let at = if x.own.len() == 0 { v } else { if v >= 0.0 && v < x.own.len().to_f64() { x.own[v.to_u64()] + v - std.f64.floor(v) } else { std.f64.NAN } }
-            x.a + (x.b - x.a) * (at + 0.5) / std.f64.max(x.levels.len().to_f64(), 1.0)
+            // A mark a little beside the middle of its name still goes by that name.
+            let k = std.f64.max(std.f64.ceil(v - 0.5), 0.0)
+            let at = if x.own.len() == 0 { v } else { if k < x.own.len().to_f64() { x.own[k.to_u64()] + (v - k) * (if x.broad.len() > 0 { x.broad[k.to_u64()] } else { 1.0 }) } else { std.f64.NAN } }
+            x.a + (x.b - x.a) * (at + 0.5) / x.slots()
         }
         .Amount | .Time => {
             if x.log {
@@ -104,7 +124,9 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
         .Band => {
             for i in 0..x.levels.len() { out.push(Tick { at: i.to_f64(), text: if x.levels[i] == "" { "Not given" } else { x.levels[i].clone() } }) }
             // Values go by their number among all the names.
-            for k in 0..x.own.len() { if !std.f64.is_nan(x.own[k]) { out[x.own[k].to_u64()].at = k.to_f64() } }
+            let ks: Vec<u64> = [k for k in 0..x.own.len() if !std.f64.is_nan(x.own[k])]
+            ks.sort_by({ a, b => order(x.own[a], x.own[b]) })
+            for j in 0..std.num.min(ks.len(), out.len()) { out[j].at = ks[j].to_f64() }
         }
         .Amount => {
             if x.log {
@@ -123,13 +145,21 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
                 }
                 return out
             }
-            let step = step_for(x.like.unit, x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0))
+            let step = if x.pace > 0.0 { x.pace } else { step_for(x.like.unit, x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0)) }
             // Rounding the step up can leave a short scale with one or two numbers, too few to read values from.
-            if gap <= 46.0 && x.hi > x.lo {
+            if gap <= 46.0 && x.hi > x.lo && x.pace == 0.0 {
                 for n in 2u64..12 {
                     if std.f64.floor(x.hi / step + 1e-6) - std.f64.ceil(x.lo / step - 1e-6) >= 2.0 { break }
                     let finer = step_for(x.like.unit, x.lo, x.hi, n.to_f64())
                     if finer < step && len * finer / (x.hi - x.lo) >= 26.0 { step = finer }
+                }
+            }
+            // In a narrow picture that can leave a 0 alone, and one number is no scale.
+            if gap > 46.0 && x.hi > x.lo && x.pace == 0.0 {
+                for n in 2u64..8 {
+                    if std.f64.floor(x.hi / step + 1e-6) - std.f64.ceil(x.lo / step - 1e-6) >= 1.0 { break }
+                    let finer = step_for(x.like.unit, x.lo, x.hi, n.to_f64())
+                    if finer < step && len * finer / (x.hi - x.lo) >= std.f64.max(gap * 0.45, 30.0) { step = finer }
                 }
             }
             if (x.like.counted || x.whole || lower(x.title).ends_with("year")) && step < 1.0 { step = 1.0 }
@@ -142,6 +172,13 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
             // One unit for the whole scale, with as many decimals as its steps need: 142.5K, never 143K for it.
             let top = std.f64.max(std.f64.abs(x.lo), std.f64.abs(x.hi))
             let (unit, mark): (f64, str) = if top >= 1e12 { (1.0, "") } else { if top >= 1e9 { (1e9, "B") } else { if top >= 1e6 { (1e6, "M") } else { (1e3, "K") } } }
+            // A ranking is counted from the first: 1, 3, 5 or 1, 5, 10.
+            if x.down && step > 1.0 && x.lo <= 1.0 {
+                let v = if step < 4.0 { 1.0 } else { step }
+                if v > 1.0 { out.push(Tick { at: 1.0, text: "1" }) }
+                while v <= x.hi + 1e-6 && out.len() < 400 { out.push(Tick { at: v, text: brief(like, v) }); v += step }
+                return out
+            }
             let k = std.f64.ceil(x.lo / step - 1e-6)
             let most = k + 400.0
             while k * step <= x.hi + step * 1e-6 && k < most && k + 1.0 > k {
@@ -149,14 +186,14 @@ pub fn Axis.ticks(x: Axis, gap: f64) -> Vec<Tick> {
                 let shown = if x.both || x.like.flip { std.f64.abs(v) } else { v }
                 let t = if big && mark != "" && parts_of(like.unit) == 0 { if shown == 0.0 { dress("0", like.unit) } else { dress("${trim_zeros(fixed(shown / unit, places_of(step / unit)))}$mark", like.unit) } } else { if places == 0 || big { brief(like, shown) } else {
                     let s = fixed(shown, places)
-                    match like.unit { .Dollar => if shown < 0.0 { "-$$${s[1..s.len()]}" } else { "$$$s" }, .Percent => "$s%", _ => s }
+                    dress(s, like.unit)
                 }
                 }
                 out.push(Tick { at: v, text: t })
                 k += 1.0
             }
         }
-        .Time => { return time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0), x.like.grain) }
+        .Time => { let own = date_ticks(x.dates, x.half, x.a, x.b, x.lo, x.hi, x.side); if own.len() > 0 { return own }; return on_bars_of(time_ticks(x.lo, x.hi, std.f64.max(std.f64.floor(len / gap), 1.0), x.like.grain), x.starts, x.lasts) }
     }
     out
 }
@@ -195,5 +232,67 @@ priv fn time_ticks(lo: f64, hi: f64, want: f64, grain: Grain) -> Vec<Tick> {
         if g == .Day && civil(next).m != civil(at).m && n > 1 { next = floor_to(next, .Month) }
         at = next
     }
+    out
+}
+
+/// What the first or last date there is is called at the end of its scale. The first says its year as well, since nothing before it could.
+priv fn end_date(ms: f64, g: Grain, lo: f64, hi: f64, first: bool) -> str {
+    let c = civil(ms)
+    let one_year = civil(lo).y == civil(hi).y
+    let days = (hi - lo) / DAY
+    let clock = if g == .Second && days < 0.01 { "${c.h}:${pad2(c.min)}:${pad2(c.s)}" } else { "${c.h}:${pad2(c.min)}" }
+    if g == .Year { return "${c.y}" }
+    if g == .Quarter || g == .Month || days > 370.0 { return if one_year && !first { month_name(c.m) } else { "${month_name(c.m)} ${c.y}" } }
+    if g == .Week || g == .Day || days > 3.0 { return if first || !one_year { "${month_name(c.m)} ${c.d}, ${c.y}" } else { "${month_name(c.m)} ${c.d}" } }
+    if floor_to(lo, .Day) == floor_to(hi, .Day) { clock } else { "${month_name(c.m)} ${c.d}, $clock" }
+}
+
+/// Whether a date at the end would take the room of another one.
+priv fn pushes(x: Axis, ts: [Tick], end: Tick, q: (f64, f64), box: place.Rect) -> bool {
+    ts.any({ t => { let (c, w) = (x.pos(t.at), width_of(t.text, "tick")); t.at != end.at && c >= box.x - 1.0 && c <= box.x + box.w + 1.0 && c - w / 2.0 < q.1 + 8.0 && c + w / 2.0 > q.0 - 8.0 } })
+}
+
+/// The numbers along time with the first and the last date among them, which a reader looks for before any other. Round dates give way where they come too close.
+/// `left` and `right` are how far words may reach.
+/// `span` is the first and the last there is, since a scale with dots on it goes on a little past them.
+priv fn with_ends(x: Axis, ts: [Tick], span: (f64, f64), left: f64, right: f64, box: place.Rect, live: bool) -> Vec<Tick> {
+    let years = x.kind == .Amount && !x.log && (x.like.unit == .Year || lower(x.title).ends_with("year")) && ts.len > 0 && ts.all({ t => t.text.len() == 4 && is_number(t.text) })
+    if !(x.kind == .Time || years) || x.wind.is_some() || x.dates.len() > 0 || x.hi <= x.lo || span.0 >= span.1 { return ts.to_vec() }
+    let bars = x.starts.len() > 1
+    let (lo, hi) = if bars { (x.starts[0], x.starts[x.starts.len() - 1]) } else { (std.f64.max(x.lo, span.0), std.f64.min(x.hi, span.1)) }
+    let g = x.like.grain
+    // A scale that goes on past what there is has no date of its own at its end.
+    let (from, to) = if years { (lo == std.f64.floor(lo), hi == std.f64.floor(hi) && !live) } else { (floor_to(lo, g) == lo, floor_to(hi, g) == hi && !live) }
+    let half = if bars { x.lasts / 2.0 } else { 0.0 }
+    let ends: Vec<Tick> = []
+    for (v, first) in [(lo, true), (hi, false)] {
+        if !(if first { from } else { to }) { continue }
+        // In a step that stops halfway the scale goes on, and its own dates say more than where the line ends.
+        let own = width_of(if years { fixed(v, 0) } else { end_date(v, g, lo, hi, first) }, "tick")
+        if ts.any({ t => let (c, far) = (x.pos(t.at), if first { x.pos(v + half) - x.pos(t.at) } else { x.pos(t.at) - x.pos(v + half) }); c >= box.x - 1.0 && c <= box.x + box.w + 1.0 && far > (own + width_of(t.text, "tick")) / 2.0 + 8.0 }) { if first { from = false } else { to = false }; continue }
+        ends.push(Tick { at: v + half, text: if years { fixed(v, 0) } else { end_date(v, g, lo, hi, first) } })
+    }
+    let place_of: Vec<(f64, f64)> = []
+    for t in ends { let w = width_of(t.text, "tick"); let c = std.f64.clamp(x.pos(t.at), std.f64.min(left + w / 2.0, right - w / 2.0), std.f64.max(right - w / 2.0, left + w / 2.0)); place_of.push((c - w / 2.0, c + w / 2.0)) }
+    if ends.len() == 0 { return ts.to_vec() }
+    if ends.len() == 2 && place_of[1].0 - place_of[0].1 < 8.0 { return ts.to_vec() }
+    // A clock time such as 21:01 is where the rows happen to end. It never takes the place of a full hour beside it.
+    if g == .Minute || g == .Second {
+        if to && pushes(x, ts, ends[ends.len() - 1], place_of[ends.len() - 1], box) { to = false; ends = [ends[k].clone() for k in 0..ends.len() - 1]; place_of = [place_of[k] for k in 0..place_of.len() - 1] }
+        if from && pushes(x, ts, ends[0], place_of[0], box) { from = false; ends = [ends[k].clone() for k in 1..ends.len()]; place_of = [place_of[k] for k in 1..place_of.len()] }
+    }
+    let year = " ${civil(lo).y}"
+    let out: Vec<Tick> = []
+    if from { out.push(ends[0].clone()) }
+    for t in ts {
+        let c = x.pos(t.at)
+        if c < box.x - 1.0 || c > box.x + box.w + 1.0 { continue }
+        // The year stands at the first of them already.
+        let text = if from && !years && t.text.ends_with(year) && t.text.len() == 8 { t.text[0..3].clone() } else { t.text.clone() }
+        let w = width_of(text, "tick")
+        if place_of.any({ q => c - w / 2.0 < q.1 + 8.0 && c + w / 2.0 > q.0 - 8.0 }) { continue }
+        out.push(Tick { at: t.at, text })
+    }
+    if to { out.push(ends[ends.len() - 1].clone()) }
     out
 }

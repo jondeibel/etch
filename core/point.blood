@@ -1,0 +1,539 @@
+/// Colour that makes the point. What the title and the notes speak of stands out, what came before is grey, and red and blue mean worse and better.
+/// Without a title or a note that names something, every name keeps a colour of its own.
+namespace core
+
+/// What a note was about: the layer, its items, the colour the note asked for, and its words.
+/// `along` when it marked a stretch of an axis and not things.
+pub struct Hit { pub r: u64, pub at: Vec<u64>, pub tint: str, pub along: bool = false, pub words: str = "" }
+
+/// Which way is good for a measure: 1 when more is better, -1 when less is, 0 when its name doesn't tell.
+pub fn rising(title: str) -> i64 {
+    let words: Vec<str> = [w.clone() for w in lower(title).replace("_", " ").replace("(", " ").replace(")", " ").replace("/", " ").split(" ")]
+    // "Error rate" and "cost per user" go by the bad word.
+    for w in words { if one_of(w, ["latency", "ms", "p50", "p90", "p95", "p99", "error", "errors", "loss", "losses", "cost", "costs", "churn", "churned", "failure", "failures", "failed", "bugs", "incidents", "downtime", "delay", "delays", "wait", "waiting", "bounce", "debt", "crashes", "complaints", "refunds", "defects", "unemployment", "deaths", "injuries", "expenses", "timeouts", "retries", "overdue", "emissions", "outages"]) { return -1 } }
+    for w in words { if one_of(w, ["revenue", "sales", "profit", "profits", "income", "signups", "customers", "orders", "conversion", "accuracy", "retention", "retained", "throughput", "satisfaction", "uptime", "margin", "downloads", "subscribers", "mrr", "arr", "wins", "savings", "installs"]) { return 1 } }
+    0
+}
+
+priv fn in_word(b: u8) -> bool { b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 128 }
+/// Whether a sentence speaks of a name, as a word of its own: "/checkout" is there in "made checkout slower".
+pub fn speaks_of(text: str, name: str) -> bool {
+    let (t, n) = (lower(text), lower(name))
+    if name.len() == 3 && in_full(name) != n && speaks_of(text, in_full(name)) { return true }
+    let nb = std.bytes.of_str(n)
+    let from: u64 = 0
+    while from < nb.len() && !in_word(nb[from]) { from += 1 }
+    let to = nb.len()
+    while to > from && !in_word(nb[to - 1]) { to -= 1 }
+    if to < from + 2 { return false }
+    // A bare number may be any figure of the sentence; only a year is sure to be a name.
+    let bare = nb[from..to].all({ b => b >= 48 && b <= 57 })
+    if bare && to - from != 4 { return false }
+    let (tb, want) = (std.bytes.of_str(t), nb[from..to])
+    if tb.len() < want.len() { return false }
+    // "Stories" speaks of story.
+    if !bare && want.len() > 3 && want[want.len() - 1] == 121 && !one_of_vowels(want[want.len() - 2]) {
+        let many = "${n[from..to - 1]}ies"
+        if has_word(t, many) { return true }
+    }
+    for i in 0..tb.len() - want.len() + 1 {
+        // "Gentoos" speaks of Gentoo.
+        let after = i + want.len() + (if want.len() > 3 && !bare && i + want.len() < tb.len() && tb[i + want.len()] == 115 { 1 } else { 0 })
+        if i > 0 && in_word(tb[i - 1]) || after < tb.len() && in_word(tb[after]) { continue }
+        let same = true
+        for k in 0..want.len() { if tb[i + k] != want[k] { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// Days and months go by their first three letters too: a page about Thursdays is about Thu.
+priv const CALENDAR: [str; 19] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+priv fn in_full(t: str) -> str { let q = lower(t); if q.len() == 3 { for w in CALENDAR { if w.starts_with(q) { return w.clone() } } }; q }
+/// Whether two names are the same one, however they are written.
+pub fn alike_named(a: str, b: str) -> bool { in_full(a) == in_full(b) }
+
+priv fn one_of_vowels(b: u8) -> bool { b == 97 || b == 101 || b == 105 || b == 111 || b == 117 }
+/// Whether these letters stand in a text as whole words.
+priv fn has_word(t: str, want: str) -> bool {
+    let (tb, wb) = (std.bytes.of_str(t), std.bytes.of_str(want))
+    if wb.len() == 0 || tb.len() < wb.len() { return false }
+    for i in 0..tb.len() - wb.len() + 1 {
+        if i > 0 && in_word(tb[i - 1]) || i + wb.len() < tb.len() && in_word(tb[i + wb.len()]) { continue }
+        let same = true
+        for k in 0..wb.len() { if tb[i + k] != wb[k] { same = false; break } }
+        if same { return true }
+    }
+    false
+}
+
+/// The number a name ends in and what stands before it, as in v412 and 2026.
+priv fn numbered_name(t: str) -> Option<(str, f64)> {
+    let b = std.bytes.of_str(t)
+    let from = b.len()
+    while from > 0 && (b[from - 1] >= 48 && b[from - 1] <= 57) { from -= 1 }
+    if from == b.len() || b.len() - from > 9 { return .None }
+    .Some((lower(t[0..from]), std.num.parse_f64(t[from..b.len()]) ?? return .None))
+}
+/// Of two names, which one came first: last year before this one, the control before its variant, v411 before v412.
+pub fn older(names: [str]) -> Option<(u64, u64)> {
+    if names.len() != 2 { return .None }
+    let (a, b) = (lower(names[0]), lower(names[1]))
+    // Whatever is set against "before" came after it.
+    if (a == "before") != (b == "before") { return .Some(if a == "before" { (0, 1) } else { (1, 0) }) }
+    let was = ["before", "until", "old", "previous", "last", "prior", "baseline", "control", "original", "earlier", "then", "past", "budget", "target", "plan", "planned", "expected"]
+    let now = ["after", "since", "new", "current", "this", "latest", "now", "variant", "treatment", "test", "redesign", "later", "actual", "today"]
+    let (ha, hb) = (a.split(" "), b.split(" "))
+    let (p, q) = (ha[0].clone(), hb[0].clone())
+    if one_of(p, was) && !one_of(q, was) && (one_of(q, now) || one_of(p, ["control", "baseline"])) { return .Some((0, 1)) }
+    if one_of(q, was) && !one_of(p, was) && (one_of(p, now) || one_of(q, ["control", "baseline"])) { return .Some((1, 0)) }
+    if numbered_name(names[0]) is .Some(x) { if numbered_name(names[1]) is .Some(y) {
+        // "Team 1" and "Team 2" are two teams; versions and years follow each other.
+        let years = x.0 == "" && x.1 >= 1900.0 && x.1 <= 2100.0 && y.1 >= 1900.0 && y.1 <= 2100.0
+        if x.0 == y.0 && x.1 != y.1 && (years || one_of(x.0.trim(), ["v", "ver", "version", "release", "build", "fy", "year"]) || x.0.starts_with("v") && x.0.contains(".")) { return .Some(if x.1 < y.1 { (0, 1) } else { (1, 0) }) }
+    } }
+    .None
+}
+
+/// One colour's stretch of a time or number axis, and the average of what it shows there.
+pub struct Stretch { pub one: u64, pub lo: f64, pub hi: f64, pub mid: f64, pub name: str }
+
+/// The stretches of a picture whose colours take turns along x, such as before and after a deploy, left to right. None when they overlap, or when a line climbs or falls too much for one level to stand for it.
+pub fn stretches(r: Ready, ids: [u64]) -> Vec<Stretch> {
+    if r.mark != .Line && r.mark != .Dot || r.canvas || r.rail || r.polar || r.smooth || r.echo || r.sorted || r.live || r.by.is_some() || r.z.is_some() || r.size.is_some() || r.place == .Map || r.place == .Swarm { return [] }
+    let (Option.Some(c), Option.Some(x), Option.Some(y)) = (r.color.clone(), r.x.clone(), r.y.clone()) else { return [] }
+    if c.kind != .Text || x.kind != .Num && x.kind != .Time || y.kind != .Num || r.x2.is_some() || r.y2.is_some() { return [] }
+    let runs: Vec<Vec<u64>> = Vec.from_fn(c.levels.len(), { _ => Vec.new<u64>() })
+    for i in ids { if std.f64.is_finite(x.nums[i]) && std.f64.is_finite(y.nums[i]) && !std.f64.is_nan(c.nums[i]) { runs[c.nums[i].to_u64()].push(i) } }
+    let out: Vec<Stretch> = []
+    for l in runs {
+        if l.len() == 0 { continue }
+        if l.len() < (if r.mark == .Line { 8 } else { 5 }) { return [] }
+        let (lo, hi) = range_of([x.nums[i] for i in l])
+        let tall: Vec<f64> = [y.nums[i] for i in l]
+        tall.sort_by({ a, b => order(a, b) })
+        if r.mark == .Line {
+            // The first and the last third lie as high as each other, give or take how far the readings jump.
+            let along = l.clone()
+            along.sort_by({ a, b => order(x.nums[a], x.nums[b]) })
+            let k = std.num.max(along.len() / 3, 2)
+            let (a, z): (Vec<f64>, Vec<f64>) = ([y.nums[i] for i in along.slice(0, k)], [y.nums[i] for i in along.slice(along.len() - k, along.len())])
+            a.sort_by({ p, q => order(p, q) })
+            z.sort_by({ p, q => order(p, q) })
+            if std.f64.abs(quantile(a, 0.5) - quantile(z, 0.5)) > (quantile(tall, 0.9) - quantile(tall, 0.1)) * 0.6 { return [] }
+        }
+        out.push(Stretch { one: l[0], lo, hi, mid: mean_of(tall), name: say_at(c, l[0]) })
+    }
+    if out.len() < 2 || out.len() > 5 { return [] }
+    out.sort_by({ a, b => order(a.lo, b.lo) })
+    for k in 1..out.len() { if out[k].lo < out[k - 1].hi { return [] } }
+    out
+}
+
+/// The items of each small picture, or all of them.
+priv fn by_panel(r: Ready) -> Vec<(str, Vec<u64>)> {
+    let .Some(e) = r.each else { return [("", Vec.from_fn(r.n, { i => i }))] }
+    [(if k < e.levels.len() { e.levels[k].clone() } else { "" }, [i for i in 0..r.n if e.nums[i] == k.to_f64()]) for k in 0..e.levels.len()]
+}
+
+/// The name of each item along the axis whose names its colours repeat, or of the only axis with names.
+priv fn listed_by(r: Ready) -> Option<Vals> {
+    for v in [r.y.clone(), r.x.clone()] { if v is .Some(k) { if k.kind == .Text && !k.ordered && distinct(k) > 2 { return .Some(k.clone()) } } }
+    .None
+}
+
+/// Gives the marks the colours that go with what is said about them.
+/// `asked` are the colours that figures of the same names were given, and `carried` those of the pictures before it on the page: column, name and colour.
+/// `given` are the names the agent gave a colour itself.
+pub fn pointed(mut rs: Vec<Ready>, title: str, asked: [(str, str)], mut carried: Vec<(str, str, str)>, mut s: Said, steps: bool = false, given: [(str, str)] = []) {
+    let hits = s.hits.clone()
+    for k in 0..rs.len() {
+        let r = rs[k].clone()
+        if r.canvas || r.rail || r.place == .Map || r.about.is_some() || r.echo || r.smooth || r.live || r.plain || r.wear.tint != "" || r.n < 2 { continue }
+        if r.mark != .Line && r.mark != .Dot && r.mark != .Bar && r.mark != .Area { continue }
+        // A name keeps its colour from step to step.
+        if steps && r.color.is_some() { continue }
+        let mine: Vec<Hit> = [h.clone() for h in hits if h.r == k && !h.along]
+        // What `focus=` picked keeps its blue, and a coloured note on it wins.
+        if r.focus.len() == r.n && r.color.is_none() && (r.mark == .Dot || r.mark == .Bar) && mine.any({ h => h.tint != "" }) {
+            let glow: Vec<str> = [if f == 1.0 { "s1" } else { "" } for f in r.focus]
+            for h in mine { if h.tint != "" { for i in h.at { glow[i] = h.tint.clone() } } }
+            rs[k].focus = [if g != "" { 1.0 } else { 0.0 } for g in glow]
+            rs[k].glow = glow
+        }
+        // `focus=` on names with colours says which of them the picture is about.
+        let picked: Vec<str> = []
+        if r.focus.len() == r.n { if r.color is .Some(c) { if c.kind == .Text && !r.polar { for i in 0..r.n { if r.focus[i] == 1.0 && !std.f64.is_nan(c.nums[i]) { let t = say_at(c, i); if !picked.contains(t) { picked.push(t) } } }; if picked.len() > 4 || picked.len() >= distinct(c) { picked = [] } } } }
+        if r.focus.len() > 0 && picked.len() == 0 {
+            // The same thing has the same colour in every picture of the page.
+            if r.focus.len() == r.n && r.color.is_none() && rs[k].glow.len() == 0 && (r.mark == .Dot || r.mark == .Bar) { for v in [r.y.clone(), r.x.clone()] { if v is .Some(q) { if q.kind == .Text && carried.any({ t => t.0 == q.title }) { rs[k].glow = [if r.focus[i] == 1.0 && !std.f64.is_nan(q.nums[i]) { let t = tone_before(carried, q.title, say_at(q, i)); if t == "" || t == "other" { "s1" } else { t } } else { "" } for i in 0..r.n]; break } } } }
+            continue
+        }
+        if picked.len() == 0 && takes_turns(mut rs[k], asked, [h.clone() for h in hits if h.r == k && h.along && h.tint != ""], mut s) { keep_tones(rs[k], mut carried); continue }
+        if picked.len() == 0 && is_crowd(r) && !rs.any({ q => q.at != r.at && q.mark == .Line && q.set == r.set }) { rs[k].averaged = true; s.notes.push(crowd_told(r)) }
+        if picked.len() == 0 && two_lines(mut rs[k]) { keep_tones(rs[k], mut carried); continue }
+        if r.color is .Some(c) {
+            if c.kind != .Text || r.polar { continue }
+            // Names written beside their marks need no key, so the rest can go grey and still be known.
+            let runs = distinct(c)
+            // Over small pictures the names stand as well.
+            let paneled = r.mark == .Line && (if r.each is .Some(e) { same_column(e, c) } else { false })
+            let written = paneled || (r.mark == .Line || k + 1 < rs.len() && rs[k + 1].echo && rs[k + 1].mark == .Line && r.mark == .Dot) && r.each.is_none() && runs <= 12 || [r.x.clone(), r.y.clone()].any({ v => if v is .Some(q) { q.kind == .Text && same_column(q, c) } else { false } })
+            // A stack of many colours is about the one or two that are named, and the key says which.
+            let many = !written && runs > 4 && (r.mark == .Bar || r.mark == .Area) && !c.ordered
+            if picked.len() == 0 && (runs < 3 || !written && !many || c.ordered && leaning(c.levels).is_some()) { continue }
+            let hot: Vec<(str, str)> = []
+            for t in c.levels { if if picked.len() > 0 { picked.contains(t) } else { speaks_of(title, t) } { hot.push((t.clone(), "")) } }
+            // A note without a colour may stand at one of several that did the same. It colours that one only when it names it, or when nothing else on the page has a colour.
+            let held: Vec<str> = []
+            for h in mine {
+                let on: Vec<str> = []
+                for i in h.at { if !std.f64.is_nan(c.nums[i]) { let t = say_at(c, i); if !on.contains(t) { on.push(t) } } }
+                if on.len() > 2 { continue }
+                for t in move on {
+                    let had = false
+                    for q in mut hot { if q.0 == t { had = true; if h.tint != "" { q.1 = h.tint.clone() } } }
+                    if had || picked.len() > 0 { continue }
+                    if h.tint != "" || speaks_of(h.words, t) { hot.push((t, h.tint.clone())) } else { held.push(t) }
+                }
+            }
+            if hot.len() == 0 { for t in held { if !hot.any({ q => q.0 == t }) { hot.push((t.clone(), "")) } } }
+            // A colour that was asked for never turns grey, unless grey is what was asked for.
+            if hot.len() > 0 { for t in c.levels { if !hot.any({ q => q.0 == t }) && given.any({ g => alike_named(g.0, t) && !greyish(colour_of(g.1) ?? "") }) { hot.push((t.clone(), "")) } } }
+            if hot.len() == 0 && paneled { for t in c.levels { if given.any({ g => alike_named(g.0, t) }) { hot.push((t.clone(), "")) } } }
+            if hot.len() == 0 { for t in c.levels { let q = tone_before(carried, c.title, t); if q != "" && q != "other" { hot.push((t.clone(), q)) } } }
+            if hot.len() == 0 || hot.len() > (if many { 2 } else { 4 }) || hot.len() >= runs { continue }
+            // Orange and purple are the ones furthest from the main blue.
+            let free: Vec<str> = [p.0.clone() for p in [("s1", "blue"), ("s2", "orange"), ("s7", "purple"), ("s3", "teal"), ("s5", "pink")] if !hot.any({ h => h.1 == p.0 || h.1 != "" && colour_of(p.1) == .Some(h.1) })]
+            let q: u64 = 0
+            let tones: Vec<(str, str)> = [(t.clone(), "other") for t in c.levels]
+            for h in hot { let tone = if h.1 != "" { h.1.clone() } else { q += 1; free[q - 1].clone() }; for t in mut tones { if t.0 == h.0 { t.1 = tone.clone() } } }
+            rs[k].tones = tones
+            keep_tones(rs[k], mut carried)
+            rs[k].focus = [if std.f64.is_nan(c.nums[i]) { 0.0 } else { let t = say_at(c, i); if hot.any({ h => h.0 == t }) { 1.0 } else { 0.0 } } for i in 0..r.n]
+            continue
+        }
+        // `Harbour=red` reaches a bar or dot that goes by that name on an axis, though nothing on the line says `color=`.
+        if given.len() > 0 && r.color.is_none() && (r.mark == .Dot || r.mark == .Bar) {
+            let glow: Vec<str> = Vec.filled(r.n, "")
+            for v in [r.y.clone(), r.x.clone()] { if v is .Some(q) { if q.kind == .Text { for i in 0..r.n { if !std.f64.is_nan(q.nums[i]) { let t = say_at(q, i); for g in given { if alike_named(t, g.0) { glow[i] = g.1.clone() } } } } } } }
+            if glow.any({ g => g != "" }) {
+                for h in mine { if h.tint != "" { for i in h.at { glow[i] = h.tint.clone() } } }
+                if glow.any({ g => g == "" }) { rs[k].focus = [if g != "" { 1.0 } else { 0.0 } for g in glow] }
+                rs[k].glow = glow
+                continue
+            }
+        }
+        if r.n < 4 { continue }
+        // Small pictures are named too: the one the title speaks of keeps its colour and the others are there to compare it with.
+        if r.each is .Some(e) { if e.kind == .Text && mine.len() == 0 {
+            let named: Vec<str> = [t.clone() for t in e.levels if speaks_of(title, t)]
+            if named.len() > 0 && named.len() * 2 < e.levels.len() + 1 {
+                rs[k].glow = [if !std.f64.is_nan(e.nums[i]) && named.contains(say_at(e, i)) { "s1" } else { if r.mark == .Dot || r.mark == .Bar { "" } else { "other" } } for i in 0..r.n]
+                if r.mark == .Dot || r.mark == .Bar { rs[k].focus = [if g == "s1" { 1.0 } else { 0.0 } for g in rs[k].glow] }
+                continue
+            }
+        } }
+        if r.mark != .Dot && r.mark != .Bar { continue }
+        let glow: Vec<str> = Vec.filled(r.n, "")
+        if listed_by(r) is .Some(v) { if r.single || r.mark == .Bar { let named: Vec<str> = [t.clone() for t in v.levels if speaks_of(title, t)]; if named.len() < 4 { for i in 0..r.n { if !std.f64.is_nan(v.nums[i]) { let t = say_at(v, i); if named.contains(t) { glow[i] = "s1" } } } } } }
+        for h in mine { if h.at.len() * 5 <= r.n * 2 || h.tint != "" { for i in h.at { glow[i] = if h.tint != "" { h.tint.clone() } else { "s1" } } } }
+        if glow.all({ g => g == "" }) { for v in [r.y.clone(), r.x.clone()] { if v is .Some(q) { if q.kind == .Text && carried.any({ t => t.0 == q.title }) { for i in 0..r.n { if !std.f64.is_nan(q.nums[i]) { let t = tone_before(carried, q.title, say_at(q, i)); if t != "other" { glow[i] = t } } } } } } }
+        let lit = glow.count({ g => g != "" })
+        if lit == 0 || lit == r.n { continue }
+        // The one the title of the page names is that one in the pictures below, too.
+        if listed_by(r) is .Some(v) { if !carried.any({ t => t.0 == v.title }) { for t in v.levels { if speaks_of(title, t) && [i for i in 0..r.n].any({ i => glow[i] == "s1" && !std.f64.is_nan(v.nums[i]) && say_at(v, i) == t }) { carried.push((v.title.clone(), t.clone(), "s1")) } } } }
+        rs[k].focus = [if g != "" { 1.0 } else { 0.0 } for g in glow]
+        rs[k].glow = glow
+    }
+    same_tones(mut rs)
+    ranges_worn(mut rs, given)
+    // A trend has the colours of the dots it runs through.
+    for k in 1..rs.len() {
+        let along = rs[k].smooth && rs[k].mark == .Line && rs[k].tones.len() == 0 && (if rs[k].color is .Some(a) { if rs[k - 1].color is .Some(b) { same_column(a, b) } else { false } } else { false })
+        if !(rs[k].echo || along) || rs[k - 1].mark != .Dot || rs[k - 1].tones.len() == 0 { continue }
+        let tones = rs[k - 1].tones.clone()
+        if rs[k].color.clone() is .Some(c) { rs[k].focus = [if std.f64.is_nan(c.nums[i]) { 0.0 } else { let t = say_at(c, i); if tones.any({ q => q.0 == t && q.1 != "other" }) { 1.0 } else { 0.0 } } for i in 0..rs[k].n] }
+        rs[k].tones = tones
+    }
+}
+
+/// The ranges in the rows of names have the colours that dots, bars or the agent gave those names.
+priv fn ranges_worn(mut rs: Vec<Ready>, given: [(str, str)]) {
+    for k in 0..rs.len() {
+        let r = rs[k].clone()
+        if r.mark != .Rule || r.x2.is_none() == r.y2.is_none() || r.about.is_some() || r.echo || r.canvas || r.color.is_some() || r.wear.tint != "" || r.focus.len() > 0 || r.glow.len() > 0 { continue }
+        let side = if r.x2.is_some() { r.y.clone() } else { r.x.clone() }
+        let .Some(v) = side else { continue }
+        if v.kind != .Text { continue }
+        let worn: Vec<(str, str)> = [(g.0.clone(), g.1.clone()) for g in given]
+        for q in rs { if q.glow.len() != q.n || q.mark != .Dot && q.mark != .Bar || !(q.each is .None) { continue }; for a in [q.y.clone(), q.x.clone()] { if a is .Some(z) { if z.kind == .Text && same_column(z, v) { for i in 0..q.n { if q.glow[i] != "" && q.glow[i] != "other" && !std.f64.is_nan(z.nums[i]) { let t = say_at(z, i); if !worn.any({ w => alike_named(t, w.0) }) { worn.push((t, q.glow[i].clone())) } } } } } } }
+        if worn.len() == 0 { continue }
+        rs[k].glow = [if std.f64.is_nan(v.nums[i]) { "" } else { let t = say_at(v, i); let one = ""; for w in worn { if alike_named(t, w.0) { one = w.1.clone() } }; one } for i in 0..r.n]
+    }
+}
+
+/// A name has one colour in all the marks of a picture. What was found out about one of them, such as which came first, holds for the ranges, words and links beside it too.
+priv fn same_tones(mut rs: Vec<Ready>) {
+    for k in 0..rs.len() {
+        if rs[k].tones.len() == 0 || !takes_names(rs[k]) { continue }
+        let lead = rs[k].clone()
+        let .Some(c) = lead.color.clone() else { continue }
+        // In small pictures a name can do well in one and badly in another.
+        let own: Map<str, str> = Map.new()
+        if lead.glow.len() == lead.n { for i in 0..lead.n { if lead.glow[i] != "" && !std.f64.is_nan(c.nums[i]) { own.ensure(panel_and_name(lead, i, c), lead.glow[i].clone()) } } }
+        for j in 0..rs.len() {
+            if j == k || !takes_names(rs[j]) || j < k && rs[j].tones.len() > 0 { continue }
+            let r = rs[j].clone()
+            let .Some(q) = r.color.clone() else { continue }
+            if !same_column(c, q) { continue }
+            rs[j].tones = lead.tones.clone()
+            rs[j].glow = if own.len() == 0 { [] } else { [if std.f64.is_nan(q.nums[i]) { "" } else { own.get_cloned_str(panel_and_name(r, i, q)) ?? "" } for i in 0..r.n] }
+            // Grey stands back in all of them, unless `focus=` said for this one what the picture is about.
+            if r.focus.len() == 0 && lead.tones.any({ t => t.1 == "other" }) { rs[j].focus = [if std.f64.is_nan(q.nums[i]) { 0.0 } else { let t = say_at(q, i); if lead.tones.any({ g => g.0 == t && g.1 != "other" }) { 1.0 } else { 0.0 } } for i in 0..r.n] }
+        }
+    }
+}
+priv fn takes_names(r: Ready) -> bool { !r.canvas && r.wear.tint == "" && (if r.color is .Some(c) { c.kind == .Text } else { false }) }
+priv fn panel_and_name(r: Ready, i: u64, c: Vals) -> str { "${if r.each is .Some(e) { if std.f64.is_nan(e.nums[i]) { "" } else { say_at(e, i) } } else { "" }}/${say_at(c, i)}" }
+/// Years and other numbers that name the lines of a picture name its dots and bars as well, and get no shades there.
+priv fn same_names(mut rs: Vec<Ready>) {
+    for k in 0..rs.len() {
+        let .Some(c) = rs[k].color.clone() else { continue }
+        if c.kind != .Num || rs[k].canvas || !tells_apart(rs[k], c) { continue }
+        for j in 0..rs.len() { if j != k { if rs[j].color.clone() is .Some(q) { if q.kind == .Num && !rs[j].canvas && same_column(c, q) { rs[j].color = .Some(as_levels(q)) } } } }
+    }
+}
+
+/// Bars that go both ways from zero say so by colour as well, where no other colour means anything yet. Below is red when more would be better.
+pub fn below_zero(mut rs: Vec<Ready>) {
+    if [1u64 for r in rs if r.mark == .Bar].len() != 1 { return }
+    for k in 0..rs.len() {
+        let r = rs[k].clone()
+        if r.mark != .Bar || r.color.is_some() || r.focus.len() > 0 || r.glow.len() > 0 || r.wear.tint != "" || r.wear.words.len() > 0 || r.x2.is_some() || r.y2.is_some() || r.live || r.canvas || r.steps || r.plain { continue }
+        let up = if r.y is .Some(y) { y.kind == .Num && !(r.x is .Some(x) && x.kind == .Num && r.down == .Some(true)) } else { false }
+        let m = if up { r.y.clone() } else { r.x.clone() }
+        let .Some(v) = m else { continue }
+        if v.kind != .Num || !v.nums.any({ q => q < 0.0 }) || !v.nums.any({ q => q > 0.0 }) { continue }
+        // "Sales minus cost" goes by the sales.
+        let tone = if v.cycle != "" { "other" } else if rising(v.title[0..v.title.find(" minus ") ?? v.title.len()]) > 0 { "bad" } else { "s2" }
+        rs[k].glow = [if q < 0.0 { tone.clone() } else { "" } for q in v.nums]
+        rs[k].signed = true
+    }
+}
+
+/// Before and after: grey for the first, and for the second a colour that says whether it got better or worse, in every small picture by itself.
+priv fn takes_turns(mut r: Ready, asked: [(str, str)], marked: [Hit], mut s: Said) -> bool {
+    let .Some(c) = r.color.clone() else { return false }
+    let .Some(y) = r.y.clone() else { return false }
+    let told: Vec<str> = []
+    let glow: Vec<str> = Vec.filled(r.n, "")
+    let way = rising(y.title)
+    let most = ""
+    let wishes = asked.any({ q => q.1 != "" && c.levels.any({ t => lower(t) == lower(q.0) }) })
+    let names: Vec<str> = []
+    for p in by_panel(r) {
+        let l = stretches(r, p.1)
+        if l.len() == 0 { continue }
+        told.push("${if p.0 == "" { "" } else { "${p.0} " }}${std.text.join(levels_said(y, [q.mid for q in l]), " → ")}")
+        if names.len() == 0 { names = [q.name.clone() for q in l] }
+        for k in 0..l.len() {
+            let by = if l[0].mid != 0.0 { l[k].mid / l[0].mid - 1.0 } else { 1.0 }
+            // Hardly any change isn't worth a colour, when it is known which way is good.
+            let own = wished(asked, l[k].name)
+            // A red stretch behind them says they are the bad ones.
+            for h in marked { if own == "" { let on: Vec<u64> = [i for i in p.1 if !std.f64.is_nan(c.nums[i]) && say_at(c, i) == l[k].name]; if on.len() > 0 && on.count({ i => h.at.contains(i) }) * 10 > on.len() * 7 && h.at.len() * 10 < r.n * 8 { own = h.tint.clone() } } }
+            let tone = if own != "" { own } else if k == 0 || wishes { "past" } else { if way == 0 { if l.len() == 2 { "s1" } else { "q${40 + 50 * k / (l.len() - 1)}" } } else { if std.f64.abs(by) < 0.08 { "past" } else { if (by > 0.0) == (way > 0) { "s1" } else { "bad" } } } }
+            if k > 0 && (most == "" || most == "past") { most = tone.clone() }
+            for i in p.1 { if !std.f64.is_nan(c.nums[i]) { let t = say_at(c, i); if t == l[k].name { glow[i] = tone.clone() } } }
+        }
+    }
+    if told.len() == 0 { return false }
+    r.glow = glow
+    r.steps = true
+    // The key goes by the picture where most happened.
+    r.tones = [(names[k].clone(), if k == 0 && !wishes { "past" } else { let t = ""; for i in 0..r.n { if t == "" || t == "past" { if !std.f64.is_nan(c.nums[i]) && say_at(c, i) == names[k] && r.glow[i] != "" { t = r.glow[i].clone() } } }; if t == "" { most.clone() } else { t } }) for k in 0..names.len()]
+    s.notes.push("Average of ${std.text.join(names, " → ")}, drawn as thick lines: ${std.text.join(told, "; ")}.")
+    true
+}
+
+/// Two lines of which one came first: the first is grey, and the room between them says who is ahead.
+priv fn two_lines(mut r: Ready) -> bool {
+    let .Some(c) = r.color.clone() else { return false }
+    let v = as_levels(c)
+    let here: Vec<str> = []
+    for i in 0..r.n { if !std.f64.is_nan(v.nums[i]) { let t = say_at(v, i); if !here.contains(t) { here.push(t); if here.len() > 2 { return false } } } }
+    let .Some((a, b)) = older(here) else { return false }
+    r.tones = [(here[a].clone(), "past"), (here[b].clone(), "s1")]
+    if r.mark == .Line && !r.polar && r.by.is_none() { r.ahead = .Some((here[a].clone(), here[b].clone())) }
+    true
+}
+
+/// The room between an earlier line and a later one, blue where the later one is ahead and red where it is behind. Without knowing which way is good, orange stands for below.
+pub fn shade_gap(w: Drawn, p: Panel, idx: [u64], mut o: Out) {
+    let .Some((was, now)) = w.r.ahead else { return }
+    let .Some(c) = w.r.color else { return }
+    let v = as_levels(c)
+    let base: Map<u64, f64> = Map.new()
+    for i in idx { if !std.f64.is_nan(v.nums[i]) && say_at(v, i) == was && std.f64.is_finite(w.y[i]) { base.insert(w.x[i].to_bits(), w.y[i]) } }
+    let on: Vec<u64> = [i for i in idx if !std.f64.is_nan(v.nums[i]) && say_at(v, i) == now && std.f64.is_finite(w.y[i])]
+    on.sort_by({ a, b => order(w.x[a], w.x[b]) })
+    let pts: Vec<(f64, f64, f64)> = []
+    for i in on { if base.lookup(w.x[i].to_bits()) is .Some(q) { pts.push((p.x.pos(w.x[i]), p.y.pos(q), p.y.pos(w.y[i]))) } }
+    // Lines that hardly share a date have nothing between them.
+    if pts.len() < 3 || pts.len() * 2 < on.len() { return }
+    let way = rising(p.y.title)
+    // Where the later line was given a colour, the room under it has that one.
+    let own = hue(w, on[0])
+    let (over, under) = if way > 0 { ("s1".clone(), "bad".clone()) } else if way < 0 { ("bad".clone(), "s1".clone()) } else if own == "s1" || greyish(own) { ("s1".clone(), "s2".clone()) } else { (own.clone(), own.clone()) }
+    let k: u64 = 0
+    while k + 1 < pts.len() {
+        // Up the page is a smaller number.
+        let up = if side_of_line(pts[k]) != 0 { side_of_line(pts[k]) } else { side_of_line(pts[k + 1]) }
+        let (top, low): (Vec<str>, Vec<str>) = (["${px(pts[k].0)} ${px(pts[k].2)}"], ["${px(pts[k].0)} ${px(pts[k].1)}"])
+        let e = k + 1
+        while e < pts.len() {
+            let q = pts[e]
+            if side_of_line(q) != 0 && side_of_line(q) != up {
+                // They meet between two dates.
+                let a = pts[e - 1]
+                let (g, h) = (std.f64.abs(a.2 - a.1), std.f64.abs(q.2 - q.1))
+                let t = g / (g + h)
+                let (mx, my) = (a.0 + (q.0 - a.0) * t, a.1 + (q.1 - a.1) * t)
+                top.push("${px(mx)} ${px(my)}")
+                pts[e - 1] = (mx, my, my)
+                break
+            }
+            top.push("${px(q.0)} ${px(q.2)}")
+            low.push("${px(q.0)} ${px(q.1)}")
+            e += 1
+        }
+        low.reverse()
+        if up != 0 && top.len() + low.len() > 2 { o.area("M${std.text.join(top, "L")}L${std.text.join(low, "L")}Z", Look { c: if up > 0 { over.clone() } else { under.clone() }, o: 0.2 }) }
+        // After a crossing the next piece starts where they met.
+        k = if e < pts.len() { e - 1 } else { pts.len() }
+    }
+}
+
+/// The level of each stretch as a thick line with its figure. Small pictures have the figures beside their names instead.
+pub fn level_lines(w: Drawn, p: Panel, idx: [u64], mut o: Out) {
+    if !w.r.steps { return }
+    let l = stretches(w.r, idx)
+    let .Some(y) = w.r.y else { return }
+    if l.len() == 0 { return }
+    if !o.foots.contains("Thick lines are averages.") { o.foots.push("Thick lines are averages.") }
+    let said = levels_said(y, [q.mid for q in l])
+    let alone = p.level < 0.0
+    // What it would be if nothing had changed, to see the difference against.
+    if l.len() == 2 {
+        let (a, b, h) = (p.x.pos(l[0].hi), p.x.pos(l[1].hi), p.y.pos(l[0].mid))
+        let on = "M${px(a)} ${px(h)}L${px(b)} ${px(h)}"
+        if w.r.mark == .Dot { o.path(on, Look { c: "surface", sw: 4.0 }) }
+        o.path(on, Look { c: hue(w, l[0].one), sw: 1.5, dash: true })
+    }
+    // The names stand on the lines when there is room, and then no key has to repeat them.
+    let named = alone && l.all({ q => width_of("${q.name}: 88.8", "F15") <= p.x.pos(q.hi) - p.x.pos(q.lo) })
+    if named { o.named_steps = true }
+    for k in 0..l.len() {
+        let q = l[k]
+        let (a, b, h) = (p.x.pos(q.lo), p.x.pos(q.hi), p.y.pos(q.mid))
+        let line = "M${px(a)} ${px(h)}L${px(b)} ${px(h)}"
+        if w.r.mark == .Dot { o.path(line, Look { c: "surface", sw: 6.0 }) }
+        o.path(line, Look { c: hue(w, q.one), sw: 3.5 })
+        o.solid.push(place.Rect { x: a, y: h - 2.0, w: b - a, h: 4.0 })
+        if !alone && !o.steps_inside { continue }
+        let t = if named { "${big_first(q.name)}: ${said[k]}" } else { said[k].clone() }
+        if !alone && k == 1 { if gap_said(y, l) is .Some(g) { t = "$t, $g" } }
+        let half = width_of(t, "F15") / 2.0
+        // On the side away from the level it is compared with.
+        let low = l.len() == 2 && q.mid < l[1 - k].mid
+        let (x, up) = (std.f64.clamp((a + b) / 2.0, p.box.x + half, p.box.x + p.box.w - half), h + (if low { 14.0 } else { -13.0 }))
+        o.solid.push(place.Rect { x: x - half, y: up - 9.0, w: half * 2.0, h: 18.0 })
+        o.ink = hue(w, q.one); o.text(x, up, t, "middle", "F15", "", ""); o.ink = ""
+    }
+    if alone { if gap_said(y, l) is .Some(t) {
+        let (x, a, b) = (p.box.x + p.box.w + 10.0, p.y.pos(l[0].mid), p.y.pos(l[1].mid))
+        if std.f64.abs(b - a) >= 14.0 { o.path("M${px(x)} ${px(a)}L${px(x)} ${px(b)}", Look { c: hue(w, l[1].one), sw: 2.0, arrow: true }) }
+        o.ink = hue(w, l[1].one); o.text(x + 9.0, (a + b) / 2.0, t, "start", "F15", "", ""); o.ink = ""
+    } }
+}
+/// How far the difference between two averages sticks out on the right.
+pub fn gap_room(w: Drawn) -> f64 {
+    if !w.r.steps || w.r.each.is_some() { return 0.0 }
+    let .Some(y) = w.r.y else { return 0.0 }
+    if gap_said(y, stretches(w.r, Vec.from_fn(w.r.n, { i => i }))) is .Some(t) { width_of(t, "F15") + 22.0 } else { 0.0 }
+}
+/// "down 6.8": from the first of two averages to the second.
+priv fn gap_said(y: Vals, l: [Stretch]) -> Option<str> {
+    if l.len() != 2 { return .None }
+    let v = levels_of([q.mid for q in l])
+    if v[0] == v[1] { return .None }
+    let most = std.num.max(decimals_of(say(y, v[0])), decimals_of(say(y, v[1])))
+    let gap = std.f64.abs(v[1] - v[0])
+    let t = to_most(y, gap, say(y, gap), most)
+    if t.ends_with("%") { t = "${t[0..t.len() - 1]} points" }
+    .Some("${if v[1] > v[0] { "up" } else { "down" }} $t")
+}
+/// Averages with as many figures as it takes to see how far apart they are: 34.8 and 36.7, but 331 and 752.
+priv fn levels_of(mids: [f64]) -> Vec<f64> {
+    let gap = std.f64.INFINITY
+    for k in 1..mids.len() { let d = std.f64.abs(mids[k] - mids[k - 1]); if d > 0.0 { gap = std.f64.min(gap, d) } }
+    let (lo, hi) = range_of(mids)
+    let top = std.f64.max(std.f64.abs(lo), std.f64.abs(hi))
+    if !std.f64.is_finite(gap) || gap < top * 0.005 { return [rounded(m) for m in mids] }
+    let k = std.f64.round(std.f64.pow(10.0, 1.0 - std.f64.floor(std.f64.log10(gap))))
+    let fine = k > 1.0 && (top < 100.0 || top < 1000.0 && gap < 2.0)
+    [if fine { std.f64.round(m * k) / k } else { rounded(m) } for m in mids]
+}
+pub fn levels_said(y: Vals, mids: [f64]) -> Vec<str> {
+    let given = levels_of(mids)
+    let said: Vec<str> = [say(y, m) for m in given]
+    let most: u64 = 0
+    for t in said { most = std.num.max(most, decimals_of(t)) }
+    [to_most(y, given[k], said[k], most) for k in 0..said.len()]
+}
+/// "331 → 752, up 421" beside the name of a small picture, in the colour of what came of it.
+pub fn level_words(w: Drawn, idx: [u64], room: f64) -> Option<(str, str)> {
+    if !w.r.steps { return .None }
+    let l = stretches(w.r, idx)
+    let .Some(y) = w.r.y else { return .None }
+    if l.len() == 0 { return .None }
+    let t = std.text.join(levels_said(y, [q.mid for q in l]), " → ")
+    // Where there isn't room for all of it, the difference says most.
+    if gap_said(y, l) is .Some(g) { if width_of("$t, $g", "strong") <= room { t = "$t, $g" } else if width_of(t, "strong") > room { t = g } }
+    .Some((t, hue(w, l[l.len() - 1].one)))
+}
+
+/// As many figures as an average of many readings is good for.
+/// The same for a figure that is written with its unit. Money below 20 keeps its cents, since `$15.30` for 15.26 would claim cents that aren't so.
+pub fn rounded_in(v: Vals, x: f64) -> f64 { if is_money(v.unit) && std.f64.abs(x) < 20.0 { x } else { rounded(x) } }
+pub fn rounded(x: f64) -> f64 {
+    if x == 0.0 || !std.f64.is_finite(x) { return x }
+    let step = std.f64.pow(10.0, std.f64.floor(std.f64.log10(std.f64.abs(x))) - 2.0)
+    if step >= 1.0 || std.f64.abs(x) >= 20.0 { return std.f64.round(x) }
+    let k = std.f64.round(1.0 / step)
+    std.f64.round(x * k) / k
+}
+/// On which side of the earlier line the later one is; up the page is a smaller number.
+priv fn side_of_line(q: (f64, f64, f64)) -> i64 { if q.2 < q.1 { 1 } else { if q.2 > q.1 { -1 } else { 0 } } }
+priv fn mean_of(xs: [f64]) -> f64 { let sum: f64 = 0.0; for x in xs { sum += x }; sum / std.num.max(xs.len(), 1).to_f64() }
+priv fn wished(asked: [(str, str)], name: str) -> str { for q in asked { if lower(q.0) == lower(name) { return q.1.clone() } }; "" }
+priv fn keep_tones(r: Ready, mut carried: Vec<(str, str, str)>) { if r.color is .Some(c) { if !carried.any({ q => q.0 == c.title }) { for t in r.tones { carried.push((c.title.clone(), t.0.clone(), t.1.clone())) } } } }
+/// What a name was coloured in the picture before, so that it is the same thing here.
+priv fn tone_before(carried: [(str, str, str)], col: str, name: str) -> str { for q in carried { if q.0 == col && q.1 == name { return q.2.clone() } }; "" }
+/// Whether the colours of a layer are stretches with a level each.
+pub fn has_levels(r: Ready) -> bool { r.color.is_some() && by_panel(r).any({ q => stretches(r, q.1).len() > 0 }) }
+/// A note at one place along many readings is mostly where they change, and then the two sides want comparing.
+pub fn split_there(rs: [Ready], mut s: Said) {
+    for n in rs {
+        if n.about.is_none() || n.x2.is_some() || n.y.is_some() { continue }
+        let .Some(at) = n.x else { continue }
+        for r in rs {
+            if r.mark != .Dot || r.about.is_some() || r.n < 40 || r.steps || r.canvas || r.by.is_some() || r.place == .Swarm { continue }
+            let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { continue }
+            if x.kind != .Time && x.kind != .Num || y.kind != .Num || at.kind != x.kind || x.col == "" { continue }
+            add(mut s.look, "if things changed at that note, `color=if(${x.col}<..,\"Before\",\"After\")` on the dots draws the average of each side and writes the difference")
+            return
+        }
+    }
+}

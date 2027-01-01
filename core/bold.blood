@@ -1,0 +1,47 @@
+/// Words in bold inside a picture: `text "Opened in **August**"`.
+/// Two characters that no one can type and that take no room stand around them until they are drawn.
+namespace core
+
+priv const ON: u32 = 0x91
+priv const OFF: u32 = 0x92
+
+/// The stars of `**August**` as those two characters. Stars without a partner stay as they are.
+priv fn with_bold(t: str) -> str {
+    if !t.contains("**") { return t.clone() }
+    let bits: Vec<str> = [b.clone() for b in t.split("**")]
+    if bits.len() % 2 == 0 { return t.clone() }
+    let out = ""
+    for k in 0..bits.len() {
+        if k % 2 == 1 { out.push(std.text.from_scalar(ON)) }
+        out.push(bits[k])
+        if k % 2 == 1 { out.push(std.text.from_scalar(OFF)) }
+    }
+    out
+}
+
+/// The same words as anyone would read them out.
+priv fn without_bold(t: str) -> str {
+    if bold_bits(t) == "" { return t.clone() }
+    let out = ""
+    for c in t.chars() { if c != ON && c != OFF { out.push(std.text.from_scalar(c)) } }
+    out
+}
+
+/// The pieces of a line that are bold, as JSON: `[["Opened in ",0],["August",1]]`, or nothing when none is. A line that broke off inside them is bold to its end, and one that begins inside them up to where they end.
+priv fn bold_bits(t: str) -> str {
+    let first: u64 = 0
+    for c in t.chars() { if first == 0 { if c == ON { first = 1 }; if c == OFF { first = 2 } } }
+    if first == 0 { return "" }
+    let on = first == 2
+    let out = "["
+    let bit = ""
+    for c in t.chars() {
+        if c != ON && c != OFF { bit.push(std.text.from_scalar(c)); continue }
+        if bit != "" { out.push("${if out == "[" { "" } else { "," }}[${quoted(bit)},${if on { "1" } else { "0" }}]") }
+        bit = ""
+        on = c == ON
+    }
+    if bit != "" { out.push("${if out == "[" { "" } else { "," }}[${quoted(bit)},${if on { "1" } else { "0" }}]") }
+    out.push("]")
+    out
+}

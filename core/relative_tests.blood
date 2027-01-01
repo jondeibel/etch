@@ -1,0 +1,56 @@
+/// One number against another, as a percentage.
+namespace core
+
+priv const AGAINST: str = "shop,sold,planned\nHarbour,120,100\nMill,90,100\nStation,105,100\n"
+
+test "one number per another less one is a percentage, however it is written" {
+    for f in ["sold/planned-1", "(sold-planned)/planned", "sum(sold)/sum(planned)-1", "100*(sold/planned-1)", "(sum(sold)-sum(planned))/sum(planned)"] {
+        let a = reply(AGAINST, "bar y=shop x=$f")
+        assert a.ok && a.check.contains("Harbour is highest at 20%") && a.check.contains("Mill is lowest at -10%")
+        assert a.check.contains("compared with")
+    }
+    assert reply(AGAINST, "cell x=shop y=\"All\" color=sold/planned-1 label=sold/planned-1").views[0].scene.contains("\"-10%\"")
+    // Fractions stay where the chart itself speaks in them, and a number less one is no comparison.
+    assert reply(AGAINST, "bar y=shop x=sold/planned-1\nrule x=0.1").check.contains("0.2")
+    assert reply(AGAINST, "bar y=shop x=sold/planned-1\nrule x=0").check.contains("20%")
+    assert !reply(AGAINST, "bar y=shop x=sold/2-1").check.contains("%")
+}
+
+test "a name over the chart stands for the formula, also where columns stand beside the bars" {
+    let a = reply(AGAINST, "bar y=shop x=round(1000*(sold/planned))/10 \"Sold of the plan\" \"%\"\ncolumn \"{sold-planned}\" \"Difference\"")
+    assert a.views[0].scene.contains("Sold of the plan") && !a.views[0].scene.contains("\"t\":\"Sold per planned") && a.views[0].scene.contains("Difference")
+    assert reply(AGAINST, "bar y=shop x=sold\ncolumn \"{sold-planned}\" \"Difference\"").views[0].scene.contains("\"t\":\"Sold\"")
+}
+
+test "a number in bold takes the colour of one name in its own sentence, and of none where it is about two" {
+    let t = "at,shop,v\n"
+    for i in 1u64..5 { t.push("2025-0$i,Dale,${20 + i}\n2025-0$i,Mill,${30 + i}\n2025-0$i,Lark,${50 + i}\n") }
+    let s = drawn_by(t, "\"Sales\" \"Dale and Mill lost **30** between them; the others won **40**. Mill had **33** at last\"\nline x=at y=v color=shop")
+    assert s.contains("[\"30\",\"\"],[\"40\",\"\"],[\"33\",\"s2\"]")
+}
+
+test "a column that counts something about a year isn't a year" {
+    let t = "shop,sold,year_before\n"
+    for i in 0u64..12 { t.push("${if i % 2 == 0 { "Dale" } else { "Mill" }},${1500 + i},${if i % 2 == 0 { 1400 + i } else { 400 + i }}\n") }
+    assert reply(t, "bar y=shop x=sum(sold)\ncolumn \"{sum(year_before)}\" \"Before\"").check.contains("Dale 8,430; Mill 2,436")
+}
+
+test "a note on a line with a trend marks the reading, not the average" {
+    let a = reply(swinging_months(5), "line x=at y=kwh\nnote \"Highest\" where at=2019-01")
+    assert a.check.contains("Jan 2019: 1,200")
+    let b = reply(swinging_months(5), "line x=at y=kwh\nline x=at y=trend(kwh)\nnote \"Highest\" where at=2019-01")
+    assert b.check.contains("Jan 2019: 1,200")
+    assert a.views[0].scene.contains("\"at\":[[\"line/0//\"") && b.views[0].scene.contains("\"at\":[[\"line/0//\"")
+}
+
+test "a percentage is one in the bars, the title, the figures and the columns alike" {
+    let a = reply(AGAINST, "\"Sold {avg(sold/planned-1)} more than planned\"\nstat \"{avg(sold/planned-1)}\" \"Over plan\"\nbar y=shop x=sold/planned-1\ncolumn \"{sold/planned-1}\" \"Over\"")
+    assert a.ok && a.views[0].scene.contains("Sold 5% more than planned") && a.views[0].scene.contains("\"20%\"") && !a.views[0].scene.contains("0.2") && !a.views[0].scene.contains("0.05")
+    assert reply(AGAINST, "bar y=shop x=avg(sold/planned-1)").check.contains("20%")
+    let cost = "shop,price,cost\nHarbour,12,9\nMill,10,9\n"
+    assert reply(cost, "bar y=shop x=(price-cost)/price").check.contains("25%")
+    // Kilometres and hours are no two amounts of one kind, so that stays the number it is.
+    let run = "van,km,hours\nRed,300,4\nBlue,280,5\n"
+    let c = reply(run, "\"Speed {avg(km/hours-1)}\"\nbar y=van x=km/hours-1")
+    assert c.ok && c.check.contains("74") && !c.check.contains("%") && !c.views[0].scene.contains("%")
+}

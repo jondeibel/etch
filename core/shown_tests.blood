@@ -1,0 +1,78 @@
+/// A page to send holds what its pictures show and nothing else of the data.
+namespace core
+
+/// Every cell has a mark of its own, so whatever of it turns up in a page can be told.
+priv fn potters() -> data.Data {
+    let t = "potter,kiln,pay,bonus,since,mail,badge\n"
+    for i in 0u64..24 {
+        let k = i * i * 53 + i * 17
+        t.push("potter${i + 100}q,${["Round", "Tall", "Wide"][i % 3]},${410137 + k * 11},${700211 + i * 1931},${1990 + i}-03-04,mail${i + 100}q,badge${i + 100}q\n")
+    }
+    try { data.read(t, "potters")? } catch { _ => data.Data { sets: [], notes: [] } }
+}
+/// Everything a page would be made of: the pictures at both widths and the lines under them.
+priv fn sent(d: data.Data, spec: str) -> str {
+    let s = to_send(d)
+    let a = draw(s, spec, 720.0)
+    let b = draw(s, spec, 360.0)
+    if !a.ok || !b.ok { return "refused: ${a.check}" }
+    let out = std.text.join(specs_to_send(s, [spec.clone()], a), "\n")
+    for q in [a, b] { for v in q.views { out.push(v.scene); for p in v.steps { out.push(p.scene); out.push(p.say) } } }
+    out
+}
+/// The marks and words of a picture without which rows they stand for.
+priv fn bare_marks(t: str) -> Vec<str> { let out: Vec<str> = []; for q in t.split("],\"tips\":")[0].split("{\"k\":") { let k = std.num.min(std.text.find(q, ",\"id\":") ?? q.len(), std.text.find(q, ",\"tip\":") ?? q.len()); out.push(q[0..k].clone()) }; out.slice(1, out.len()) }
+priv fn has_any(page: str, word: str) -> bool { for i in 100u64..124 { if page.contains("$word${i}q") { return true } }; false }
+
+test "a page to send has no name, mail or badge that its picture doesn't show" {
+    let d = potters()
+    let art = "<svg viewBox=\"0 0 300 100\"><rect id=\"Round\" x=\"5\" y=\"5\" width=\"80\" height=\"80\"/><rect id=\"Tall\" x=\"105\" y=\"5\" width=\"80\" height=\"80\"/><rect id=\"Wide\" x=\"205\" y=\"5\" width=\"80\" height=\"80\"/></svg>\n"
+    for spec in ["bar x=kiln y=avg(pay)", "bar x=kiln y=pay", "dot x=kiln y=pay", "dot x=kiln y=pay tip=none", "dot x=pay y=bonus", "dot x=since y=pay color=kiln", "dot swarm x=pay", "bar x=bin(pay) y=count()",
+        "bar y=kiln x=p25(pay)..p75(pay)\ndot y=kiln x=median(pay)", "bar x=kiln y=avg(pay) where potter!=potter101q and badge!=badge102q", "bar x=kiln y=avg(pay) where not (mail=mail104q or potter=potter105q)", "dot x=kiln y=pay color=if(potter=potter103q,\"One\",\"Others\")",
+        "dot x=kiln y=pay focus=(potter=potter103q)", "dot x=pay y=bonus top 4 potter by pay", "bar x=kiln y=avg(pay)\n> \"Fewer\" where potter!=potter109q", "bar x=kiln y=avg(pay) play=year(since)", "dot x=pay y=bonus play=year(since)", "bar x=kiln y=avg(pay)\n---\ndot x=kiln y=bonus",
+        "dot x=pay y=bonus\npart above\nbar x=bin(pay) y=count()\npart beside\nbar y=bin(bonus) x=count()", "dot x=pay y=bonus\nnote \"Here\" where potter=potter107q", "dot x=pay y=bonus\nnote \"Here\" where pay=max(pay)", "set k = potters twice=pay*2 who=potter where potter!=potter111q\nk dot x=kiln y=twice",
+        "path x=pay+cos(t)*9000 y=bonus+sin(t)*900 t=0..6.28", "path canvas x=pay/1000+cos(t)*4 y=bonus/1000+sin(t)*4 t=0..6.28", "dot pack in=kiln", "dot grid color=kiln", "\"All {sum(if(potter=potter103q,0,pay))}\"\nbar x=kiln y=avg(pay)", "dot x=pay y=bonus each=kiln",
+        "${art}potters shape at=kiln color=avg(pay)", "${art}potters shape at=kiln color=avg(pay) play=year(since)"] {
+        let page = sent(d, spec)
+        for w in ["potter", "mail", "badge"] { if page.starts_with("refused") || has_any(page, w) { assert "$spec: $w" == "" } }
+        // The picture in a chat keeps what it knows.
+        if spec == "dot x=kiln y=pay" { let a = draw(d, spec, 720.0); assert has_any(a.views[0].scene, "potter") && has_any(a.views[0].scene, "mail") && a.left.len() == 0 }
+    }
+}
+
+test "what the lines of a picture name stays in the page to send" {
+    let d = potters()
+    assert has_any(sent(d, "dot x=kiln y=pay tip=potter"), "potter") && !has_any(sent(d, "dot x=kiln y=pay tip=potter"), "mail")
+    assert has_any(sent(d, "dot x=pay y=bonus label=badge"), "badge") && has_any(sent(d, "bar y=potter x=pay"), "potter")
+    // A name that a filter leaves out is in none of it, though its column is shown.
+    let few = sent(d, "bar y=potter x=pay where potter!=potter103q and kiln!=Tall")
+    assert has_any(few, "potter") && !few.contains("potter103q") && !few.contains("Tall") && !few.contains("Round")
+    let a = draw(to_send(d), "dot x=kiln y=pay", 720.0)
+    assert a.left.contains("potter") && a.left.contains("mail") && !a.left.contains("pay")
+}
+
+test "a page to send looks like the picture in the chat" {
+    let d = potters()
+    for spec in ["bar x=kiln y=avg(pay) where potter!=potter101q", "dot x=kiln y=pay color=kiln", "bar x=kiln y=pay", "dot x=since y=pay top 5 potter by bonus", "bar y=kiln x=sum(pay) sort=-max(bonus)"] {
+        let (a, b) = (draw(d, spec, 720.0), draw(to_send(d), spec, 720.0))
+        assert a.ok && b.ok && bare_marks(a.views[0].scene) == bare_marks(b.views[0].scene)
+    }
+}
+
+test "values that nobody can see are left out of the lines" {
+    let d = potters()
+    for q in [("bar x=kiln y=avg(pay) where potter!=potter101q", "bar x=kiln y=avg(pay) where potter!=…"), ("bar x=kiln y=avg(pay) where potter=potter101q,potter102q and pay>420000", "bar x=kiln y=avg(pay) where potter=…,… and pay>…"),
+        ("bar x=kiln y=avg(pay) where kiln=Round # not potter104q", "bar x=kiln y=avg(pay) where kiln=Round"), ("dot x=kiln y=pay focus=potter103q", "dot x=kiln y=pay focus=…"), ("bar x=kiln y=sum(if(potter=potter103q,0,pay))", "bar x=kiln y=sum(if(potter=…,0,pay))"),
+        ("\"Pay\"\nbar x=kiln y=avg(pay) color=red", "\"Pay\"\nbar x=kiln y=avg(pay) color=red")] {
+        let a = draw(to_send(d), q.0, 720.0)
+        assert specs_to_send(d, [q.0.clone()], a)[0] == q.1
+    }
+}
+
+test "two pictures of the same rows say so only where a reader could tell" {
+    let d = potters()
+    let first = "dot x=kiln y=pay"
+    let apart = sent(d, "$first\npart \"Bonus\"\ndot x=since y=bonus")
+    let alike = sent(d, "$first color=since\npart \"Bonus\"\ndot x=since y=pay")
+    assert apart.contains("potters:4*1") && !alike.contains("potters:4*") && alike.contains("potters:4")
+}

@@ -3,6 +3,8 @@ namespace core
 
 /// More than this many are summed up instead.
 priv const MOST_TOLD: u64 = 80
+/// So many are told of one line when somebody asks for its figures.
+priv const MOST_ASKED: u64 = 400
 priv const STRETCHES: u64 = 10
 /// More lines than this would say little, even summed up.
 priv const MOST_NAMES: u64 = 16
@@ -21,14 +23,14 @@ priv fn grid_of(r: Ready) -> Option<Grid> {
     let side = r.mark == .Bar && !grows_up(r) || y.kind == .Text && x.kind == .Num
     let (v, along) = if side { (x, y) } else { (y, x) }
     // Two amounts against each other are a cloud, which its own words sum up better.
-    if v.kind != .Num || (r.mark == .Dot && along.kind == .Num) { return .None }
+    if v.kind != .Num || (r.mark == .Dot && along.kind == .Num && !r.timely) { return .None }
     let own: Vec<Vals> = []
     for q in [r.by.clone(), r.color.clone(), r.each.clone()] { if q is .Some(k) { if (k.title == "" || k.title != along.title && k.title != v.title) && !own.any({ o => o.title == k.title }) { if k.kind != .Text && r.mark != .Line { continue }; own.push(k.clone()) } } }
     if own.len() > 1 { return .None }
     .Some(Grid { v: v.to_owned(), along: along.to_owned(), who: if own.len() == 1 { .Some(own[0].clone()) } else { .None } })
 }
 
-pub fn all_numbers(r: Ready, mut s: Said) {
+pub fn all_numbers(d: data.Data, r: Ready, mut s: Said) {
     let .Some(g) = grid_of(r) else { return }
     let at: Map<str, u64> = Map.new()
     let rows: Vec<(str, Vec<u64>)> = []
@@ -41,13 +43,30 @@ pub fn all_numbers(r: Ready, mut s: Said) {
         rows[k].1.push(i)
         count += 1
     }
-    if count < 3 || rows.len() > MOST_NAMES && count > MOST_TOLD { return }
+    if count < 3 { return }
     let title = if g.v.title == "" { "Value" } else { g.v.title.clone() }
-    if g.along.kind != .Text { for q in mut rows { q.1.sort_by({ a, b => order(g.along.nums[a], g.along.nums[b]) }) } }
+    if g.along.kind != .Text || g.along.ordered { for q in mut rows { q.1.sort_by({ a, b => order(g.along.nums[a], g.along.nums[b]) }) } }
+    if count > MOST_TOLD && d.close && rows.len() == 1 && count <= MOST_ASKED {
+        // Every tenth with its place, so that nobody has to count along the row.
+        let lines: Vec<str> = []
+        let ids = rows[0].1.clone()
+        for k in 0..ids.len() { lines.push("${if k == 0 { "" } else if k % 10 == 0 { "; " } else { ", " }}${if k % 10 == 0 { "from ${say_at(g.along, ids[k])} " } else { "" }}${say_at(g.v, ids[k])}") }
+        add(mut s.facts, "Every value ($title), one after the other: ${std.text.join(lines, "")}.")
+        return
+    }
+    if count > MOST_TOLD && g.along.kind != .Text {
+        let t = turns_told(g, rows)
+        if t != "" { add(mut s.facts, t) }
+        if rows.len() > MOST_NAMES { let t = first_to_last(g, rows); if t != "" { add(mut s.facts, t) } }
+        let one = g.who is .Some(w) && w.title != "" && rows.len() > 1
+        if rows.len() == 1 && count <= MOST_ASKED { add(mut s.facts, "Every value: facts") }
+        if one && rows.all({ q => q.1.len() <= MOST_ASKED }) { if g.who is .Some(w) { add(mut s.facts, "Every value of one: facts where ${tick(own_column(d, r, w))}=${tick(rows[0].0)}") } }
+    }
+    if rows.len() > MOST_NAMES && count > MOST_TOLD { return }
     if count <= MOST_TOLD {
         // How many rows an average stands for says how far to trust it.
         let of = count <= 24 && !g.v.adds && !g.v.counted && r.count.len() == r.n && r.count.any({ c => c > 1 })
-        let lines: Vec<str> = ["${if q.0 == "" { "" } else { "${q.0}: " }}${std.text.join(["${say_at(g.along, i)} ${say_at(g.v, i)}${if of { " (${r.count[i]} ${if r.count[i] == 1 { "row" } else { "rows" }})" } else { "" }}" for i in q.1], ", ")}" for q in rows]
+        let lines: Vec<str> = ["${if q.0 == "" { "" } else { "${q.0}: " }}${std.text.join(["${say_at(g.along, i)} ${say_at(g.v, i)}${if of && r.count[i] > 0 { " (${r.count[i]} ${if r.count[i] == 1 { "row" } else { "rows" }})" } else { "" }}" for i in q.1], ", ")}" for q in rows]
         add(mut s.facts, "Every value ($title): ${std.text.join(lines, "; ")}.")
     } else {
         if g.along.kind == .Text { return }
@@ -76,14 +95,75 @@ pub fn all_numbers(r: Ready, mut s: Said) {
     }
     // Readings such as a response time could be added up too, but the sum would mean nothing.
     let sums_up = g.v.counted && !g.v.title.starts_with("Different ") || g.v.adds && (r.mark == .Bar || r.mark == .Area || g.v.title.starts_with("Total "))
-    if !sums_up || rows.len() < 2 || r.fields > 1 || stands_apart(r, g.v) { return }
+    if !sums_up || rows.len() < 2 || r.fields > 1 || stands_apart(r, g.v) || shares_of_each(g.v, g.along) { return }
     let whole: Vec<str> = []
     for q in rows { let t: f64 = 0.0; for i in q.1 { t += g.v.nums[i] }; whole.push("${q.0} ${say(g.v, t)}") }
     add(mut s.facts, "In all: ${std.text.join(whole, ", ")}.")
     if count > MOST_TOLD { return }
     let spot: Map<str, u64> = Map.new()
     let sums: Vec<(f64, str, f64)> = []
-    for q in rows { for i in q.1 { let name = say_at(g.along, i); let k = spot.ensure(name.clone(), 0); if k == sums.len() { sums.push((g.along.nums[i], name, 0.0)) }; sums[k].2 += g.v.nums[i] } }
+    for q in rows { for i in q.1 { let name = "${say_at(g.along, i)}${if r.turns.len() == r.n && i < r.n { if r.turns[i] != "" { " (${r.turns[i]})" } else { "" } } else { "" }}"; let k = spot.ensure(name.clone(), 0); if k == sums.len() { sums.push((g.along.nums[i], name, 0.0)) }; sums[k].2 += g.v.nums[i] } }
     if g.along.kind != .Text { sums.sort_by({ a, b => order(a.0, b.0) }) }
     add(mut s.facts, "Together: ${std.text.join(["${q.1} ${say(g.v, q.2)}" for q in sums], ", ")}.")
+}
+/// Whether the figures are parts of a hundred at every step along the way. Added up over the steps they mean nothing.
+priv fn shares_of_each(v: Vals, along: Vals) -> bool {
+    if v.unit != .Percent || along.nums.len() != v.nums.len() { return false }
+    let sum: Map<u64, f64> = Map.new()
+    for i in 0..v.nums.len() { if std.f64.is_nan(v.nums[i]) { continue }; let k = along.nums[i].to_bits(); let t = sum.lookup(k) ?? 0.0; sum.insert(k, t + v.nums[i]) }
+    sum.len() > 1 && [k for k in along.nums].all({ k => std.f64.abs((sum.lookup(k.to_bits()) ?? 100.0) - 100.0) < 0.01 })
+}
+
+/// The column that a line's name comes from, as a filter writes it.
+priv fn own_column(d: data.Data, r: Ready, w: Vals) -> str { for c in d.sets[r.set].cols { if lower(pretty(c.name)) == lower(w.title) { return c.name.clone() } }; w.title.clone() }
+
+/// Where values change most, each side averaged over a few readings, so that one odd reading or a weekend is no change.
+priv fn turns_told(g: Grid, rows: [(str, Vec<u64>)]) -> str {
+    let (lo, hi) = range_of(g.v.nums)
+    let all: Vec<(f64, str)> = []
+    // One width for all, since the words in front speak for every one of them.
+    let longest: u64 = 0
+    for q in rows { longest = std.num.max(longest, q.1.len()) }
+    let most = std.num.min(std.num.max(longest / 20, 1), 30)
+    for q in rows {
+        let n = q.1.len()
+        let k = most
+        if n < std.num.max(6, k * 3) { continue }
+        let sum: Vec<f64> = [0.0]
+        for i in q.1 { sum.push(sum[sum.len() - 1] + g.v.nums[i]) }
+        let hop: Vec<f64> = [if i < k || i + k > n { 0.0 } else { (sum[i + k] - 2.0 * sum[i] + sum[i - k]) / k.to_f64() } for i in 0..n]
+        let most_apart = if g.along.kind == .Text { 0.0 } else { longest_step([g.along.nums[i] for i in q.1]) }
+        for _ in 0u64..2 {
+            let at: u64 = 0
+            for i in 0..n { if std.f64.abs(hop[i]) > std.f64.abs(hop[at]) { at = i } }
+            if hop[at] == 0.0 { break }
+            let (a, z) = ((sum[at] - sum[at - k]) / k.to_f64(), (sum[at + k] - sum[at]) / k.to_f64())
+            all.push((std.f64.abs(hop[at]), "${if q.0 == "" { "" } else { "${q.0} " }}${say(g.v, a)} to ${say(g.v, z)} ${place_of_turn(g.along, q.1, at, k, most_apart)}"))
+            for i in 0..n { if i + 2 * k > at && i < at + 2 * k { hop[i] = 0.0 } }
+        }
+    }
+    all.sort_by({ a, b => order(b.0, a.0) })
+    if all.len() == 0 || all[0].0 < 0.12 * (hi - lo) { return "" }
+    let few: Vec<str> = [t.1.clone() for t in all.slice(0, std.num.min(all.len(), 4)) if t.0 > all[0].0 * 0.4]
+    "Biggest changes${if most > 1 { " (averages of $most readings before and after)" } else { "" }}: ${std.text.join(few, "; ")}."
+}
+/// Where a line changes. When it does so over a stretch without readings, nobody knows when, and that is said.
+priv fn place_of_turn(along: Vals, of: [u64], at: u64, k: u64, most_apart: f64) -> str {
+    let hole = at
+    let far: f64 = 0.0
+    // Among the readings on both sides that the change is taken from.
+    if most_apart > 0.0 { for i in at + 1 - k..at + k { let d = along.nums[of[i]] - along.nums[of[i - 1]]; if d > most_apart && (d > far || i == at) && !(far > 0.0 && hole == at) { hole = i; far = d } } }
+    let here = if k == 1 { "between ${say_at(along, of[at - 1])} and ${say_at(along, of[at])}" } else { "around ${say_at(along, of[at])}" }
+    if far <= 0.0 { return here }
+    let gap = "from ${say_at(along, of[hole - 1])} to ${say_at(along, of[hole])}"
+    if hole == at { "across the gap $gap, where nothing was measured" } else { "$here, next to a gap $gap" }
+}
+/// Of many lines, the ones that rose and fell most from their first value to their last.
+priv fn first_to_last(g: Grid, rows: [(str, Vec<u64>)]) -> str {
+    let all: Vec<(f64, str)> = []
+    for q in rows { if q.1.len() > 1 { let (a, z) = (q.1[0], q.1[q.1.len() - 1]); all.push((g.v.nums[z] - g.v.nums[a], "${q.0} ${say_at(g.v, a)} to ${say_at(g.v, z)}")) } }
+    if all.len() < 4 { return "" }
+    all.sort_by({ a, b => order(b.0, a.0) })
+    let n = all.len()
+    "First to last value of all $n, ${if all[0].0 > 0.0 { "up most" } else { "down least" }}: ${all[0].1}, ${all[1].1}; ${if all[n - 1].0 < 0.0 { "down most" } else { "up least" }}: ${all[n - 1].1}, ${all[n - 2].1}."
 }

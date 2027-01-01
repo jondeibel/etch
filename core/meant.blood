@@ -1,0 +1,854 @@
+/// What was clearly meant by a line that couldn't be read. Only refused lines come here, so a text that works is never read in another way,
+/// and nothing is put right that could be meant in two ways.
+namespace core
+
+/// One refused line put right: what was wrong with it, the whole spec with the line as it was meant, and what to say about it.
+/// `out` says that something had to be left out for it.
+pub struct Mended { pub said: str, pub spec: str, pub took: str, pub out: bool = false }
+
+/// A picture and how its text was read: the text as it was meant, what was put right in it and what had to be left out.
+pub struct Meant { pub answer: Answer, pub spec: str, pub took: Vec<str>, pub gone: Vec<str> }
+
+/// Draws `given`. What can't be read but was clearly meant is put right and told. A reading that doesn't settle its complaint isn't kept.
+pub fn draw_meant(d: data.Data, given: str, w: f64, only: str = "", quiet: bool = false) -> Meant {
+    let shown = if quiet { close_up(d) } else { d.clone() }
+    let paid: Vec<str> = []
+    if paid_in(d, given) is .Some(q) { shown.sets = q.sets.clone(); paid = coins_told(d, q) }
+    let (first, told): (str, Vec<str>) = if box_plots(d, given) is .Some(q) { (q.0.clone(), q.1.clone()) } else { (given.clone(), []) }
+    let m = Meant { answer: draw(shown, first, w, only), spec: first.clone(), took: told, gone: [] }
+    for q in paid { m.took.push(q.clone()) }
+    while !m.answer.ok && m.took.len() + m.gone.len() < 16 {
+        let all: Vec<Mended> = []
+        if renamed(d, m.spec, m.answer.check) is .Some(q) { all.push(Mended { said: "", spec: q.0.clone(), took: q.1.clone() }) }
+        for q in mended(d, m.spec, m.answer.check) { all.push(q.clone()) }
+        let had = complaints(m.answer.check).len()
+        let kept = false
+        for q in all {
+            let next = draw(shown, q.spec, w, only)
+            let left = complaints(next.check)
+            if !next.ok && q.said != "" && (left.contains(q.said) || left.len() > had) { continue }
+            m.answer = move next
+            m.spec = q.spec.clone()
+            if q.out { m.gone.push(q.took.clone()) } else if !m.took.contains(q.took) { m.took.push(q.took.clone()) }
+            kept = true
+            break
+        }
+        if !kept { break }
+    }
+    m
+}
+
+/// The ways to put right what `check` complains about, the likeliest first. Whoever draws them keeps one only when its complaint is gone.
+pub fn mended(d: data.Data, spec: str, check: str) -> Vec<Mended> {
+    let apart = art_apart(spec)
+    let bare = apart.bare.clone()
+    let lines: Vec<str> = [l.trim_end().clone() for l in bare.replace(";; ", "\n").replace(";;", "\n").lines()]
+    let out: Vec<Mended> = []
+    for said in complaints(check) {
+        let no = line_of(said)
+        for i in 0..lines.len() {
+            // Words with a mistake in a figure are told by the words, and those can stand on any line.
+            if no > 0 && i + 1 != no || no == 0 && !lines[i].contains("{") && !lines[i].contains("\\\"") { continue }
+            for q in mendings(d, lines, i, said) {
+                let all = lines.clone()
+                for k in 0..q.0.len() { all[q.0[k].0] = q.0[k].1.clone() }
+                let text = std.text.join(all, "\n")
+                if text != bare { out.push(Mended { said: said.clone(), spec: art_back(text, apart, apart.arts), took: q.1.clone(), out: q.1.starts_with(LEFT_OUT) }) }
+            }
+        }
+    }
+    out
+}
+
+priv const LEFT_OUT: str = "left out the"
+
+/// The lines of a check that say what is wrong, without what the data holds and what was drawn.
+pub fn complaints(check: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in check.lines() {
+        if t == "The data:" || t.starts_with("drew ") { break }
+        if line_of(t) > 0 || t.starts_with("\"") && t.contains("\": ") { out.push(t.clone()) }
+    }
+    out
+}
+
+/// "line 12: ..." is about line 12. Zero when no line is named.
+priv fn line_of(said: str) -> u64 {
+    if !said.starts_with("line ") { return 0 }
+    let e = try { std.text.find(said, ": ")? } catch { _ => return 0 }
+    std.num.parse_u64(said[5..e]) ?? 0
+}
+
+/// Every way to put right line `i`: the lines with their new text, and what to say.
+priv fn mendings(d: data.Data, lines: [str], i: u64, said: str) -> Vec<(Vec<(u64, str)>, str)> {
+    let line = lines[i]
+    let out: Vec<(Vec<(u64, str)>, str)> = []
+    let one: Vec<Option<(str, str)>> = [
+        unescaped(line)
+        without_auto(line)
+        tints_quoted(d, lines, i)
+        familiar(line, said)
+        in_figures(d, lines, line, said)
+        slip_in(d, lines, line, said)
+        own_table(d, lines, line, said)
+        stray(d, line, said)
+    ]
+    for q in one { if q is .Some(w) { if w.0 != line { out.push(([(i, w.0.clone())], w.1.clone())) } } }
+    if words_alone(d, lines, i, said) is .Some(q) { out.push(q) }
+    for q in columns_placed(d, lines, i, said) { out.push(q.clone()) }
+    out
+}
+
+// ---- where things stand on a line
+
+/// For each byte of a line whether it stands outside quotes and brackets.
+priv fn open_ground(line: str, within: bool = false) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(line.len(), false)
+    let quote: u8 = 0
+    let deep: u64 = 0
+    let brace = false
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        if quote != 0 {
+            if quote == 34 { if b == 123 { brace = true }; if b == 125 { brace = false } }
+            if b == quote && !brace { quote = 0 }
+            continue
+        }
+        // The one in `Kid's` is no quote.
+        if b == 34 || b == 96 || b == 39 && (i == 0 || !(wordy(line.byte(i - 1)) || digit(line.byte(i - 1)))) { quote = b; continue }
+        if b == 40 || b == 91 { deep += 1; continue }
+        if b == 41 || b == 93 { if deep > 0 { deep -= 1 }; continue }
+        out[i] = deep == 0 || within
+    }
+    out
+}
+
+/// The word that ends right before `to`, and where it begins.
+priv fn word_before(line: str, to: u64) -> (u64, str) {
+    let a = to
+    while a > 0 && (wordy(line.byte(a - 1)) || digit(line.byte(a - 1))) { a -= 1 }
+    (a, line[a..to].clone())
+}
+priv fn word_at(line: str, from: u64) -> str {
+    let z = from
+    while z < line.len() && (wordy(line.byte(z)) || digit(line.byte(z)) || line.byte(z) == 46 && z + 1 < line.len() && wordy(line.byte(z + 1))) { z += 1 }
+    line[from..z].clone()
+}
+priv fn skip_blank(line: str, from: u64) -> u64 { let k = from; while k < line.len() && blank(line.byte(k)) { k += 1 }; k }
+priv fn plain_name(t: str) -> bool { t != "" && wordy(t.byte(0)) && std.bytes.of_str(t).all({ b => wordy(b) || digit(b) }) }
+priv fn in_quotes(t: str) -> str { if t.contains("\"") { "`$t`" } else { "\"$t\"" } }
+/// Whether `head` ends with `name`, large or small, as a name of its own.
+priv fn ends_with_name(head: str, name: str) -> bool {
+    if name.len() == 0 || name.len() > head.len() { return false }
+    let a = head.len() - name.len()
+    for k in 0..name.len() {
+        let (p, q) = (head.byte(a + k), name.byte(k))
+        if (if p >= 65 && p <= 90 { p + 32 } else { p }) != (if q >= 65 && q <= 90 { q + 32 } else { q }) { return false }
+    }
+    a == 0 || blank(head.byte(a - 1)) || head.byte(a - 1) == 44
+}
+priv fn starts_with_name(rest: str, name: str) -> bool {
+    if name.len() == 0 || name.len() > rest.len() { return false }
+    for k in 0..name.len() {
+        let (p, q) = (rest.byte(k), name.byte(k))
+        if (if p >= 65 && p <= 90 { p + 32 } else { p }) != (if q >= 65 && q <= 90 { q + 32 } else { q }) { return false }
+    }
+    name.len() == rest.len() || !(wordy(rest.byte(name.len())) || digit(rest.byte(name.len())))
+}
+
+/// What stands between double quotes on these lines, such as the groups an `if` makes.
+priv fn quoted_there(lines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines {
+        let bits: Vec<str> = [b.clone() for b in l.split("\"")]
+        for k in 0..bits.len() { if k % 2 == 1 && bits[k] != "" && place.long_as(bits[k]) <= 80 && !bits[k].contains("{") { out.push(bits[k].clone()) } }
+    }
+    out
+}
+
+// ---- escaped quotes
+
+/// `\"` as it is written inside text of another language: in a figure it is a quote, around a whole line too, and within words it is a quotation mark.
+priv fn unescaped(line: str) -> Option<(str, str)> {
+    if !line.contains("\\\"") { return .None }
+    let first = std.text.find_byte_from(line, 0, { c => c == 34 }) ?? return .None
+    let took = "a quote inside words needs no backslash"
+    if first > 0 && line.byte(first - 1) == 92 { return .Some((line.replace("\\\"", "\""), took)) }
+    let out = ""
+    let (inside, brace) = (false, false)
+    let (from, i): (u64, u64) = (0, 0)
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 92 && i + 1 < line.len() && line.byte(i + 1) == 34 {
+            out.push(line[from..i])
+            let opens = i == 0 || blank(line.byte(i - 1)) || line.byte(i - 1) == 40 || line.byte(i - 1) == 34
+            out.push(if brace || !inside { "\"" } else { if opens { "“" } else { "”" } })
+            i += 2
+            from = i
+            continue
+        }
+        if inside && b == 123 { brace = true }
+        if b == 125 { brace = false }
+        if b == 34 && !brace { inside = !inside }
+        i += 1
+    }
+    out.push(line[from..line.len()])
+    .Some((out, took))
+}
+
+// ---- names before a colour
+
+/// A colour given by `=` outside quotes and brackets: where the sign stands, where the colour ends, and the colour.
+priv fn tints_on(line: str) -> Vec<(u64, u64, str)> {
+    let open = open_ground(line)
+    let out: Vec<(u64, u64, str)> = []
+    for i in 1..line.len() {
+        if line.byte(i) != 61 || !open[i] { continue }
+        let a = skip_blank(line, i + 1)
+        let z = a
+        while z < line.len() && !blank(line.byte(z)) && line.byte(z) != 44 { z += 1 }
+        if z > a && name_tint(line[a..z]).is_some() { out.push((i, z, line[a..z].clone())) }
+    }
+    out
+}
+
+/// `Old Town=grey Tea, green=red` with quotes around each name that needs them. On a line that colours nothing by a column they go to a line for the look.
+priv fn tints_quoted(d: data.Data, lines: [str], i: u64) -> Option<(str, str)> {
+    let line = lines[i]
+    let tints = tints_on(line)
+    if tints.len() == 0 { return .None }
+    let low = lower(line.trim_start())
+    let look = low.starts_with("style ")
+    let start = line.len() - line.trim_start().len() + (if look { 6 } else { 0 })
+    let known: Vec<str> = quoted_there(lines)
+    for s in d.sets { for c in s.cols { known.push(c.name.clone()); if c.kind == .Text { let last = ""; for t in c.texts { if t != last { last = t.clone(); if t.len() > 1 && !plain_name(t) { known.push(t.clone()) } } } } } }
+    let plain: Vec<str> = []
+    for s in d.sets { for c in s.cols { if c.kind == .Text { for t in c.texts { if plain_name(t) && !plain.contains(t) && plain.len() < 400 { plain.push(t.clone()) } } } } }
+    let kept = line[0..start].clone()
+    let moved: Vec<str> = []
+    let named: Vec<str> = []
+    let from = start
+    let whole = true
+    for q in tints {
+        let head = line[from..q.0].trim_end().clone()
+        if head == "" { return .None }
+        let last = head.byte(head.len() - 1)
+        let (at, word) = word_before(head, head.len())
+        let done = last == 34 || last == 96 || last == 39
+        let best = ""
+        if !done { for n in known { if n.len() > best.len() && ends_with_name(head, n) { best = n.clone() } } }
+        let cut = head.len()
+        let name = ""
+        if done {
+            let z = head.len() - 1
+            while z > 0 && head.byte(z - 1) != last { z -= 1 }
+            cut = if z > 0 { z - 1 } else { 0 }
+            name = head[cut..head.len()].clone()
+        } else if best != "" && !plain_name(best) {
+            cut = head.len() - best.len()
+            name = in_quotes(best)
+            named.push("\"$best\"")
+        } else {
+            // Without a name that is known the words count from the last thing that is finished.
+            let a = free_from(head)
+            let words = head[a..head.len()].clone()
+            if look { let w = word_at(words, 0); while w != "" && w.len() < words.len() && blank(words.byte(w.len())) && (feel(lower(w)) != "" || preset(lower(w)) != "" || lower(w) == "plain") { a = skip_blank(head, a + w.len()); words = head[a..head.len()].clone(); w = word_at(words, 0) } }
+            if words == word && (plain_name(word) || word == "") { cut = at; name = word.clone() } else {
+                if words == "" || words.contains("=") || words.contains("(") || words.contains("\"") || from == start && !look && a == 0 && set_of(word_at(words, 0), [s.name.clone() for s in d.sets]).is_some() { return .None }
+                if at > a && plain.any({ n => lower(n) == lower(word) }) { return .None }
+                for w in std.text.split_whitespace(words) { let v = lower(w.replace(",", "")); if key_of(v).is_some() || mark_of(v).is_some() || feel(v) != "" || one_of(v, words_here()) || d.sets.any({ s => lower(s.name) == v || s.cols.any({ c => lower(c.name) == v }) }) { return .None } }
+                cut = a
+                name = in_quotes(words)
+                named.push("\"$words\"")
+            }
+        }
+        if plain_name(name) && (key_of(lower(name)).is_some() || means_fill(lower(name)) || one_of(lower(name), ["ink", "colors", "colours", "palette", "ramp", "scale", "poles", "bg", "text"])) {
+            kept.push(line[from..q.1])
+            from = q.1
+            continue
+        }
+        let before = head[0..cut].trim().clone()
+        if before.ends_with(",") { before = before[0..before.len() - 1].trim_end().clone() }
+        if before != "" { whole = false; kept.push(if kept == "" || kept.ends_with(" ") { "" } else { " " }); kept.push(before) }
+        moved.push("$name=${q.2}")
+        from = q.1
+        // A sign between two of them says nothing.
+        while from < line.len() && line.byte(from) == 44 { from += 1 }
+    }
+    if moved.len() == 0 { return .None }
+    let rest = line[from..line.len()].trim().clone()
+    let tail = if rest == "" { "" } else { " $rest" }
+    let took = if named.len() == 0 { "the colours of names stand on a line of their own" } else { "${std.text.join(named, " and ")} ${if named.len() == 1 { "is a name" } else { "are names" }}; one of several words goes in quotes, as in ${[m.clone() for m in moved].find({ m => !wordy(m.byte(0)) }) ?? moved[0].clone()}" }
+    if whole || look { return .Some((if named.len() == 0 { line.clone() } else { "${if kept.trim() == "" { "${kept}style " } else { if kept.ends_with(" ") { kept.clone() } else { "$kept " } }}${std.text.join(moved, " ")}$tail" }, took)) }
+    // Behind the colouring by a column a name can have its colour on the same line.
+    let open = open_ground(line)
+    let coloured = false
+    for k in 1..line.len() { if line.byte(k) == 61 && open[k] { let w = lower(word_before(line, k).1); if one_of(w, ["color", "colour"]) { let v = word_at(line, skip_blank(line, k + 1)); if colour_of(v).is_none() { coloured = true } } } }
+    if coloured { return .Some((if named.len() == 0 { line.clone() } else { "$kept ${std.text.join(moved, " ")}$tail" }, took)) }
+    .Some(("$kept$tail\nstyle ${std.text.join(moved, " ")}", took))
+}
+priv fn words_here() -> Vec<str> { ["stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "sharp", "nokey", "bold", "swarm", "polar", "spiral", "rail", "ring", "grid", "map", "layers", "web", "tree", "pack", "desc", "asc", "and", "or", "not", "none", "note", "column", "stat", "part", "step", "foot", "set", "def", "log", "dash"] }
+
+/// Where the words begin that belong to nothing yet: behind the last `key=value`.
+priv fn free_from(head: str) -> u64 {
+    let open = open_ground(head)
+    let k = head.len()
+    while k > 0 && !(head.byte(k - 1) == 61 && open[k - 1]) { k -= 1 }
+    if k == 0 { return skip_blank(head, 0) }
+    k = skip_blank(head, k)
+    // The value goes on to a blank outside quotes and brackets, and over a comma to the next one of its list.
+    let quote: u8 = 0
+    let deep: u64 = 0
+    while k < head.len() {
+        let b = head.byte(k)
+        if quote != 0 { if b == quote { quote = 0 } } else if b == 34 || b == 96 { quote = b } else if b == 40 || b == 91 { deep += 1 } else if (b == 41 || b == 93) && deep > 0 { deep -= 1 } else if blank(b) && deep == 0 { break }
+        k += 1
+    }
+    skip_blank(head, k)
+}
+
+// ---- a colour of the page that is no colour
+
+/// `paper=auto`: the page has a colour of its own already.
+priv fn without_auto(line: str) -> Option<(str, str)> {
+    let open = open_ground(line)
+    let (out, took) = ("", "")
+    let from: u64 = 0
+    for i in 1..line.len() {
+        if line.byte(i) != 61 || !open[i] || i < from { continue }
+        let (a, key) = word_before(line, i)
+        let v = word_at(line, i + 1)
+        if !one_of(lower(key), ["paper", "ink", "background", "bg", "text"]) || !one_of(lower(v), ["auto", "none", "default", "transparent", "inherit"]) { continue }
+        out.push(line[from..a].trim_end())
+        from = i + 1 + v.len()
+        took.push("${if took == "" { "" } else { " and " }}`$key=$v`")
+    }
+    if took == "" { return .None }
+    out.push(line[from..line.len()])
+    .Some((if one_of(lower(out.trim()), ["style", ""]) { "" } else { out }, "left out $took, since the page has its own"))
+}
+
+/// The keys a line gives, `x` and `y` of `bar x=a y=b`.
+priv fn keys_on(line: str) -> Vec<str> { let open = open_ground(line); [lower(word_before(line, i).1) for i in 1..line.len() if line.byte(i) == 61 && open[i]] }
+
+// ---- names from other programs
+
+/// `barh`, `scatter`, `annotate` or `title` for what is written in another way here.
+priv fn familiar(line: str, said: str) -> Option<(str, str)> {
+    let lead = line.len() - line.trim_start().len()
+    let t = line[lead..line.len()].clone()
+    let first = word_at(t, 0)
+    if first == "" { return .None }
+    let w = lower(first)
+    let rest = t[first.len()..t.len()].clone()
+    let keys = keys_on(rest)
+    if said.contains("`$first`") {
+        let to = match w {
+            "barh" | "hbar" | "column_chart" | "barplot" | "histogram" => "bar"
+            "scatter" | "scatterplot" | "bubble" => "dot"
+            "lineplot" | "linechart" => "line"
+            "heatmap" => "cell"
+            "gantt" => "bar"
+            "annotate" | "annotation" | "callout" => "note"
+            "footer" | "footnote" | "caption" => "foot"
+            _ => ""
+        }
+        let fits = match to {
+            "bar" => w != "histogram" && keys.contains("x") && keys.contains("y") && (w != "gantt" || rest.contains(".."))
+            "dot" => keys.contains("x") && keys.contains("y") && (w != "bubble" || keys.contains("size"))
+            "line" => keys.contains("x") && keys.contains("y")
+            "cell" => keys.contains("x") && keys.contains("y") && keys.contains("color")
+            "" => false
+            _ => rest.trim_start().starts_with("\"")
+        }
+        if fits { return .Some(("${line[0..lead]}$to$rest", "`$first` is `$to`")) }
+        if w == "title" || w == "heading" {
+            let words = rest.trim().clone()
+            if words.starts_with(":") || words.starts_with("=") { words = words[1..words.len()].trim().clone() }
+            if words.starts_with("'") && words.ends_with("'") && words.len() > 2 && !words[1..words.len() - 1].contains("'") { words = "\"${words[1..words.len() - 1]}\"" }
+            if words.starts_with("\"") && words.ends_with("\"") && words.len() > 2 { return .Some((words, "a title is words in quotes on a line of their own")) }
+            if words != "" && !words.contains("\"") && !words.contains("=") { return .Some(("\"$words\"", "a title is words in quotes on a line of their own")) }
+        }
+    }
+    let open = open_ground(line)
+    // `title="Sales"` among the keys names the chart.
+    if said.contains("`title=`") { for i in 1..line.len() { if line.byte(i) == 61 && open[i] && lower(word_before(line, i).1) == "title" && i + 2 < line.len() && line.byte(i + 1) == 34 {
+        if std.text.find_byte_from(line, i + 2, { c => c == 34 }) is .Some(z) { return .Some(("${line[0..i - 5]}${line[i + 1..z + 1]}${line[z + 1..line.len()]}", "a title is words in quotes, without `title=`")) }
+    } } }
+    .None
+}
+
+// ---- figures in braces
+
+/// Every `{…}` between quotes with what is clearly meant in it.
+priv fn in_figures(d: data.Data, lines: [str], line: str, said: str) -> Option<(str, str)> {
+    if !line.contains("{") { return .None }
+    let took: Vec<str> = []
+    let out = ""
+    let from: u64 = 0
+    let inside = false
+    let i: u64 = 0
+    while i < line.len() {
+        let b = line.byte(i)
+        if b == 34 { inside = !inside }
+        if b != 123 || !inside { i += 1; continue }
+        let Some(z) = std.text.find_byte_from(line, i, { c => c == 125 }) else { break }
+        let now = line[i + 1..z].clone()
+        if values_quoted(d, now) is .Some(q) { now = q.0.clone(); took.push("${q.1} is a value of several words, which goes in quotes") }
+        if bracket_shut(now) { now = "${now.trim_end()})"; took.push("closed the bracket in `{$now}`") }
+        if tables_off(d, lines, now, said) is .Some(q) { now = q.0.clone(); took.push(q.1.clone()) }
+        out.push(line[from..i + 1])
+        out.push(now)
+        from = z
+        i = z + 1
+    }
+    if took.len() == 0 { return .None }
+    out.push(line[from..line.len()])
+    let few: Vec<str> = []
+    for t in took { if few.len() < 3 && !few.contains(t) { few.push(t.clone()) } }
+    .Some((out, std.text.join(few, ", ")))
+}
+
+/// `where town=Old Town and n>2`: a value of the data that has several words.
+priv fn values_quoted(d: data.Data, s: str) -> Option<(str, str)> {
+    let w = try { std.text.find(s, "where ")? } catch { _ => return .None }
+    // The test may stand inside the brackets of a function.
+    let open = open_ground(s, true)
+    let out = s[0..w].clone()
+    let (from, i) = (w, w)
+    let took = ""
+    while i < s.len() {
+        if !(open[i] && (s.byte(i) == 61 || s.byte(i) == 44)) { i += 1; continue }
+        let a = skip_blank(s, i + 1)
+        i += 1
+        if a >= s.len() { break }
+        let rest = s[a..s.len()].clone()
+        let best = ""
+        for q in d.sets { for c in q.cols {
+            if c.name.len() > best.len() && starts_with_name(rest, c.name) && !plain_name(c.name) { return .None }
+            if c.kind != .Text { continue }
+            let last = ""
+            for t in c.texts { if t == last || t.len() <= best.len() { continue }; last = t.clone(); if starts_with_name(rest, t) { best = t.clone() } }
+        } }
+        if best == "" || plain_name(best) { continue }
+        out.push(s[from..a])
+        out.push(in_quotes(s[a..a + best.len()]))
+        took = "`$best`"
+        from = a + best.len()
+        i = from
+    }
+    if took == "" { return .None }
+    out.push(s[from..s.len()])
+    .Some((out, took))
+}
+
+/// `sum(visits where town=Hill`: one bracket and nothing behind the test that could stand outside of it.
+priv fn bracket_shut(s: str) -> bool {
+    if s.contains(")") || s.contains("\"") || s.split("(").len() != 2 { return false }
+    let k = try { std.text.find(s, " where ")? } catch { _ => return false }
+    let at = try { std.text.find(s, "(")? } catch { _ => return false }
+    let rest = s[k + 7..s.len()].clone()
+    at < k && !["/", "*", "+", " - ", ",", ":"].any({ q => rest.contains(q) })
+}
+priv fn in_name(b: u8) -> bool { wordy(b) || digit(b) || b == 46 }
+/// `s` with `by` for the whole name `asked`, not for a part of a longer one.
+priv fn name_swapped(s: str, asked: str, by: str) -> str {
+    let (out, from, i): (str, u64, u64) = ("", 0, 0)
+    while i + asked.len() <= s.len() {
+        let z = i + asked.len()
+        if s.is_char_boundary(i) && s.is_char_boundary(z) && s[i..z] == asked && (i == 0 || !in_name(s.byte(i - 1))) && (z == s.len() || !in_name(s.byte(z))) { out.push(s[from..i]); out.push(by); from = z; i = z } else { i += 1 }
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// `homes.area` where only `homes` has an `area`, and `count(homes)` for its rows.
+priv fn tables_off(d: data.Data, lines: [str], s: str, said: str) -> Option<(str, str)> {
+    let .Some(m) = lacking(said) else { return .None }
+    let (table, asked) = m
+    if !s.contains(asked) { return .None }
+    if lower(asked) == lower(table) { let t = "count($asked)"; if s.contains(t) { return .Some((s.replace(t, "count()"), "`$t` is `count()`, its rows")) }; return .None }
+    let .Some(home) = set_of(table, [q.name.clone() for q in d.sets]) else { return .None }
+    if lower(d.sets[home].name) != lower(table) { return .None }
+    let col = column_of(d, home, asked) ?? return .None
+    let now = name_swapped(s, asked, if plain_name(col) { col } else { "`$col`" })
+    if now == s { .None } else { .Some((now, "`$asked` is `$col`")) }
+}
+/// The column behind `table.column`, when the name can't mean another one: that table is the one at hand, or the only one that has it.
+priv fn column_of(d: data.Data, home: u64, asked: str) -> Option<str> {
+    let k = std.text.find_byte_from(asked, 0, { c => c == 46 }) ?? return .None
+    let (of, col) = (asked[0..k].clone(), asked[k + 1..asked.len()].clone())
+    let at = set_of(of, [q.name.clone() for q in d.sets])
+    let set = if at is .Some(q) { q } else { if d.sets.len() == 1 { 0 } else { return .None } }
+    let i = find_col(d.sets[set], col) ?? return .None
+    if set != home { for q in 0..d.sets.len() { if q != set && find_col(d.sets[q], col).is_some() { return .None } } }
+    .Some(d.sets[set].cols[i].name.clone())
+}
+/// "... `flights` has no `date`. ..." is flights and date.
+priv fn lacking(said: str) -> Option<(str, str)> {
+    let e = try { std.text.find(said, "` has no `")? } catch { _ => return .None }
+    let a = e
+    while a > 0 && said.byte(a - 1) != 96 { a -= 1 }
+    let rest = said[e + 10..said.len()].clone()
+    let z = std.text.find_byte_from(rest, 0, { c => c == 96 }) ?? return .None
+    .Some((said[a..e].clone(), rest[0..z].clone()))
+}
+
+// ---- names that are nearly right
+
+/// "Did you mean `label`?" when the word is one letter off, and nothing else is as near.
+priv fn slip_in(d: data.Data, lines: [str], line: str, said: str) -> Option<(str, str)> {
+    if lacking(said) is .Some(m) {
+        let (table, asked) = m
+        let line_no = line_of(said)
+        if line_no == 0 { return .None }
+        let sets: Vec<str> = [s.name.clone() for s in d.sets]
+        let from = if is_set_line(line) { let l = line.trim().clone(); lower(first_word(l[std.num.min(outside(l, 61) + 1, l.len())..l.len()].trim())) } else { table }
+        let home = set_of(from, sets) ?? (if is_set_line(line) && d.sets.count({ s => s.up.is_none() }) == 1 { 0 } else { return .None })
+        if line.contains("{") { if in_figures(d, lines, line, said).is_some() { return .None } }
+        let name = if asked.contains(".") { column_of(d, home, asked) ?? "" } else { "" }
+        if name == "" { name = like_column(d, home, asked) ?? return .None }
+        return .Some((with_name(d, line, asked, name)?, "`$asked` is `$name`"))
+    }
+    for (head, tail) in [("no key `", "=`"), ("no function `", "`")] {
+        let k = try { std.text.find(said, head)? } catch { _ => continue }
+        let rest = said[k + head.len()..said.len()].clone()
+        let e = try { std.text.find(rest, tail)? } catch { _ => continue }
+        let word = rest[0..e].clone()
+        let sign: u8 = if tail == "`" { 40 } else { 61 }
+        let all: Vec<str> = if sign == 40 { let v = call_names(); for w in ["average", "mean", "total", "distinct", "percent"] { v.push(w.clone()) }; v } else { ["color", "colour", "size", "label", "sort", "each", "focus", "from", "tooltip", "align", "round", "thick", "wide", "high", "opacity"] }
+        let to = near_one(lower(word), all) ?? return .None
+        let (out, from, i): (str, u64, u64) = ("", 0, 0)
+        while i < line.len() {
+            if !(wordy(line.byte(i)) || digit(line.byte(i))) { i += 1; continue }
+            let w = word_at(line, i)
+            if w == "" { i += 1; continue }
+            let z = i + w.len()
+            if w == word && z < line.len() && line.byte(z) == sign { out.push(line[from..i]); out.push(to); from = z }
+            i = z
+        }
+        if from == 0 { return .None }
+        out.push(line[from..line.len()])
+        return .Some((out, "`$word` is `$to`"))
+    }
+    .None
+}
+/// The one key or function that is a single slip away: a letter too many, too few, wrong or swapped. A column is never taken for another one this way:
+/// `units_in` and `units_on` are both names, and only the complaint asks which was meant.
+priv fn near_one(word: str, all: [str]) -> Option<str> {
+    if word.len() < 4 || !std.bytes.of_str(word).all({ b => wordy(b) }) { return .None }
+    let hit: Vec<str> = [n.clone() for n in all if n.len() > 3 && std.bytes.of_str(n).all({ b => wordy(b) }) && std.text.damerau_levenshtein(word, lower(n), 1).is_some()]
+    if hit.len() == 1 { .Some(hit[0].clone()) } else { .None }
+}
+
+/// The column that is meant by a name with the same words in another form, such as `wait_minutes` for `waited_min`, and by `date` where only one column has dates.
+priv fn like_column(d: data.Data, home: u64, asked: str) -> Option<str> {
+    let s = d.sets[home]
+    if one_of(lower(asked), ["date", "time", "day", "datetime", "timestamp", "when"]) {
+        let days: Vec<str> = [c.name.clone() for c in s.cols if c.kind == .Time && !c.aid]
+        // `time` may be how long something took.
+        if lower(asked) == "time" && s.cols.any({ c => c.kind == .Num && name_words(c.name).any({ w => is_span(w) }) }) { return .None }
+        return if days.len() == 1 { .Some(days[0].clone()) } else { .None }
+    }
+    let want = [stem(w) for w in name_words(asked)]
+    if want.len() == 0 || asked.len() < 4 { return .None }
+    let one: Option<str> = .None
+    for n in reachable(d, home) {
+        let words = name_words(n)
+        let has = [stem(w) for w in words]
+        // `price` and `priced` are two things, `arrival` and `arrived` one.
+        if want.len() == 1 && !has.any({ h => h.0 == want[0].0 && h.1 == want[0].1 }) { continue }
+        if !want.all({ w => has.any({ h => h.0 == w.0 }) }) { continue }
+        if !same_thing(d, n, [has[i].0.clone() for i in 0..has.len() if !want.any({ w => w.0 == has[i].0 })], want.any({ w => w.0 == has[has.len() - 1].0 }), asked) { continue }
+        if one.is_some() { return .None }
+        one = .Some(n.clone())
+    }
+    one
+}
+/// A word without its ending, and whether it had one that makes a deed of it.
+priv fn stem(w: str) -> (str, bool) {
+    let short = match w {
+        "minute" | "mins" => "min"
+        "second" | "secs" => "sec"
+        "hour" | "hrs" => "hr"
+        "quantity" => "qty"
+        "amount" => "amt"
+        "number" => "num"
+        "percent" | "percentage" => "pct"
+        "temperature" => "temp"
+        "average" => "avg"
+        _ => ""
+    }
+    if short != "" { return (short, false) }
+    if w.len() > 5 && (w.ends_with("ed") || w.ends_with("al")) { return (w[0..w.len() - 2].clone(), true) }
+    (w.clone(), false)
+}
+
+// ---- the table a line is drawn from
+
+/// Whether a line goes on with something that is drawn or written.
+priv fn draws_next(rest: str) -> bool { let w = lower(word_at(rest, 0)); mark_of(w).is_some() || one_of(w, ["note", "stat", "column", "table"]) }
+/// `calls arrow` where the only links are called `messages`, and `march bar` for the file of that name among several that are one table.
+priv fn own_table(d: data.Data, lines: [str], line: str, said: str) -> Option<(str, str)> {
+    let lead = line.len() - line.trim_start().len()
+    let t = line[lead..line.len()].clone()
+    let first = word_at(t, 0)
+    if first == "" || !said.contains("don't know `$first`") || !draws_next(t[first.len()..t.len()].trim_start()) { return .None }
+    let rest = t[first.len()..t.len()].clone()
+    for s in d.sets {
+        if s.heads.len() < 3 || s.cols.len() == 0 { continue }
+        let file = s.cols[0].name.clone()
+        let own = [x.clone() for x in s.cols[0].texts].find({ x => lower(x) == lower(first) }) ?? continue
+        let pass = "$file=${in_quotes(own)}"
+        let open = open_ground(rest)
+        for i in 1..rest.len() { if open[i] && blank(rest.byte(i - 1)) && lower(word_at(rest, i)) == "where" {
+            if lower(rest).contains(" or ") { return .None }
+            return .Some(("${line[0..lead]}${s.name}${rest[0..i + 5]} $pass and${rest[i + 5..rest.len()]}", "`$first` is `${s.name}` with `where $pass`, since files of one shape are one table"))
+        } }
+        return .Some(("${line[0..lead]}${s.name}$rest where $pass", "`$first` is `${s.name}` with `where $pass`, since files of one shape are one table"))
+    }
+    // `Hill bar` may mean the rows of Hill, and `refunded bar` those that are.
+    let own = name_words(first)
+    if d.sets.any({ s => s.cols.any({ c => own.any({ w => name_words(c.name).contains(w) }) || c.kind == .Text && c.texts.any({ x => own.any({ w => name_words(x).contains(w) }) }) }) }) { return .None }
+    let tops: Vec<str> = [s.name.clone() for s in d.sets if s.up.is_none()]
+    for l in lines { if is_set_line(l) { let own = l.trim(); let n = first_word(own[4..own.len()].trim_start()); if !tops.any({ q => lower(q) == lower(n) }) { tops.push(n) } } }
+    let name = if tops.len() == 1 { tops[0].clone() } else {
+        // Of a drawing of parts and links an arrow can only be a link.
+        let links: Vec<str> = [s.name.clone() for s in d.sets if s.link.is_some()]
+        if lower(word_at(rest.trim_start(), 0)) != "arrow" || links.len() != 1 { return .None }
+        links[0].clone()
+    }
+    let call = if plain_name(name) { name.clone() } else { "`$name`" }
+    .Some(("${line[0..lead]}$call$rest", "`$first` is `$name`, the only ${if tops.len() == 1 { "table" } else { "links" }} here"))
+}
+
+/// `sales "Sales by shop" "euros"` on a line of its own names the chart above that is drawn from it.
+priv fn words_alone(d: data.Data, lines: [str], i: u64, said: str) -> Option<(Vec<(u64, str)>, str)> {
+    if !said.contains("no mark on this line") { return .None }
+    let t = lines[i].trim().clone()
+    let first = word_at(t, 0)
+    let quotes = t[first.len()..t.len()].trim().clone()
+    if first == "" || !quotes.starts_with("\"") || !quotes.ends_with("\"") { return .None }
+    let bits: Vec<str> = [b.clone() for b in quotes.split("\"")]
+    if bits.len() != 3 && bits.len() != 5 || bits.len() == 5 && bits[2].trim() != "" { return .None }
+    for back in 1..i + 1 {
+        let l = lines[i - back].trim().clone()
+        if l.starts_with("---") { return .None }
+        let own = word_at(l, 0)
+        let rest = l[own.len()..l.len()].trim_start().clone()
+        if one_of(lower(own), ["part", "step"]) { return .None }
+        if lower(own) != lower(first) || mark_of(lower(word_at(rest, 0))).is_none() { continue }
+        if l.contains("\"") { continue }
+        return .Some(([(i - back, "${lines[i - back]} $quotes"), (i, "")], "$quotes names the chart of `$own`"))
+    }
+    .None
+}
+
+// ---- a column that finds no rows
+
+priv fn begins_picture(l: str) -> bool { let t = lower(l.trim()); t.starts_with("---") || t.starts_with("part ") || t.starts_with("step ") }
+/// Whether a line is drawn with this mark, with or without a table in front.
+priv fn drawn_with(l: str, mark: str) -> bool { let t = lower(l.trim()); let w = word_at(t, 0); w == mark || word_at(t, skip_blank(t, w.len())) == mark }
+/// The lines of the picture that line `i` belongs to, from its title or `part` to the next one.
+priv fn picture_of(lines: [str], i: u64) -> (u64, u64) {
+    let (a, z) = (i, i + 1)
+    while a > 0 && !begins_picture(lines[a]) { a -= 1 }
+    while z < lines.len() && !begins_picture(lines[z]) { z += 1 }
+    (a, z)
+}
+/// A `column` stands beside rows. Words that don't fit beside the ends of lines get a taller picture, bars that stand up lie down for it,
+/// and where one line is all there is, its figure is a `stat`. Otherwise the picture goes without it.
+priv fn columns_placed(d: data.Data, lines: [str], i: u64, said: str) -> Vec<(Vec<(u64, str)>, str)> {
+    let out: Vec<(Vec<(u64, str)>, str)> = []
+    if !said.contains("a `column` stands beside rows") { return out }
+    let (a, z) = picture_of(lines, i)
+    let mine: Vec<u64> = []
+    let drawn: Vec<u64> = []
+    for k in a..z {
+        let t = lines[k].trim()
+        let first = lower(word_at(t, 0))
+        if first == "column" { mine.push(k); continue }
+        let mark = if mark_of(first).is_some() { first.clone() } else { lower(word_at(t, skip_blank(t, first.len()))) }
+        if mark_of(mark).is_some() && !one_of(mark, ["rule", "text", "arrow"]) { drawn.push(k) }
+    }
+    if mine.len() == 0 || drawn.len() == 0 { return out }
+    let main = drawn[0]
+    let keys = keys_on(lines[main])
+    let (as_line, as_bar) = (drawn_with(lines[main], "line") || drawn_with(lines[main], "area"), drawn_with(lines[main], "bar"))
+    let told = ["color", "colour", "by"].any({ k => keys.contains(k) })
+    if as_line && told && !keys.contains("high") {
+        for h in ["1.25", "1.5", "2", "2.5"] { out.push(([(main, "${lines[main]} high=$h")], "`high=$h`, since the columns need that room at the ends of the lines")) }
+    }
+    if as_bar && drawn.len() == 1 && !lines[a..z].to_vec().any({ l => let t = lower(l.trim()); t.starts_with("rule ") || t.starts_with("text ") }) {
+        let (x, y) = (value_on(lines[main], "x"), value_on(lines[main], "y"))
+        if x != "" && y != "" && d.sets.any({ s => if find_col(s, x.replace("`", "")) is .Some(c) { s.cols[c].kind == .Text } else { false } }) {
+            out.push(([(main, lines[main].replace(" x=$x", " y=$x").replace(" y=$y", " x=$y"))], "the bars lie down, since a `column` stands beside rows"))
+        }
+    }
+    if (as_line || drawn_with(lines[main], "dot")) && !told && !keys.contains("each") {
+        let all: Vec<(u64, str)> = []
+        for k in mine { let t = lines[k].trim(); let q = std.text.find_byte_from(t, 0, { c => c == 34 }) ?? t.len(); if q < t.len() { all.push((k, "stat ${t[q..t.len()]}")) } }
+        if all.len() == mine.len() { out.push((all, "a `column` of a picture without rows is a `stat`")) }
+    }
+    out.push(([(k, "") for k in mine], "$LEFT_OUT ${if mine.len() == 1 { "`column`" } else { "${mine.len()} `column` lines" }}, which stand beside rows: ${if told { "the names at the ends of the lines have no room for them" } else { "names down the side (`y=NAME`) or lines with `color=NAME`" }}"))
+    out
+}
+/// What a line gives for a key, or nothing.
+priv fn value_on(line: str, key: str) -> str {
+    let open = open_ground(line)
+    for i in 1..line.len() { if line.byte(i) == 61 && open[i] && lower(word_before(line, i).1) == key {
+        let z = i + 1
+        while z < line.len() && !(blank(line.byte(z)) && open[z]) { z += 1 }
+        return line[i + 1..z].clone()
+    } }
+    ""
+}
+
+// ---- signs too many or too few
+
+priv fn stray(d: data.Data, line: str, said: str) -> Option<(str, str)> {
+    let lead = line.len() - line.trim_start().len()
+    let t = line[lead..line.len()].clone()
+    if said.contains("didn't expect `-") && t.starts_with("- ") || said.contains("didn't expect `*") && t.starts_with("* ") { return .Some(("${line[0..lead]}${t[2..t.len()].trim_start()}", "a line begins without a bullet")) }
+    if said.contains("didn't expect `:`") || said.contains("didn't expect `.`") {
+        let k: u64 = 0
+        while k < t.len() && digit(t.byte(k)) { k += 1 }
+        if k > 0 && k + 1 < t.len() && (t.byte(k) == 58 || t.byte(k) == 46) && blank(t.byte(k + 1)) { return .Some((t[k + 1..t.len()].trim().clone(), "a new picture has no numbers in front of its lines")) }
+    }
+    if said.contains("didn't expect `(`") && t.ends_with(")") {
+        let k = std.text.find_byte_from(t, 0, { c => c == 40 }) ?? return .None
+        let (_, mark) = word_before(t, k)
+        if mark_of(lower(mark)).is_some() && outside(t[k + 1..t.len()], 41) == t.len() - k - 2 { let inner = t[k + 1..t.len() - 1].clone(); return .Some(("${line[0..lead]}${t[0..k]} ${without_commas(inner) ?? inner}", "a mark takes its keys without brackets")) }
+    }
+    // `where town=Hill, size=3` may be a second test on a column of that name.
+    let tested = line.contains(" where ") && d.sets.any({ s => s.cols.any({ c => key_of(lower(c.name)).is_some() && line.contains(c.name) }) })
+    if !tested && (said.contains("didn't expect `=`") || said.contains("didn't expect `,`")) { if without_commas(line) is .Some(q) { return .Some((q, "keys stand side by side without commas")) } }
+    if said.contains("didn't expect `)`") && t.ends_with("))") {
+        let (quote, deep) = (false, 0i64)
+        for i in 0..t.len() - 1 { let b = t.byte(i); if b == 34 { quote = !quote }; if quote { continue }; if b == 40 { deep += 1 }; if b == 41 { deep -= 1 }; if deep < 0 { return .None } }
+        if deep == 0 { return .Some((line[0..line.len() - 1].clone(), "one `)` was too many")) }
+    }
+    // `avg(price` at the end or before the next key: only the bracket behind a single name can be missing.
+    if said.contains("(` is never closed") || said.contains("a `(` is never closed") {
+        let k = t.len()
+        while k > 0 && t.byte(k - 1) != 40 { k -= 1 }
+        if k > 0 && !t.contains("\"") {
+            let z = k
+            while z < t.len() && !blank(t.byte(z)) { z += 1 }
+            let name = t[k..z].clone()
+            let tail = t[z..t.len()].trim_start().clone()
+            let next = word_at(tail, 0)
+            if plain_name(name) && !t[z..t.len()].contains(")") && (tail == "" || key_of(lower(next)).is_some() && tail[next.len()..tail.len()].starts_with("=")) { return .Some(("${line[0..lead]}${t[0..z]})${t[z..t.len()]}", "closed the bracket behind `$name`")) }
+        }
+    }
+    if said.contains("a quote is never closed") {
+        let k = line.len()
+        while k > 0 && line.byte(k - 1) != 34 { k -= 1 }
+        if k > 0 { let last = line[k..line.len()].trim().clone(); if last != "" && d.sets.any({ s => s.cols.any({ c => c.kind == .Text && c.texts.any({ x => lower(x) == lower(last) }) }) }) { return .Some(("${line[0..line.len()].trim_end()}\"", "closed the quote behind `$last`")) } }
+    }
+    if said.contains("=` is given twice") { return once_each(line) }
+    .None
+}
+/// `x=a, y=b` as `x=a y=b`, when each comma has a key behind it.
+priv fn without_commas(line: str) -> Option<str> {
+    let open = open_ground(line)
+    let (out, from): (str, u64) = ("", 0)
+    for i in 1..line.len() {
+        if line.byte(i) != 44 || !open[i] { continue }
+        let a = skip_blank(line, i + 1)
+        let w = word_at(line, a)
+        let z = skip_blank(line, a + w.len())
+        if w == "" || z >= line.len() || line.byte(z) != 61 || key_of(lower(w)).is_none() { continue }
+        out.push(line[from..i])
+        out.push(" ")
+        from = a
+    }
+    if from == 0 { return .None }
+    out.push(line[from..line.len()])
+    .Some(out)
+}
+/// The same line without a key that says the same thing for the second time.
+priv fn once_each(line: str) -> Option<(str, str)> {
+    let bits: Vec<str> = []
+    let open = open_ground(line)
+    let from: u64 = 0
+    for i in 0..line.len() { if blank(line.byte(i)) && open[i] { bits.push(line[from..i].clone()); from = i + 1 } }
+    bits.push(line[from..line.len()].clone())
+    for i in 1..bits.len() {
+        let k = std.text.find_byte_from(bits[i], 0, { c => c == 61 }) ?? continue
+        if key_of(lower(bits[i][0..k])).is_none() || !bits[0..i].to_vec().contains(bits[i]) { continue }
+        let twice = bits[i].clone()
+        let _ = try bits.remove(i)
+        return .Some((std.text.join(bits, " "), "`$twice` stood there twice"))
+    }
+    .None
+}
+
+// ---- changes
+
+/// A change that couldn't be read, with the names in front of its colours in quotes and without backslashes, and what to say about it.
+pub fn change_mended(d: data.Data, base: str, by: str) -> Option<(str, str)> {
+    let lines: Vec<str> = [""]
+    for l in base.replace(";;", "\n").lines() { lines.push(l.clone()) }
+    let out: Vec<str> = []
+    let took: Vec<str> = []
+    for l in by.replace(";; ", "\n").replace(";;", "\n").lines() {
+        let (head, rest) = numbered_apart(l)
+        for q in [unescaped(rest), without_auto(rest)] { if q is .Some(w) { rest = w.0.clone(); took.push(w.1.clone()) } }
+        lines[0] = rest.clone()
+        if tints_quoted(d, lines, 0) is .Some(w) {
+            took.push(w.1.clone())
+            // Names and colours alone are a look, whichever line they were meant for.
+            if w.0.contains("\n") || lower(w.0).starts_with("style ") { rest = w.0.clone() } else if whole_tints(w.0) { head = ""; rest = "style ${w.0}" } else { rest = w.0.clone() }
+        }
+        out.push("$head$rest")
+    }
+    if took.len() == 0 { return .None }
+    let few: Vec<str> = []
+    for t in took { if !few.contains(t) { few.push(t.clone()) } }
+    .Some((std.text.join(out, "\n"), std.text.join(few, ", ")))
+}
+priv fn whole_tints(t: str) -> bool { let toks = try { lex(t, [], [])? } catch { _ => return false }; is_tints(toks) }
+/// `3: color=team` as `3: ` and the rest.
+priv fn numbered_apart(l: str) -> (str, str) {
+    let k: u64 = 0
+    while k < l.len() && (digit(l.byte(k)) || blank(l.byte(k)) || l.byte(k) == 44) { k += 1 }
+    if k > 0 && k < l.len() && l.byte(k) == 58 { let a = skip_blank(l, k + 1); (l[0..a].clone(), l[a..l.len()].clone()) } else { ("", l.clone()) }
+}
+
+/// Whether `by` says all that a line in the place of `was` has to say, so that it takes the place of the whole line. Anything less changes only what it names.
+pub fn whole_line(by: str, was: str, sets: [str]) -> bool {
+    let (new, old) = (by.trim(), was.trim())
+    let (head, before) = (head_word(new, sets), head_word(old, sets))
+    if head == "" { return false }
+    if head == "style" { return before == "style" }
+    let (keys, had) = (keys_on(new), keys_on(old))
+    let placed = ["x", "y", "by"].any({ q => keys.contains(q) }) || holds_word(new, "where") || holds_word(new, "top")
+    if one_of(head, ["part", "step", "foot"]) { return head == before && count_quotes(new) >= count_quotes(old) }
+    if one_of(before, ["part", "step", "foot", "style", "set", "def", ""]) { return false }
+    if one_of(head, ["stat", "column"]) { return count_quotes(new) >= (if head == before { count_quotes(old) } else { 1 }) }
+    if head == "note" { return count_quotes(new) > 0 && (placed || before == "note" && !(["x", "y", "by"].any({ q => had.contains(q) }) || holds_word(old, "where") || holds_word(old, "top"))) }
+    if keys.len() == 0 { return false }
+    if one_of(before, ["note", "stat", "column"]) { return placed }
+    ["x", "y", "from", "to", "in"].all({ q => keys.contains(q) || !had.contains(q) })
+}
+/// Whether two lines are drawn with the same mark in the same place, so that one can only be meant instead of the other.
+priv fn same_spot(a: str, b: str, sets: [str]) -> bool {
+    let (p, q) = (a.trim(), b.trim())
+    let head = head_word(p, sets)
+    if mark_of(head).is_none() || mark_of(head) != mark_of(head_word(q, sets)) { return false }
+    let keys = keys_on(p)
+    ["x", "y", "from", "to"].any({ k => keys.contains(k) }) && ["x", "y", "from", "to"].all({ k => value_on(p, k) == value_on(q, k) })
+}
+priv fn count_quotes(t: str) -> u64 { let n: u64 = 0; for b in std.bytes.of_str(t) { if b == 34 { n += 1 } }; n / 2 }
+priv fn holds_word(t: str, w: str) -> bool { let open = open_ground(t); [i for i in 1..t.len()].any({ i => open[i] && blank(t.byte(i - 1)) && lower(word_at(t, i)) == w }) }
+/// What kind of line it is: its mark, or `note`, `part` and the like. Empty for keys and words alone.
+priv fn head_word(t: str, sets: [str]) -> str {
+    let w = lower(word_at(t, 0))
+    if w == "" { return "" }
+    let next = skip_blank(t, w.len())
+    if next < t.len() && t.byte(next) == 61 { return "" }
+    if one_of(w, ["note", "stat", "column", "part", "step", "foot", "style", "set", "def"]) || mark_of(w).is_some() { return w }
+    let two = lower(word_at(t, next))
+    if set_of(w, sets).is_some() && (mark_of(two).is_some() || one_of(two, ["note", "stat", "column"])) { two } else { "" }
+}

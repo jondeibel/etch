@@ -1,0 +1,599 @@
+/// What comes back in every year, week or day, and the trend that is left without it.
+namespace core
+
+/// One reading for each step of a cycle, such as a month, with the average over a full cycle around it and how far off that average each step lies.
+priv struct Swing { priv at: Vec<i64>, priv off: Vec<f64>, priv wide: i64, priv share: bool, priv turns: f64, priv flat: bool }
+
+/// How many steps go into one cycle.
+priv fn cycle_len(step: str) -> i64 { match step { "month" => 12, "quarter" => 4, "weekday" => 7, _ => 24 } }
+priv fn cycle_word(step: str) -> str { match step { "month" => "year", "quarter" => "year", "weekday" => "week", _ => "day" } }
+priv fn step_word(step: str) -> str { if step == "weekday" { "day" } else { step.clone() } }
+/// The average over one cycle, by its length.
+priv fn cycle_name(step: str) -> str { "${cycle_len(step)}-${step_word(step)} average" }
+priv fn grain_for(step: str) -> Grain { match step { "month" => .Month, "quarter" => .Quarter, "weekday" => .Day, _ => .Hour } }
+
+/// Steps counted from a fixed day, so that neighbours differ by one however long a month is.
+priv fn step_at(t: f64, step: str) -> i64 {
+    match step {
+        "month" => { let c = civil(t); c.y * 12 + c.m - 1 }
+        "quarter" => { let c = civil(t); c.y * 4 + (c.m - 1) / 3 }
+        "weekday" => std.f64.floor(t / DAY).to_i64()
+        _ => std.f64.floor(t / 3600000.0).to_i64()
+    }
+}
+
+/// The average over `n` steps around each one. Over an even number the two outermost count half, so that it stays in the middle.
+/// The ends, where a full cycle doesn't fit, stay empty, and so does every place with fewer than `least` readings around it.
+priv fn centred(xs: [f64], n: u64, least: f64 = 1.0) -> Vec<f64> {
+    let len = xs.len()
+    let out: Vec<f64> = Vec.filled(len, std.f64.NAN)
+    if n < 2 || len < n + (if n % 2 == 0 { 1 } else { 0 }) { return out }
+    let half = n / 2
+    let sums: Vec<f64> = [0.0]
+    let seen: Vec<f64> = [0.0]
+    for i in 0..len { let there = std.f64.is_finite(xs[i]); sums.push(sums[i] + (if there { xs[i] } else { 0.0 })); seen.push(seen[i] + (if there { 1.0 } else { 0.0 })) }
+    for i in half..len - half {
+        let s = sums[i + half + 1] - sums[i - half]
+        let c = seen[i + half + 1] - seen[i - half]
+        if n % 2 == 0 { for k in [i - half, i + half] { if std.f64.is_finite(xs[k]) { s -= xs[k] / 2.0; c -= 0.5 } } }
+        if c >= least { out[i] = s / c }
+    }
+    out
+}
+
+/// Steps without a reading, filled in with what is usual for them: the trend there, times how far the same step of the other cycles lies from it.
+/// An average over what is left would go up when a cold month is missing, and nothing would have gone up.
+priv fn made_whole(xs: [f64], n: u64) -> Vec<f64> {
+    let len = xs.len()
+    let here: Vec<u64> = [i for i in 0..len if std.f64.is_finite(xs[i])]
+    let out = xs.to_vec()
+    if n < 2 || here.len() == len || here.len() < n { return out }
+    let share = here.all({ i => xs[i] > 0.0 })
+    for round in 0..FILL_ROUNDS {
+        let mid = centred(out, n)
+        let ids: Vec<u64> = [i for i in 0..len if std.f64.is_finite(mid[i])]
+        if ids.len() == 0 { return out }
+        // Between two stretches the trend goes straight, and at the ends it stays where it was.
+        let along: Vec<f64> = Vec.filled(len, mid[ids[0]])
+        for q in 0..ids.len() {
+            let a = ids[q]
+            let b = if q + 1 < ids.len() { ids[q + 1] } else { len }
+            for i in a..b { along[i] = if b == len { mid[a] } else { mid[a] + (mid[b] - mid[a]) * (i - a).to_f64() / (b - a).to_f64() } }
+        }
+        let (sums, count): (Vec<f64>, Vec<f64>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+        for i in here { sums[i % n] += if share { xs[i] / along[i] } else { xs[i] - along[i] }; count[i % n] += 1.0 }
+        for i in 0..len { if !std.f64.is_finite(xs[i]) {
+            let usual = if count[i % n] == 0.0 { if share { 1.0 } else { 0.0 } } else { sums[i % n] / count[i % n] }
+            out[i] = if share { along[i] * usual } else { along[i] + usual }
+        } }
+    }
+    out
+}
+priv const FILL_ROUNDS: u64 = 8
+/// The average over a full cycle around each step. What is missing counts as usual for its time, and where too much is missing there is no average.
+priv fn cycle_mean(xs: [f64], n: u64) -> Vec<f64> {
+    if xs.all({ x => std.f64.is_finite(x) }) { return centred(xs, n) }
+    // A step that never has a reading, such as the weekend of an office, is no gap.
+    let ever: Vec<bool> = Vec.filled(n, false)
+    for i in 0..xs.len() { if std.f64.is_finite(xs[i]) { ever[i % n] = true } }
+    let (known, all) = (centred(xs, n, ever.count({ q => q }).to_f64() * 0.75), centred(made_whole(xs, n), n))
+    [if std.f64.is_finite(known[i]) { all[i] } else { std.f64.NAN } for i in 0..xs.len()]
+}
+
+/// Longer than this is no table of steps any more but a mistake in a date.
+priv const MOST_STEPS: i64 = 2_000_000
+
+/// Readings gathered into steps, by `how`: sum, avg or count. A month that has only begun is no low month, so it is left out of sums.
+priv fn swing(ts: [f64], xs: [f64], how: str, step: str) -> Option<Swing> {
+    let (lo, hi) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    for i in 0..ts.len() { if std.f64.is_finite(ts[i]) && std.f64.is_finite(xs[i]) { lo = std.f64.min(lo, ts[i]); hi = std.f64.max(hi, ts[i]) } }
+    if lo > hi { return .None }
+    let (from, till) = (step_at(lo, step), step_at(hi, step))
+    if till - from >= MOST_STEPS || till - from < 2 { return .None }
+    let len = (till - from + 1).to_u64()
+    let cells: Vec<f64> = Vec.filled(len, 0.0)
+    let n: Vec<f64> = Vec.filled(len, 0.0)
+    let finer = false
+    let g = grain_for(step)
+    for i in 0..ts.len() {
+        if !std.f64.is_finite(ts[i]) || !std.f64.is_finite(xs[i]) { continue }
+        if !finer && floor_to(ts[i], g) != ts[i] { finer = true }
+        let k = (step_at(ts[i], step) - from).to_u64()
+        cells[k] += if how == "count" { 1.0 } else { xs[i] }
+        n[k] += 1.0
+    }
+    for k in 0..len { if n[k] == 0.0 { if how != "count" { cells[k] = std.f64.NAN } } else if how == "avg" { cells[k] = cells[k] / n[k] } }
+    if finer && how != "avg" {
+        let wide = match step { "month" => 30.0 * DAY, "quarter" => 91.0 * DAY, "weekday" => DAY, _ => 3600000.0 }
+        if lo - floor_to(lo, g) > wide * 0.1 { cells[0] = std.f64.NAN }
+        if hi - floor_to(hi, g) < wide * 0.85 { cells[len - 1] = std.f64.NAN }
+    }
+    let turn = cycle_len(step)
+    let mid = cycle_mean(cells, turn.to_u64())
+    // One cycle has no trend to take away, so there the plain average has to do.
+    let flat = len.to_i64() < turn * 2 || !mid.any({ m => std.f64.is_finite(m) })
+    if flat {
+        let (s, c): (f64, f64) = (0.0, 0.0)
+        for x in cells { if std.f64.is_finite(x) { s += x; c += 1.0 } }
+        if c == 0.0 { return .None }
+        mid = Vec.filled(len, s / c)
+    }
+    let share = cells.all({ x => !(x < 0.0) }) && mid.all({ x => !(x <= 0.0) })
+    let out = Swing { at: [], off: [], wide: turn, share, turns: len.to_f64() / turn.to_f64(), flat }
+    for k in 0..len {
+        if !std.f64.is_finite(cells[k]) || !std.f64.is_finite(mid[k]) { continue }
+        out.at.push(from + k.to_i64())
+        out.off.push(if share { (cells[k] / mid[k] - 1.0) * 100.0 } else { cells[k] - mid[k] })
+    }
+    if out.at.len() == 0 { .None } else { .Some(out) }
+}
+
+/// How much of the ups and downs around the trend comes back in every cycle: 1 is all of it, and pure chance is about 0.
+priv fn regular(s: Swing) -> f64 {
+    let w = s.wide.to_u64()
+    let sums: Vec<f64> = Vec.filled(w, 0.0)
+    let n: Vec<f64> = Vec.filled(w, 0.0)
+    let (all, count): (f64, f64) = (0.0, s.off.len().to_f64())
+    for i in 0..s.at.len() { let k = turn_place(s.at[i], s.wide); sums[k] += s.off[i]; n[k] += 1.0; all += s.off[i] }
+    if n.any({ c => c == 0.0 }) || count <= s.wide.to_f64() + 1.0 { return 0.0 }
+    let (left, whole): (f64, f64) = (0.0, 0.0)
+    for i in 0..s.at.len() {
+        let k = turn_place(s.at[i], s.wide)
+        let (a, b) = (s.off[i] - sums[k] / n[k], s.off[i] - all / count)
+        left += a * a
+        whole += b * b
+    }
+    if whole <= 0.0 { return 0.0 }
+    1.0 - left / (count - s.wide.to_f64()) / (whole / (count - 1.0))
+}
+priv fn turn_place(at: i64, wide: i64) -> u64 { ((at % wide + wide) % wide).to_u64() }
+
+/// `season(sales)` beside `month(date)`: which dates and which steps are meant, written out as `season(sales, date, "month")`.
+/// `trend(sales)` along dates that several rows share is that of their sum, or of their average.
+priv fn with_cycles(d: data.Data, set: u64, rows: [u32], mut l: Layer) fails { Fault } {
+    let (seasons, trends) = (l.chans.any({ c => chan_calls(c, "season") }), l.chans.any({ c => chan_calls(c, "trend") }))
+    if seasons {
+        let found: Option<(str, str)> = .None
+        for key in [Key.X, Key.Y, Key.Color, Key.By, Key.Each] { if found.is_none() { if l.chan(key) is .Some(c) { if c.vals.len() == 1 { found = cycle_step(d.sets[set], c.vals[0]) } } } }
+        let .Some((date, step)) = found else { fail .Say { text: "`season(VALUE)` is how far each step of a cycle lies above or below the trend, so it stands beside that step: `bar x=month(DATE) y=season(VALUE)`, or `weekday(DATE)`, `hour(DATE)` or `quarter(DATE)`${if d.sets[set].cols.any({ c => c.kind == .Time }) { "" } else { "; `${d.sets[set].name}` has no column with dates" }}" } }
+        let all: Vec<Chan> = []
+        for c in l.chans { let q = c.clone(); q.vals = [said_in_full(e, date, step) for e in c.vals]; if c.to is .Some(t) { q.to = .Some(said_in_full(t, date, step)) }; all.push(move q) }
+        l.chans = move all
+    }
+    if !trends { return }
+    let .Some(x) = l.chan(.X) else { return }
+    if x.vals.len() != 1 || has_agg(x.vals[0]) || l.chans.any({ c => c.vals.any({ e => has_agg(e) }) }) { return }
+    let sc = Scope { set, items: Items { fld: Vec.filled(rows.len(), 0), row: rows.to_vec() }, fields: [] }
+    let of: Vec<u32> = Vec.filled(rows.len(), 0)
+    for c in l.chans { if c.vals.len() == 1 && !c.vals.any({ e => has_window(e) }) && one_of_keys(c.key, [.X, .Color, .By, .Each]) { split(mut of, eval(d, sc, c.vals[0], .None, Run { part: [], ord: [] })?) } }
+    if groups_of(of).first.len() == rows.len() { return }
+    let all: Vec<Chan> = []
+    for c in l.chans { let q = c.clone(); let vals: Vec<Expr> = []; for e in c.vals { vals.push(summed_first(d, sc, e)?) }; q.vals = move vals; all.push(move q) }
+    l.chans = move all
+}
+priv fn one_of_keys(k: Key, ks: [Key]) -> bool { ks.any({ q => q == k }) }
+priv fn chan_calls(c: Chan, f: str) -> bool { c.vals.any({ e => calls(e, f) }) || (if c.to is .Some(t) { calls(t, f) } else { false }) }
+priv fn calls(e: Expr, want: str) -> bool {
+    match e {
+        .Call { f, args } => f == want || args.any({ a => calls(a, want) })
+        .Two { a, b, .. } => calls(a.view(), want) || calls(b.view(), want)
+        .Not(a) => calls(a.view(), want)
+        _ => false
+    }
+}
+priv fn said_in_full(e: Expr, date: str, step: str) -> Expr {
+    match e {
+        .Call { f, args } => if f == "season" && (args.len() == 1 || args.len() == 2 && args[1] is .Quote(_)) { let all: Vec<Expr> = [args[0].clone(), Expr.Name(date.clone()), Expr.Quote(step.clone())]; if args.len() == 2 { all.push(args[1].clone()) }; .Call { f: f.clone(), args: all } } else { .Call { f: f.clone(), args: [said_in_full(a, date, step) for a in args] } }
+        .Two { op, a, b } => .Two { op, a: Box.new(said_in_full(a.view(), date, step)), b: Box.new(said_in_full(b.view(), date, step)) }
+        _ => e.clone()
+    }
+}
+priv fn summed_first(d: data.Data, sc: Scope, e: Expr) -> Expr fails { Fault } {
+    let .Call { f, args } = e else { return e.clone() }
+    if f != "trend" || args.len() != 1 { return e.clone() }
+    let v = eval(d, sc, args[0], .None, Run { part: [], ord: [] })?
+    .Call { f: f.clone(), args: [Expr.Call { f: if v.adds { "sum" } else { "avg" }, args: [args[0].clone()] }] }
+}
+
+/// The dates and the step of a cycle that a value goes by: `month(date)`, or a column that holds the names of months beside one with dates.
+priv fn cycle_step(s: data.Set, e: Expr) -> Option<(str, str)> {
+    match e {
+        .Call { f, args } => {
+            if args.len() != 1 || !one_of(f, ["month", "quarter", "weekday", "hour"]) { return .None }
+            let .Name(n) = args[0] else { return .None }
+            .Some((n.clone(), f.clone()))
+        }
+        .Name(n) => {
+            let .Some(k) = find_col(s, n) else { return .None }
+            let step = steps_named(s.cols[k])
+            if step == "" { return .None }
+            for c in s.cols { if c.kind == .Time && c.name != s.cols[k].name { return .Some((c.name.clone(), step)) } }
+            .None
+        }
+        _ => .None
+    }
+}
+/// `month` for a column with the names of months, or their numbers under that name, and so on; empty for any other.
+priv fn steps_named(c: data.Col) -> str {
+    let n = lower(c.name)
+    if c.kind == .Num {
+        let (step, lo, hi): (str, f64, f64) = match n { "month" => ("month", 1.0, 12.0), "quarter" => ("quarter", 1.0, 4.0), "hour" => ("hour", 0.0, 23.0), _ => return "" }
+        return if c.nums.all({ x => std.f64.is_nan(x) || x >= lo && x <= hi && x == std.f64.floor(x) }) { step.clone() } else { "" }
+    }
+    if c.kind != .Text { return "" }
+    let known: Vec<(str, Vec<str>)> = [("month", ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]), ("weekday", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])]
+    for (step, names) in known {
+        let hits: u64 = 0
+        let some: Set<str> = Set.new()
+        for t in c.texts { if t == "" { continue }; let q = lower(t.trim()); if q.len() < 3 || q.len() > 9 || !q.is_char_boundary(3) || !names.any({ w => q.starts_with(w) }) { hits = 0; some.clear(); break }; hits += 1; some.insert(q[0..3].clone()) }
+        if hits > 0 && some.len() > 2 { return step.clone() }
+    }
+    if n == "quarter" && c.texts.all({ t => one_of(t, ["", "Q1", "Q2", "Q3", "Q4"]) }) { "quarter" } else { "" }
+}
+
+/// The value of `season(...)` for each group: how far it lies from the trend on average, or `low` and `high` the furthest it ever did.
+priv fn season(d: data.Data, sc: Scope, args: [Expr], g: Groups, run: Run) -> Vals fails { Fault } {
+    let what = args[0].clone()
+    let how = ""
+    if what is .Call { f, args: q } { if one_of(f, ["sum", "avg", "count"]) && q.len() < 2 { how = f.clone(); if q.len() == 1 { what = q[0].clone() } } }
+    let no_run = Run { part: [], ord: [] }
+    let v = if how == "count" { numbers(Vec.filled(sc.items.row.len(), 1.0), "Number of ${things(d.sets[sc.set])}") } else { eval(d, sc, what, .None, no_run)? }
+    if v.kind == .Text || v.kind == .Time { fail .Say { text: "`season()` needs numbers, and ${v.title} holds none; `season(count())` counts the rows" } }
+    if how == "" { how = if v.adds || v.kind == .Flag { "sum" } else { "avg" } }
+    let step = if args.len() > 2 && args[2] is .Quote(s) { s.clone() } else { "month" }
+    let when = eval(d, sc, args[1], .None, no_run)?
+    if when.kind != .Time { fail .Say { text: "`season()` goes along dates, and ${when.title} holds none" } }
+    let end = if args.len() > 3 && args[3] is .Quote(s) { s.clone() } else { "" }
+    let n = g.first.len()
+    let part: Vec<u32> = if run.part.len() == n { run.part.clone() } else { Vec.filled(n, 0) }
+    let lines: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..sc.items.row.len() { lines.push_entry(part[g.of[i].to_u64()], i) }
+    let lists: Vec<Vec<f64>> = Vec.from_fn(n, { _ => Vec.new<f64>() })
+    let (share, flat) = (true, true)
+    let least = if end == "" { 0.0 } else { 2.9 }
+    for ids in lines.values_view() {
+        let ts: Vec<f64> = [when.nums[i] for i in ids]
+        let .Some(s) = swing(ts, [v.nums[i] for i in ids], how, step) else { continue }
+        if !s.share { share = false }
+        if !s.flat { flat = false }
+        if s.turns < least { continue }
+        // Each step of the line belongs to the group its rows are in.
+        let home: Map<i64, u64> = Map.new()
+        for k in 0..ids.len() { if std.f64.is_finite(ts[k]) { home.insert(step_at(ts[k], step), g.of[ids[k]].to_u64()) } }
+        // An hour without a single row is a low hour, and belongs where the same hour of the other days is.
+        let place: Map<u64, u64> = Map.new()
+        for k in home.keys() { if home.lookup(k) is .Some(q) { place.insert(turn_place(k, s.wide), q) } }
+        for k in 0..s.at.len() {
+            // One that is empty in every cycle has no place of its own, and is nobody else's.
+            if home.lookup(s.at[k]) is .Some(q) { lists[q].push(s.off[k]) } else { if place.lookup(turn_place(s.at[k], s.wide)) is .Some(q) { lists[q].push(s.off[k]) } }
+        }
+    }
+    let nums: Vec<f64> = [match end { "low" => if l.len() == 0 { std.f64.NAN } else { range_of(l).0 }, "high" => if l.len() == 0 { std.f64.NAN } else { range_of(l).1 }, _ => reduce_one("avg", l) } for l in lists]
+    let large = nums.any({ x => std.f64.abs(x) >= 10.0 })
+    let r = numbers(nums, "${v.title}, above or below ${if flat { "average" } else { "its ${cycle_name(step)}" }}")
+    r.unit = if share { .Percent } else { v.unit }
+    r.signed = true
+    r.adds = false
+    r.cycle = cycle_word(step).clone()
+    // An average of a few years knows no tenths of a percent.
+    if share && large { r.deep = 0 }
+    r
+}
+
+/// How many steps there are to a full cycle of the dates along a line, and what the average over one is called. None when they keep no pace.
+priv struct Pace { priv wide: f64, priv monthly: i64, priv turn: u64, priv name: str }
+priv fn cycle_pace(at: [f64]) -> Option<Pace> {
+    let all: Vec<f64> = [t for t in at if std.f64.is_finite(t)]
+    all.sort_by({ a, b => order(a, b) })
+    let ts: Vec<f64> = []
+    for t in all { if ts.len() == 0 || ts[ts.len() - 1] != t { ts.push(t) } }
+    // Dates are counted in thousandths of a second, so numbers this near each other are no dates.
+    if ts.len() < 8 || ts[ts.len() - 1] - ts[0] < 60000.0 * 60.0 { return .None }
+    let gaps: Vec<f64> = [ts[i] - ts[i - 1] for i in 1..ts.len()]
+    gaps.sort_by({ a, b => order(a, b) })
+    let gap = quantile(gaps, 0.5)
+    let whole = ts[ts.len() - 1] - ts[0]
+    if grain_of(ts) == .Month || grain_of(ts) == .Quarter {
+        let (step, name): (str, str) = if gap >= 80.0 * DAY && gap <= 100.0 * DAY { ("quarter", "4-quarter average") } else { if gap >= 27.0 * DAY && gap <= 32.0 * DAY { ("month", "12-month average") } else { return .None } }
+        if (whole + gap) / (365.25 * DAY) < 1.95 { return .None }
+        return .Some(Pace { wide: 0.0, monthly: if step == "month" { 1 } else { 3 }, turn: if step == "month" { 12 } else { 4 }, name })
+    }
+    // Most dates have to be one gap apart.
+    if gaps.count({ q => std.f64.abs(q - gap) <= gap * 0.01 }) * 10 < gaps.len() * 7 { return .None }
+    let long: Vec<(f64, f64, str)> = if gap == 7.0 * DAY { [(364.0 * DAY, 3.0, "52-week average")] } else { if gap == DAY { [(364.0 * DAY, 3.0, "52-week average"), (7.0 * DAY, 2.0, "7-day average")] } else { if gap < DAY { [(7.0 * DAY, 3.0, "7-day average"), (DAY, 2.0, "24-hour average")] } else { [] } } }
+    for (t, least, name) in long {
+        let n = std.f64.round(t / gap)
+        if std.f64.abs(n * gap - t) < 1.0 && n >= 4.0 && (whole + gap) / t >= least - 0.05 { return .Some(Pace { wide: gap, monthly: 0, turn: n.to_u64(), name: name.clone() }) }
+    }
+    .None
+}
+/// The trend of readings at even steps in time: the average over a full cycle around each.
+priv fn cycle_trend(at: [f64], xs: [f64], p: Pace) -> Vec<f64> {
+    let first = range_of(at).0
+    let base = civil(first).y * 12 + civil(first).m - 1
+    let place: Vec<i64> = [if !std.f64.is_finite(t) { -1 } else { if p.monthly > 0 { let c = civil(t); (c.y * 12 + c.m - 1 - base) / p.monthly } else { std.f64.round((t - first) / p.wide).to_i64() } } for t in at]
+    let most: i64 = 0
+    for k in place { most = std.num.max(most, k) }
+    if most >= MOST_STEPS { return Vec.filled(xs.len(), std.f64.NAN) }
+    let cells: Vec<f64> = Vec.filled(most.to_u64() + 1, std.f64.NAN)
+    for i in 0..xs.len() { if place[i] >= 0 { cells[place[i].to_u64()] = xs[i] } }
+    let mid = cycle_mean(cells, p.turn)
+    [if k < 0 { std.f64.NAN } else { mid[k.to_u64()] } for k in place]
+}
+
+/// The clear cycles in a measure of a set, the most regular first: by which step it goes, and how far the highest and the lowest step lie from the trend.
+priv struct Cycle { priv date: str, priv value: str, priv step: str, priv sure: f64, priv most: f64, priv words: str, priv whole: str, priv daily: bool }
+/// Below this much regularity a cycle is no more than a guess.
+priv const REGULAR: f64 = 0.4
+/// Whether the rows are readings of something that never changes, one for each thing and moment. How many there are says when somebody looked, and nothing more.
+priv fn steady_readings(s: data.Set, date: u64) -> bool {
+    if !s.cols.any({ c => c.kind == .Num && kinds_in(c, 2) == 1 }) { return false }
+    let whose: Map<str, u64> = Map.new()
+    let seen: Set<str> = Set.new()
+    for i in 0..s.rows {
+        let who = std.text.join([c.texts[i].clone() for c in s.cols if c.kind == .Text && c.texts.len() == s.rows], "\t")
+        if !seen.insert("${s.cols[date].nums[i]}\t$who") { return false }
+        whose.insert(who, 1)
+        if whose.len() * 4 > s.rows { return false }
+    }
+    true
+}
+
+priv fn cycles_in(d: data.Data, set: u64, date: u64, value: Option<u64>) -> Vec<Cycle> {
+    let s = d.sets[set]
+    let out: Vec<Cycle> = []
+    if s.rows < 24 || s.rows > 1_000_000 || s.cols[date].kind != .Time || s.cols[date].hid { return out }
+    let ts = s.cols[date].nums.clone()
+    plain_dates(mut ts)
+    let g = grain_of(ts)
+    let sc = Scope { set, items: Items { fld: Vec.filled(s.rows, 0), row: [i.to_u32() for i in 0..s.rows] }, fields: [] }
+    let v = if value is .Some(k) { let q = try { eval(d, sc, .Name(s.cols[k].name.clone()), .None, Run { part: [], ord: [] })? } catch { Fault.Say { .. } => return out }; q } else { numbers(Vec.filled(s.rows, 1.0), "") }
+    if v.kind != .Num || value.is_none() && steady_readings(s, date) { return out }
+    let how = if value.is_none() { "count" } else { if v.adds { "sum" } else { "avg" } }
+    let (lo, hi) = range_of(ts)
+    for (step, least) in [("month", 730.0 * DAY), ("quarter", 730.0 * DAY), ("weekday", 28.0 * DAY), ("hour", 3.0 * DAY)] {
+        if hi - lo < least * 0.85 { continue }
+        if step == "quarter" && !(g == .Quarter || quarterly(ts)) || step == "month" && (g == .Year || g == .Quarter || quarterly(ts)) || step == "weekday" && !one_of_grains(g, [.Day, .Hour, .Minute, .Second]) || step == "hour" && !one_of_grains(g, [.Hour, .Minute, .Second]) { continue }
+        let .Some(w) = swing(ts, v.nums, how, step) else { continue }
+        if w.flat || !w.share { continue }
+        let sure = regular(w)
+        if sure < REGULAR { continue }
+        let n = w.wide.to_u64()
+        let (sums, count): (Vec<f64>, Vec<f64>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+        for i in 0..w.at.len() { let k = turn_place(w.at[i] + (if step == "weekday" { 3 } else { 0 }), w.wide); sums[k] += w.off[i]; count[k] += 1.0 }
+        let (top, low): (u64, u64) = (0, 0)
+        for k in 0..n { sums[k] = sums[k] / count[k]; if sums[k] > sums[top] { top = k }; if sums[k] < sums[low] { low = k } }
+        // "Every year" needs more than one of them: most steps were read in two cycles or more, and the two that are named lie on their side in nearly all of them.
+        if count.count({ c => c >= 2.0 }) * 4 < n * 3 || count[top] < 2.0 || count[low] < 2.0 { continue }
+        let (over, under): (f64, f64) = (0.0, 0.0)
+        for i in 0..w.at.len() { let k = turn_place(w.at[i] + (if step == "weekday" { 3 } else { 0 }), w.wide); if k == top && w.off[i] > 0.0 { over += 1.0 }; if k == low && w.off[i] < 0.0 { under += 1.0 } }
+        if over < count[top] * 0.75 || under < count[low] * 0.75 { continue }
+        // Chance alone looks regular when it had only two or three tries.
+        if count.all({ c => c < 4.0 }) && sure < 0.65 { continue }
+        // A few percent up or down are there, but nothing to draw a picture of.
+        if std.f64.max(sums[top], 0.0 - sums[low]) < 5.0 { continue }
+        // Weeks of hours side by side are a hedge of spikes, so there the whole run goes day by day.
+        let at = tick(s.cols[date].name)
+        let y = if value is .Some(k) { tick(s.cols[k].name) } else { "count()" }
+        let daily = step == "hour" && hi - lo > 14.0 * DAY
+        let along = if daily { "date($at)" } else { if value.is_none() { "bin($at,${if step == "hour" { "1h" } else { "1d" }})" } else { at.clone() } }
+        let up = if daily && value.is_some() { "$how($y)" } else { y }
+        out.push(Cycle { date: s.cols[date].name.clone(), value: if value is .Some(k) { s.cols[k].name.clone() } else { "" }, step: step.clone(), sure, most: std.f64.max(sums[top], 0.0 - sums[low]), words: "${step_name(step, top)} lies ${say_off(sums[top])} and ${step_name(step, low)} ${say_off(sums[low])}", whole: "line x=$along y=$up", daily })
+    }
+    out.sort_by({ a, b => order(b.sure, a.sure) })
+    if out.len() == 0 { return out }
+    // Beside a day that doubles, a week that moves a few percent isn't worth a word.
+    let bar = out[0].most / 5.0
+    [c.clone() for c in out if c.most >= bar]
+}
+priv fn step_name(step: str, k: u64) -> str { match step { "month" => month_name(k.to_i64() + 1), "quarter" => "Q${k + 1}", "weekday" => ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][k].clone(), _ => "$k:00" } }
+/// Whether readings along time go up and down in step with the hours, the weekdays, the months or the quarters.
+priv fn keeps_step(ts: [f64], xs: [f64], p: Pace) -> bool {
+    let steps: Vec<str> = if p.monthly == 1 { ["month"] } else { if p.monthly == 3 { ["quarter"] } else { if p.wide == DAY { ["weekday", "month"] } else { if p.wide < DAY { ["hour", "weekday"] } else { ["month"] } } } }
+    steps.any({ q => if swing(ts, xs, "avg", q) is .Some(w) { !w.flat && regular(w) >= REGULAR } else { false } })
+}
+
+/// The range from the lowest to the highest year as a thin line on each bar, once there are three of them or more.
+priv fn with_reach(l: Layer) -> Vec<Layer> {
+    let plain: Vec<Layer> = [l.clone()]
+    if l.mark != .Bar || !untouched(l) || l.polar || l.has(.Color) || l.has(.By) || l.has(.Each) || l.has(.Focus) || l.has(.Label) || l.vs.is_some() { return plain }
+    let q = l.clone()
+    q.mark = .Rule
+    q.echo = true
+    q.quote = ""
+    q.name = ""
+    q.unit = ""
+    q.tops = []
+    q.chans.retain({ c => c.key == .X || c.key == .Y })
+    let hits: u64 = 0
+    for i in 0..q.chans.len() {
+        if q.chans[i].vals.len() != 1 || q.chans[i].to.is_some() { return plain }
+        let .Call { f, args } = q.chans[i].vals[0].clone() else { continue }
+        if f != "season" { continue }
+        hits += 1
+        q.chans[i].vals = [Expr.Call { f: "season", args: [args[0].clone(), Expr.Quote("low")] }]
+        q.chans[i].to = .Some(Expr.Call { f: "season", args: [args[0].clone(), Expr.Quote("high")] })
+    }
+    if hits != 1 { return plain }
+    [l.clone(), move q]
+}
+
+/// The readings and their trend, each asked for on a line of its own, are one picture: the readings step back.
+priv fn trend_over(layers: [Layer]) -> Option<Vec<Layer>> {
+    if layers.len() != 2 || layers.any({ l => l.mark != .Line || !untouched(l) || l.polar || l.has(.Color) || l.has(.By) || l.has(.Each) || l.has(.Focus) || l.has(.Label) || l.has(.Size) }) { return .None }
+    let (Option.Some(x0), Option.Some(x1), Option.Some(y0), Option.Some(y1)) = (layers[0].chan(.X), layers[1].chan(.X), layers[0].chan(.Y), layers[1].chan(.Y)) else { return .None }
+    if [x0, x1, y0, y1].any({ c => c.vals.len() != 1 || c.to.is_some() }) || expr_text(x0.vals[0]) != expr_text(x1.vals[0]) { return .None }
+    for (at, over) in [(0u64, 1u64), (1, 0)] {
+        let (Option.Some(y), Option.Some(t)) = (layers[at].chan(.Y), layers[over].chan(.Y)) else { continue }
+        let .Call { f, args } = t.vals[0].clone() else { continue }
+        if f != "trend" && f != "smooth" || args.len() != 1 { continue }
+        let (own, inner) = (expr_text(y.vals[0]), expr_text(args[0]))
+        if own != inner && !own.ends_with("($inner)") { continue }
+        let (faint, thick) = (layers[at].clone(), layers[over].clone())
+        step_back(mut faint)
+        thick.wear.thick = 3.0
+        thick.wear.tint = "s1"
+        return .Some([move faint, move thick])
+    }
+    .None
+}
+/// Readings behind their trend: pale, but still there to see the season by.
+priv fn step_back(mut l: Layer) { l.wear.fade = 0.5; l.wear.thick = 1.5; l.behind = true }
+
+/// Where a trend begins and ends. From one reading to another says little where each has its season.
+priv fn mean_fact(r: Ready, mut s: Said) {
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return }
+    let ids: Vec<u64> = [i for i in 0..r.n if std.f64.is_finite(x.nums[i]) && std.f64.is_finite(y.nums[i])]
+    if ids.len() < 2 { return }
+    ids.sort_by({ a, b => order(x.nums[a], x.nums[b]) })
+    let (a, z) = (ids[0], ids[ids.len() - 1])
+    // Two ends that read the same are no rise of 0.1%.
+    let c = if brief(y, y.nums[a]) == brief(y, y.nums[z]) { "unchanged" } else { grew(y, y.nums[a], y.nums[z]) }
+    let at = when_word(x, x.kind == .Time || x.ordered)
+    add(mut s.facts, "Without the regular ups and downs, as a ${r.mean}: ${brief(y, y.nums[a])} $at ${say_at(x, a)} to ${brief(y, y.nums[z])} $at ${say_at(x, z)}${if c == "" { "" } else { ", $c" }}.")
+    holes_told(x, mut s)
+    let name = y.title[0..y.title.len() - r.mean.len() - 2].clone()
+    // Less than one percent over years is no rise and no fall.
+    let level = y.nums[a] > 0.0 && std.f64.abs(y.nums[z] / y.nums[a] - 1.0) < 0.01
+    if c != "" { s.head = "$name is ${if level { "level" } else { c }} since ${say_at(x, a)}, by its ${r.mean}" }
+}
+
+/// How a hole is counted changes the average over a full cycle, so it is told.
+priv fn holes_told(x: Vals, mut s: Said) {
+    let .Some(p) = cycle_pace(x.nums) else { return }
+    let there: Vec<f64> = [t for t in x.nums if std.f64.is_finite(t)]
+    there.sort_by({ a, b => order(a, b) })
+    there.dedup()
+    let (t0, t1) = (civil(there[0]), civil(there[there.len() - 1]))
+    let all = if p.monthly > 0 { ((t1.y * 12 + t1.m - t0.y * 12 - t0.m) / p.monthly + 1).to_u64() } else { std.f64.round((there[there.len() - 1] - there[0]) / p.wide).to_u64() + 1 }
+    if all <= there.len() { return }
+    let gone = all - there.len()
+    // What a month is like that is never there nobody can know, so it can't count as usual.
+    let never: Vec<str> = []
+    if p.monthly > 0 && p.turn > 1 {
+        let seen: Set<i64> = Set.new()
+        for t in there { seen.insert(civil(t).m) }
+        let m = t0.m
+        for _ in 0..p.turn { if !seen.contains(m) { never.push(if p.monthly == 3 { "Q${(m - 1) / 3 + 1}" } else { month_name(m) }) }; m = (m - 1 + p.monthly) % 12 + 1 }
+    }
+    if never.len() > 0 {
+        let who = std.text.join(never, ", ")
+        add(mut s.look, "$who ${if never.len() == 1 { "is" } else { "are" }} missing in every year, so the average over a year leaves ${if never.len() == 1 { "it" } else { "them" }} out and lies too low or too high all along by what ${if never.len() == 1 { "it" } else { "they" }} would add; how it goes up or down is right")
+    }
+    let turns = std.f64.ceil(all.to_f64() / p.turn.to_f64()).to_u64()
+    if gone > never.len() * turns || never.len() == 0 { add(mut s.facts, "$gone of $all readings are missing. The average counts each as usual for its time, and is left out where more than a quarter of a cycle is missing.") }
+}
+
+/// `trend()` of less than two full cycles is a straight line through one season, so how far it goes up may be nothing but the time of year.
+priv fn young_trend(r: Ready, mut s: Said) {
+    let (Option.Some(x), Option.Some(y)) = (r.x.clone(), r.y.clone()) else { return }
+    if r.mark != .Line || !r.smooth || r.echo || r.mean != "" || x.kind != .Time || !y.title.ends_with(", trend") { return }
+    let at: Vec<f64> = [t for t in x.nums if std.f64.is_finite(t)]
+    at.sort_by({ a, b => order(a, b) })
+    at.dedup()
+    if at.len() < 4 || grain_of(at) == .Year { return }
+    let gap = quantile([at[i] - at[i - 1] for i in 1..at.len()], 0.5)
+    let whole = at[at.len() - 1] - at[0] + gap
+    let (turn, word): (f64, str) = if gap >= 5.0 * DAY { (365.25 * DAY, "year") } else { if gap >= DAY { (7.0 * DAY, "week") } else { (DAY, "day") } }
+    if whole >= turn * 1.95 { return }
+    s.head = ""
+    s.first = ""
+    add(mut s.look, "the data covers less than two ${word}s, so this trend is a straight line with the season still in it, and how much it goes up or down may be nothing but the time of $word; don't call it growth")
+}
+
+/// Many lines over the same months or hours, one for each year or day: the one that is meant is in colour, and the reply names what shows the trend and the season better.
+/// Only for years and dates that follow each other. Shops and machines may have numbers as well, and none of those is the last one.
+/// Whoever gave colours, a ramp or a focus gets just that.
+priv fn quiet_cycles(d: data.Data, style: Style, title: str, asked: [(str, str)], mut rs: Vec<Ready>, mut s: Said) {
+    named_in_focus(mut rs, style)
+    if rs.count({ r => r.mark == .Line }) != 1 || style.colors.len() > 0 || style.ramp.len() > 0 || style.poles.len() > 0 || asked.any({ q => q.1 != "" }) { return }
+    for k in 0..rs.len() {
+        let r = rs[k].clone()
+        if r.mark != .Line || r.polar || r.focus.len() > 0 || r.glow.len() > 0 || r.tones.len() > 0 || r.wear.tint != "" || r.each.is_some() || r.canvas { continue }
+        let (Option.Some(x), Option.Some(y), Option.Some(c)) = (r.x.clone(), r.y.clone(), if r.color.is_some() { r.color.clone() } else { r.by.clone() }) else { continue }
+        let step = if x.kind != .Text { "" } else { steps_named(data.Col { name: x.title.clone(), kind: .Text, nums: [], texts: x.levels.clone() }) }
+        if step == "" && x.title == "Hour" { step = "hour" }
+        let lines = distinct(c)
+        let turns = if step == "month" || step == "quarter" { years_in(d.sets[r.set], c) } else { c.kind == .Time }
+        if step == "" || lines <= 5 || y.kind != .Num || !turns { continue }
+        let t = d.sets[r.set]
+        let date: Option<str> = .None
+        for q in t.cols { if date.is_none() && q.kind == .Time { date = .Some(q.name.clone()) } }
+        if date is .Some(n) { if y.col != "" { add(mut s.look, "$lines lines over the same ${step_word(step)}s hide how the whole went; `line x=${tick(n)} y=${tick(y.col)}` draws it as one line with its trend, and `bar x=$step(${tick(n)}) y=season(${tick(y.col)})` how far each ${step_word(step)} lies from it") } }
+        // Without a key each line needs its name at its end, and there is no room for more of them than this.
+        if lines > MOST_NAMED { continue }
+        let names: Vec<str> = [if std.f64.is_nan(c.nums[i]) { "" } else { say_at(c, i) } for i in 0..r.n]
+        let own: Vec<str> = []
+        for t in names { if t != "" && !own.contains(t) { own.push(t.clone()) } }
+        // A colour of its own, a note and the title each say which one is meant; the last is only a guess.
+        let meant: Vec<str> = [t.clone() for t in own if style.names.any({ q => q.0 == lower(t) || q.0 == t })]
+        if meant.len() == 0 {
+            for h in s.hits { if h.r == k { for i in h.at { if i < r.n && names[i] != "" && !meant.contains(names[i]) { meant.push(names[i].clone()) } } } }
+            for t in own { if !meant.contains(t) && speaks_of(title, t) { meant.push(t.clone()) } }
+            if meant.len() > 4 { meant = [] }
+        }
+        if meant.len() == 0 {
+            let last = r.n
+            for i in 0..r.n { if names[i] != "" && (last == r.n || later_name(c, c.nums[i], c.nums[last])) { last = i } }
+            if last == r.n { continue }
+            meant = [names[last].clone()]
+            add(mut s.guess, "only ${names[last]}, the last, is in colour; `focus=` picks out others")
+        } else { add(mut s.guess, "only ${std.text.join(meant, ", ")} in colour, the other ${lines - meant.len()} are gray with their names at the end") }
+        rs[k].focus = [if meant.contains(t) { 1.0 } else { 0.0 } for t in names]
+        // Shades from old to new would be a key for lines that are all grey.
+        if r.color.is_some() && c.kind != .Text { let w = as_levels(c); w.ordered = true; rs[k].color = .Some(move w) }
+    }
+}
+/// A key of shades says nothing about lines that are gray beside the ones in focus, so those have their names at their ends.
+priv fn named_in_focus(mut rs: Vec<Ready>, style: Style) {
+    if style.ramp.len() > 0 || style.colors.len() > 0 { return }
+    for r in mut rs {
+        if r.mark != .Line || r.focus.len() == 0 || r.polar || r.canvas || r.each.is_some() { continue }
+        let .Some(c) = r.color.clone() else { continue }
+        if c.kind != .Num || c.step != 0.0 || distinct(c) > MOST_NAMED { continue }
+        let w = as_levels(c)
+        w.ordered = true
+        r.color = .Some(move w)
+    }
+}
+/// So many lines still have room for a name each at their ends.
+priv const MOST_NAMED: u64 = 14
+/// Whether what splits the lines is years: whole numbers of that size, under a name that says so or beside dates of just those years.
+priv fn years_in(t: data.Set, c: Vals) -> bool {
+    if c.kind == .Time { return true }
+    let all: Vec<f64> = if c.kind == .Num { [x for x in c.nums if !std.f64.is_nan(x)] } else { [std.num.parse_f64(q) ?? 0.0 for q in c.levels] }
+    if all.len() == 0 || !all.all({ x => x >= 1000.0 && x < 3000.0 && x == std.f64.floor(x) }) { return false }
+    let own = lower(if c.col == "" { c.title } else { c.col })
+    if own == "year" || own.ends_with("year") || own.ends_with("_yr") || own == "yr" { return true }
+    let .Some(k) = find_col(t, c.col) else { return false }
+    let .Some(date) = date_col(t) else { return false }
+    let (days, own) = (if t.cols[date].hid { t.cols[date].true_nums.clone() } else { t.cols[date].nums.clone() }, if t.cols[k].hid { t.cols[k].true_nums.clone() } else { t.cols[k].nums.clone() })
+    own.len() == days.len() && Vec.from_fn(days.len(), { i => !std.f64.is_finite(days[i]) || own[i] == civil(days[i]).y.to_f64() }).all({ q => q })
+}
+priv fn later_name(c: Vals, a: f64, b: f64) -> bool { if c.kind == .Text && !c.ordered { (std.num.parse_f64(say(c, a)) ?? a) > (std.num.parse_f64(say(c, b)) ?? b) } else { a > b } }
+
+/// What comes back in every cycle, for whoever has yet to choose a picture: how large it is, and the two lines that draw the trend and the season.
+pub fn rhythm(d: data.Data) -> str {
+    let .Some(k) = main_set(d) else { return "" }
+    let s = d.sets[k]
+    let own = if d.sets.len() == 1 { "" } else { "${tick(s.name)} " }
+    let .Some(date) = date_col(s) else { return "" }
+    let l = cycles_in(d, k, date, best_measure(s))
+    if l.len() == 0 { return "" }
+    let y = if l[0].value == "" { "count()" } else { tick(l[0].value) }
+    let name = if l[0].value == "" { pretty(things(s)) } else { l[0].value.clone() }
+    let out = "$name goes up and down with every ${cycle_word(l[0].step)}: ${l[0].words} its ${cycle_name(l[0].step)}."
+    if l.len() > 1 { out.push(" And with every ${cycle_word(l[1].step)}: ${l[1].words}.") }
+    let steps = std.text.join(["`${own}bar x=${c.step}(${tick(c.date)}) y=season($y)`" for c in l[0..std.num.min(l.len(), 2)]], " or ")
+    "$out `$own${l[0].whole}` draws the whole run ${if l[0].daily { "day by day" } else { "with its trend over it" }}, and $steps each ${step_word(l[0].step)} against it; a line for each ${cycle_word(l[0].step)} would hide both.\n"
+}
+priv fn date_col(s: data.Set) -> Option<u64> { for i in 0..s.cols.len() { if s.cols[i].kind == .Time { return .Some(i) } }; .None }
+priv fn best_measure(s: data.Set) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..s.cols.len() { if s.cols[i].kind == .Num && measures(s.cols[i], s.rows) { if best is .Some(b) { if worth(s.cols[i].name) >= worth(s.cols[b].name) { continue } }; best = .Some(i) } }
+    best
+}
+
+priv fn say_off(x: f64) -> str { "${std.f64.round(std.f64.abs(x)).to_i64()}% ${if x < 0.0 { "below" } else { "above" }}" }
+priv fn one_of_grains(g: Grain, gs: [Grain]) -> bool { gs.any({ q => q == g }) }
+priv fn quarterly(ts: [f64]) -> bool { ts.all({ t => std.f64.is_nan(t) || (civil(t).m - 1) % 3 == 0 && civil(t).d == 1 }) }

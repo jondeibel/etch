@@ -1,0 +1,139 @@
+/// The whole run with its trend, and what each month, weekday or hour adds to it.
+namespace core
+
+/// A trend times a season that is known, `years` long, as a date and a value.
+priv const YEARLY: [f64; 12] = [1.2, 1.1, 1.0, 0.9, 0.8, 0.8, 0.9, 1.0, 1.0, 1.1, 1.1, 1.1]
+priv fn swinging_months(years: u64) -> str { let out = "at,kwh\n"; for i in 0..years * 12 { out.push("${2015 + i / 12}-${pad2((i % 12 + 1).to_i64())},${std.f64.round(1000.0 * YEARLY[i % 12]).to_i64()}\n") }; out }
+priv fn in_pieces(years: u64, names: bool) -> str { let out = "year,month,kwh\n"; for i in 0..years * 12 { out.push("${2015 + i / 12},${if names { month_name((i % 12 + 1).to_i64()) } else { "${i % 12 + 1}" }},${std.f64.round(1000.0 * YEARLY[i % 12] + i.to_f64() * 5.0).to_i64()}\n") }; out }
+priv fn swinging_days(weeks: u64) -> str { let out = "at,guests\n"; for i in 0..weeks * 7 { out.push("${iso_day(ms_of(2025, 3, 3) + i.to_f64() * DAY)},${if i % 7 == 5 { 170u64 } else if i % 7 == 6 { 130u64 } else { 80u64 } + i / 7 % 4}\n") }; out }
+priv fn iso_day(t: f64) -> str { let c = civil(t); "${c.y}-${pad2(c.m)}-${pad2(c.d)}" }
+
+test "season says how far each month lies from the average of the year around it" {
+    let a = reply(swinging_months(4), "bar x=month(at) y=season(kwh)")
+    assert a.ok && a.check.contains("above or below its 12-month average")
+    for t in ["Jan +20%", "Apr -10%", "May -20%", "Mar +0%", "Dec +10%"] { assert a.check.contains(t.replace("+0%", "0%")) || a.check.contains(t) }
+    // A trend underneath changes nothing about the season to speak of.
+    let b = reply(in_pieces(6, true), "bar x=month(date) y=season(kwh)")
+    assert b.check.contains("May -17%")
+    // Months by name go by the dates beside them.
+    assert reply(in_pieces(6, true), "bar x=month y=season(kwh)").check.contains("12-month average")
+    // One year has no average over a year around each month, so the plain one stands in.
+    assert reply(swinging_months(1), "bar x=month(at) y=season(kwh)").check.contains("above or below average")
+}
+
+test "season goes by weekdays and hours too, and counts rows" {
+    let a = reply(swinging_days(6), "bar x=weekday(at) y=season(guests)")
+    assert a.check.contains("Sat +69%") && a.check.contains("Mon -20%") && a.check.contains("7-day average")
+    let log = "at,what\n"
+    for d in 1u64..9 { for h in 0u64..24 { for _ in 0..(if h == 9 { 6u64 } else if h == 3 { 0u64 } else { 2u64 }) { log.push("2025-02-${pad2(d.to_i64())} ${pad2(h.to_i64())}:10,x\n") } } }
+    let b = reply(log, "bar x=hour(at) y=season(count())")
+    assert b.ok && b.check.contains("hour 9 is highest at +188%") && b.check.contains("0 -4%") && b.check.contains("drew 23 bars") && b.check.contains("24-hour average")
+    let c = reply(swinging_days(6), "bar x=at y=season(guests)")
+    assert !c.ok && c.check.contains("weekday(DATE)")
+}
+
+test "a run with a season gets its average over a full cycle, and says both" {
+    let a = reply(swinging_months(5), "line x=at y=kwh")
+    assert a.check.contains("the thick line is the 12-month average") && a.check.contains("Without the regular ups and downs, as a 12-month average: 1,000 in Jul 2015 to 1,000 in Jun 2019")
+    assert a.views[0].scene.contains("12-month")
+    // The two on lines of their own are the same picture.
+    let b = reply(swinging_months(5), "line x=at y=kwh\nline x=at y=trend(kwh)")
+    assert b.ok && b.views[0].scene.contains("12-month") && b.views[0].scene.contains("\"fade\":0.5")
+    // Without a season it stays one line.
+    let plain = "at,v\n"
+    for i in 0u64..60 { plain.push("${2015 + i / 12}-${pad2((i % 12 + 1).to_i64())},${100 + i * i}\n") }
+    assert !reply(plain, "line x=at y=v").check.contains("average, which")
+    assert !reply(swinging_months(5), "line x=at y=kwh thick=2").check.contains("the thick line")
+}
+
+test "many years over the same months are quiet, and the reply names what shows more" {
+    let a = reply(in_pieces(9, true), "line x=month y=kwh color=year")
+    assert a.check.contains("only 2023, the last, is in colour") && a.check.contains("`line x=date y=kwh`") && a.check.contains("`bar x=month(date) y=season(kwh)`")
+    assert !reply(in_pieces(3, true), "line x=month y=kwh color=year").check.contains("hide how the whole went")
+}
+
+test "whoever has yet to choose hears of the season, and the first picture has it" {
+    let a = reply(in_pieces(6, false), "")
+    assert a.check.contains("date 2015-01..2020-12 (year and month as one date)")
+    assert a.check.contains("goes up and down with every year") && a.check.contains("line x=date y=kwh\npart\nbar x=month(date) y=season(kwh)")
+    let b = reply(swinging_days(8), "")
+    assert b.check.contains("goes up and down with every week: Saturday lies 69% above and Friday 20% below its 7-day average")
+    // Weeks of hours are read day by day, a few days hour by hour.
+    for (days, line) in [(21u64, "line x=date(at) y=sum(guests)"), (6u64, "line x=at y=guests")] {
+        let hours = "at,guests\n"
+        for i in 0..days * 24 { let t = ms_of(2025, 3, 3) + i.to_f64() * 3600000.0; hours.push("${iso_day(t)} ${pad2((i % 24).to_i64())}:00,${10 + (i % 24) * 3 + i % 5}\n") }
+        let c = reply(hours, "")
+        assert c.ok && c.check.contains("`$line` draws the whole run") && c.check.contains("$line\npart\nbar x=hour(at) y=season(guests)")
+    }
+    // Chance ups and downs are no season.
+    let noise = "at,v\n"
+    let s: u64 = 7
+    for i in 0u64..80 { s = (s * 1103515 + 12345) % 1000003; noise.push("${iso_day(ms_of(2025, 3, 3) + i.to_f64() * DAY)},${50 + s % 50}\n") }
+    assert !reply(noise, "").check.contains("goes up and down")
+}
+
+test "many small pictures are told of the one that compares them, and two measures in each stay two lines" {
+    let t = "at,shop,v,plan\n"
+    for k in 0u64..7 { for i in 0u64..6 { t.push("2025-0${i + 1},shop$k,${20 + k * i},${25 + k}\n") } }
+    let a = reply(t, "line x=at y=v,plan each=shop")
+    assert !a.check.contains("small pictures") && a.check.contains("drew 14 lines")
+    assert closely(t, "line x=at y=v,plan each=shop").check.contains("7 small pictures are hard to compare")
+    assert !closely(t, "line x=at y=v color=shop").check.contains("small pictures")
+}
+
+test "the name of a chart stays when its trend is drawn over it, and the small print is made of sentences" {
+    let a = reply(swinging_months(5), "\"Use kept level\" \"Five years\"\nline x=at y=kwh \"Used each month\" \"kilowatt hours\"\npart \"Winter is high\"\nbar x=month(at) y=season(kwh)\nfoot \"Read by hand\"")
+    let s = a.views[0].scene
+    assert s.contains("\"t\":\"Used each month\"") && s.contains("kilowatt hours")
+    assert s.contains("Read by hand. Thin lines run from the lowest to the highest year.")
+}
+
+test "colours, a ramp or a focus somebody asks for win over the quiet years, and every line keeps its name" {
+    let t = in_pieces(9, true)
+    for more in [" 2016=red 2017=blue", " focus=2019", "\nstyle 2016=red", "\nstyle ramp=viridis"] {
+        let a = reply(t, "line x=month y=kwh color=year$more")
+        assert a.ok && !a.check.contains("the last, is in colour")
+        for y in ["2016", "2019", "2023"] { assert a.views[0].scene.contains("\"$y\"") }
+    }
+    assert reply(t, "line x=month y=kwh color=year focus=2019").check.contains("2019")
+    // Quiet or not, a line can be told from the others by its name.
+    let b = reply(t, "line x=month y=kwh color=year").views[0].scene
+    for i in 0u64..9 { assert b.contains("\"${2015 + i}\"") }
+}
+
+test "shops and machines with a number for a name are no years" {
+    let t = "month,shop,sold\n"
+    for s in [12u64, 27, 31, 40, 56, 63, 88] { for m in 1u64..13 { t.push("$m,$s,${100u64 + s + m * 3u64}\n") } }
+    let a = reply(t, "line x=month y=sold color=shop")
+    assert a.ok && !a.check.contains("is in colour") && !a.check.contains("draws the whole run") && !a.check.contains("row 8")
+    let u = "at,machine,load\n"
+    for d in 1u64..4 { for h in 0u64..24 { for k in 1u64..8 { u.push("2025-03-0$d ${pad2(h.to_i64())}:00,$k,${20u64 + k * 3u64 + h % 5u64}\n") } } }
+    let b = reply(u, "line x=hour(at) y=load color=machine")
+    assert b.ok && !b.check.contains("is in colour") && !b.check.contains("draws the whole run")
+}
+
+priv fn average_rise(a: str) -> str {
+    let k = a.split("12-month average: ")
+    if k.len() < 2 { return "none" }
+    let q = k[1].split("%")[0].split(", ")
+    q[q.len() - 1].clone()
+}
+
+test "missing months count as usual for their time in the average, and that is said" {
+    let t = "at,kwh\n"
+    let whole = "at,kwh\n"
+    for i in 0u64..72 {
+        let line = "${2015 + i / 12}-${pad2((i % 12 + 1).to_i64())},${std.f64.round(1000.0 * YEARLY[i % 12] * (1.0 + i.to_f64() * 0.005)).to_i64()}\n"
+        whole.push(line)
+        // Two winters are gone, the highest months of all.
+        if !(i >= 22 && i < 26 || i >= 58 && i < 61) { t.push(line) }
+    }
+    let (a, b) = (reply(t, "line x=at y=kwh").check, reply(whole, "line x=at y=kwh").check)
+    assert average_rise(a).starts_with("up ") && average_rise(a) == average_rise(b)
+    assert a.contains("7 of 72 readings are missing. The average counts each as usual for its time") && !b.contains("readings are missing")
+}
+
+test "one year alone is no trend without its season" {
+    let a = reply(swinging_months(1), "line x=at y=trend(kwh)")
+    assert a.ok && a.check.contains("the season still in it") && !a.views[0].scene.contains("% ")
+}

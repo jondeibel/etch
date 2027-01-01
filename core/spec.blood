@@ -2,7 +2,7 @@
 namespace core
 
 @derive(Copy, Eq, Show) pub enum Mark { Dot, Bar, Line, Area, Box, Cell, Arrow, Text, Rule, Path, Level }
-@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z, Lap, Level }
+@derive(Copy, Eq, Show) pub enum Key { X, Y, Color, Size, Label, By, Sort, In, Each, Focus, From, To, Play, Dx, Dy, T, Tip, Z, Lap, Level, Wide }
 @derive(Copy, Eq, Show) pub enum Place { Free, Pack, Layers, Web, Tree, Ring, Grid, Swarm, Map }
 @derive(Copy, Eq, Show) pub enum Pile { Auto, Stack, Group, Fill, Center, Mirror }
 @derive(Copy, Eq, Show) pub enum Op { Add, Sub, Mul, Div, Eq, Ne, Lt, Gt, Le, Ge, Has, And, Or }
@@ -10,6 +10,8 @@ namespace core
 pub enum Expr {
     Name(str)
     Quote(str)
+    /// Words between the columns of a text in braces, which name no column even when one is called so.
+    Words(str)
     Num(f64)
     /// A date, and the moment the day, month or year it names is over.
     When(f64, f64)
@@ -35,18 +37,33 @@ pub struct Layer {
     pub filter: Option<Expr> = .None
     pub tops: Vec<Top> = []
     pub quote: str = ""
+    /// The lines of the steps that changed this one, with the names each of them uses.
+    pub later: Vec<(u64, str)> = []
     /// The same words, when another line gave the picture its title.
     pub head: str = ""
+    /// What this chart is called and in what unit it measures, on a page that has a title of its own.
+    pub name: str = ""
+    pub unit: str = ""
+    /// `high=`: how many times as high as usual the picture is.
+    pub high: f64 = 0.0
+    /// `wide=.5`: how much of the place of its name a bar or a line takes. An amount is a channel instead.
+    pub wide: f64 = 0.0
+    /// Keys that were read as another one, to be told.
+    pub taken: Vec<str> = []
     pub polar: bool = false
     pub rail: bool = false
     pub down: Option<bool> = .None
     pub free: bool = false
     /// `canvas`: x and y are places in a drawing, on the same scale both ways and without axes.
     pub bare: bool = false
+    /// Asked for as an area, but of ranks, which have nothing to fill.
+    pub unfilled: bool = false
     /// A drawing by the look of its places, which nobody asked for by name.
     pub drew: bool = false
     /// `sharp`: a path goes straight from one whole number of `t` to the next.
     pub sharp: bool = false
+    /// The `<svg>` that a drawn piece is painted with.
+    pub own: str = ""
     pub kids: Vec<Layer>
     /// False when the line named no mark, as in a story step that only changes something.
     pub marked: bool = true
@@ -54,6 +71,8 @@ pub struct Layer {
     pub live: bool = false
     /// How the marks look: hatched, rounded, a colour of their own.
     pub wear: Wear = Wear {}
+    /// Colours for the whole picture that this line asks for, such as `ramp=white,teal`.
+    pub look: Vec<Tok> = []
     /// `floor=1..floors`: the line is drawn once for each, and the name can be used in its other keys.
     pub runs: Vec<Field> = []
     /// `polar=year` and `spiral=year`: how much of x goes once around.
@@ -74,8 +93,20 @@ pub struct Layer {
     pub hush: bool = false
     /// `bold` words.
     pub bold: bool = false
+    /// `table`: its rows are names with `column` lines beside them.
+    pub table: bool = false
+    /// `Won=teal`: names from the data that were given a colour on the line itself.
+    pub tints: Vec<(str, str)> = []
     /// `align=left`: on which side of its place a text begins.
     pub lean: str = ""
+    /// `at=`: the shapes of a drawing that its rows stand for, by their names. `fade` is how much of each shows, from the data.
+    pub on: Option<Expr> = .None
+    /// How full each shape is, or from where to where.
+    pub full: Option<Expr> = .None
+    pub full_to: Option<Expr> = .None
+    /// `full=area(…)` and `full=volume(…)`: the share is one of what the shape holds, not of its height.
+    pub held: str = ""
+    pub fade: Option<Expr> = .None
     /// A path that ends in an arrowhead.
     pub pointed: bool = false
     /// `moving`: something travels along the lines or links, more of it where they are wider; `moving=v` says how long that takes.
@@ -91,10 +122,26 @@ pub struct Layer {
     pub note: bool = false
     /// The words of a note, cut where a formula stands in them.
     pub words: Vec<Expr> = []
+    /// Further quotes on the line: a soft second line under a note, the name and the small print of a `stat`.
+    pub also: Vec<str> = []
+    pub more: Vec<Vec<Expr>> = []
+    /// `stat "…"`: a large figure over the picture.
+    pub stat: bool = false,
+    /// `column "…"`: a figure for every row of the picture, 1 to its right and 2 under its name.
+    pub col: u64 = 0
+    /// `column lowest` (1) and `column highest` (2) shade the winner down the column, `column bar` draws its figures as bars too.
+    pub best: u64 = 0
+    pub barred: bool = false
     /// What a note draws on the picture, such as `box` and `arrow`, the section it marks by its place on the axes, and the test for what its arrow goes to.
     pub drawn: Vec<str> = []
     pub span: Vec<Chan> = []
     pub goal: Option<Expr> = .None
+    /// Which rows the words of a note are about that stands at a place of its own in a drawing.
+    pub about: Option<Expr> = .None
+    /// `person(20) … dx=12`: how far from its place on a drawing an outline stands, in the numbers of the paper.
+    pub moved: Vec<Chan> = []
+    /// Rows at one place are drawn each for itself, as they stand beside each other on a shape.
+    pub apart: bool = false
 }
 
 /// What a note can draw around, over or beside what it is about, by any of its usual names.
@@ -113,8 +160,26 @@ pub fn markup(w: str) -> str {
 }
 
 /// One step of a story, written `> "caption" changes`. A fresh one starts from its own layers, any other from the picture before the steps.
-pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer>, pub notes: Vec<Layer> = [] }
-pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [], pub style: Style = Style.new(), pub shared: Vec<Layer> = [], pub notes: Vec<Layer> = [] }
+pub struct Shot { pub caption: str, pub fresh: bool, pub change: Option<Layer>, pub layers: Vec<Layer>, pub notes: Vec<Layer> = [],
+    /// Lines below it without a mark, such as `where year=2005`: they hold for this step, not for the whole picture.
+    pub own: Vec<Layer> = [] }
+pub struct Sheet { pub name: str, pub title: str, pub sub: str, pub text: str, pub layers: Vec<Layer>, pub shots: Vec<Shot> = [], pub style: Style = Style.new(), pub shared: Vec<Layer> = [], pub notes: Vec<Layer> = [],
+    /// Large figures over the picture, and small print under it.
+    pub stats: Vec<Layer> = [], pub columns: Vec<Layer> = [], pub foot: str = "",
+    /// Goes on the page of the picture before it, under it or beside what is above.
+    /// `step` numbers it and puts its words beside its picture.
+    pub part: bool = false, pub beside: bool = false, pub step: bool = false,
+    /// The colour of a step, and what it hands on to the next.
+    pub tint: str = "", pub gives: str = "",
+    /// A picture drawn by hand: where its `<svg>` was taken from, and the shapes in it.
+    /// `base` is what its words and braces are about when no line shows data.
+    pub art: str = "", pub drawing: Option<Art> = .None, pub base: Option<Layer> = .None,
+    /// `again` puts it on the last drawing, which is that of `goes_on`; `place` is what the reply calls it, and `asks` what it has to ask.
+    pub again: bool = false, pub goes_on: Option<u64> = .None, pub place: str = "", pub asks: str = "",
+    /// The drawing at each moment when it plays.
+    pub reel: Option<Reel> = .None,
+    /// Where it stands on the page and how much room it asks for.
+    pub seat: Seat = Seat {} }
 
 pub fn Layer.chan(l: Layer, k: Key) -> Option<view Chan> {
     for c in l.chans { if c.key == k { return .Some(c) } }
@@ -132,6 +197,10 @@ priv fn blank(b: u8) -> bool { b == 32 || b == 9 || b == 13 }
 
 pub fn upper(s: str) -> str { std.text.from_utf8_lossy([if b >= 97 && b <= 122 { b - 32 } else { b } for b in std.bytes.of_str(s)]) }
 
+/// The last six bytes, as in `, 2025`, or nothing where they begin inside a letter.
+priv fn last_six(t: str) -> str { if t.len() > 6 && t.is_char_boundary(t.len() - 6) { t[t.len() - 6..t.len()].clone() } else { "" } }
+/// With a capital in front, where the first letter is one of a to z.
+priv fn big_first(t: str) -> str { if t == "" || t.byte(0) >= 128 { t.clone() } else { "${upper(t[0..1])}${t[1..t.len()]}" } }
 pub fn lower(s: str) -> str {
     let out: Vec<u8> = Vec.with_capacity(s.len())
     for i in 0..s.len() {
@@ -164,10 +233,35 @@ priv fn wants_value(out: [Tok]) -> bool {
     // Back over `a,b,` to the sign the list belongs to.
     while k > 1 && out[k - 1].t == .Sym && out[k - 1].s == "," && out[k - 2].t != .Sym { k -= 2 }
     if k < 2 || out[k - 1].t != .Sym || !one_of(out[k - 1].s, ["=", "!=", "~"]) { return false }
+    // In `if(kind=Tea,`unit price`,0)` the comma ends the test.
+    if k < out.len() && opened_by(out) == "if" { return false }
     let key = lower(out[k - 2].s)
     if key == "focus" || key == "vs" { return true }
     if k > 2 && one_of(lower(out[k - 3].s), ["where", "and", "or", "not"]) { return true }
     key_of(key).is_none() && out.any({ q => q.t == .Word && lower(q.s) == "where" })
+}
+
+/// The word before the bracket that is still open.
+priv fn opened_by(out: [Tok]) -> str {
+    let deep: u64 = 0
+    let i = out.len()
+    while i > 0 {
+        i -= 1
+        if out[i].t != .Sym { continue }
+        if out[i].s == ")" { deep += 1 }
+        if out[i].s == "(" {
+            if deep == 0 { return if i > 0 && out[i - 1].t == .Word { lower(out[i - 1].s) } else { "" } }
+            deep -= 1
+        }
+    }
+    ""
+}
+
+/// `f4a261` and `fff` are colours, `add` and `123` can be the first word of a remark.
+priv fn sure_colour(h: str) -> bool {
+    let bs = std.bytes.of_str(h)
+    let digits = bs.count({ b => digit(b) })
+    digits > 0 && (digits < h.len() || h.len() >= 6) || h == "fff" || h == "ffffff"
 }
 
 /// `odd` holds names that aren't plain words; `values` holds such values from the data, so `where status=in-progress` needs no quotes.
@@ -184,7 +278,9 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
             while e < n && (digit(s.byte(e)) || (s.byte(e) >= 97 && s.byte(e) <= 102) || (s.byte(e) >= 65 && s.byte(e) <= 70)) { e += 1 }
             let whole = (e - i == 4 || e - i == 5 || e - i == 7 || e - i == 9) && (e == n || !wordy(s.byte(e)))
             let k = out.len()
-            if !whole || k == 0 || !(out[k - 1].t == .Sym && one_of(out[k - 1].s, ["=", ",", "(", ".."]) || out[k - 1].t == .Quote && out[k - 1].s.starts_with("#")) { break }
+            let given = k > 0 && (out[k - 1].t == .Sym && one_of(out[k - 1].s, ["=", ",", "(", ".."]) || out[k - 1].t == .Quote && out[k - 1].s.starts_with("#"))
+            // One that can't be a word or a number is a colour all the same, and then it's told that it lacks a key.
+            if !whole || k == 0 || !(given || sure_colour(lower(s[i + 1..e]))) { break }
             out.push(Tok { t: .Quote, s: s[i..e].clone(), n: 0.0, at: i })
             i = e
             continue
@@ -227,7 +323,19 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
         }
         if digit(b) || (b == 46 && i + 1 < n && digit(s.byte(i + 1))) {
             i = number_end(s, i)
-            let text = s[start..i].clone()
+            let day = s[start..i].clone()
+            if no_such_day(s, start, i, out) is .Some(t) { fail .Say { text: t } }
+            // `2025-11-18 14:25` is one moment, also without quotes.
+            if day.len() == 10 && date_like(day).is_some() {
+                let e = clock_after(s, i)
+                if e > i {
+                    let .Some(ms) = data.moment(s[start..e]) else { fail .Say { text: "`${s[start..e]}` is no time of a day; write one as in `$day 21:30`" } }
+                    out.push(Tok { t: .When, s: s[start..e].clone(), n: ms, at: start })
+                    i = e
+                    continue
+                }
+            }
+            let text = day
             // A clock time, `17:05` or `2:40:00`, reads as if it were in quotes.
             if i + 2 < n && s.byte(i) == 58 && digit(s.byte(i + 1)) && digit(s.byte(i + 2)) {
                 while i < n && (digit(s.byte(i)) || s.byte(i) == 58) { i += 1 }
@@ -270,6 +378,12 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
                 if c == 46 && i + 1 < n && (wordy(s.byte(i + 1)) || digit(s.byte(i + 1))) { i += 1; continue }
                 break
             }
+            // The unit price of the table sales is written sales.`unit price`.
+            if i + 2 < n && s.byte(i) == 46 && s.byte(i + 1) == 96 { if std.text.find_byte_from(s, i + 2, { c => c == 96 }) is .Some(e) {
+                out.push(Tok { t: .Word, s: "${s[start..i]}.${s[i + 2..e]}", n: 0.0, at: start })
+                i = e + 1
+                continue
+            } }
             out.push(Tok { t: .Word, s: s[start..i].clone(), n: 0.0, at: start })
             continue
         }
@@ -277,13 +391,32 @@ priv fn lex(s: str, odd: [str], values: [str]) -> Vec<Tok> fails { Fault } {
         if two == ".." || two == ">=" || two == "<=" || two == "!=" || two == "==" || two == "->" {
             out.push(Tok { t: .Sym, s: if two == "==" { "=" } else { two }, n: 0.0, at: start })
             i += 2
-            if i < n && s.byte(i) == 46 { i += 1 }
+            // A third dot is one too many, unless it begins a number that is written as the one before it: `.2...6`.
+            let short = i + 1 < n && digit(s.byte(i + 1)) && out.len() > 1 && out[out.len() - 2].t == .Num && out[out.len() - 2].s.starts_with(".")
+            if i < n && s.byte(i) == 46 && !short { i += 1 }
             continue
         }
         out.push(Tok { t: .Sym, s: s[i..i + 1].clone(), n: 0.0, at: start })
         i += 1
     }
     out
+}
+
+/// Past the time of day that follows a date at `from`, as ` 21:30`, ` 9:30 pm` or ` 21:30:15Z`; `from` when none does.
+priv fn clock_after(s: str, from: u64) -> u64 {
+    let n = s.len()
+    let i = from
+    while i < n && blank(s.byte(i)) { i += 1 }
+    let h = i
+    while i < n && digit(s.byte(i)) { i += 1 }
+    if h == from || i == h || i > h + 2 || i + 2 >= n || s.byte(i) != 58 || !digit(s.byte(i + 1)) || !digit(s.byte(i + 2)) { return from }
+    while i < n && (digit(s.byte(i)) || (i + 1 < n && (s.byte(i) == 58 || s.byte(i) == 46) && digit(s.byte(i + 1)))) { i += 1 }
+    let half = i
+    while half < n && blank(s.byte(half)) { half += 1 }
+    if half + 2 <= n && half + 2 == s.floor_char_boundary(half + 2) { if one_of(lower(s[half..half + 2]), ["am", "pm"]) && (half + 2 == n || !wordy(s.byte(half + 2))) { return half + 2 } }
+    if i < n && s.byte(i) == 90 && (i + 1 == n || !wordy(s.byte(i + 1))) { return i + 1 }
+    if i + 5 < n && (s.byte(i) == 43 || s.byte(i) == 45) && s.byte(i + 3) == 58 && [1u64, 2, 4, 5].all({ k => digit(s.byte(i + k)) }) { return i + 6 }
+    i
 }
 
 /// Past the digits of a number or date starting at `i`, leaving `..` alone.
@@ -317,6 +450,27 @@ priv fn number_end(s: str, from: u64) -> u64 {
     i
 }
 
+/// Why a number written like a date is none: `2024-13`, `2024-02-31`, and in a filter `2024-3`, which would be 2021.
+priv fn no_such_day(s: str, from: u64, to: u64, before: [Tok]) -> Option<str> {
+    let t = s[from..to]
+    let how = "write a day as 2026-03-20, a month as 2026-03, and a code in quotes"
+    if t.len() == 4 {
+        let after = before.len() > 0 && before[before.len() - 1].t == .Sym && one_of(before[before.len() - 1].s, ["=", "<", ">", "<=", ">=", "!=", ".."]) && before.any({ q => q.t == .Word && lower(q.s) == "where" })
+        if !after || to + 1 >= s.len() || s.byte(to) != 45 || !digit(s.byte(to + 1)) || to + 2 < s.len() && digit(s.byte(to + 2)) || !(t.starts_with("19") || t.starts_with("20")) { return .None }
+        return .Some("`$t-${s[to + 1..to + 2]}` is no date here; for that month write `$t-0${s[to + 1..to + 2]}`")
+    }
+    if t.len() != 7 && t.len() != 10 || t.byte(4) != 45 { return .None }
+    if t.len() == 10 && t.byte(7) != 45 { return .None }
+    let y = std.text.parse_i64(t[0..4]) ?? return .None
+    let m = std.text.parse_i64(t[5..7]) ?? return .None
+    if m < 1 || m > 12 { return .Some("`$t` is no date: there is no month $m; $how") }
+    if t.len() == 7 { return .None }
+    let d = std.text.parse_i64(t[8..10]) ?? return .None
+    let long = ((if m == 12 { ms_of(y + 1, 1, 1) } else { ms_of(y, m + 1, 1) }) - ms_of(y, m, 1)) / DAY
+    if d < 1 || d.to_f64() > long { return .Some("`$t` is no date: that month has ${plain(long)} days") }
+    .None
+}
+
 priv fn date_like(s: str) -> Option<f64> {
     if s.len() > 11 && s.byte(4) == 45 && s.byte(10) == 84 { return data.moment(s) }
     if s.len() != 7 && s.len() != 10 { return .None }
@@ -331,7 +485,8 @@ priv fn date_like(s: str) -> Option<f64> {
 pub enum Fault { Say { text: str } }
 
 /// Reads tokens left to right.
-pub struct Feed { pub toks: Vec<Tok>, pub i: u64, pub alone: bool = false, pub odd: Vec<str> = [] }
+/// `alone`: a comma ends a list of values. `worded`: it does so only before a number.
+pub struct Feed { pub toks: Vec<Tok>, pub i: u64, pub alone: bool = false, pub worded: bool = false, pub odd: Vec<str> = [] }
 pub fn Feed.done(f: Feed) -> bool { f.i >= f.toks.len() }
 pub fn Feed.is_sym(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Sym && f.toks[f.i].s == s }
 pub fn Feed.is_word(f: Feed, s: str) -> bool { f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == s }
@@ -350,13 +505,21 @@ priv fn call_name(s: str) -> str {
         "n" => "count"
         "distinct" => "unique"
         "nunique" => "unique"
+        "count_distinct" => "unique"
+        "countd" => "unique"
+        "n_unique" => "unique"
+        "std" => "sd"
+        "stdev" => "sd"
+        "stddev" => "sd"
         "percent" => "share"
         "pct" => "share"
         "cumsum" => "cum"
         "running" => "cum"
+        "cumulative" => "cum"
         "dow" => "weekday"
         "day_of_week" => "weekday"
-        "trend" => "fit"
+        "seasonal" => "season"
+        "seasonality" => "season"
         "log10" => "log"
         "atan2" => "atan"
         "ceiling" => "ceil"
@@ -370,7 +533,7 @@ priv fn call_name(s: str) -> str {
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "under", "above", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "trend", "season", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "name", "time", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "under", "above", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick", "once"]
 }
 
 /// Whether a brace opened after `from` is still open at `to` and is closed later on, with a formula in it.
@@ -383,14 +546,95 @@ priv fn in_open_brace(s: str, from: u64, to: u64) -> bool {
     false
 }
 
+/// `avg(x):.1f` as many write it: the formula, how many decimals, whether it is a share written in percent, and whether a plus stands before what is above zero, as in `:+.1f`.
+priv fn as_format(s: str) -> Option<(str, u64, bool, bool)> {
+    let k = s.len()
+    while k > 0 && s.byte(k - 1) != 58 { k -= 1 }
+    if k < 2 || k == s.len() { return .None }
+    let plus = k + 1 < s.len() && s.byte(k) == 43
+    let tail = s[if plus { k + 1 } else { k }..s.len()]
+    let last = tail.byte(tail.len() - 1)
+    if !(last == 102 || last == 100 || last == 37 || last == 44) || !std.bytes.of_str(tail[0..tail.len() - 1]).all({ b => b == 44 || b == 46 || b >= 48 && b <= 57 }) { return .None }
+    let deep: u64 = 0
+    if (try std.text.find(tail, ".")) is .Ok(i) { if i + 1 < tail.len() { let b = tail.byte(i + 1); if b >= 48 && b <= 57 { deep = (b - 48).to_u64() } } }
+    .Some((s[0..k - 1].trim().clone(), deep, last == 37, plus))
+}
 /// What stands between two braces: a column, or a formula such as `year(date)`.
-priv fn in_braces(s: str, odd: [str]) -> Expr fails { Fault } {
+priv fn in_braces(given: str, odd: [str]) -> Expr fails { Fault } {
+    let s = given.clone()
+    if as_format(s) is .Some(q) {
+        let e = in_braces(q.0, odd)?
+        let part = if q.2 { Expr.Two { op: .Mul, a: Box.new(move e), b: Box.new(Expr.Num(100.0)) } } else { move e }
+        let near = Expr.Call { f: "round", args: [part.clone(), Expr.Quote("${q.1}")] }
+        if q.3 { near = .Two { op: .Add, a: Box.new(Expr.Call { f: "if", args: [Expr.Two { op: .Gt, a: Box.new(move part), b: Box.new(Expr.Num(0.0)) }, Expr.Quote("+"), Expr.Quote("")] }), b: Box.new(near.clone()) } }
+        return if q.2 { Expr.Two { op: .Add, a: Box.new(move near), b: Box.new(Expr.Quote("%")) } } else { near }
+    }
+    // A name in backticks is that name, whatever is in it.
+    if s.len() > 2 && s.starts_with("`") && s.ends_with("`") && !s[1..s.len() - 1].contains("`") { return .Name(s[1..s.len() - 1].clone()) }
+    if s.contains(" where ") && !odd.any({ o => lower(o) == lower(s) }) { return only_where(s, odd)? }
     if odd.any({ o => lower(o) == lower(s) }) || !std.bytes.of_str(s).any({ b => b == 40 || b == 42 || b == 43 || b == 45 || b == 47 || b == 94 }) { return .Name(s.clone()) }
     let toks = lex(s, odd, [])?
     let f = Feed { toks: move toks, i: 0, odd: odd.to_vec() }
     let e = any_of(mut f)?
-    if !f.done() { fail .Say { text: "`{$s}` holds more than one value" } }
+    if !f.done() { fail .Say { text: "`{$s}` holds more than one value; a name of several words goes in backticks, as in `{max(`Unit price`)}`" } }
     e
+}
+/// `sum(v) where year=2025 - sum(v) where year=2024`: a test behind each figure belongs to that figure. Read so only where it can mean nothing else: one sign with a total behind it between two tests, and no sum in the last test, but for the `-1` that ends a change.
+priv fn tests_apart(toks: [Tok]) -> Option<Vec<Tok>> {
+    let (deep, tests, signs): (u64, Vec<u64>, Vec<u64>) = (0, [], [])
+    for i in 0..toks.len() {
+        let t = toks[i]
+        if t.t == .Sym && t.s == "(" { deep += 1; continue }
+        if t.t == .Sym && t.s == ")" { if deep == 0 { return .None }; deep -= 1; continue }
+        if deep > 0 { continue }
+        if t.t == .Word && lower(t.s) == "where" { if signs.len() != tests.len() { return .None }; tests.push(i); continue }
+        if t.t != .Sym || tests.len() == 0 || !one_of(t.s, ["+", "-", "*", "/"]) || i + 2 >= toks.len() { continue }
+        if toks[i + 1].t == .Word && is_agg(call_name(toks[i + 1].s)) && toks[i + 2].t == .Sym && toks[i + 2].s == "(" && signs.len() < tests.len() { signs.push(i) }
+    }
+    if tests.len() < 2 || signs.len() + 1 != tests.len() { return .None }
+    let all = toks.len()
+    let end = all
+    // Two signs between two tests leave open what goes with what.
+    let k: u64 = 0
+    deep = 0
+    for i in tests[0]..all {
+        let t = toks[i]
+        if t.t != .Sym { continue }
+        if t.s == "(" { deep += 1; continue }
+        if t.s == ")" { deep -= 1; continue }
+        if deep > 0 || !one_of(t.s, ["+", "-", "*", "/"]) || one_of(toks[i - 1].s, ["=", ">", "<", ">=", "<=", "!=", "("]) && toks[i - 1].t == .Sym { continue }
+        if k < signs.len() && i == signs[k] { k += 1; continue }
+        if tests.len() == 2 && toks[signs[0]].s == "/" && i + 2 == all && t.s == "-" && toks[i + 1].t == .Num && toks[i + 1].n == 1.0 { end = i; continue }
+        return .None
+    }
+    let out: Vec<Tok> = [sym("(")]
+    for i in 0..all {
+        if signs.contains(i) { out.push(sym(")")); out.push(toks[i].clone()); out.push(sym("(")); continue }
+        if i == end { out.push(sym(")")) }
+        out.push(toks[i].clone())
+    }
+    if end == all { out.push(sym(")")) }
+    .Some(out)
+}
+/// `{median(price) where kind=Tea}`: the figure over some of the rows.
+priv fn only_where(given: str, odd: [str]) -> Expr fails { Fault } {
+    let s = given.clone()
+    // `… where year=2025-1` at the end of a change takes one off the change, and is no month.
+    let ends = [p.len() for p in s.split(" where ")]
+    if ends.len() == 3 && s.contains("/") && s.len() > 7 && s.ends_with("-1") && s.byte(s.len() - 7) == 61 && std.bytes.of_str(s[s.len() - 6..s.len() - 2]).all({ b => digit(b) }) { s = "${s[0..s.len() - 2]} - 1" }
+    let toks = lex(s, odd, [])?
+    if tests_apart(toks) is .Some(q) { toks = move q }
+    let f = Feed { toks: move toks, i: 0, odd: odd.to_vec() }
+    let e = try { any_of(mut f)? } catch { Fault.Say { text: why } => { if s.contains("(") { fail .Say { text: why } }; return .Name(s.clone()) } }
+    if f.done() && s.contains("(") { return e }
+    // Words with a "where" in them are no formula.
+    if !f.is_word("where") { if s.contains("(") { fail .Say { text: "`{$s}` holds more than one value; a name of several words goes in backticks, as in `{max(`Unit price`)}`" } }; return .Name(s.clone()) }
+    f.i += 1
+    let passes = whole_words(any_of(mut f)?, odd)
+    if !f.done() && s.contains(" in top ") { fail .Say { text: "in `{$s}` a figure can't rank anything itself; `{${[p.trim().clone() for p in s.split(" where ")][0]} where shown}` goes over the rows that the picture's own `top` shows" } }
+    if !f.done() && f.toks.count({ t => t.t == .Word && lower(t.s) == "where" }) > 1 { fail .Say { text: "in `{$s}` it isn't clear which figure each test is for; put it inside the brackets of its own figure, as in `{sum(V where KIND=A)/sum(V where KIND=B)-1}`" } }
+    if !f.done() { fail .Say { text: "in `{$s}` the test after `where` goes on too long; write it as in `{median(price) where kind=\"Green tea\"}`, with quotes around a value of several words" } }
+    Expr.Call { f: "among", args: [e, passes] }
 }
 
 /// A note as it was read, once its words and keys are ones it can have.
@@ -410,7 +654,13 @@ priv fn as_note(move l: Layer, odd: [str], step: bool) -> Layer fails { Fault } 
         if c.key == .By && (c.vals.len() != 1 || c.to.is_some()) { fail .Say { text: "`by=` takes one column on a `note`" } }
     }
     if l.wear.words.len() > 0 || l.wear.round >= 0.0 || l.wear.thick > 0.0 || l.wear.to != "" { fail .Say { text: "of looks a `note` takes only a colour, such as `color=crimson`" } }
-    if l.quote != "" { l.words = said_parts(l.quote, odd)? }
+    if l.quote != "" { l.words = said_parts(with_bold(l.quote), odd)? }
+    for t in l.also { l.more.push(said_parts(with_bold(t), odd)?) }
+    if l.stat {
+        if l.col > 0 { if l.words.len() == 0 { fail .Say { text: "a `column` is a figure for every row with its heading: `column \"{sum(sales)}\" \"Sales\"`" } }; if l.has(.By) { fail .Say { text: "a `column` has one figure for each row by itself; leave `by=` out" } }; if l.drawn.len() > 0 || l.span.len() > 0 || l.goal.is_some() { fail .Say { text: "a `column` stands beside the rows and draws nothing in the picture; it takes words, `where` and a colour" } }; return l }
+        if l.words.len() == 0 { fail .Say { text: "a `stat` is a large figure with its name: `stat \"{avg(price)}\" \"Average price\" where …`" } }
+        if l.drawn.len() > 0 || l.span.len() > 0 || l.goal.is_some() { fail .Say { text: "a `stat` stands over the picture and draws nothing in it; it takes words, `where`, `by=` and `color=`" } }
+    }
     if !step && l.words.len() == 0 && !l.has(.By) && l.drawn.len() == 0 { fail .Say { text: "a `note` needs words: `note \"What was found\" where COLUMN=VALUE`" } }
     l
 }
@@ -429,18 +679,21 @@ priv fn said_parts(s: str, odd: [str]) -> Vec<Expr> fails { Fault } {
     all
 }
 
+/// Words that could be taken for a column's name are kept from it.
+priv fn between_columns(t: str) -> Expr { if t.trim() == t && std.bytes.of_str(t).any({ b => wordy(b) || digit(b) }) { .Words(t.clone()) } else { .Quote(t.clone()) } }
 /// `"{name} ({type})"` is the text with each column's value put in. Braces that don't close stay as they are.
-priv fn filled(s: str, odd: [str]) -> Expr fails { Fault } {
+priv fn filled(given: str, odd: [str]) -> Expr fails { Fault } {
+    let s = with_bold(given)
     let all: Vec<Expr> = []
     let parts: Vec<str> = [p.clone() for p in s.split("{")]
-    if parts[0] != "" { all.push(.Quote(parts[0].clone())) }
+    if parts[0] != "" { all.push(between_columns(parts[0])) }
     for i in 1..parts.len() {
         let two: Vec<str> = [p.clone() for p in parts[i].split("}")]
         if two.len() != 2 || two[0].trim() == "" { return .Quote(s.clone()) }
         // Text between two columns, or two amounts would be added up.
         if i == 2 && all.len() == 1 { all.push(.Quote("")) }
         all.push(in_braces(two[0].trim(), odd)?)
-        if two[1] != "" { all.push(.Quote(two[1].clone())) }
+        if two[1] != "" { all.push(between_columns(two[1])) }
     }
     let out = all[0].clone()
     for i in 1..all.len() { out = .Two { op: .Add, a: Box.new(out.clone()), b: Box.new(all[i].clone()) } }
@@ -454,7 +707,7 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
     let n = f.toks[f.i].n
     f.i += 1
     match t {
-        .Quote => if s.contains("{") { filled(s, f.odd)? } else { .Quote(s) }
+        .Quote => if s.contains("{") { filled(s, f.odd)? } else { .Quote(with_bold(s)) }
         .Num => if s.ends_with("%") { Expr.Call { f: "pct", args: [.Num(n)] } } else { .Num(n) }
         .When => .When(n, if data.whole(s) is .Some(w) { w.1 } else { n })
         .Word => {
@@ -464,27 +717,43 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
                 fail .Say { text: "no function `$s`. ${nearest(name, call_names())}Functions: ${std.text.join(call_names(), " ")}" }
             }
             f.i += 1
+            // `count(distinct town)`, as in SQL.
+            if name == "count" && f.is_word("distinct") && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t == .Word && lower(f.toks[f.i + 1].s) != "where" { f.i += 1; name = "unique" }
             let args: Vec<Expr> = []
             // In `if(sex=1,Men,Women)` the commas part the three pieces; a list of values needs brackets there.
-            let was = f.alone
+            let (was, had) = (f.alone, f.worded)
             f.alone = name == "if"
+            f.worded = false
+            let some: Option<Expr> = .None
             while !f.eat(")") {
                 if f.done() { fail .Say { text: "`$s(` is never closed" } }
+                // `count(where town=Hill)`
+                if args.len() == 0 && at_test(f) && is_agg(name) { let t = test_here(mut f, name)?; some = .Some(t); continue }
                 let a = any_of(mut f)?
                 // `sum(Jan..Dec)` adds up a run of columns.
                 if f.eat("..") { a = .Call { f: "..", args: [move a, any_of(mut f)?] } }
+                // `sum(visits where town=Hill)/sum(visits)`: the test holds for what it stands behind and for nothing else.
+                if at_test(f) { let t = test_here(mut f, name)?; if is_agg(name) { some = .Some(t) } else { a = .Call { f: "among", args: [move a, t] } } }
                 args.push(move a)
                 f.eat(",")
             }
             f.alone = was
+            f.worded = had
+            if some is .Some(t) { return .Call { f: "among", args: [Expr.Call { f: name, args }, t] } }
             if name == "if" { return choice(args) }
             // Each `rand()` on a line throws its own dice, and the same ones every time the picture is drawn.
             if name == "rand" && args.len() == 0 { return .Call { f: "dice", args: [.Num((f.i + f.toks.len() * 131).to_f64())] } }
+            // `bin(time,6 hours)` is one width in two words.
+            if name == "bin" && args.len() == 3 { if args[1] is .Num(many) { if args[2] is .Name(unit) { args = [args[0].clone(), Expr.Quote("${plain(many)} $unit")] } } }
             .Call { f: name, args }
         }
         .Sym => {
             if s == "(" {
+                let was = f.alone
+                f.alone = false
                 let e = any_of(mut f)?
+                if at_test(f) { let t = test_here(mut f, "")?; e = .Call { f: "among", args: [move e, t] } }
+                f.alone = was
                 if !f.eat(")") { fail .Say { text: "a `(` is never closed" } }
                 return e
             }
@@ -494,6 +763,33 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
         }
     }
 }
+
+/// Whether a `where` with a test behind it comes next. A column may be called so too.
+priv fn at_test(f: Feed) -> bool {
+    // `sum(n if year=2025)` says the same.
+    if f.is_word("if") && f.i > 0 && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t == .Word && f.toks[f.i - 1].t != .Sym { return true }
+    f.is_word("where") && f.i + 1 < f.toks.len() && !(f.toks[f.i + 1].t == .Sym && (one_of(f.toks[f.i + 1].s, [")", ",", "=", "]", "*", "/", "+", "<", ">", "<=", ">=", "!=", "-"])))
+}
+/// The test behind a `where` inside the brackets of `name`. In `round(sum(x) where a=b,1)` the number is what `round` takes next, and a word there is another value.
+priv fn test_here(mut f: Feed, name: str) -> Expr fails { Fault } {
+    f.i += 1
+    let (was, had) = (f.alone, f.worded)
+    f.alone = name != "" && !is_agg(name)
+    f.worded = one_of(name, ["round", "abs", "floor", "ceil", "sqrt"])
+    let t = whole_words(any_of(mut f)?, f.odd)
+    f.alone = was
+    f.worded = had
+    // Another word here would be lost: `kind!=Hot soup` is not every kind but `Hot`.
+    if at_test(f) { fail .Say { text: "two figures with a test each need brackets of their own: `(sum(V where KIND=A)-sum(V where KIND=B))/sum(V where KIND=B)`" } }
+    if !f.done() && f.toks[f.i].t != .Sym { fail .Say { text: "`${f.toks[f.i].s}` stands behind the test of the `where`; a value of several words goes in quotes, as in `where town=\"Old Town\"`" } }
+    if name == "round" && f.is_sym(",") && f.i + 1 < f.toks.len() {
+        let next = f.toks[f.i + 1]
+        let last = last_value(t)
+        if next.t != .Quote && (next.t != .Num || last is .Num(_)) { fail .Say { text: "in `round(… where …,${next.s})` it isn't clear whether `${next.s}` is another value or how many decimals; write the test inside the brackets of its own total, as in `x=round(sum(V where COLUMN=VALUE),1)`, and several values as `=(A,B)`" } }
+    }
+    t
+}
+priv fn last_value(e: Expr) -> Expr { if e is .Two { a: _, b, .. } { last_value(b.view()) } else { e.clone() } }
 
 /// `if(a, x, b, y, z)` reads as if, else if, else; without an else the rest is left blank.
 priv fn choice(args: Vec<Expr>) -> Expr {
@@ -560,13 +856,15 @@ priv fn compare(mut f: Feed) -> Expr fails { Fault } {
     }
     let .Some(o) = op else { return a }
     f.i += 1
+    // `month(date)>2024-03` names a month of one year, so it is about the date itself.
+    if a is .Call { f: g, args: q } { if g == "month" && q.len() == 1 && !f.done() && f.toks[f.i].t == .When { if data.whole(f.toks[f.i].s) is .Some(w) { let days = (w.1 - w.0) / DAY; if days > 27.0 && days < 32.0 { a = q[0].clone() } } } }
     // `day=2026-10..2026-11`: from one to the other, both included.
     if o == .Eq && !f.is_sym("(") && !f.is_sym("[") {
         let at = f.i
         let low = plus(mut f)?
         if f.eat("..") {
             let high = plus(mut f)?
-            if low is .Name(_) || high is .Name(_) { fail .Say { text: "`..` in a filter needs numbers or dates on both sides; list the names instead, as `=A,B`" } }
+            if (low is .Name(_) || high is .Name(_)) && !(calendar_word(low) && calendar_word(high)) { fail .Say { text: "`..` in a filter needs numbers or dates on both sides; list the names instead, as `=A,B`" } }
             return .Two { op: .And, a: Box.new(Expr.Two { op: .Ge, a: Box.new(a.clone()), b: Box.new(move low) }), b: Box.new(Expr.Two { op: .Le, a: Box.new(move a), b: Box.new(move high) }) }
         }
         f.i = at
@@ -578,18 +876,28 @@ priv fn compare(mut f: Feed) -> Expr fails { Fault } {
         let all = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }
         // `region=EU,US`: another value follows unless the comma leads to the next `key=`.
         // `path~cart|pay` lists them too.
-        while ((!f.alone && f.is_sym(",")) || f.is_sym("|")) && (o == .Eq || o == .Ne || o == .Has) && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t != .Sym && !(f.i + 2 < f.toks.len() && one_of(f.toks[f.i + 2].s, ["=", "!=", "<", ">", "<=", ">="])) {
+        while (((!f.alone || f.worded && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t != .Num) && f.is_sym(",")) || f.is_sym("|")) && (o == .Eq || o == .Ne || o == .Has) && f.i + 1 < f.toks.len() && f.toks[f.i + 1].t != .Sym && !(f.i + 2 < f.toks.len() && one_of(f.toks[f.i + 2].s, ["=", "!=", "<", ">", "<=", ">="])) {
             f.i += 1
             all = .Two { op: join, a: Box.new(move all), b: Box.new(Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }) }
         }
         return all
     }
+    // `a>(b+c)/2` and `a>(max(x) where kind=Tea)` have a formula in the brackets and no list.
+    if f.is_sym("(") {
+        let at = f.i
+        let what = try { plus(mut f)? } catch { Fault.Say { .. } => { f.i = at; Expr.Num(0.0) } }
+        if is_test(what) { f.i = at }
+        if f.i > at { return .Two { op: o, a: Box.new(a.clone()), b: Box.new(move what) } }
+    }
     f.i += 1
     let out: Option<Expr> = .None
     while !(f.eat(")") || f.eat("]")) {
         if f.done() { fail .Say { text: "a list is never closed" } }
-        let one = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(plus(mut f)?) }
-        f.eat(",")
+        let what = plus(mut f)?
+        // `kind=(Hot soup, Tea)`: words without a comma between them are one value.
+        while what is .Name(w) && !f.done() && f.toks[f.i].t == .Word && !f.is_word("or") && !f.is_word("and") { let next = f.toks[f.i].s.clone(); f.i += 1; what = .Name("$w $next") }
+        let one = Expr.Two { op: o, a: Box.new(a.clone()), b: Box.new(move what) }
+        if !f.eat(",") && !f.eat("or") { f.eat("and") }
         out = match move out { .Some(p) => .Some(.Two { op: join, a: Box.new(move p), b: Box.new(move one) }), .None => .Some(move one) }
     }
     let .Some(all) = move out else { fail .Say { text: "an empty list matches nothing" } }
@@ -756,29 +1064,58 @@ priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
     Chan { key, vals, to, down }
 }
 
+/// How many words after `column` say how it looks: `left`, `lowest`, `highest`, `bar`.
+pub fn column_words(toks: [Tok], from: u64) -> u64 {
+    let n: u64 = 0
+    while from + n < toks.len() && toks[from + n].t == .Word && column_word(lower(toks[from + n].s)) { n += 1 }
+    n
+}
+priv fn column_word(w: str) -> bool { one_of(w, ["left", "right", "lowest", "smallest", "least", "min", "highest", "largest", "most", "max", "bar", "bars"]) }
+
 /// `note "…"` or `calls note "…"`.
 pub fn starts_note(toks: [Tok], sets: [str]) -> bool {
-    let at: u64 = if toks.len() > 1 && toks[0].t != .Sym && lower(toks[0].s) != "note" && set_of(toks[0].s, sets).is_some() { 1 } else { 0 }
-    if at >= toks.len() || toks[at].t != .Word || lower(toks[at].s) != "note" { return false }
+    let at: u64 = if toks.len() > 1 && toks[0].t != .Sym && !one_of(lower(toks[0].s), ["note", "stat", "column"]) && set_of(toks[0].s, sets).is_some() { 1 } else { 0 }
+    if at >= toks.len() || toks[at].t != .Word { return false }
+    // `note red "…"` and `stat red "…"` say their colour first.
+    let hued = at + 2 < toks.len() && toks[at + 1].t == .Word && toks[at + 2].t == .Quote && colour_of(toks[at + 1].s).is_some()
+    if lower(toks[at].s) == "column" { let q = at + 1 + column_words(toks, at + 1); if q > at + 1 { return q < toks.len() && (toks[q].t == .Quote || q + 1 < toks.len() && toks[q + 1].t == .Quote && colour_of(toks[q].s).is_some()) } }
+    if one_of(lower(toks[at].s), ["stat", "column"]) { return hued || at + 1 < toks.len() && toks[at + 1].t == .Quote }
+    if lower(toks[at].s) != "note" { return false }
+    if hued { return true }
     at + 1 == toks.len() || toks[at + 1].t == .Quote || one_of(lower(toks[at + 1].s), ["where", "top"]) || toks[at + 1].t == .Word && markup(lower(toks[at + 1].s)) != "" || at + 2 < toks.len() && toks[at + 2].s == "=" && toks[at + 1].t == .Word
 }
 
-priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose: bool) -> Layer fails { Fault } {
+/// Words for a colour that aren't a key, so `fill=red` is told what to write and isn't taken for something called "fill".
+priv fn means_fill(w: str) -> bool { one_of(w, ["fill", "stroke", "border", "tint", "background", "paper"]) }
+priv fn like_colour(w: str) -> bool { means_fill(w) || nearest(w, ["color", "colour"]) != "" }
+
+priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose: bool, in_step: bool = false) -> Layer fails { Fault } {
     let l = Layer { at, depth, chans: [], kids: [] }
     let turn: Option<Field> = .None
     let strides: Vec<(Key, Expr)> = []
     let marked = false
+    let on_shapes = Vec.from_fn(f.toks.len(), { i => at_key(f.toks, i) && lower(f.toks[i].s) == "at" }).any({ q => q })
     // `lines bar x=…` where the data has a set called `lines`.
     if f.i == 0 && f.toks.len() > 1 && (f.toks[0].t == .Word || f.toks[0].t == .Quote) && f.toks[1].t == .Word && mark_of(lower(f.toks[1].s)).is_some() { if set_of(f.toks[0].s, sets) is .Some(k) { l.set = .Some(k); f.i = 1 } }
-    if starts_note(f.toks, sets) { l.note = true; marked = true; f.i = if lower(f.toks[0].s) == "note" { 1 } else { l.set = set_of(f.toks[0].s, sets); 2 } }
+    if starts_note(f.toks, sets) { l.note = true; marked = true; f.i = if one_of(lower(f.toks[0].s), ["note", "stat", "column"]) { 1 } else { l.set = set_of(f.toks[0].s, sets); 2 }; let head = lower(f.toks[f.i - 1].s); l.stat = head != "note"; if head == "column" { l.col = 1; for _ in 0..column_words(f.toks, f.i) { let q = lower(f.toks[f.i].s); if q == "left" { l.col = 2 } else if one_of(q, ["bar", "bars"]) { l.barred = true } else if one_of(q, ["lowest", "smallest", "least", "min"]) { l.best = 1 } else if q != "right" { l.best = 2 }; f.i += 1 } } }
     while !f.done() {
+        if f.toks[f.i].s == OWN_WORD && f.i + 1 < f.toks.len() { l.own = f.toks[f.i + 1].s.clone(); f.i += 2; continue }
         let t = f.toks[f.i].t
         let raw = f.toks[f.i].s.clone()
         let w = lower(raw)
         let next_eq = f.i + 1 < f.toks.len() && f.toks[f.i + 1].t == .Sym && f.toks[f.i + 1].s == "="
+        // `color=route "River Road"=green` for a name of more than one word, and `color=year 2026=green` for one that is a number.
+        if (t == .Quote || t == .Num) && next_eq && l.has(.Color) && f.i + 2 < f.toks.len() { if name_tint(f.toks[f.i + 2].s) is .Some(c) { l.tints.push((raw, c)); f.i += 3; if f.is_sym(",") { f.i += 1 }; continue } }
         if t == .Quote {
             // `text "{town}: {rain}" x= y=` is a label for each row, a sentence without braces a note.
-            if raw.contains("{") && l.mark == .Text && !l.has(.Label) { l.chans.push(Chan { key: .Label, vals: [filled(raw, f.odd)?], to: .None, down: false }) } else { l.quote = raw }
+            // A colour nobody gave a key would end up as the title.
+            if raw.starts_with("#") && l.mark != .Text { if colour_of(raw) is .Some(c) {
+                if !l.note || l.wear.tint != "" { fail .Say { text: "`$raw` has no key; write `color=$raw`, or `ramp=white,$raw` for a run of colours" } }
+                l.wear.tint = c
+                f.i += 1
+                continue
+            } }
+            if raw.contains("{") && l.mark == .Text && !l.has(.Label) { l.chans.push(Chan { key: .Label, vals: [filled(raw, f.odd)?], to: .None, down: false }) } else { if l.quote != "" && (l.note || l.mark != .Text && l.mark != .Rule) { l.also.push(raw) } else { l.quote = raw } }
             f.i += 1
             continue
         }
@@ -805,6 +1142,58 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
                 }
                 f.i = from
             }
+            if w == "at" && later_key(mut f, w, l, names) {
+                if l.on.is_some() { fail .Say { text: "`at=` is given twice" } }
+                f.i += 2
+                l.on = .Some(shape_named(mut f, names)?)
+                continue
+            }
+            if one_of(w, ["opacity", "alpha", "fade"]) && on_shapes && l.fade.is_none() && !lone_number(f.toks, f.i + 2) { f.i += 2; l.fade = .Some(plus(mut f)?); continue }
+            if w == "full" && later_key(mut f, w, l, names) {
+                if !on_shapes { fail .Say { text: "`full=` fills the shapes of a drawing, so the line needs `at=`, the column that names them" } }
+                if l.full.is_some() { fail .Say { text: "`full=` is given twice" } }
+                f.i += 2
+                l.held = held_word(mut f)
+                l.full = .Some(plus(mut f)?)
+                if f.eat("..") {
+                    let too = held_word(mut f)
+                    if too != l.held { let w = if l.held == "" { too } else { l.held }; fail .Say { text: "both ends of a band are shares of the same, as in `full=$w(.2)..$w(.6)`" } }
+                    l.full_to = .Some(plus(mut f)?)
+                }
+                if f.is_sym(",") { fail .Say { text: "`full=` takes one share for each shape, or a band such as `.2...6`" } }
+                continue
+            }
+            if w == "shift dx" || w == "shift dy" {
+                let k: Key = if w == "shift dx" { .Dx } else { .Dy }
+                f.i += 2
+                let c = chan(mut f, k)?
+                if l.moved.any({ q => q.key == k }) { fail .Say { text: "`${key_word(k)}=` is given twice" } }
+                l.moved.push(move c)
+                continue
+            }
+            // A height that is one plain number says how high the picture is; heights in the picture come from the data.
+            if w == "high" && later_key(mut f, w, l, names) || w == "height" && !on_shapes && lone_number(f.toks, f.i + 2) && !f.toks.any({ t => t.t == .Word && one_of(lower(t.s), ["z", "lift", "canvas"]) }) {
+                f.i += 2
+                let .Some(k) = plain_num(plus(mut f)?) else { fail .Say { text: HIGH_SAYS } }
+                if !(k > 0.0) || k > 4.0 { fail .Say { text: HIGH_SAYS } }
+                if l.high > 0.0 { fail .Say { text: "`high=` is given twice" } }
+                l.high = k
+                if w != "high" { l.taken.push("`$w=` as `high=`") }
+                continue
+            }
+            if w == "wide" && later_key(mut f, w, l, names) {
+                f.i += 2
+                if l.wide > 0.0 || l.has(.Wide) { fail .Say { text: "`wide=` is given twice" } }
+                let e = plus(mut f)?
+                if f.is_sym(",") || f.is_sym("..") { fail .Say { text: "`wide=` takes one value: a share of the bar's place, such as `.5`, or an amount, such as `sum(sales)`" } }
+                if plain_num(e) is .Some(k) {
+                    if k > 1.0 { fail .Say { text: "`wide=${number(k)}` would be ${number(k)} times the place a bar has. It is a share of that, such as `.5`; for pixels write `thick=${number(k)}`" } }
+                    if !(k > 0.0) { fail .Say { text: "`wide=` is above 0, up to 1 for the whole place" } }
+                    l.wide = k
+                } else { l.chans.push(Chan { key: .Wide, vals: [move e], to: .None, down: false }) }
+                continue
+            }
+            if one_of(w, COMING) && later_key(mut f, w, l, names) { fail .Say { text: coming_yet("$raw=") } }
             if w == "vs" || w == "versus" {
                 f.i += 2
                 if l.vs.is_some() { fail .Say { text: "`vs=` is given twice" } }
@@ -850,8 +1239,16 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             }
             if w == "polar" || w == "spiral" { f.i += 2; l.wind = .Some(wind_of(w == "spiral", plus(mut f)?)?); continue }
             if wear_key(f.toks, mut f.i, mut l.wear)? { continue }
+            // `color=heat ramp=white,red` on the line itself is the look of the picture.
+            if one_of(w, ["ramp", "poles", "colors", "colours", "palette"]) && f.i + 2 < f.toks.len() {
+                let i = f.i + 2
+                let own = colours_at(f.toks, mut i, w)?
+                if !l.has(.Color) && own.len() == 1 && !one_of(w, ["ramp", "poles"]) { l.wear.tint = own[0].clone() } else { for q in f.toks[f.i..i] { l.look.push(q.clone()) } }
+                f.i = i
+                continue
+            }
             // `floor=1..floors` for a name the line uses itself draws it once for each.
-            if w != "top" && f.toks.count({ q => q.t != .Sym && (lower(q.s) == w || q.t == .Quote && lower(q.s).contains("{$w}")) }) > 1 {
+            if w != "top" && named_elsewhere(f.toks, w) {
                 let from = f.i
                 f.i += 2
                 let run = read_field(mut f, raw)?
@@ -861,19 +1258,38 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             if w == "top" { f.i += 2 } else {
                 if w == "level" || w == "smooth" { fail .Say { text: "`$w=` is for contours, which `path` draws as lines and `shape` as filled bands: `shape x=A y=B level=count()`" } }
                 let keys: Vec<str> = ["x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play", "dx", "dy", "t", "tip", "z", "align", "moving", "vs"]
+                // The colour of one of the panels: `each=state Lost=red`.
+                if f.i + 2 < f.toks.len() && !l.has(.Color) && l.has(.Each) && !f.toks.any({ q => lower(q.s) == "color" }) && nearest(w, keys) == "" && name_tint(f.toks[f.i + 2].s) is .Some(_) {
+                    let own: Option<Chan> = .None
+                    for q in l.chans { if q.key == .Each { own = .Some(q.clone()) } }
+                    if own is .Some(q) { l.chans.push(Chan { key: .Color, vals: q.vals.clone(), to: .None, down: false }) }
+                }
+                // `color=state Won=teal Lost=grey`, as a `style` line says it.
+                if f.i + 2 < f.toks.len() && l.has(.Color) && (raw != w || !keys.contains(w)) && !means_fill(w) { if name_tint(f.toks[f.i + 2].s) is .Some(c) { l.tints.push((raw, c)); f.i += 3; if f.is_sym(",") { f.i += 1 }; continue } }
+                if !like_colour(w) && f.i + 2 < f.toks.len() && !l.has(.Color) && name_tint(f.toks[f.i + 2].s).is_some() { fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}To give one name its colour, say first what is coloured: `color=COLUMN $raw=${f.toks[f.i + 2].s}`" } }
                 fail .Say { text: "no key `$raw=`. ${nearest(w, keys)}Keys: ${std.text.join(keys, " ")}" }
             }
         } else { f.i += 1 }
         if l.note && !next_eq {
             let m = markup(w)
             if m != "" { if !l.drawn.contains(m) { l.drawn.push(m) }; continue }
+            if l.wear.tint == "" && w != "to" { if colour_of(w) is .Some(hex) { l.wear.tint = hex; continue } }
             if w == "to" {
                 if l.goal.is_some() { fail .Say { text: "a `note` goes `to` one thing" } }
                 l.goal = .Some(any_of(mut f)?)
                 continue
             }
         }
-        if w == "where" { let more = any_of(mut f)?; l.filter = .Some(both(l.filter, more)); continue }
+        if w == "where" && f.i < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i].s) == "all" && !names.any({ q => lower(q) == "all" }) && (f.i + 1 >= f.toks.len() || f.toks[f.i + 1].t != .Sym && !(f.toks[f.i + 1].t == .Word && lower(f.toks[f.i + 1].s) == "and")) { f.i += 1; l.filter = .Some(both(l.filter, .Two { op: .Eq, a: Box.new(.Num(1.0)), b: Box.new(.Num(1.0)) })); continue }
+        // `where town in top 5 town by sum(n)` asks for the top five.
+        if w == "where" && f.i + 3 < f.toks.len() && f.toks[f.i].t == .Word && lower(f.toks[f.i + 1].s) == "in" && lower(f.toks[f.i + 2].s) == "top" && f.toks[f.i + 3].t == .Num {
+            let col = f.toks[f.i].clone()
+            f.i += 2
+            // Without a column behind the number it is the one before `in`.
+            if f.i + 2 >= f.toks.len() || f.toks[f.i + 2].t != .Word || f.toks[f.i + 2].s == "by" { let _ = try f.toks.insert(f.i + 2, move col) }
+            continue
+        }
+        if w == "where" { let more = whole_words(any_of(mut f)?, [lower(q) for q in names]); l.filter = .Some(both(l.filter, more)); continue }
         if w == "top" {
             if f.done() || f.toks[f.i].t != .Num { fail .Say { text: "`top` needs a number: `top 10 by VALUE`" } }
             let cut = Top { n: std.num.max(f.toks[f.i].n, 1.0).to_u64(), of: .None, by: .None }
@@ -895,6 +1311,8 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             marked = true
             continue
         }
+        // Names with `column` lines beside them, and nothing drawn.
+        if w == "table" && !marked && set_of(raw, sets).is_none() { l.table = true; l.mark = .Dot; marked = true; continue }
         let look = feel(w)
         if look != "" && set_of(raw, sets).is_none() { if !l.wear.words.contains(look) { l.wear.words.push(look) }; continue }
         let hit = true
@@ -949,7 +1367,21 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
         for s in sets { all.push(s.clone()) }
         if w == "style" { fail .Say { text: "`style` has a line of its own above the marks; one mark's own look is just more words on its line, such as `thick=4 glow`" } }
         if w == "set" || w == "def" { fail .Say { text: "`$w` has a line of its own" } }
-        fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule path" }
+        if w == "limit" { fail .Say { text: "don't know `$raw`: `top 5` keeps the largest five, `top 5 NAME by sum(VALUE)` the five largest names" } }
+        fail .Say { text: "don't know `$raw`. ${nearest(w, all)}Sets here: ${std.text.join(sets.to_vec(), ", ")}. Marks: dot bar line area box cell arrow text rule path, and `table`" }
+    }
+    if l.table {
+        if !l.has(.Y) || l.chans.any({ c => c.key == .Y && (c.vals.len() != 1 || c.to.is_some()) }) { fail .Say { text: "a `table` needs `y=NAME` for its rows; its figures are `column` lines under it, such as `column \"{sum(sales)}\" \"Sales\"`" } }
+        for c in l.chans { if c.key != .Y && c.key != .Sort { fail .Say { text: "a `table` has only `y=NAME` and `sort=`; each figure is a `column` line under it, such as `column \"{sum(sales)}\" \"Sales\"`" } } }
+    }
+    if l.wear.tint != "" && marked && !l.note { if l.chan(.Color) is .Some(c) { fail .Say { text: "one colour for all of them and `color=${expr_text(c.vals[0])}` don't go together; leave one of the two out" } } }
+    if l.look.len() > 0 && marked && !l.has(.Color) && !l.has(.Level) && l.mark != .Cell { fail .Say { text: "`${l.look[0].s}=` has nothing to colour here; say what is coloured with `color=COLUMN`, or write `color=teal` for one colour" } }
+    if marked && (l.wide > 0.0 || l.has(.Wide)) && !(l.mark == .Bar || l.mark == .Rule && !l.has(.Wide)) {
+        fail .Say { text: if l.mark == .Rule { "`wide=` on a `rule` is a share of its place, such as `.6`; only bars are as wide as an amount" } else { "`wide=` is how wide a `bar` or a `rule` is in the place of its name; ${if l.mark == .Line || l.mark == .Arrow || l.mark == .Path { "`thick=3` makes this ${lower(show_mark(l.mark))} 3 pixels thick" } else { "`size=` makes a ${lower(show_mark(l.mark))} larger" }}" } }
+    }
+    if l.on.is_some() && !l.note {
+        if turn is .Some(q) { if l.mark == .Path { l.chans.push(Chan { key: .T, vals: q.vals.clone(), to: q.to.clone(), down: false }) } }
+        return on_a_shape(move l, marked)?
     }
     // An outline with a height is a contour, drawn wherever that height is passed.
     if marked && l.mark == .Path && l.has(.Level) {
@@ -991,13 +1423,18 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
     // So do `canvas`, `nokey` and `polar=month`.
     if !marked && depth == 0 && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && l.chans.len() == 0 && (l.bare || l.no_key || l.polar || l.wind.is_some()) { l.marked = false; return l }
     // `where year=2005` by itself holds for the whole view.
-    if !marked && depth == 0 && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && (l.filter.is_some() || l.tops.len() > 0 || l.has(.Each)) && l.chans.all({ c => c.key == .Each || c.key == .Sort || c.key == .Color || c.key == .Focus || c.key == .Tip }) { l.marked = false; return l }
+    // Set in under another line it is about that one, and under a `>` about the step.
+    if !marked && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && (l.filter.is_some() || l.tops.len() > 0 || l.has(.Each)) && l.chans.all({ c => c.key == .Each || c.key == .Sort || c.key == .Color || c.key == .Focus || c.key == .Tip }) { l.marked = false; return l }
+    // Below a step stands what changes with it, as behind its `>`.
+    if !marked && in_step && l.place == .Free && l.set.is_none() && l.quote == "" && l.runs.len() == 0 && l.chans.len() > 0 && !l.has(.From) && !l.has(.To) { l.marked = false; return l }
     if !marked && l.quote == "" && l.chans.len() == 0 && l.set.is_none() { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
     if !marked {
         if l.has(.From) || l.has(.To) { l.mark = .Arrow } else {
             if l.place != .Free { l.mark = .Box } else { fail .Say { text: "no mark on this line; add one of dot bar line area box cell arrow text rule path" } }
         }
     }
+    // A stretch of one axis, written as numbers or dates, is shaded all the way across.
+    if one_of(show_mark(l.mark), ["box", "area", "bar"]) && l.place == .Free && !l.polar && l.has(.X) != l.has(.Y) && !l.has(.Z) { for c in l.chans.clone() { if c.key == .X || c.key == .Y { if c.to is .Some(z) { if c.vals.len() == 1 && no_names(c.vals[0]) && no_names(z) { l.mark = .Rule } } } } }
     let hops = false
     let swept = false
     // A path from one column to another along a third goes from row to row, as an area does.
@@ -1088,6 +1525,60 @@ priv fn own_tint(e: Expr, names: [str]) -> Option<str> {
 
 /// `style night font=serif`: a line about the look, not a layer of a set that happens to be called style.
 /// So is `live` alone, which has the picture follow its data.
+/// `foot "Source: the town archive" align=right`, whatever else may stand on the line.
+priv fn is_small_print(toks: [Tok], sets: [str]) -> bool { toks.len() > 1 && toks[0].t == .Word && lower(toks[0].s) == "foot" && toks[1].t != .Sym && toks.any({ t => t.t == .Quote }) && set_of("foot", sets).is_none() }
+/// The words of the small print and the side they stand on.
+priv fn read_foot(toks: [Tok]) -> (str, str) fails { Fault } {
+    let (words, side) = ("", "")
+    let i: u64 = 1
+    while i < toks.len() {
+        if toks[i].t == .Quote { words = if words == "" { toks[i].s.clone() } else { "$words ${toks[i].s}" }; i += 1; continue }
+        let w = lower(toks[i].s)
+        let set = i + 1 < toks.len() && toks[i + 1].t == .Sym && toks[i + 1].s == "="
+        let at = if set && one_of(w, ["align", "at", "place"]) { i + 2 } else { i }
+        let to = if at < toks.len() { lower(toks[at].s) } else { "" }
+        if (at > i || !set) && one_of(to, ["left", "start", "right", "end", "center", "centre", "middle"]) { side = match to { "right" | "end" => "end", "left" | "start" => "start", _ => "middle" }; i = at + 1; continue }
+        fail .Say { text: "`foot` can't take `${toks[i].s}${if set { "=" } else { "" }}`: it is words in quotes, and `align=` left, center or right" }
+    }
+    (words, side)
+}
+
+/// The same line with every name of several words, as in `Ivy Lane=blue`, as one. Nothing changes in a line that says something else as well.
+pub fn whole_names(toks: [Tok]) -> Vec<Tok> {
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    if toks.len() > 0 && toks[0].t == .Word && lower(toks[0].s) == "style" { return toks.to_vec() }
+    while i < toks.len() {
+        let z = i
+        while z < toks.len() { if toks[z].t == .Sym { break }; z += 1 }
+        if z >= i + 2 && z + 1 < toks.len() {
+            let free = [k for k in i..z].all({ k => (toks[k].t == .Word || toks[k].t == .Num) && key_of(lower(toks[k].s)).is_none() && mark_of(lower(toks[k].s)).is_none() }) && toks[i].t == .Word
+            if !free || toks[z].s != "=" { return toks.to_vec() }
+            let name = toks[i].clone()
+            name.t = .Quote
+            for k in i + 1..z { name.s.push(" ${toks[k].s}") }
+            out.push(name)
+            i = z
+        }
+        // The colour after the sign is a word too.
+        out.push(toks[i].clone())
+        i += 1
+        if i < toks.len() && toks[i - 1].t == .Sym && toks[i - 1].s == "=" { out.push(toks[i].clone()); i += 1 }
+    }
+    if is_tints(out) { out } else { toks.to_vec() }
+}
+
+/// `North=red South=#8aa` on a line of its own: a colour for each name, all over the page. Said with `style` in front it is the same.
+priv fn is_tints(toks: [Tok]) -> bool {
+    let i: u64 = 0
+    while i < toks.len() {
+        if i > 0 && toks[i].t == .Sym && toks[i].s == "," { i += 1; continue }
+        if i + 2 >= toks.len() || toks[i].t == .Sym || toks[i + 1].t != .Sym || toks[i + 1].s != "=" || name_tint(toks[i + 2].s).is_none() || toks[i].t == .Word && key_of(lower(toks[i].s)).is_some() { return false }
+        i += 3
+    }
+    i > 0
+}
+
 priv fn is_style(toks: [Tok], sets: [str]) -> bool {
     if toks.len() == 1 && toks[0].t == .Word && lower(toks[0].s) == "live" { return true }
     if toks.len() < 2 || toks[0].t != .Word || lower(toks[0].s) != "style" || toks[1].t == .Sym { return false }
@@ -1139,6 +1630,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
     // A look holds for its own view and all after it, so each view's text starts with the lines that made it.
     let style = Style.new()
     let styled = ""
+    let loose = false
     for line in lines {
         no += 1
         let body = line.trim()
@@ -1146,7 +1638,7 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
             close(mut now, mut shot, nest(std.mem.replace(mut flat, [])))
             now.text.push("$body\n")
             let next = Shot { caption: "", fresh: false, change: .None, layers: [] }
-            let toks = try { lex(body[1..body.len()], odd, values)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); [] } }
+            let toks = try { said_out(lex(body[1..body.len()], odd, values)?, pieces)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); [] } }
             if toks.len() > 0 && toks[0].t == .Quote { next.caption = toks[0].s.clone(); let _ = try toks.remove(0) }
             if toks.len() > 0 {
                 try {
@@ -1172,61 +1664,112 @@ pub fn parse(text: str, sets: [str], names: [str], mut wrong: Vec<str>, values: 
         if body.starts_with("---") {
             close(mut now, mut shot, nest(std.mem.replace(mut flat, [])))
             let name = body.replace("-", " ").trim()
-            if now.layers.len() > 0 || now.shots.len() > 0 || now.title != "" {
+            if now.layers.len() > 0 || now.shots.len() > 0 || now.title != "" || now.art != "" {
                 out.push(std.mem.replace(mut now, Sheet { name, title: "", sub: "", text: styled.clone(), layers: [], style: style.clone() }))
             } else { now.name = name }
             continue
         }
         if body == "" || body.starts_with("#") || body.starts_with("```") { continue }
+        // A drawing was taken out of the text before it was cut into lines.
+        if body.starts_with("<svg #") { if now.art != "" { wrong.push("line $no: one picture has one `<svg>`; give the next its own `part \"…\"` or `step \"…\"`") } else { now.art = body.clone() }; now.text.push("$body\n"); continue }
+        if body.starts_with("<") && !body.starts_with("<=") { if !loose { loose = true; wrong.push("line $no: shapes go inside `<svg viewBox='0 0 720 360'>…</svg>`") }; continue }
         now.text.push(line)
         now.text.push("\n")
         let depth: u64 = 0
         for i in 0..line.len() { let b = line.byte(i); if b == 32 { depth += 1 } else { if b == 9 { depth += 4 } else { break } } }
-        let toks = try { lex(line, odd, values)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); continue } }
+        let toks = try { said_out(lex(line, odd, values)?, pieces)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); continue } }
         if toks.len() == 0 { continue }
+        // `part "Where it was lost" "By channel"` goes on with another picture on the same page, `part beside "…"` next to the one before.
+        if is_part(toks) {
+            if now.shots.len() > 0 || shot is .Some(_) { wrong.push("line $no: a `${lower(toks[0].s)}` can't follow `>` steps; leave the `>` lines out or put it under `---`"); continue }
+            close(mut now, mut shot, nest(std.mem.replace(mut flat, [])))
+            now.text = now.text[0..now.text.len() - line.len() - 1].clone()
+            let seat = try { read_seat(toks)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); Seat {} } }
+            seat.at = no
+            let said: Vec<str> = [t.s.clone() for t in toks if t.t == .Quote]
+            let next = Sheet { name: "", title: if said.len() > 0 { said[0].clone() } else { "" }, sub: if said.len() > 1 { said[1].clone() } else { "" }, text: "$line\n", layers: [], style: style.clone(), shared: now.shared.clone(), part: true, step: lower(toks[0].s) == "step", again: toks.any({ t => t.t == .Word && lower(t.s) == "again" }), beside: seat.spot == "beside", gives: if said.len() > 2 { said[2].clone() } else { "" } }
+            for t in toks[1..toks.len()] { if t.t == .Word { if colour_of(t.s) is .Some(c) { next.tint = c } } }
+            // A step has no more than its name, what is said about it and what it hands on, so any other text goes on with the second.
+            if next.step { for t in seat.more { next.sub = "${next.sub} $t" }; seat.more = [] }
+            next.seat = move seat
+            out.push(std.mem.replace(mut now, move next))
+            continue
+        }
+        if is_control(toks, sets, names) { wrong.push("line $no: ${coming_yet(lower(toks[0].s))}"); continue }
+        if is_small_print(toks, sets) {
+            let (words, side) = try { read_foot(toks)? } catch { Fault.Say { text: why } => { wrong.push("line $no: $why"); continue } }
+            now.foot = if now.foot == "" { words } else { "${now.foot} $words" }
+            if side != "" { style.foot = side; now.style = style.clone() }
+            continue
+        }
+        // More paragraphs of a part that is made of words.
+        if toks.len() > 1 && now.part && !now.step && now.title != "" && toks.all({ t => t.t == .Quote }) { for t in toks { if now.sub == "" { now.sub = t.s.clone() } else { now.seat.more.push(t.s.clone()) } }; continue }
         // A title and its second line may share a line, alone or behind a layer.
         let k = toks.len()
-        if k >= 2 && !starts_note(toks, sets) && toks[k - 1].t == .Quote && toks[k - 2].t == .Quote && (k == 2 || toks[k - 3].t != .Sym || toks[k - 3].s == ")") && depth == 0 && now.title == "" {
+        if k >= 2 && !starts_note(toks, sets) && toks[k - 1].t == .Quote && toks[k - 2].t == .Quote && !toks[k - 2].s.starts_with("#") && (k == 2 || toks[k - 3].t != .Sym || toks[k - 3].s == ")") && depth == 0 && now.title == "" {
             now.title = toks[k - 2].s.clone()
             now.sub = toks[k - 1].s.clone()
             toks.truncate(k - 2)
             if k == 2 { continue }
         }
         if toks.len() == 1 && toks[0].t == .Quote {
-            if now.title == "" { now.title = toks[0].s.clone() } else { now.sub = toks[0].s.clone() }
+            if now.title == "" { now.title = toks[0].s.clone() } else if now.sub == "" || flat.any({ l => l.head == now.sub }) { now.sub = toks[0].s.clone() } else if now.part && !now.step { now.seat.more.push(toks[0].s.clone()) } else { now.sub = "${now.sub} ${toks[0].s}" }
             continue
         }
         try {
-            for q in written_out(unquoted(toks, pieces), pieces, [])? {
+            for q in written_out(if now.art != "" || drawn_near(lines, no) { shifted(unquoted(toks, pieces), pieces) } else { unquoted(toks, pieces) }, pieces, [])? {
+                let named = whole_names(q.toks)
+                if is_tints(named) && !(shot is .Some(_)) { read_style(named, mut style)?; now.style = style.clone(); styled.push("$line\n"); continue }
                 if is_style(q.toks, sets) { read_style(if q.toks.len() == 1 { q.toks.view_of() } else { q.toks[1..q.toks.len()] }, mut style)?; now.style = style.clone(); styled.push("$line\n"); continue }
                 let feed = Feed { toks: q.toks.clone(), i: 0, odd: odd.clone() }
-                let l = layer(mut feed, no, depth + q.depth, sets, names, false)?
+                let l = layer(mut feed, no, depth + q.depth, sets, names, false, shot is .Some(_))?
                 if l.note {
                     let made = as_note(move l, odd, false)?
+                    if made.col > 0 { now.columns.push(move made); continue }
+                    if made.stat { now.stats.push(move made); continue }
                     if shot is .Some(q) { let p = q.clone(); p.notes.push(move made); shot = .Some(move p) } else { now.notes.push(move made) }
                     continue
                 }
-                if !l.marked { now.shared.push(move l); continue }
+                if !l.marked && flat.len() > 0 { if l.depth > flat[flat.len() - 1].depth { let on = flat[flat.len() - 1].clone(); flat[flat.len() - 1] = changed([on], l)[0].clone(); continue } }
+                if !l.marked { if shot is .Some(q) { let p = q.clone(); p.own.push(move l); shot = .Some(move p) } else { now.shared.push(move l) }; continue }
                 // Words at the end of a line are what the person should read first.
                 if l.quote != "" && ((l.mark != .Text && l.mark != .Rule) || l.has(.Label)) && l.depth == 0 {
-                    if now.title == "" { now.title = l.quote.clone() } else { if now.sub == "" { now.sub = l.quote.clone(); l.head = l.quote.clone() } }
+                    if now.title == "" { now.title = l.quote.clone(); if l.also.len() > 0 { now.sub = l.also[0].clone() } } else if now.sub == "" && l.also.len() == 0 { now.sub = l.quote.clone(); l.head = l.quote.clone() } else { l.name = l.quote.clone(); if l.also.len() > 0 { l.unit = l.also[0].clone() } }
                     l.quote = ""
                 }
+                // `label=x` writes the amount that x= draws.
+                l.chans = shown_label(l, names)
+                if l.look.len() > 0 { read_style(l.look, mut style)?; now.style = style.clone() }
+                for q in l.tints { style.names.retain({ p => lower(p.0) != lower(q.0) }); style.names.push(q.clone()); now.style = style.clone() }
                 flat.push(move l)
             }
         } catch { Fault.Say { text: why } => { wrong.push("line $no: $why") } }
     }
     close(mut now, mut shot, nest(move flat))
-    if now.layers.len() > 0 || now.shots.len() > 0 || out.len() == 0 { out.push(move now) }
+    if now.layers.len() > 0 || now.shots.len() > 0 || now.step || now.stats.len() > 0 || now.art != "" || now.title != "" || now.part && now.foot != "" || out.len() == 0 { out.push(move now) }
     if defs != "" || made != "" { for i in 0..out.len() { out[i].text = "$defs$made${out[i].text}" } }
     out
 }
+
 
 /// Hands the layers read since the last marker to the step they belong to, or to the picture itself.
 priv fn close(mut now: Sheet, mut shot: Option<Shot>, move layers: Vec<Layer>) {
     match std.mem.replace(mut shot, .None) {
         .None => { now.layers = layers }
-        .Some(s) => { let done = move s; done.layers = layers; now.shots.push(move done) }
+        .Some(s) => {
+            let done = move s
+            done.layers = layers
+            // A mark of its own starts a new picture, whether it stands behind the `>` or on a line below.
+            if done.layers.any({ l => l.mark != .Rule && l.mark != .Text }) { done.fresh = true }
+            for q in done.own.clone() {
+                // Beside a test behind the `>` both hold.
+                let all = if done.change is .Some(c) { if c.filter is .Some(f) { if q.filter is .Some(g) { Option.Some(both(.Some(f.clone()), g)) } else { Option.Some(f.clone()) } } else { q.filter.clone() } } else { q.filter.clone() }
+                let one = if done.change is .Some(c) { changed([c], q)[0].clone() } else { q.clone() }
+                one.filter = all
+                done.change = .Some(move one)
+            }
+            now.shots.push(move done)
+        }
     }
 }
 
@@ -1260,9 +1803,17 @@ priv fn backdrop(l: Layer) -> bool {
 priv fn changed(base: [Layer], change: Layer) -> Vec<Layer> {
     let out: Vec<Layer> = base.to_vec()
     let lead: u64 = 0
+    let said = change.later.clone()
+    let used: Vec<str> = []
+    for c in change.chans { for v in c.vals { names_in(v, mut used) }; if c.to is .Some(t) { names_in(t, mut used) } }
+    if change.filter is .Some(f) { names_in(f, mut used) }
+    for t in change.tops { if t.by is .Some(b) { names_in(b, mut used) }; if t.of is .Some(b) { names_in(b, mut used) } }
+    for u in used { if !said.any({ q => q.1 == u }) { said.push((change.at, u.clone())) } }
     while lead + 1 < out.len() && (out[lead].mark == .Rule || out[lead].mark == .Text || backdrop(out[lead])) { lead += 1 }
     let set = out[lead].set
     for i in 0..out.len() {
+        for q in said { out[i].later.push(q.clone()) }
+        if change.filter.is_some() && change.later.len() == 0 { out[i].later.push((change.at, "")) }
         // Words written beside the marks come and go with them.
         if i != lead && out[i].mark == .Text && out[i].set == set && out[i].quote == "" { if change.filter is .Some(f) { let next = refiltered(out[i].filter, f); out[i].filter = .Some(move next) }; continue }
         if i != lead && (out[i].set != set || out[i].mark == .Rule || out[i].mark == .Text || out[i].mark == .Arrow || backdrop(out[i])) { continue }
@@ -1307,6 +1858,10 @@ pub fn both(a: Option<Expr>, b: Expr) -> Expr {
 
 /// A step that tests a column again replaces what the picture tested it for; other tests stay.
 priv fn refiltered(base: Option<Expr>, f: Expr) -> Expr {
+    both(untested(base, f), f)
+}
+/// What is left of a filter without the columns that `f` tests anew.
+pub fn untested(base: Option<Expr>, f: Expr) -> Option<Expr> {
     let again: Vec<str> = []
     tested(f, mut again)
     let kept: Vec<Expr> = []
@@ -1319,9 +1874,29 @@ priv fn refiltered(base: Option<Expr>, f: Expr) -> Expr {
         let next = both(out, t)
         out = .Some(move next)
     }
-    both(out, f)
+    out
 }
 priv fn terms(e: Expr, mut out: Vec<Expr>) {
     if e is .Two { op, a, b } { if op == .And { terms(a.view(), mut out); terms(b.view(), mut out); return } }
     out.push(e.clone())
+}
+/// `month(date)=Aug..Nov` and `weekday(date)=Mon..Fri` have an order of their own.
+priv fn calendar_word(e: Expr) -> bool { if e is .Name(s) { calendar_place(s).is_some() || one_of(lower(s), ["q1", "q2", "q3", "q4"]) } else { false } }
+/// The channels of a layer, with `label=x` as the amount that `x=` draws.
+priv fn shown_label(l: Layer, names: [str]) -> Vec<Chan> {
+    let own = ""
+    for c in l.chans { if c.key == .Label && c.vals.len() == 1 && c.to.is_none() { if c.vals[0] is .Name(s) { if one_of(s, ["x", "y"]) && !one_name(s, names) { own = s.clone() } } } }
+    let from: Vec<Expr> = []
+    if own != "" { for c in l.chans { if c.key == (if own == "x" { Key.X } else { Key.Y }) && c.to.is_none() { from = c.vals.clone() } } }
+    if from.len() == 0 { return l.chans.clone() }
+    [if c.key == .Label { Chan { key: .Label, vals: from.clone(), to: .None, down: false } } else { c.clone() } for c in l.chans]
+}
+
+/// `full=area(litres/capacity)`: what the share is one of. Without the word it is the height.
+priv fn held_word(mut f: Feed) -> str {
+    if f.i + 1 >= f.toks.len() || f.toks[f.i].t != .Word || f.toks[f.i + 1].t != .Sym || f.toks[f.i + 1].s != "(" { return "" }
+    let w = lower(f.toks[f.i].s)
+    if !one_of(w, ["area", "volume"]) { return "" }
+    f.i += 1
+    w
 }

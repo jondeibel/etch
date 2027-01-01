@@ -1,0 +1,238 @@
+/// Steps of an explanation: a number, what happens and why, with the picture of that moment beside the words and the figure that matters at the end.
+namespace core
+
+priv const DISC: f64 = 10.0
+/// Where the words of a step start, past its number.
+priv const STEP_IN: f64 = 28.0
+
+/// How large the name of a step is and what one line of it takes. With the whole page to itself it is a heading.
+priv fn step_size(w: f64) -> (f64, f64) { if w >= 400.0 { (16.0, 21.0) } else { (14.0, 18.0) } }
+/// The words of one step, cut into lines: its name and what is said about it.
+priv fn step_words(c: Cast, w: f64) -> (Vec<str>, Vec<str>, f64) {
+    let a: Vec<str> = if c.title == "" { [] } else { place.wrap_even(c.title, w - STEP_IN, step_size(w).0, true, 3) }
+    let b: Vec<str> = if c.sub == "" { [] } else { place.wrap_even(c.sub, w - STEP_IN, 12.5, false, 9) }
+    let h = std.f64.max(a.len().to_f64() * step_size(w).1 + b.len().to_f64() * 16.5 + 2.0, DISC * 2.0)
+    (a, b, h)
+}
+/// "1. The valve opens" already has the number that its disc shows.
+priv fn disc_apart(c: Cast, no: u64) -> Cast {
+    let q = c.clone()
+    let t = q.title.trim()
+    for m in [".", ")", ":"] {
+        let own = "$no$m "
+        if t.starts_with(own) && t.len() > own.len() { q.title = t[own.len()..t.len()].trim().clone(); return q }
+    }
+    q
+}
+priv fn write_step(c: Cast, no: u64, x: f64, y: f64, w: f64, mut o: Out) -> f64 {
+    let (a, b, h) = step_words(c, w)
+    o.dot(x + DISC, y + DISC, DISC, Look { c: "ink" })
+    o.ink = "surface"
+    o.text(x + DISC, y + DISC, "$no", "middle", "strong", "", "")
+    o.ink = ""
+    let at = y + DISC
+    for t in a { o.text(x + STEP_IN, at, t, "start", "F${step_size(w).0.to_u64()}", "", ""); at += step_size(w).1 }
+    for t in b { o.text(x + STEP_IN, at, t, "start", "quiet", "", ""); at += 16.5 }
+    h
+}
+
+/// The figures of a step stand at its end, flush right, so that they compare from step to step.
+priv fn end_figures(all: [Figure], right: f64, y: f64, w: f64, ink: bool, mut o: Out) -> f64 {
+    let at = y
+    for f in all {
+        if f.name != "" { for t in place.wrap(f.name, w, 12.0, false, 2) { if ink { o.text(right, at + 8.0, t, "end", "quiet", "", "") }; at += 15.0 } }
+        let t = if f.unit == "" { f.number.clone() } else { "${f.number} ${f.unit}" }
+        o.ink = f.tint.clone()
+        if ink { o.text(right, at + 12.0, t, "end", "F18", "", "") }
+        o.ink = ""
+        at += 24.0
+        for t in place.wrap(f.say, w, 12.0, false, 5) { if ink { o.text(right, at + 6.0, t, "end", "quiet", "", "") }; at += 15.0 }
+        at += 6.0
+    }
+    at - y
+}
+
+/// Draws a run of steps from `low` on, numbered from `from`, and gives back where they end. `k` is the place of the first of them among the parts of the page.
+priv fn lay_steps(d: data.Data, steps: [Cast], from: u64, k: u64, w: f64, low: f64, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let n = steps.len()
+    if parts_and_meets(steps, w) {
+        s.notes.push("Steps: ${ways_told(steps)}.")
+        let figures: Vec<Vec<Figure>> = [read_figures(d, q.stats, q.layers, mut s, [], []) for q in steps]
+        let states = [1u64 for q in steps if with_data(q)].len() > 1 && pal.hold.is_none()
+        if states { look_ahead(d, steps, w * 0.5, mut pal) }
+        let end = lay_ways(d, steps, figures, k, w, low, mut o, mut s, mut pal)
+        if states { pal.hold = .None; pal.stages = [] }
+        return end
+    }
+    let across = steps[1..n].any({ q => q.beside })
+    if w < 520.0 || across || steps.any({ q => q.layers.len() > 0 }) || !steps.any({ q => q.art.is_some() }) { return lay_as(d, steps, from, k, w, low, usual_way(steps, w), mut o, mut s, mut pal) }
+    if n > 1 && one_paper(steps) { let way = best_way(d, steps, from, k, w, mut pal); return lay_as(d, steps, from, k, w, low, way, mut o, mut s, mut pal) }
+    // Each has a drawing of its own shape: a wide one goes across the page under its words, any other beside them.
+    let y = low
+    for i in 0..n {
+        let wide = if steps[i].art is .Some(a) { a.box.w >= a.box.h * 1.9 } else { false }
+        let one: Vec<Cast> = [steps[i].clone()]
+        y = lay_as(d, one, from + i, k + i, w, y, if wide { 1 } else { 0 }, mut o, mut s, mut pal) + (if i + 1 < n { 28.0 } else { 0.0 })
+    }
+    y
+}
+/// How steps stand that were not tried out: side by side as before and after or as short columns, or else as a list.
+priv fn usual_way(run: [Cast], w: f64) -> u64 {
+    let n = run.len()
+    let each = (w - GUTTER * (n - 1).to_f64()) / n.to_f64()
+    if n > 1 && (run.any({ q => q.beside }) && each >= NARROW * 0.8 || !run.any({ q => pictured(q) }) && n <= 4 && each >= 160.0) { n } else { 0 }
+}
+
+/// The steps as a list with the words at the side, or for `way` of 1 and more as many beside each other under their words.
+priv fn lay_as(d: data.Data, steps: [Cast], from: u64, k: u64, w: f64, low: f64, way: u64, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    let run: Vec<Cast> = [q.clone() for q in steps]
+    let n = run.len()
+    let figures: Vec<Vec<Figure>> = []
+    for i in 0..n {
+        let own = Said.new()
+        figures.push(read_figures(d, run[i].stats, run[i].layers, mut own, [], []))
+        for t in own.wrong { add(mut s.wrong, t.clone()) }
+        for t in own.notes { s.notes.push("Step ${from + i}, $t") }
+    }
+    let drawn = run.any({ q => pictured(q) })
+    // Pictures that show states of one thing are held against each other.
+    let states = [1u64 for q in run if with_data(q)].len() > 1 && pal.hold.is_none()
+    if states { look_ahead(d, run, w * 0.5, mut pal) }
+    s.notes.push("Steps: ${std.text.join(["${from + i} ${run[i].title}" for i in 0..n], "; ")}.${if [1u64 for q in run if q.layers.len() > 0].len() > 1 { " They share their scales, and what is new since the step before has the colour." } else { "" }}")
+    if way > 0 {
+        let across = way
+        let wide = (w - GUTTER * (across - 1).to_f64()) / across.to_f64()
+        // Side by side a tall drawing may be as high as it was drawn, so that it isn't shrunk while its place has room.
+        let tall: f64 = 0.0
+        if across > 1 { for q in run { if q.art is .Some(a) { tall = std.f64.max(tall, a.frame.h) } } }
+        if run.any({ q => q.art.is_some() }) { run = drawn_alike(run, wide, if tall > 0.0 { std.f64.min(std.f64.max(tall, std.f64.clamp(wide * 0.8, 220.0, 380.0)), 380.0) } else { 0.0 }) }
+        let lines = wide
+        // Small print after the last of them is about all of them.
+        let last = if run[n - 1].foot != "" && run[0..n - 1].all({ q => q.foot == "" }) { run[n - 1].foot.clone() } else { "" }
+        let end = low
+        for r in 0..(n + across - 1) / across {
+            let row = r * across..std.num.min((r + 1) * across, n)
+            let top = if r == 0 { low } else { end + 22.0 }
+            let head: f64 = 0.0
+            for i in row { head = std.f64.max(head, step_words(run[i], lines).2) }
+            for i in row {
+                let x = (i - r * across).to_f64() * (wide + GUTTER)
+                let _ = write_step(run[i], from + i, x, top, lines, mut o)
+                let y = top + head + 8.0
+                if figures[i].len() > 0 { y += write_figures(figures[i], place.Rect { x: x + (if drawn { 0.0 } else { STEP_IN }), y, w: wide - (if drawn { 0.0 } else { STEP_IN }), h: 0.0 }, true, mut o) }
+                if pictured(run[i]) { pal.stage = i; y = part_of(d, bare_step(run[i]), k + i, place.Rect { x, y: y + 4.0, w: wide, h: 0.0 }, 0.0, mut o, mut s, mut pal) }
+                if run[i].foot != "" && last == "" { y = small_print(run[i].foot, x, wide, y, mut o) }
+                end = std.f64.max(end, y)
+            }
+        }
+        if last != "" { end = small_print(last, 0.0, w, end, mut o) }
+        if states { pal.hold = .None; pal.stages = [] }
+        return end
+    }
+    let past: f64 = 0.0
+    // Figures of only a few of the steps stand under the words there, where they take no room from the pictures.
+    let under = drawn && [1u64 for l in figures if l.len() > 0].len() * 2 <= n
+    if !under { for l in figures { for f in l {
+        past = std.f64.max(past, place.text_w(if f.unit == "" { f.number.clone() } else { "${f.number} ${f.unit}" }, 18.0, true))
+        past = std.f64.max(past, std.f64.min(std.f64.max(place.text_w(f.name, 12.0, false), place.text_w(f.say, 12.0, false)), 120.0))
+    } } }
+    if past > 0.0 { past = std.f64.min(past, w * 0.4) + GUTTER }
+    // Without room for both, the picture goes under the words.
+    let stacked = drawn && w - past < 470.0
+    let words = if drawn && !stacked { std.f64.clamp((w - past) * 0.34, 180.0, 250.0) } else { w - past }
+    // What the words don't use goes to the pictures.
+    if drawn && !stacked {
+        let most: f64 = 0.0
+        for i in 0..n {
+            let (a, b, _) = step_words(run[i], words)
+            for t in a { most = std.f64.max(most, place.text_w(t, step_size(words).0, true)) }
+            for t in b { most = std.f64.max(most, place.text_w(t, 12.5, false)) }
+            if under && figures[i].len() > 0 { most = std.f64.max(most, 170.0) }
+        }
+        words = std.f64.min(words, STEP_IN + most + 2.0)
+    }
+    let picture = if stacked { w - STEP_IN } else { w - words - GUTTER - past }
+    if run.any({ q => q.art.is_some() }) { run = drawn_alike(run, picture, if n > 2 { std.f64.clamp(picture * 0.8, 220.0, 300.0) } else { 0.0 }) }
+    let y = low
+    for i in 0..n {
+        let q = run[i]
+        let h = write_step(q, from + i, 0.0, y, words, mut o)
+        let high = if under { h + (if figures[i].len() > 0 { 8.0 + write_figures(figures[i], place.Rect { x: STEP_IN, y: y + h + 8.0, w: words - STEP_IN, h: 0.0 }, true, mut o) } else { 0.0 }) } else { std.f64.max(h, end_figures(figures[i], w, y, std.f64.max(past - GUTTER, 0.0), true, mut o)) }
+        if pictured(q) {
+            pal.stage = i
+            let at = if stacked { place.Rect { x: STEP_IN, y: y + high + 8.0, w: picture, h: 0.0 } } else { place.Rect { x: words + GUTTER, y, w: picture, h: 0.0 } }
+            high = std.f64.max(high, part_of(d, bare_step(q), k + i, at, 0.0, mut o, mut s, mut pal) - y)
+        }
+        if q.foot != "" { let x = if i + 1 < n { STEP_IN } else { 0.0 }; high = small_print(q.foot, x, w - x, y + high, mut o) - y }
+        let next = y + high + (if i + 1 < n { if drawn { 26.0 } else { 16.0 } } else { 0.0 })
+        // From number to number runs a thin line, so that they read as one way.
+        if i + 1 < n { o.rect(place.Rect { x: DISC - 0.5, y: y + DISC * 2.0 + 4.0, w: 1.0, h: std.f64.max(next - y - DISC * 2.0 - 8.0, 0.0) }, Look { c: "axis" }) }
+        y = next
+    }
+    if states { pal.hold = .None; pal.stages = [] }
+    y
+}
+/// The picture of a step without what is already written beside it.
+priv fn bare_step(c: Cast) -> Cast { let q = c.clone(); q.sub = ""; q.stats = []; q.foot = ""; q }
+
+/// What stands for one item from step to step: its names, and the amount that may change.
+priv fn stood(d: data.Data, r: Ready, i: u64) -> (str, f64) {
+    if r.mark == .Arrow {
+        let own = [r.from.clone(), r.to.clone()]
+        let t = "link"
+        for k in 0u64..2 {
+            let name = if own[k] is .Some(v) { say_at(v, i) } else { if d.sets[r.set].link is .Some(q) { true_cell(d.sets[r.set].cols[if k == 0 { q.from } else { q.to }], r.row[i].to_u64()) } else { "" } }
+            t = "$t|$name"
+        }
+        return ("$t${if r.label is .Some(l) { "|${label_at(l, i)}" } else { "" }}", if r.size is .Some(z) { z.nums[i] } else { 0.0 })
+    }
+    if r.x.is_none() && r.y.is_none() { return ("thing|${name_of(d, r, i)}", if r.size is .Some(z) { z.nums[i] } else { 0.0 }) }
+    let t = "mark"
+    let v: f64 = 0.0
+    // Of two numbers the first says where and the second how much.
+    let both = (if r.x is .Some(x) { x.kind == .Num } else { false }) && (if r.y is .Some(y) { y.kind == .Num } else { false })
+    if r.x is .Some(x) { if x.kind == .Num && !both { v = x.nums[i] } else { t = "$t|${say_at(x, i)}" } }
+    if r.y is .Some(y) { if y.kind == .Num { v = y.nums[i] } else { t = "$t|${say_at(y, i)}" } }
+    if r.each is .Some(e) { t = "$t|${say_at(e, i)}" }
+    (t, v)
+}
+
+/// In a step, what is new or has changed since the one before it gets the colour, and the rest stands back.
+pub fn since_before(d: data.Data, mut r: Ready, mut pal: Palette) {
+    if pal.stages.len() == 0 || r.n == 0 || r.about.is_some() || r.echo || r.mark != .Bar && r.mark != .Dot && r.mark != .Box && r.mark != .Arrow { return }
+    if r.mark == .Arrow && (r.x.is_some() || r.y.is_some()) { return }
+    let at = pal.stage
+    let now: Vec<(str, f64)> = [stood(d, r, i) for i in 0..r.n]
+    if if pal.hold is .Some(h) { h.looking } else { false } { for q in now { pal.stages[at].push(q.clone()) }; return }
+    if r.color.is_some() || r.focus.len() > 0 || r.glow.len() > 0 || r.wear.tint != "" { return }
+    let kind = "${now[0].0.split("|")[0]}|"
+    let bars = r.mark == .Bar || r.mark == .Dot && kind == "mark|"
+    if at == 0 {
+        // The start stays grey when what comes after it is told by its colour.
+        let told = false
+        for k in 1..pal.stages.len() { let news = new_in(pal.stages[k], pal.stages[k - 1], kind); if news.any({ q => q }) && !news.all({ q => q }) { told = true } }
+        if told && bars { r.glow = Vec.filled(r.n, "other") }
+        return
+    }
+    let was = pal.stages[at - 1].clone()
+    if !was.any({ q => q.0.starts_with(kind) }) { return }
+    let news = new_in(now, was, kind)
+    if news.all({ q => !q }) { if bars { r.glow = Vec.filled(r.n, "other") }; return }
+    if news.all({ q => q }) { return }
+    r.glow = [if q { "s1" } else { if bars { "other" } else { "" } } for q in news]
+}
+/// Which of the things of one kind were not there before, or not with this amount.
+priv fn new_in(now: [(str, f64)], was: [(str, f64)], kind: str) -> Vec<bool> { [!was.any({ w => w.0 == q.0 && (w.1 == q.1 || std.f64.is_nan(w.1) && std.f64.is_nan(q.1)) }) for q in now if q.0.starts_with(kind)] }
+
+/// Looks at every step first, so that all of them share their scales, and what changes between them is known.
+priv fn look_ahead(d: data.Data, run: [Cast], w: f64, mut pal: Palette) {
+    pal.stages = Vec.from_fn(run.len(), { _ => Vec.new<(str, f64)>() })
+    pal.hold = .Some(Hold.new())
+    for i in 0..run.len() {
+        if !with_data(run[i]) { continue }
+        pal.stage = i
+        let (o, s) = (Out.new(w), Said.new())
+        let _ = laid(d, bare_step(run[i]), place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o, mut s, mut pal)
+    }
+    settled(mut pal)
+}

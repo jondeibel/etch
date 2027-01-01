@@ -1,0 +1,187 @@
+/// The guide in parts: whoever asks for one, or with a few words, gets that and not the whole language.
+namespace app
+
+/// A part of the guide: its name, the other words it goes by and its lines.
+priv struct Part { priv name: str, priv keys: Vec<str>, priv lines: Vec<str> }
+
+priv fn parts_of(guide: str) -> Vec<Part> {
+    let out: Vec<Part> = []
+    for l in guide.split("\n") {
+        if l.starts_with("## ") {
+            let at = l.find(": ") ?? l.len()
+            let rest = l[std.num.min(at + 2, l.len())..l.len()].clone()
+            let keys: Vec<str> = [k.trim().clone() for k in rest.split(",")]
+            out.push(Part { name: l[3..at].clone(), keys, lines: [] })
+        } else if out.len() > 0 && l.trim() != "" { out[out.len() - 1].lines.push(l.clone()) }
+    }
+    out
+}
+
+/// So much is sent for a few words. A whole part goes along at any length, since somebody named it.
+priv const MOST_FOUND: u64 = 2_600
+
+/// What the guide says about `about`: the start for nothing, a part by one of its names, or the lines that speak of the words.
+pub fn guide_about(about: str) -> str {
+    let ask = about.trim().lower()
+    if ask == "" { return "$START" }
+    if ["all", "everything", "whole", "full"].any({ w => w == ask }) { return "$GUIDE" }
+    let parts = parts_of(GUIDE)
+    let (whole, words): (Vec<str>, Vec<str>) = ([], [])
+    // `bar and line chart` is one thing, though most of the time `and` stands between two.
+    if ask.contains(" and ") { if answer_named(ask, true) is .Some(t) { return t } }
+    for piece in ask.replace(";", ",").replace("/", ",").replace(" and ", ",").replace(" & ", ",").split(",") {
+        let p = piece.trim().clone()
+        if p == "" { continue }
+        // Only a name that is in no answer as it stands is read as a slip of the pen.
+        if answer_named(p, true).is_none() && !parts.any({ q => q.name == p || q.keys.contains(p.clone()) }) { p = well_spelt(p) }
+        if ["code", "codebase", "repo", "repository"].any({ w => w == p }) { whole.push("$CODE"); continue }
+        if ["drawing", "drawings", "draw", "svg", "a drawing"].any({ w => w == p }) { whole.push("$DRAWING"); continue }
+        let hit: Option<u64> = .None
+        for i in 0..parts.len() { if parts[i].name == p { hit = .Some(i) } }
+        // A short answer to just this comes before the whole part it belongs to.
+        if hit.is_none() { if answer_named(p, false) is .Some(t) { if !whole.contains(t) { whole.push(t) }; continue } }
+        for i in 0..parts.len() { if hit.is_none() && parts[i].keys.contains(p.clone()) { hit = .Some(i) } }
+        // The same name in other words: `sankey diagram`, `bar graphs`, `a map chart`.
+        if hit.is_none() { if answer_named(p, true) is .Some(t) { if !whole.contains(t) { whole.push(t) }; continue } }
+        let bare = wanted_in(p)
+        for i in 0..parts.len() { if hit.is_none() && bare.len() > 0 && (wanted_in(parts[i].name) == bare || parts[i].keys.any({ k => wanted_in(k) == bare })) { hit = .Some(i) } }
+        if hit is .Some(i) {
+            let t = "${parts[i].name}\n${std.text.join(parts[i].lines, "\n")}"
+            if !whole.contains(t) { whole.push(t) }
+        } else { words.push(p.clone()) }
+    }
+    if words.len() > 0 {
+        let ask = std.text.join(words, " ")
+        let t = answers_to(words)
+        if t == "" { t = lines_about(parts, ask) }
+        whole.push(if t == "" { "Nothing in the guide speaks of \"${std.text.join(words, ", ")}\".\n$START" } else { t })
+    }
+    std.text.join(whole, "\n\n")
+}
+
+priv fn words_of(t: str) -> Vec<str> { [w.clone() for w in std.text.split_whitespace(t)] }
+/// `scater plot` with the word that was meant. Words of the guide stay as they are, and so do short ones, which are near too many others.
+priv fn well_spelt(p: str) -> str {
+    let known = words_in("$HOW $GUIDE$SMALL_WORDS")
+    let names: Vec<str> = []
+    for l in HOW.split("\n") { let at = l.find(" | ") ?? 0; let list = l[0..at].clone(); let flat = list.replace(",", " "); for k in words_of(flat) { if k.len() > 4 && !names.contains(k) { names.push(k.clone()) } } }
+    let out: Vec<str> = []
+    for w in std.text.split_whitespace(p) {
+        let best = w.clone()
+        if w.len() > 4 && !known.contains(stem(w)) {
+            let least: u64 = if w.len() > 7 { 3 } else { 2 }
+            for n in names { if n[0..n.floor_char_boundary(1)] == w[0..w.floor_char_boundary(1)] { if std.text.damerau_levenshtein(w, n, 2) is .Some(k) { if k < least { least = k; best = n.clone() } } } }
+        }
+        out.push(best)
+    }
+    std.text.join(out, " ")
+}
+
+/// Words that say nothing about what is asked.
+priv const SMALL_WORDS: str = " a an the to of in on for with and or how do i can is are it its my me make draw drawn show use using set get want what which when where one each that this at by as be between chart charts diagram diagrams graph graphs plot plots visual visuals visualization visualisation picture etch into only not from out up than like some any "
+/// `lines` as `line`, `coloured` as `colour`: near enough to find one by the other.
+priv fn stem(w: str) -> str {
+    let t = w.replace("colour", "color")
+    for e in ["ing", "ed", "es", "s"] { if t.len() > (if e == "s" { 3 } else { e.len() + 3 }) && t.ends_with(e) && !t.ends_with("ss") { t = t[0..t.len() - e.len()].clone(); break } }
+    // `bubbles` has lost its e, so `bubble` loses it too.
+    if t.len() > 4 && t.ends_with("e") { t[0..t.len() - 1].clone() } else { t }
+}
+priv fn words_in(t: str) -> Vec<str> {
+    let low = std.text.from_utf8_lossy([if b >= 97 && b <= 122 || b >= 48 && b <= 57 || b >= 128 { b } else { 32 } for b in std.bytes.of_str(t.lower())])
+    [stem(w) for w in std.text.split_whitespace(low)]
+}
+
+/// The short answer that goes by just this name, to the letter or with `loose` by its words alone.
+priv fn answer_named(p: str, loose: bool) -> Option<str> {
+    let bare = if loose { wanted_in(p) } else { [] }
+    if loose && bare.len() == 0 { return .None }
+    for l in HOW.split("\n") {
+        let at = l.find(" | ") ?? 0
+        let names = l[0..at].clone()
+        if at > 0 && names.split(",").any({ n => if loose { wanted_in(n) == bare } else { n.trim() == p } }) { return .Some(l[at + 3..l.len()].clone()) }
+    }
+    .None
+}
+
+/// The short answers whose words fit best, one or two for each thing that was asked.
+priv fn answers_to(asks: [str]) -> str {
+    let all: Vec<(Vec<Vec<str>>, str)> = []
+    for l in HOW.split("\n") {
+        let at = l.find(" | ") ?? l.len()
+        if at == l.len() { continue }
+        let names = l[0..at].clone()
+        all.push(([wanted_in(k) for k in names.split(",")], l[at + 3..l.len()].clone()))
+    }
+    let kept: Vec<u64> = []
+    for ask in asks {
+        let want = wanted_in(ask)
+        if want.len() == 0 { continue }
+        let best: Vec<(f64, u64)> = []
+        for n in 0..all.len() {
+            // A name that is asked for whole counts most, then how many of the words it holds.
+            let top: f64 = 0.0
+            for name in all[n].0 {
+                if name.len() == 0 { continue }
+                let both = name.count({ w => want.contains(w) }).to_f64()
+                top = std.f64.max(top, both / want.len().to_f64() + both / name.len().to_f64())
+            }
+            let told: Vec<str> = []
+            for name in all[n].0 { for w in name { if want.contains(w) && !told.contains(w) { told.push(w.clone()) } } }
+            if top > 0.0 { best.push((top + told.len().to_f64() / want.len().to_f64(), n)) }
+        }
+        best.sort_by({ a, b => if a.0 > b.0 { std.Ordering.Less } else if a.0 < b.0 { std.Ordering.Greater } else { std.Ordering.Equal } })
+        for k in 0..std.num.min(best.len(), 3) { if best[k].0 >= std.f64.max(best[0].0 * 0.75, 1.2) && !kept.contains(best[k].1) { kept.push(best[k].1) } }
+    }
+    std.text.join([all[n].1.clone() for n in kept], "\n")
+}
+priv fn wanted_in(t: str) -> Vec<str> { [stem(w) for w in std.text.split_whitespace(std.text.from_utf8_lossy([if b >= 97 && b <= 122 || b >= 48 && b <= 57 || b >= 128 { b } else { 32 } for b in std.bytes.of_str(t.lower())])) if !SMALL_WORDS.contains(" $w ")] }
+
+/// The lines that hold the rarest of the words asked for, each under the name of its part.
+priv fn lines_about(parts: [Part], ask: str) -> str {
+    let want: Vec<str> = []
+    for s in wanted_in(ask) { if !want.contains(s) { want.push(s.clone()) } }
+    if want.len() == 0 { return "" }
+    // Which line holds which of the words, with those of the start among them.
+    let all: Vec<(u64, str, Vec<bool>)> = []
+    let often: Vec<f64> = Vec.filled(want.len(), 0.0)
+    for i in 0..parts.len() + 1 {
+        let keys: Vec<str> = if i < parts.len() { words_in("${parts[i].name} ${std.text.join(parts[i].keys, " ")}") } else { [] }
+        let lines: Vec<str> = if i < parts.len() { parts[i].lines.clone() } else { [l.clone() for l in START.split("\n") if !l.starts_with("Parts: ") && !l.starts_with("The things ") && l.trim() != ""] }
+        for l in lines {
+            let own = words_in(l)
+            let has: Vec<bool> = [own.contains(w) for w in want]
+            for k in 0..want.len() { if has[k] { often[k] += 1.0 } }
+            // The heading of a part counts for each of its lines, if the line has one of the words itself.
+            if has.any({ q => q }) { all.push((i, l.clone(), [has[k] || keys.contains(want[k]) for k in 0..want.len()])) }
+        }
+    }
+    if all.len() == 0 { return "" }
+    let worth: Vec<(f64, u64)> = []
+    for n in 0..all.len() {
+        let s: f64 = 0.0
+        for k in 0..want.len() { if all[n].2[k] { s += 1.0 / std.f64.sqrt(std.f64.max(often[k], 1.0)) } }
+        // A short line that holds the words is about them; a long one only mentions them.
+        worth.push((s / std.f64.sqrt(std.f64.sqrt(all[n].1.len().to_f64() + 60.0)), n))
+    }
+    worth.sort_by({ a, b => if a.0 > b.0 { std.Ordering.Less } else if a.0 < b.0 { std.Ordering.Greater } else if a.1 < b.1 { std.Ordering.Less } else { std.Ordering.Greater } })
+    let best = worth[0].0
+    let kept: Vec<u64> = []
+    let size: u64 = 0
+    for w in worth {
+        if w.0 < best * 0.45 || kept.len() >= 10 { break }
+        if kept.len() > 0 && size + all[w.1].1.len() > MOST_FOUND { continue }
+        kept.push(w.1)
+        size += all[w.1].1.len()
+    }
+    kept.sort()
+    let out = ""
+    let near = parts.len() + 1
+    let from: Vec<str> = []
+    for n in kept {
+        let i = all[n].0
+        if i != near { out.push("${if out == "" { "" } else { "\n" }}${if i < parts.len() { parts[i].name.clone() } else { "in short" }}:\n"); near = i; if i < parts.len() { from.push(parts[i].name.clone()) } }
+        out.push("${all[n].1}\n")
+    }
+    if from.len() > 0 { out.push("\nMore of it: about=${std.text.join(from, " or about=")}") }
+    out
+}

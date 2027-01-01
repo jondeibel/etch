@@ -6,6 +6,7 @@ priv struct More { priv key: str, priv nested: bool, priv parent: Vec<u32>, priv
 
 /// Last steps shared by every reader: links between sets, then the note on missing values.
 priv fn finish_data(move sets: Vec<Set>, move notes: Vec<str>) -> Data {
+    for s in mut sets { join_dates(mut s) }
     one_zone(mut sets, mut notes)
     for i in 0..sets.len() { if sets[i].link is .None { link_pair(mut sets, i, mut notes) } }
     for i in 0..sets.len() { if sets[i].link is .None { link_parent(mut sets, i, mut notes) } }
@@ -103,7 +104,7 @@ priv fn match_in(s: Set, at: u64, wanted: std.Set<str>, but: u64) -> Option<Matc
     for i in 0..s.cols.len() {
         let c = s.cols[i]
         let rank = key_rank(c.name)
-        if i == but || c.kind is .Flag | .Time || (c.kind is .Num && rank == 9) { continue }
+        if i == but || c.kind is .Flag | .Time || (c.kind is .Num && rank == 9) || is_end(s, i) { continue }
         let have = all_different(c) ?? continue
         let hits: u64 = 0
         for v in wanted.items_view() { if have.contains(v) { hits += 1 } }
@@ -121,6 +122,16 @@ priv const PAIRS: [(str, str); 19] = [
     ("src", "dest"), ("source", "destination"), ("origin", "destination"), ("origin", "dest"), ("sender", "receiver"),
     ("fromnode", "tonode"),
 ]
+
+/// Whether a column holds one end of links. What a link goes to is named somewhere else, so another set of links never names its rows by it.
+priv fn is_end(s: Set, col: u64) -> bool {
+    for p in PAIRS {
+        if p.0.starts_with("parent") { continue }
+        let (from, to) = (plain_col(s, p.0), plain_col(s, p.1))
+        if from != NO && to != NO && (col == from || col == to) { return true }
+    }
+    false
+}
 
 priv fn plain_col(s: Set, want: str) -> u64 {
     for i in 0..s.cols.len() { if plain_name(s.cols[i].name) == want { return i } }

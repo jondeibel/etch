@@ -1,0 +1,266 @@
+namespace app
+
+/// One table with every column the short answers speak of.
+priv const PARTS_DATA: str = "date,town,kind,state,size,sales,cost,target,last_year,low,mid,high,before,now,v,temp,at,time,label,task,team,start,end\n2024-01-05,Harbour,Tea,actual,small,120,80,110,100,100,120,140,90,120,120,12,2024-01-05T08:00,2024-01-05T08:00,Opened,Dig,Reds,2024-01-01,2024-02-10\n2024-02-05,Mill,Tea,actual,medium,140,84,115,120,120,140,160,130,140,140,14,2024-02-06T09:00,2024-02-06T09:00,Closed,Pour,Reds,2024-02-01,2024-03-01\n2024-03-05,Harbour,Coffee,plan,large,150,90,120,120,120,150,180,120,150,150,18,2024-03-07T10:00,2024-03-07T10:00,Opened,Roof,Blues,2024-03-01,2024-03-20\n2024-04-05,Hill,Tea,actual,small,60,30,70,50,50,60,70,50,60,60,9,2024-04-09T11:00,2024-04-09T11:00,Closed,Paint,Blues,2024-03-10,2024-04-02\n2024-05-05,Harbour,Coffee,plan,medium,90,61,85,80,70,90,95,95,90,90,21,2024-05-10T12:00,2024-05-10T12:00,Opened,Move,Blues,2024-04-02,2024-04-20\n2024-02-05,Harbour,Tea,actual,small,100,60,85,80,70,90,95,95,90,90,21,2024-05-10T12:00,2024-05-10T12:00,Opened,Clean,Blues,2024-04-02,2024-04-20\n"
+
+test "every example in the short answers is drawn as written" {
+    let whole = [
+        "area x=date y=low..high opacity=.3 ;; line x=date y=mid",
+        "rule y=town x=low..high ;; dot y=town x=mid",
+        "line x=date y=sales color=town where state=actual ;; line x=date y=sales color=town dash label=none where state=plan",
+        "bar x=month(date) y=sum(sales) color=kind fill",
+        "line x=date y=sales,cost",
+        "bar y=town x=first(sales)..last(sales)",
+        "dot y=town x=before,now",
+        "bar x=bin(sales,20)",
+        "dot x=sales y=town swarm",
+        "bar y=town x=p25(sales)..p75(sales) ;; dot y=town x=median(sales)",
+        "dot x=cost y=sales ;; line x=cost y=fit(sales)",
+        "line x=date y=cum(sales) color=town",
+        "table y=town ;; column \"{sum(sales)}\" \"Sales\" ;; column lowest \"{sum(cost)}\" \"Cost\"",
+        "bar y=town x=sum(sales) top 10 town by sum(sales)",
+        "bar ring y=cost color=kind",
+        "bar y=kind x=sum(cost)",
+        "bar y=task x=start..end color=team",
+        "text y=time label=what",
+        "cell x=hour(at) y=weekday(at) color=count()",
+        "set byTown = town total=sum(sales) ;; byTown bar y=town x=total",
+        "line x=month(date) y=sum(sales) color=year(date)",
+        "bar x=month(date) y=season(v)",
+        "cell x=week(date) y=weekday(date) color=sum(sales)",
+        "arrow flow from=town to=kind size=sum(sales)",
+        "box in=state label=task",
+        "box pack size=sum(sales) in=kind label=town",
+        "box ring size=sum(sales) in=kind label=town",
+        "dot x=cost y=sales size=target label=town",
+        "dot pack size=sum(sales) label=town",
+        "dot x=cost y=sales color=town play=month(date)",
+        "bar y=kind x=cum(sum(sales))-sum(sales)..cum(sum(sales))",
+        "set s = town total=sum(sales) ;; s bar y=town x=total sort=-total label=\"{total} ({total/max(total):.0%})\"",
+        "line x=field y=avg(sales),avg(cost),avg(target) by=town polar",
+        "area x=date y=sum(sales) color=kind",
+        "area x=month(date) y=sum(sales) color=kind center",
+        "line x=date y=sales color=town",
+        "bar x=month(date) y=sum(sales) wide=1",
+        "bar y=size x=count() color=kind mirror",
+        "bar x=town y=share(sum(sales)) color=kind wide=sum(sales)",
+        "bar y=town x=0..target wide=.8 color=#e6eaef ;; bar y=town x=sales wide=.3",
+        "stat \"{sum(sales)}\" \"Sales\" \"{count()} orders\"",
+        "stat \"{sum(sales)/sum(target):.0%}\" \"of the target\"",
+        "rule x=date y=low..high ;; bar x=date y=before..now color=if(now>=before,\"up\",\"down\")",
+        "rule y=town x=0..sum(sales) ;; dot y=town x=sum(sales)",
+        "line x=date y=rank(sales) color=town",
+        "line x=month(date) y=rank(sum(sales)) color=town",
+        "bar x=kind y=sum(sales) sort=-sum(sales) ;; part \"Share so far\" ;; line x=kind y=cum(share(sum(sales))) sort=-sum(sales)",
+        "path x=t y=i..i+4*sum(exp(-((sales-t)/9)^2))/count() t=40..170 by=town",
+        "shape x=cost y=sales level=count()",
+        "cell x=bin(cost,20) y=bin(sales,20) color=count()",
+        "rule y=avg(sales)-2*sd(sales)..avg(sales)+2*sd(sales) \"Usual\" ;; line x=date y=sales",
+        "line x=date y=sales/first(sales)*100 color=town",
+        "line x=date y=change(sales) color=town",
+        "bar x=date y=sum(sales)/prev(sum(sales))-1",
+        "line x=date y=sales ;; rule y=200 opacity=0 ;; rule y=0 opacity=0",
+        "text pack size=sum(sales) label=town",
+    ]
+    // These go on a chart: the piece of the answer, and the chart it is tried on.
+    let bars = "bar y=town x=sum(sales)"
+    let lines = "line x=date y=sales color=town"
+    let added = [
+        ("sort=-sum(v)", "$bars"), ("sort=if(size=\"small\",1,size=\"medium\",2,3)", "bar x=size y=sum(sales)"),
+        ("label=sum(sales)", "$bars"), ("label=\"{sum(sales)/1000:.1f} t\"", "$bars"), ("label=\"$${sum(sales):.2f}\"", "$bars"),
+        ("focus=Harbour", "$lines"), ("Harbour=red", "$lines"), ("each=town", "line x=date y=sales"), ("label=none", "$lines"),
+        ("tip=town,date", "$lines"), ("opacity=.4", "$bars"), ("color=#7cc0ee..#1f6fb8", "$bars"), ("color=#2a6f4e", "$bars"),
+        ("color=avg(temp) ramp=white,orange,maroon", "$bars"), ("where town=Harbour,Hill and date=2024-01..2024-03 and not kind=Tea", "dot x=date y=sales"),
+    ]
+    let under = [
+        ("rule y=80 \"Limit\" ;; rule x=2024-06-01 \"New owner\"", "$lines"), ("column \"{last(sales)}\" \"Now\"", "$lines"),
+        ("note \"Closed\" x=2024-02-01..2024-02-20", "$lines"), ("rule x=2024-02-01..2024-02-20 \"Closed\"", "$lines"),
+        ("style paper=#fff8e7 ink=#2b2b2b font=serif title=slab", "$bars"), ("style plain", "$bars"), ("foot \"Source: city survey\" align=right", "$bars"),
+        ("note \"Here\" where town=Mill and date=2024-02-05", "$lines"), ("text x=2024-02-05 y=100 label=\"Here\"", "$lines"),
+    ]
+    // And these are about tables of their own.
+    let links = "App -> API: ask\nAPI -> DB: read\nDB -> API: rows"
+    let staff = "name,boss\nAda,\nBo,Ada\nCy,Ada\nDi,Bo"
+    let runs = "{\"services\":[{\"name\":\"App\",\"team\":\"Web\"},{\"name\":\"API\",\"team\":\"Core\"}],\"calls\":[{\"from\":\"App\",\"to\":\"API\",\"what\":\"ask\",\"rps\":4}]}"
+    let schema = "{\"tables\":[{\"name\":\"users\",\"columns\":[{\"name\":\"id\",\"type\":\"int\"}]},{\"name\":\"orders\",\"columns\":[{\"name\":\"user_id\",\"type\":\"int\",\"references\":\"users\"}]}]}"
+    let places = "city,country,lon,lat,people,sales\nParis,France,2.35,48.85,2100000,40\nRome,Italy,12.5,41.9,2800000,70\nMadrid,Spain,-3.7,40.4,3300000,55"
+    let cohorts = "cohort,month,users\n2025-01,0,100\n2025-01,1,60\n2025-01,2,45\n2025-02,0,200\n2025-02,1,90\n2025-03,0,50"
+    let others = [
+        ("dot web label=name ;; arrow", "$links"), ("box layers ;; arrow label=label", "$links"), ("arrow rail label=label", "$links"), ("dot ring label=name ;; arrow", "$links"),
+        ("box tree ;; arrow from=boss to=name", "$staff"), ("box tree label=name", "name,parent\nAda,\nBo,Ada\nCy,Ada"), ("box tree size=ms label=name", "name,parent,ms\nAda,,9\nBo,Ada,4\nCy,Ada,3"),
+        ("services box layers color=team label=name ;; calls arrow label=what", "$runs"), ("services box layers in=team label=name ;; calls arrow", "$runs"),
+        ("tables box layers label=name ;; columns text y=name label=type ;; columns arrow to=references", "$schema"),
+        ("dot web label=name ;; arrow", "from,to\nA,B\nB,C\nA,C"), ("box layers ;; arrow label=label", "from,to,label\nA,B,ask\nB,C,read"), ("dot ring label=name ;; arrow", "source,target\nA,B\nB,C\nA,C"),
+        ("line x=days y=1-cum(share(count())) color=plan", "days,plan\n3,X\n5,X\n5,X\n2,Y\n7,Y\n9,Y"),
+        ("cell x=month y=cohort color=users/first(users) by=cohort label=\"{users/first(users):.0%}\"", "$cohorts"), ("line x=month y=users/first(users) color=cohort", "$cohorts"),
+        ("dot map x=lon y=lat label=city ;; line x=lon y=lat", "$places"),
+        ("cell map color=sum(sales) label=country", "$places"), ("dot map x=lon y=lat size=people label=city", "$places"),
+        ("bar y=question x=count() color=answer center", "question,answer\nFood,Agree\nFood,Disagree\nRoom,Agree\nRoom,Agree"),
+    ]
+    let specs: Vec<(str, str)> = [(w.clone(), w.replace("label=what", "label=label")) for w in whole]
+    for (piece, on) in added { specs.push((piece.clone(), "$on $piece")) }
+    for (piece, on) in under { specs.push((piece.clone(), "$on ;; $piece")) }
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/shop.csv", PARTS_DATA)?
+        let d = Desk.new("/home/etch")
+        let bad: Vec<str> = []
+        for (piece, spec) in specs {
+            if !HOW.contains(piece) && !piece.contains("rank(sum(") { bad.push("not in the answers: $piece") }
+            let said = d.ask("/shop.csv", spec.replace(" ;; ", "\n"))?.text.clone()
+            if !said.contains("OK") || said.contains("WRONG") { bad.push("$spec\n$said") }
+        }
+        for (spec, rows) in others {
+            if !HOW.contains(spec) { bad.push("not in the answers: $spec") }
+            let said = d.ask(rows, spec.replace(" ;; ", "\n"))?.text.clone()
+            if !said.contains("OK") || said.contains("WRONG") { bad.push("$spec\n$said") }
+        }
+        assert bad == []
+    }
+}
+
+test "the guide gives the part that was asked for and not the whole" {
+    assert guide_about("") == START && guide_about("all") == GUIDE && guide_about("code") == CODE && guide_about("Drawing") == DRAWING
+    assert START.len() < 2_500 && HOW.len() < 20_000
+    // Every part named at the start is there, by its name and by its first other word.
+    let list = START.split("Parts: ")[1].split(";")[0].clone()
+    let named: u64 = 0
+    for name in list.split(", ") {
+        named += 1
+        let t = guide_about(name)
+        assert t.starts_with("${name.trim()}\n") && t.len() < GUIDE.len() / 3
+    }
+    assert named == 18 && GUIDE.split("\n## ").len() == 19
+    assert guide_about("notes, maps").contains("notes\n") && guide_about("notes, maps").contains("maps\n")
+}
+
+test "a few words get a short answer, and unknown ones the list of parts" {
+    for (ask, has) in [("error bars", "rule y=town x=low..high"), ("dashed line, own order", "dash label=none"), ("dashed line, own order", "sort=if("), ("how do I make a confidence band", "area x=date y=low..high"), ("background colour", "paper=#fff8e7"), ("footnote", "foot \"Source"), ("histogram", "bin(sales,20)")] {
+        let t = guide_about(ask)
+        assert t.contains(has) && t.len() < 1_500
+    }
+    let t = guide_about("zeppelin")
+    assert t.starts_with("Nothing in the guide speaks of \"zeppelin\".") && t.contains("Parts: ")
+}
+
+/// How people name charts and what they want of them, each with a piece of what the first line of the answer has to hold.
+/// `part NAME` is a whole part of the guide, `can't` says that Etch doesn't do it.
+priv const ASKED_AS: str = r##"arrow flow from=: sankey, sankey diagram, sankey chart, sankey graph, sankey plot, alluvial diagram, energy flow, money flow, cash flow, flow of money, a sankey
+dot web label=name: network, network diagram, network graph, network chart, node link diagram, force directed graph, dependency graph, knowledge graph, social network, dependencies, relationship diagram
+box tree ;; arrow from=boss: org chart, organization chart, organisation chart, org diagram, organigram, hierarchy, tree, tree diagram, tree chart, family tree, decision tree, mind map, mindmap, dendrogram
+box layers ;; arrow label=label: flowchart, flow chart, process, process diagram, process flow, workflow diagram, block diagram, architecture diagram, architecture, system diagram, data flow diagram, pipeline, state machine, state diagram
+in=team: swimlane, swimlane diagram, swim lanes
+arrow rail: sequence, sequence diagram, message flow
+arrow to=references: er diagram, erd, entity relationship diagram, database schema, class diagram, uml diagram
+box in=state: kanban, kanban board, task board
+box pack size=: treemap, tree map, treemap chart, treemap diagram, tree map chart
+box ring size=: sunburst, sunburst chart, sunburst diagram, multilevel pie chart
+box tree size=ms: icicle, icicle chart, flame graph, flamegraph, flame chart
+dot x=cost y=sales size=target: bubble chart, bubble, bubbles, bubble size, bubble plot, bubble graph, size by value, dot size
+dot pack: packed bubbles, packed bubble chart, circle packing
+play=: animate over years, animate, animation, animated chart, animate over time, animated bar chart, bar chart race, bar race, racing bar chart, timelapse, play button, play through time, animate by year
+cum(sum(sales))-sum(sales): waterfall, waterfall chart, bridge chart, waterfall graph, profit bridge
+max(total): funnel, funnel chart, conversion funnel, sales funnel
+polar: radar, radar chart, spider chart, spider web chart, star plot
+by=town: parallel coordinates, parallel coordinates plot
+cell map: choropleth, choropleth map, world map, country map, filled map, us map, geographic map, state map
+dot map: bubble map, dot map, point map, map with points
+area x=date y=sum(sales) color=kind: area chart, stacked area chart, area graph, stacked area
+center: streamgraph, stream graph, stream chart
+line x=date y=sales color=town: line chart, line graph, line plot, time series, time series chart, multi line chart, line
+no stepped line: step line, step chart, stairs
+bar y=town x=sum(sales): bar chart, bar graph, column chart, bar, horizontal bar chart, vertical bar chart, horizontal bars, bars, bar diagram
+group, or stack: grouped bar chart, stacked bar chart, clustered bar chart, stacked bars, side by side bars, grouped bars, stacked column chart
+mirror: population pyramid, pyramid chart, age pyramid, tornado chart, butterfly chart, diverging bar chart
+color=answer center: likert, likert scale chart
+wide=sum(sales): marimekko, marimekko chart, mekko chart, mosaic plot
+x=0..target: bullet chart, progress bar, progress bars, bullet graph
+There is no dial: gauge chart, speedometer, dial, gauge diagram, gauge graph
+stat ": kpi, kpis, big number, big numbers, metric card, scorecard, single number, key figures
+y=low..high ;; bar: candlestick, candlestick chart, ohlc, ohlc chart, candle chart, stock price chart
+rule y=town x=0..: lollipop, lollipop chart, dot plot
+rank(sales): bump chart, rank over time, ranking over time, bumps chart
+sort=-sum(v): sort bars by value, sort by value, sorted bars, sort the bars
+1-cum(share(count())): survival curve, survival plot, kaplan meier curve
+users/first(users): cohort retention, retention curve, retention heatmap
+gives the correlation: r squared, r-squared, goodness of fit, r2
+line x=lon y=lat: route on a map, route, gps track, path on a map
+cum(share(: pareto, pareto chart
+path x=t: ridgeline, ridgeline plot, joy plot, joyplot
+level=count(): contour plot, density plot, contour lines
+no hexagons: hexbin, hexbin plot, 2d histogram
+2*sd(sales): control chart, average line, standard deviation, mean line, outliers
+first(sales)*100: index to 100, indexed, growth, percent change, growth rate
+opacity=0: axis range, y axis from 0 to 100, axis limits, start at zero, y axis, axis from 0 to 100, y axis range, zero baseline, set the y axis, axis minimum
+names of the columns: axis title, axis labels, axis label, tick labels
+no key for their size: font size, text size, bigger text, label size, rotate labels
+text pack: word cloud, wordcloud, tag cloud
+dot ring: chord diagram, chord chart, chord, circular network, arc diagram
+about=drawing: venn diagram, venn, euler diagram, infographic, illustration
+breaks where a value is empty: missing data, gaps, missing values, gaps in the data
+can't: export to excel, excel, export to csv, export data, download the data, spreadsheet, pdf, export pdf, export as pdf, svg file, export svg, powerpoint, video, gif, export as video, mp4
+tool save writes it: png, export, image, download, export image, save as png, picture size, slide, print
+bin(sales,20): histogram, distribution, violin plot, box plot, boxplot, beeswarm, box and whisker plot, distribution chart, frequency chart
+y=fit(sales): scatter plot, scatterplot, scatter, correlation, regression line, xy plot, scatter chart, scatter graph
+bar ring: pie chart, donut chart, pie, doughnut chart, ring chart, donut graph
+x=hour(at) y=weekday(at): heatmap, heat map, matrix, cohort chart, heatmap chart, correlation matrix, heat map chart
+x=week(date): calendar heatmap, contribution graph, github calendar
+x=start..end: timeline, gantt chart, gantt, schedule, roadmap, project plan, gantt diagram, timeline chart
+each=town: small multiples, facets, sparklines, sparkline, facet grid, trellis chart
+a panel each: dual axis, second axis, secondary axis, two y axes, dual axis chart, combo chart, bar and line chart
+first(sales)..last(sales): slope chart, dumbbell chart, before and after, slope graph, dumbbell plot
+trend(v): moving average, trend, rolling average, smooth line, smoothed line
+y=log(v): log scale, logarithmic axis, log axis
+y=cum(sales): cumulative, running total, cumulative chart
+sort=: sort, order, sort order, custom order
+y=fit(sales): scater plot, scatter polt, scattr plot, scatterplt
+bar x=bin(sales,20): histogramm, histgram, distribtion
+cell x=hour(at) y=weekday(at): heatmpa, heatmapp
+box pack size=: treemaps, treempa
+arrow flow from=: sankey digram, sanky, sankey diagramm
+x=share(sum(sales)): percent, percentage, share of total, 100% bar
+rule y=80: target line, reference line, limit, goal line, vertical line, threshold line
+focus=Harbour: highlight, highlight one line, grey out
+style paper=: background color, dark mode, font, theme, background colour, brand colors
+tip=town,date: tooltip, hover, tooltips, zoom, interactive, dropdown
+note "Here": annotation, annotate, annotations, callout
+y=low..high opacity: confidence interval, error band, confidence band
+x=low..high ;; dot: error bars, error bar, whiskers
+color=#2a6f4e: colors, colours, color palette, hex colors
+by itself and only: legend, key
+"Title" "second line": title, subtitle, chart title
+"Source: city survey": footnote, source, source line, footer
+part "By town": dashboard, layout, two charts, multiple charts
+season(v): seasonality, season, seasonal pattern
+set byTown: calculated column, new column
+a.csv, b.csv: join, merge files, several files
+colour-blind: colorblind, colour blind, accessibility
+part maps: map, maps, map chart, map diagram, countries
+part round: polar chart, polar, rose chart, wind rose, spiral chart, radial chart
+part 3d: 3d chart, 3d, 3d bar chart, surface plot, 3d surface
+part motion: live, live chart, motion, playback, moving
+part notes: notes, note, bracket
+part data on a drawing: tank, vessel, data on a drawing
+part profiles: profile, cpu profile, profiler trace
+part tables: tables, simulation, macro
+part diagrams: diagrams, web, links"##
+
+test "every way to name a chart or a wish reaches its answer" {
+    let bad: Vec<str> = []
+    let count: u64 = 0
+    for l in ASKED_AS.split("\n") {
+        let cut = l.find(": ") ?? 0
+        // Some of the pieces have a colon in them: the names begin after the last one.
+        let at = cut
+        for k in cut..l.len() - 1 { if l[k..k + 1] == ":" && l[k + 1..k + 2] == " " { at = k } }
+        let piece = l[0..at].clone()
+        let names = l[at + 2..l.len()].clone()
+        for ask in names.split(", ") {
+            count += 1
+            let first = guide_about(ask).split("\n")[0].clone()
+            let fits = if piece.starts_with("part ") && !piece.contains("\"") { first == piece[5..piece.len()] } else { first.contains(piece) }
+            if !fits { bad.push("$ask: ${first[0..std.num.min(first.len(), 90)]}") }
+        }
+    }
+    assert count > 300
+    assert bad == []
+}

@@ -1,0 +1,134 @@
+/// A few bars along time each stand for a date of their own: a week from its Thursday on, a quarter, a season.
+/// Such an axis is read like a list, so every bar has its own date under its middle and its figure on top, and no scale beside them.
+namespace core
+
+/// More bars than this are read as a run along the calendar.
+priv const FEW_DATES: u64 = 14
+/// Sideways there is more room: every bar has its date beside it, up to this many.
+priv const MOST_DATED: u64 = 60
+
+/// Where each bar of the picture begins and what its date is called. Empty when the picture is anything else.
+priv fn bar_dates(ws: [Drawn], f: Frame) -> Vec<(f64, str)> {
+    let flat = f.y.kind == .Time
+    if (if flat { f.x.kind } else { f.y.kind }) != .Amount || (if flat { f.y.kind } else { f.x.kind }) != .Time || f.x.wind.is_some() || f.y.wind.is_some() { return [] }
+    let main: Option<u64> = .None
+    for k in 0..ws.len() {
+        let r = ws[k].r
+        if r.mark == .Rule || r.about.is_some() || ws[k].nudge > 0.0 { continue }
+        if r.mark != .Bar || main.is_some() { return [] }
+        main = .Some(k)
+    }
+    let Option.Some(k) = main else { return [] }
+    let w = ws[k]
+    let places = if flat { w.y.view_of() } else { w.x.view_of() }
+    if w.up == flat || w.r.live || w.r.polar || w.r.x2.is_some() || w.r.y2.is_some() || w.r.steps || places.len() != w.r.n { return [] }
+    let Option.Some(v) = w.r.on(!flat) else { return [] }
+    if v.kind != .Time || !flat && !one_of_days(v.grain) { return [] }
+    let at: Vec<f64> = [x for x in places if std.f64.is_finite(x)]
+    at.sort_by({ a, b => order(a, b) })
+    at.dedup()
+    if at.len() < (if flat { 1 } else { 2 }) || at.len() > (if flat { MOST_DATED } else { FEW_DATES }) { return [] }
+    let firsts = v.grain != .Year && at.all({ x => civil(x).d == 1 })
+    let year: i64 = -99999
+    let day: f64 = -1.0
+    [{
+        let c = civil(x)
+        let turned = c.y != year
+        year = c.y
+        let t = if v.grain == .Year { "${c.y}" } else if v.grain == .Quarter { "Q${(c.m - 1) / 3 + 1}${if turned { " ${c.y}" } else { "" }}" } else if firsts { "${month_name(c.m)}${if turned && c.m != 1 { " ${c.y}" } else { "" }}" } else if one_of_days(v.grain) { "${month_name(c.m)} ${c.d}${if turned { ", ${c.y}" } else { "" }}" } else {
+            // Within a day the hour says it, and a new day its own name.
+            let new = floor_to(x, .Day) != day
+            day = floor_to(x, .Day)
+            if new { say_time(x, v.grain) } else { let t = say_time(x, v.grain).split(", "); t[t.len() - 1].clone() }
+        }
+        (x, if firsts && c.m == 1 && v.grain != .Quarter { if x == at[0] { "Jan ${c.y}" } else { "${c.y}" } } else { t })
+    } for x in at]
+}
+/// Where bars or cells that stand for a stretch of time begin, and how long that is, when nothing else but lines across is drawn along them.
+/// A date on the scale then names the one that begins there, so it stands under the middle of it, and no date stands after the last.
+priv fn bar_starts(ws: [Drawn], side_x: bool, least: u64 = 2) -> (Vec<f64>, f64) {
+    let (at, wide): (Vec<f64>, f64) = ([], 0.0)
+    for w in ws {
+        if w.r.mark == .Rule || w.r.about.is_some() || w.nudge > 0.0 { continue }
+        if w.r.mark != .Cell && (w.r.mark != .Bar || w.up != side_x) || w.r.live || w.r.polar || (if side_x { w.r.x2.is_some() } else { w.r.y2.is_some() }) { return ([], 0.0) }
+        let Option.Some(v) = w.r.on(side_x) else { return ([], 0.0) }
+        if v.kind != .Time { return ([], 0.0) }
+        let places = if side_x { w.x.view_of() } else { w.y.view_of() }
+        for x in places { if std.f64.is_finite(x) { at.push(x) } }
+        wide = std.f64.max(wide, step_of(if side_x { w.r.x } else { w.r.y }, places))
+    }
+    at.sort_by({ a, b => order(a, b) })
+    at.dedup()
+    if at.len() < least || least > 1 && !(wide > 0.0) { return ([], 0.0) }
+    (at, wide)
+}
+/// The same where steps share a scale: the bars of all of them, so a date stands under its bar in each step and doesn't move.
+priv fn held_starts(ws: [Drawn], mut f: Frame, mut h: Hold) {
+    for side_x in [true, false] {
+        if (if side_x { f.x.kind } else { f.y.kind }) != .Time { continue }
+        let (at, wide) = bar_starts(ws, side_x, 1)
+        if at.len() == 0 { continue }
+        let (had, long) = if side_x { (h.x_starts.clone(), h.x_lasts) } else { (h.y_starts.clone(), h.y_lasts) }
+        if h.looking {
+            for x in at { if !had.contains(x) { had.push(x) } }
+            had.sort_by({ a, b => order(a, b) })
+            long = std.f64.max(long, wide)
+            if side_x { h.x_starts = had; h.x_lasts = long } else { h.y_starts = had; h.y_lasts = long }
+        } else if had.len() > 1 && long > 0.0 { if side_x { f.x.starts = had; f.x.lasts = long } else { f.y.starts = had; f.y.lasts = long } }
+    }
+}
+/// The dates of a scale moved to the bars that they name. A February is shorter than a month on average, and what follows it is past the end all the same.
+priv fn on_bars_of(move ticks: Vec<Tick>, starts: [f64], wide: f64) -> Vec<Tick> {
+    if starts.len() == 0 { return ticks }
+    let last = starts[starts.len() - 1]
+    // Where a bar is missing its date stands as it would under one.
+    let whole = starts.all({ s => civil(s).d == 1 && floor_to(s, .Day) == s })
+    [Tick { at: if starts.any({ s => std.f64.abs(s - t.at) < 1.0 }) || t.at > starts[0] && (if whole { civil(t.at).d == 1 && floor_to(t.at, .Day) == t.at } else { std.f64.abs((t.at - starts[0]) % wide) < 1.0 }) { t.at + wide / 2.0 } else { t.at }, text: t.text.clone() } for t in ticks if t.at < last + wide * 0.9]
+}
+priv fn one_of_days(g: Grain) -> bool { match g { .Year | .Quarter | .Month | .Week | .Day => true, _ => false } }
+
+/// The dates as ticks at the middles of their bars, under them or with `side` beside them. Where not all of them have room, every second or third is written.
+priv fn date_ticks(all: [(f64, str)], half: f64, a: f64, b: f64, lo: f64, hi: f64, side: bool) -> Vec<Tick> {
+    if all.len() < (if side { 1 } else { 2 }) || hi <= lo { return [] }
+    let slot = half * 2.0 / (hi - lo) * std.f64.abs(b - a)
+    // Bars with gaps between them leave their dates that much more room.
+    let near = std.f64.INFINITY
+    for k in 1..all.len() { near = std.f64.min(near, all[k].0 - all[k - 1].0) }
+    let hop = if near.is_finite() { std.f64.max(near / (hi - lo) * std.f64.abs(b - a), slot) } else { slot }
+    let texts: Vec<str> = [q.1.clone() for q in all]
+    let every: u64 = 1
+    if side { every = std.f64.max(std.f64.ceil(13.0 / std.f64.max(hop, 1.0)), 1.0).to_u64() } else if widest_date(texts) + 6.0 > hop && !texts.all({ t => is_number(t) }) {
+        // A year needs no room beside its date: it stands under it where there is none, and it is never left out, or nothing would say which year it is.
+        let short: Vec<str> = [yearless(t) for t in texts]
+        let wide = widest_date(short)
+        every = std.f64.max(std.f64.ceil((wide + 6.0) / std.f64.max(hop, 1.0)), 1.0).to_u64()
+        let told: i64 = -99999
+        for k in 0..texts.len() {
+            if k % every != 0 { continue }
+            let y = civil(all[k].0).y
+            if y != told && !is_number(texts[k]) {
+                let one = if short[k] != texts[k] { texts[k].clone() } else if one_of(short[k][short[k].len() - 1..short[k].len()], ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]) && !short[k].starts_with("Q") { "${short[k]}, $y" } else { "${short[k]} $y" }
+                // The very first is moved in from the edge when it is wider than its bar, and comes closer to the next.
+                let w = width_of(one, "tick")
+                let shift = if k == 0 { std.f64.max(w - slot, 0.0) / 2.0 } else { 0.0 }
+                texts[k] = if (w + wide) / 2.0 + shift + 6.5 <= hop * every.to_f64() { one } else { "${short[k]}\n$y" }
+            } else { texts[k] = short[k].clone() }
+            told = y
+        }
+    } else { every = std.f64.max(std.f64.ceil((widest_date(texts) + 6.0) / std.f64.max(hop, 1.0)), 1.0).to_u64() }
+    [Tick { at: all[k].0 + half, text: texts[k].clone() } for k in 0..all.len() if k % every == 0]
+}
+priv fn widest_date(texts: [str]) -> f64 { let wide: f64 = 0.0; for t in texts { wide = std.f64.max(wide, width_of(t, "tick")) }; wide }
+/// `Mar 2026` and `Mar 1, 2026` without their year.
+priv fn yearless(t: str) -> str {
+    if t.len() <= 5 || t.byte(t.len() - 5) != 32 || !is_number(t[t.len() - 4..t.len()]) { return t.clone() }
+    let short = t[0..t.len() - 5].clone()
+    if short.ends_with(",") { short[0..short.len() - 1].clone() } else { short }
+}
+/// Whether one of the dates has its year under it.
+priv fn dated_low(x: Axis, wide: f64) -> bool {
+    if x.dates.len() == 0 || x.side { return false }
+    let a = x.clone()
+    a.set(0.0, wide)
+    a.ticks(46.0).any({ t => t.text.contains("\n") })
+}

@@ -1,0 +1,117 @@
+/// How far one number lies above or below another is a percentage, also when it is written as a plain formula.
+namespace core
+
+/// `sold/planned-1` and `(sold-planned)/planned` as a percentage, in every channel of every layer.
+/// Where another line of the chart names a place in fractions, such as `rule y=0.1`, the numbers stay as they are.
+priv fn changes_in_percent(d: data.Data, layers: [Layer]) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    for l in layers {
+        let q = l.clone()
+        let set = l.set ?? set_for(d, l, .None)
+        let chans: Vec<Chan> = []
+        for c in l.chans {
+            let n = c.clone()
+            if one_of_keys(c.key, [.X, .Y, .Color, .Size, .Label, .Tip]) && c.to.is_none() { n.vals = [in_hundredths(d, set, e) for e in c.vals] }
+            chans.push(move n)
+        }
+        q.chans = move chans
+        out.push(move q)
+    }
+    out
+}
+/// Whether a picture speaks in fractions: it draws a change, and beside it a line or a stretch at a fraction.
+priv fn in_fractions(layers: [Layer], notes: [Layer]) -> bool {
+    for l in layers { for c in l.chans { if (c.key == .X || c.key == .Y) && c.vals.any({ e => holds_change(e) }) && (layers.any({ o => names_place(o, c.key) }) || notes.any({ o => names_place(o, c.key) })) { return true } } }
+    false
+}
+/// The same formula times 100 where it says how much one amount is above or below another of its kind, also inside an average.
+/// Kilometres per hour less one is no percentage of anything, and stays the number it is.
+priv fn in_hundredths(d: data.Data, set: u64, e: Expr) -> Expr {
+    if d.fractions { return e.clone() }
+    if changed_over(e).is_some() { return .Two { op: .Mul, a: Box.new(e.clone()), b: Box.new(Expr.Num(100.0)) } }
+    if two_measured(e) is .Some((a, b)) { return if same_amounts(d, set, a, b) { Expr.Two { op: .Mul, a: Box.new(as_less_one(e)), b: Box.new(Expr.Num(100.0)) } } else { e.clone() } }
+    let .Call { f, args } = e else { return e.clone() }
+    if args.len() == 0 || !keeps_parts(f) { return e.clone() }
+    let all: Vec<Expr> = args.clone()
+    all[0] = in_hundredths(d, set, args[0])
+    .Call { f: f.clone(), args: all }
+}
+/// What of percentages is a percentage as well.
+priv fn keeps_parts(f: str) -> bool { one_of(f, ["avg", "median", "min", "max", "first", "last", "p10", "p25", "p75", "p90", "abs", "smooth", "trend", "fit"]) }
+priv fn holds_change(e: Expr) -> bool { two_measured(e).is_some() || (if e is .Call { f, args } { args.len() > 0 && keeps_parts(f) && holds_change(args[0]) } else { false }) }
+/// The two amounts that a formula compares: `a/b-1`, `(a-b)/b` or `(a-b)/a`.
+priv fn two_measured(e: Expr) -> Option<(Expr, Expr)> {
+    let .Two { op, a, b } = e else { return .None }
+    let .Two { op: o, a: p, b: q } = a.view() else { return .None }
+    if !names_data(p.view()) || !names_data(q.view()) { return .None }
+    if op == .Sub && o == .Div { if b.view() is .Num(k) { if k == 1.0 { return .Some((copied(p.view()), copied(q.view()))) } }; return .None }
+    let under = expr_text(b.view())
+    if op == .Div && o == .Sub && (expr_text(q.view()) == under || expr_text(p.view()) == under) { .Some((copied(p.view()), copied(q.view()))) } else { .None }
+}
+/// `(a-b)/b` as `a/b-1`.
+priv fn as_less_one(e: Expr) -> Expr {
+    let .Two { op, a, b } = e else { return e.clone() }
+    if op != .Div { return e.clone() }
+    let .Two { op: _, a: p, b: q } = a.view() else { return e.clone() }
+    if expr_text(q.view()) != expr_text(b.view()) { return e.clone() }
+    .Two { op: .Sub, a: Box.new(Expr.Two { op: .Div, a: p.clone(), b: b.clone() }), b: Box.new(Expr.Num(1.0)) }
+}
+priv fn names_data(e: Expr) -> bool { let l: Vec<str> = []; names_in(e, mut l); l.len() > 0 }
+/// Whether a line stands at a fraction along an axis, or a stretch goes to one.
+priv fn names_place(l: Layer, k: Key) -> bool { l.chans.any({ c => c.key == k && (c.vals.any({ e => at_part(e) }) || (if c.to is .Some(t) { at_part(t) } else { false })) }) || l.span.any({ c => c.key == k && (c.vals.any({ e => at_part(e) }) || (if c.to is .Some(t) { at_part(t) } else { false })) }) }
+priv fn at_part(e: Expr) -> bool {
+    match e {
+        .Num(x) => x != 0.0 && std.f64.abs(x) < 5.0
+        .Two { op, a, b } => op == .Sub && a.view() is .Num(k) && k == 0.0 && at_part(b.view())
+        _ => false
+    }
+}
+
+/// Whether two amounts can be measured against each other, as far as their names, their units and their size tell.
+priv fn same_amounts(d: data.Data, set: u64, a: Expr, b: Expr) -> bool {
+    let (left, right): (Vec<str>, Vec<str>) = ([], [])
+    names_in(a, mut left)
+    names_in(b, mut right)
+    let same = left.len() == right.len() && Vec.from_fn(left.len(), { i => lower(left[i]) == lower(right[i]) }).all({ q => q })
+    if same { return true }
+    if left.len() == 1 && right.len() == 1 {
+        let (p, q) = (kind_of_amount(left[0]), kind_of_amount(right[0]))
+        if p == "any" || q == "any" { return true }
+        if p != "" && q != "" { return p == q }
+    }
+    let (p, q) = (middling(d, set, a), middling(d, set, b))
+    // Without a word on what they are, two amounts of a kind are of much the same size.
+    p > 0.0 && q > 0.0 && p / q < 10.0 && q / p < 10.0
+}
+/// The size of a formula over all rows: the middle one of its values, whatever their signs.
+priv fn middling(d: data.Data, set: u64, e: Expr) -> f64 {
+    let sc = scope_all(d, set)
+    let n = sc.items.row.len()
+    let v = try { let q = meant(d, set, e)?; if has_agg(q) { let g = Groups { of: Vec.filled(n, 0), first: [0] }; eval(d, sc, q, .Some(g), Run { part: [], ord: [] })? } else { eval(d, sc, q, .None, Run { part: [], ord: [] })? } } catch { Fault.Say { .. } => return 0.0 }
+    let all: Vec<f64> = [std.f64.abs(x) for x in v.nums if std.f64.is_finite(x) && x != 0.0]
+    if v.kind != .Num || all.len() == 0 { return 0.0 }
+    all.sort_by({ x, y => order(x, y) })
+    quantile(all, 0.5)
+}
+/// What a column measures, by the words in its name; `any` for a plan or an earlier value, which is of the kind of whatever it stands beside, and nothing when no word tells.
+priv fn kind_of_amount(name: str) -> str {
+    let known = ""
+    for w in lower(pretty(name)).replace("_", " ").replace("(", " ").replace(")", " ").replace("/", " ").replace("-", " ").split(" ") {
+        let k = match w {
+            "target" | "plan" | "planned" | "goal" | "previous" | "prior" | "before" | "expected" | "forecast" | "baseline" | "usual" | "normal" => "any"
+            "km" | "kilometers" | "kilometres" | "miles" | "mi" | "meters" | "metres" | "feet" | "ft" | "cm" | "mm" | "distance" | "length" | "height" => "length"
+            "hours" | "hour" | "hrs" | "minutes" | "mins" | "seconds" | "secs" | "sec" | "ms" | "days" | "weeks" | "months" | "years" | "duration" => "time"
+            "kg" | "kilograms" | "grams" | "tons" | "tonnes" | "lb" | "lbs" | "weight" => "weight"
+            "kwh" | "mwh" | "gwh" | "wh" | "joules" | "energy" => "energy"
+            "liters" | "litres" | "gallons" | "ml" => "volume"
+            "acres" | "hectares" | "sqm" | "sqft" | "area" => "area"
+            "people" | "persons" | "users" | "customers" | "visitors" | "guests" | "employees" | "staff" | "population" | "members" | "patients" | "students" | "passengers" | "trips" | "visits" | "orders" | "clicks" | "views" | "tickets" | "calls" | "units" | "items" | "quantity" | "qty" | "runs" | "rides" => w
+            "price" | "cost" | "costs" | "revenue" | "income" | "profit" | "spend" | "spent" | "spending" | "expenses" | "fee" | "fees" | "salary" | "salaries" | "wage" | "wages" | "usd" | "eur" | "gbp" | "budget" => "money"
+            _ => ""
+        }
+        if k == "any" { return "any" }
+        if k != "" && known == "" { known = k.clone() }
+    }
+    if known == "" && is_money(unit_of(name)) { "money" } else { known }
+}
+priv fn copied(e: Expr) -> Expr { e.clone() }

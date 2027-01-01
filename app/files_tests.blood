@@ -1,0 +1,50 @@
+namespace app
+
+test "a name behind -o says what is written, and one that Etch can't write is refused with those it can" {
+    for n in ["a.png", "C:\\x\\A.PNG"] { assert sort_of(n).0 == .Picture && sort_of(n).1 == "" }
+    for n in ["a.html", "out/a.HTM", "sales.2024.html"] { assert sort_of(n).0 == .Page && sort_of(n).1 == "" }
+    for n in ["x.jpg", "x.svg", "x", ".png", "report.v2", "png"] { assert sort_of(n).1.contains(".html") && sort_of(n).1.contains(".png") }
+    assert sort_of("trip/x.jpg").1.contains("Try x.png or x.html")
+}
+
+test "a page is Etch's own as long as nobody changed it" {
+    let page = signed_page("$PAGE_HEAD$PAGE_TAIL")
+    assert is_own_page(std.bytes.of_str(page)) && is_own_page(std.bytes.of_str(page.replace("\n", "\r\n")))
+    // Worked on, from an older version, or with nothing of Etch's but its tag.
+    for t in [page.replace("<title>Picture</title>", "<title>Our shop</title>"), "$page<p>mine</p>", "$PAGE_HEAD$PAGE_TAIL", "<!doctype html>\n$OWN_PAGE\n<p>mine", page.replace("$OWN_PAGE\n", ""), page[0..page.len() / 2].clone(), page[0..200].clone()] { assert !is_own_page(std.bytes.of_str(t)) }
+    for t in ["", "<!doctype html><title>Picture</title>", "<!doctype html>\n<title>Our shop</title><p>made with Etch"] { assert !is_own_page(std.bytes.of_str(t)) }
+}
+
+test "a file is written whole, and what isn't Etch's stays" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w/sub")?
+        std.sys.write_text("/w/a.html", "mine")?
+        let page = std.bytes.of_str(signed_page("$PAGE_HEAD$PAGE_TAIL"))
+        assert written("/w/a.html", page, .Page, false).1.contains("isn't one of Etch's pages") && std.sys.Fs.read_text("/w/a.html")? == "mine"
+        assert written("/w/a.html", page, .Page, true) == (true, "") && is_own_page(std.sys.Fs.read("/w/a.html")?)
+        assert written("/w/a.html", page, .Page, false) == (true, "") && written("/w/b.html", page, .Page, false) == (false, "")
+        assert written("/w/no/b.html", page, .Page, false).1.contains("no folder")
+        // A page is no picture, whatever its name.
+        std.sys.Fs.rename("/w/b.html", "/w/b.png")?
+        assert in_the_way("/w/b.png").contains("is there already")
+        assert whole_path("x.png", "/w") == "/w/x.png" && whole_path("../x.png", "/w/sub") == "/w/x.png" && whole_path("/w/./sub/../x.png", "/q") == "/w/x.png" && whole_path("C:\\w\\x.png", "/q") == "C:/w/x.png"
+    }
+}
+
+test "a page that somebody worked on stays, and the reply says why" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        let page = signed_page("$PAGE_HEAD$PAGE_TAIL")
+        let mine = page.replace("</html>", "<p>by hand</p></html>")
+        std.sys.write_text("/w/a.html", "$mine ")?
+        let (_, why) = written("/w/a.html", std.bytes.of_str(page), .Page, false)
+        assert why.contains("is there already") && why.contains("changed since") && std.sys.Fs.read_text("/w/a.html")? == "$mine "
+        assert written("/w/a.html", std.bytes.of_str(page), .Page, true).1 == ""
+    }
+}
+
+test "a half file is Etch's only by its name and by what is in it" {
+    assert half_of(".p.html.blood-tmp-99612-4705322118899234642") == .Some(99612) && half_of(".a.PNG.blood-tmp-12-3") == .Some(12)
+    for n in ["p.html.blood-tmp-1-2", ".notes.txt.blood-tmp-1-2", ".p.html.blood-tmp-1", ".p.html.blood-tmp-x-2", ".p.html.blood-tmp-1-2-3", ".html.blood-tmp--2", ".p.html"] { assert half_of(n).is_none() }
+    assert is_own_half([]) && is_own_half(std.bytes.of_str(PAGE_HEAD)) && !is_own_half(std.bytes.of_str("half")) && !is_own_half(std.bytes.of_str("<!doctype html><title>Our shop</title>"))
+}

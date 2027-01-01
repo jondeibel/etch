@@ -9,7 +9,7 @@ pub struct Teach { pub layers: Vec<Layer>, pub of: Vec<Reading> }
 priv struct Atom { priv text: str, priv set: u64, priv name: str, priv lo: f64, priv mid: f64, priv hi: f64, priv varies: bool, priv said: Reading }
 
 /// Shapes around a spot, whose size and turn no axis explains.
-priv fn is_glyph(l: Layer) -> bool { l.mark == .Path && (!l.bare || l.drew) && !l.no_key && !l.pointed && l.has(.Dx) && l.has(.Dy) && (l.place == .Grid || l.place == .Map || l.has(.X) || l.has(.Y)) }
+priv fn is_glyph(l: Layer) -> bool { l.mark == .Path && l.own == "" && (!l.bare || l.drew) && !l.no_key && !l.pointed && l.has(.Dx) && l.has(.Dy) && (l.place == .Grid || l.place == .Map || l.has(.X) || l.has(.Y)) }
 
 /// The largest parts of a formula that the data alone decides: a column, a total, the month of a date.
 priv fn atoms_in(d: data.Data, set: u64, e: Expr, own: [str], mut out: Vec<Expr>, mut words: Vec<str>) -> bool {
@@ -22,7 +22,7 @@ priv fn atoms_in(d: data.Data, set: u64, e: Expr, own: [str], mut out: Vec<Expr>
             true
         }
         .Call { f, args } => {
-            let whole = has_agg(e) && !args.any({ a => has_agg(a) }) && !is_maths(f, args.len()) || is_window(f)
+            let whole = has_agg(e) && (f == "among" || !args.any({ a => has_agg(a) })) && !is_maths(f, args.len()) || is_window(f)
             let names: Vec<str> = []
             names_in(e, mut names)
             let dated = args.any({ a => if a is .Name(s) { if reach(d, set, s) is .Some(r) { d.sets[r.set].cols[r.col].kind == .Time } else { false } } else { false } })
@@ -97,7 +97,7 @@ priv fn single_rows(d: data.Data, l: Layer, set: u64) -> bool {
 priv fn totals_now(d: data.Data, l: Layer, set: u64, e: Expr) -> Expr {
     match e {
         .Call { f, args } => {
-            if !is_agg(f) || is_maths(f, args.len()) { return .Call { f: f.clone(), args: [totals_now(d, l, set, a) for a in args] } }
+            if (!is_agg(f) || is_maths(f, args.len())) && !(f == "among" && has_agg(e)) { return .Call { f: f.clone(), args: [totals_now(d, l, set, a) for a in args] } }
             let hush = Said.new()
             let ask = asking(l, set, e)
             ask.chans.retain({ c => c.key == .X })
@@ -222,7 +222,7 @@ priv fn teach(mut d: data.Data, layers: [Layer]) -> Option<Teach> {
 /// Whether a colour comes out as names, so that it needs no scale.
 priv fn names_of_things(e: Expr) -> bool {
     match e {
-        .Quote(_) => true
+        .Quote(_) | .Words(_) => true
         .Call { f, args } => (f == "if" || f == "pick") && args.any({ a => names_of_things(a) })
         _ => false
     }

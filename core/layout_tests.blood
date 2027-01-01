@@ -1,0 +1,320 @@
+/// Pages whose layout follows from what they tell: rows that part and meet, stretches of an axis, names in groups, bands that say what they came to.
+namespace core
+
+priv const JOBS_LEFT: str = "{\"jobs\":[{\"job\":\"Garden\",\"state\":\"Fine\",\"days\":3,\"people\":1},{\"job\":\"Roof\",\"state\":\"Late\",\"days\":2,\"people\":4},{\"job\":\"Paint\",\"state\":\"Fine\",\"days\":5,\"people\":2},{\"job\":\"Pipes\",\"state\":\"Late\",\"days\":1,\"people\":3}]}"
+priv const PARCELS: str = "kg,way,cost\n0,Post,6\n4,Post,9\n20,Post,38\n0,Courier,8\n4,Courier,9\n20,Courier,15\n"
+priv const POWER: str = "year,kind,twh\n2001,Coal,90\n2001,Wind,10\n2009,Coal,70\n2009,Wind,30\n2017,Coal,40\n2017,Wind,60\n"
+/// Where the first text with these words stands.
+priv fn text_at(s: str, words: str) -> (f64, f64) {
+    let bits: Vec<str> = [q.clone() for q in s.split("{")]
+    for q in bits { if q.contains("\"t\":\"$words\"") { return (number_after(q, "\"x\":"), number_after(q, "\"y\":")) } }
+    (std.f64.NAN, std.f64.NAN)
+}
+
+test "names in groups keep their columns, and the group with a colour comes first" {
+    let a = reply(JOBS_LEFT, "bar y=job x=days each=state color=state Late=red Fine=grey\ncolumn \"{sum(people)}\" \"People\"")
+    assert a.ok && a.check.contains("Column People: ") && a.check.contains("Roof 4") && a.check.contains("Garden 1")
+    let s = a.views[0].scene
+    let (late, fine, roof, garden) = (text_at(s, "Late"), text_at(s, "Fine"), text_at(s, "Roof"), text_at(s, "Garden"))
+    assert late.1 < roof.1 && roof.1 < fine.1 && fine.1 < garden.1
+    // Without a colour that steps back the order is left alone, and one panel each still has its own column.
+    assert reply(JOBS_LEFT, "bar x=people y=days each=state\ncolumn \"{count()} jobs\"").check.contains("Late 2 jobs")
+}
+
+test "stretches of an axis that notes mark become columns with their words on top" {
+    let spec = "line x=kg y=cost color=way\nnote \"Post\" \"cheap while it is light\" x=0..4\nnote \"Courier\" \"cheaper from here on\" x=4..20"
+    let a = reply(PARCELS, spec)
+    assert a.ok
+    let s = a.views[0].scene
+    let (post, courier) = (text_at(s, "Post"), text_at(s, "Courier"))
+    assert post.1 == courier.1 && post.0 < courier.0
+    // The words are part of the picture and not said a second time over it.
+    assert !s.contains("\"notes\":[{\"t\":\"Post\"")
+    // One stretch alone is a note like any other.
+    assert reply(PARCELS, "line x=kg y=cost color=way\nnote \"Light\" x=0..4").views[0].scene.contains("\"notes\":[{\"t\":\"Light\"")
+}
+
+test "a stretch of a clock keeps the axis a clock" {
+    let rows = "at,min\n6:30,20\n7:00,22\n7:30,31\n8:00,44\n"
+    let a = reply(rows, "line x=at y=min\nnote \"Early\" x=6:30..7:15\nnote \"Late\" x=7:15..8:00")
+    assert a.ok && !a.check.contains("WRONG")
+    let s = a.views[0].scene
+    assert text_at(s, "Early").0 < text_at(s, "Late").0
+}
+
+test "stacked shares say at their ends where they came from" {
+    let a = reply(POWER, "area x=year y=share(sum(twh)) color=kind")
+    let s = a.views[0].scene
+    assert a.ok && s.contains("\"t\":\"90% → 40%\"") && s.contains("\"t\":\"10% → 60%\"")
+    // Shares of each year don't add up over the years, and together they are always all of it.
+    assert !a.check.contains("In all:") && !a.check.contains("Together:") && !a.check.contains("All together")
+    let b = reply(POWER, "area x=year y=share(sum(twh)) color=kind\ncolumn \"{last(twh)} TWh\"")
+    assert b.ok && b.views[0].scene.contains("\"t\":\"60 TWh\"")
+}
+
+test "a percent sign after a share isn't doubled" {
+    let a = reply(JOBS_LEFT, "bar y=job x=days\ncolumn \"{sum(people)/10*100:.1f}%\" \"Part\"")
+    assert a.ok && !a.check.contains("%%")
+}
+
+test "steps in rows are panels with what they hand on beside the arrows" {
+    let spec = "\"Two crews work at once\"\nstep \"It parks\" \"Stairs go to both doors.\"\nstep orange \"The cabin empties\" \"By both doors.\" \"seats free\"\nstep beside blue \"The hold empties\" \"At the same time.\" \"bags out\"\nstep \"It leaves\" \"Nobody waited.\"\nfoot \"A short flight.\""
+    let a = reply("", spec)
+    assert a.ok
+    let s = a.views[0].scene
+    let (cabin, hold, parks, leaves, seats, foot) = (text_at(s, "The cabin empties"), text_at(s, "The hold empties"), text_at(s, "It parks"), text_at(s, "It leaves"), text_at(s, "seats free"), text_at(s, "A short flight."))
+    assert cabin.1 == hold.1 && cabin.0 < hold.0 && parks.1 < cabin.1 && cabin.1 < seats.1 && seats.1 < leaves.1
+    // Small print spans the page and lies under the last panel.
+    assert foot.1 > leaves.1 && foot.0 < leaves.0
+}
+
+test "a share within each year is no year" {
+    assert !counts_years(Vals { unit: .Percent, ..numbers([87.0], "Share within each year") }) && counts_years(numbers([2001.0], "Year"))
+}
+
+test "what a note says about one row stands under that row, and the row gets the room" {
+    let plain = reply(JOBS_LEFT, "bar y=job x=days\ncolumn \"{sum(people)}\" \"People\"").views[0].scene
+    let a = reply(JOBS_LEFT, "bar y=job x=days\ncolumn \"{sum(people)}\" \"People\"\nnote \"Waits for the wood\" \"two weeks at least\" where job=Garden")
+    assert a.ok
+    let s = a.views[0].scene
+    // Most days first: Paint, Garden, Roof, Pipes.
+    let (garden, roof, words) = (text_at(s, "Garden"), text_at(s, "Roof"), text_at(s, "Waits for the wood"))
+    assert garden.1 < words.1 && words.1 < roof.1
+    assert roof.1 - garden.1 > text_at(plain, "Roof").1 - text_at(plain, "Garden").1 + 10.0
+    // The words are said once.
+    assert !s.contains("\"notes\":[{\"t\":\"Waits")
+}
+
+test "a week that the data entered on a Wednesday starts on Monday" {
+    let on: fn(str) -> Vec<str> = { s => from_texts([t.clone() for t in s.split(" ")], "Day").levels }
+    assert on("Wed Thu Fri Sat Sun Mon Tue")[0] == "Mon" && on("Sun Mon Tue Wed Thu Fri Sat")[0] == "Sun" && on("Sat Sun Mon Tue Wed Thu Fri")[0] == "Sat"
+    // Part of a week keeps the order it ran in.
+    assert on("Fri Sat Sun Mon")[0] == "Fri"
+}
+
+test "marks of one look take the colour of the stretch they lie in" {
+    let rows = "hour,use\n0,1\n1,1\n2,2\n3,5\n4,6\n5,2\n"
+    let s = reply(rows, "bar x=hour y=use\nnote grey \"Night\" x=0..2\nnote red \"Peak\" x=3..4").views[0].scene
+    let own = reply(rows, "bar x=hour y=use color=green\nnote grey \"Night\" x=0..2\nnote red \"Peak\" x=3..4").views[0].scene
+    let bars: fn(str, str) -> u64 = { s, c => [1u64 for q in s.split("{") if q.contains("\"k\":\"rect\"") && q.contains("\"id\":") && q.contains("\"c\":\"$c\"")].len() }
+    assert bars(s, "#dc3c3d") == 2 && bars(s, "#8c8c8c") == 3 && bars(own, "#dc3c3d") == 0
+}
+
+test "panels side by side have stretches of their own" {
+    let rows = "hour,rain,way,min\n6,no,Tram,20\n7,no,Tram,22\n8,no,Tram,40\n9,no,Tram,41\n6,yes,Tram,25\n7,yes,Tram,39\n8,yes,Tram,45\n9,yes,Tram,46\n"
+    let a = reply(rows, "line x=hour y=min each=rain\nnote \"Good\" x=6..7 where rain=no\nnote \"Slow\" x=8..9 where rain=no")
+    assert a.ok
+    let s = a.views[0].scene
+    let (good, slow, yes) = (text_at(s, "Good"), text_at(s, "Slow"), text_at(s, "Rain: yes"))
+    // Both stand over the first panel, whose name says which column the bare word is from.
+    assert good.1 == slow.1 && good.0 < slow.0 && slow.0 < yes.0 && !std.f64.is_nan(text_at(s, "Rain: no").0)
+}
+
+test "a trend has the colours its dots were given" {
+    let rows = "t,year,v\n${std.text.join(["${i % 15},${if i < 15 { 2025u64 } else { 2026u64 }},${i % 15 + i % 4}" for i in 0u64..30], "\n")}\n"
+    let s = reply(rows, "\"As good as last year\" \"By time\"\ndot x=t y=v color=year 2026=green 2025=grey\nline x=t y=smooth(v) color=year").views[0].scene
+    let drawn: Vec<str> = [q.clone() for q in s.split("{") if q.contains("\"k\":\"path\"") && (q.contains("\"id\":") || q.contains("\"sw\":2"))]
+    assert drawn.len() >= 2 && !drawn.any({ q => q.contains("\"c\":\"s1\"") || q.contains("\"c\":\"s2\"") || q.contains("\"c\":\"s3\"") })
+}
+
+test "groups come in the order their colours were named" {
+    let rows = "job,state,days\nGarden,Later,3\nRoof,Fine,2\nPaint,Now,5\nPipes,Now,1\nDoor,Later,2\n"
+    let s = reply(rows, "bar y=job x=days each=state color=state Now=red Later=orange Fine=grey\ncolumn \"{sum(days)}\" \"Days\"").views[0].scene
+    assert text_at(s, "Now").1 < text_at(s, "Later").1 && text_at(s, "Later").1 < text_at(s, "Fine").1
+}
+
+test "months by twelve are years, and what ends in c after a place is a temperature" {
+    assert changed_by("Month", .Div, 12.0, false, false) == "Years" && changed_by("Day", .Div, 7.0, false, false) == "Weeks"
+    assert pretty("outside_c") == "Outside °C" && pretty("vitamin_c") == "Vitamin c" && pretty("oven_temp_f") == "Oven temp °F"
+}
+
+const HOURS: str = "week,job,hours\n2026-01-05,Repairs,40\n2026-01-05,Fitting,10\n2026-01-12,Repairs,60\n2026-01-12,Fitting,14\n2026-01-19,Repairs,90\n2026-01-19,Fitting,9\n"
+
+/// Twelve weeks of three kinds of job, of which repairs are the most.
+priv fn weeks_of_work(like: str) -> str {
+    let out = "week,job,hours\n"
+    for k in 0u64..14 { for j in 0u64..3 { out.push("2026-${if k < 5 { "01" } else if k < 9 { "02" } else { "03" }}-0${k % 5 + 1},${["Fitting", "Repairs", "Other work"][j]},${if like == "flat" { 1000 + j * 500 + k } else { (k * 7 % 11 + 3) * (if j == 1 { 9 } else { j + 2 }) }}\n") } }
+    out
+}
+
+test "a stack of many bars becomes a row for each colour on one scale, the largest first" {
+    let a = reply(weeks_of_work(""), "bar x=week y=hours color=job")
+    assert a.check.contains("Guessed: each job in a row of its own on one scale (`stack` piles them up)")
+    let s = a.views[0].scene
+    assert s.contains("% of all") && !s.contains("\"legend\"")
+    // What is only left over comes last, though there is more of it than of fitting.
+    let (r, f, o) = (place_in(s, "\"Repairs\""), place_in(s, "\"Fitting\""), place_in(s, "\"Other work\""))
+    assert r < f && f < o
+    // Asked for, or with few bars, a stack stays one.
+    assert !reply(weeks_of_work(""), "bar x=week y=hours color=job stack").views[0].scene.contains("% of all")
+    assert !reply(HOURS, "bar x=week y=hours color=job").views[0].scene.contains("% of all")
+}
+test "rows of what hardly moves say where it is and where it came from, not a total" {
+    let s = reply(weeks_of_work("flat"), "bar x=week y=hours color=job").views[0].scene
+    assert s.contains("\"1,513\"") && s.contains("\"from 1,500\"") && !s.contains("% of all")
+}
+test "the winner of a column is shaded in the colour its row has on the page" {
+    let a = reply(HOURS, "line x=week y=hours color=job\npart \"Side by side\"\ntable y=job\ncolumn lowest \"{sum(hours)}\" \"Hours\"\ncolumn highest \"{max(hours)}\" \"Best week\"")
+    assert a.check.contains("lowest, shaded: Fitting") && a.check.contains("highest, shaded: Repairs")
+    let s = a.views[0].scene
+    assert s.contains("Shaded: best") && s.contains("\"c\":\"s1\",\"o\":0.17") && s.contains("\"c\":\"s2\",\"o\":0.17")
+    // Where all are alike there is no winner.
+    assert !reply("a,b\nx,1\ny,1\n", "table y=a\ncolumn lowest \"{sum(b)}\" \"B\"").views[0].scene.contains("Shaded")
+}
+test "a column of bars draws its figures as long as they are" {
+    let a = reply(HOURS, "bar y=job x=sum(hours)\ncolumn bar \"{max(hours)}\" \"Best week\"")
+    assert a.check.starts_with("OK") && a.views[0].scene.contains("\"o\":0.55")
+    assert reply(HOURS, "table y=job\ncolumn bar red \"{max(hours)}\" \"Best week\"").check.starts_with("OK")
+}
+test "words between two stars are bold in the colour of what they are about" {
+    let a = reply(HOURS, "\"Repairs lead\" \"Repairs took **{sum(if(job=\"Repairs\",hours,0))} hours**, fitting **33**\"\nline x=week y=hours color=job")
+    let s = a.views[0].scene
+    assert s.contains("\"sub\":\"Repairs took 190 hours, fitting 33\"")
+    assert s.contains("\"bold\":[[\"190 hours\",\"s1\"],[\"33\",\"s2\"]]")
+    // One pair of stars alone is no pair.
+    assert reply(HOURS, "\"T\" \"2**3 is 8\"\nline x=week y=hours color=job").views[0].scene.contains("2**3 is 8")
+}
+test "cells without a place up or down lie under the chart, with their own colours" {
+    let t = "hour,wait,staff\n8,12,6\n9,30,4\n10,52,3\n11,20,7\n"
+    let a = reply(t, "line x=hour y=wait\ncell x=hour color=staff")
+    let s = a.views[0].scene
+    assert a.check.starts_with("OK") && s.contains("\"c\":\"w100\"") && s.contains("\"c\":\"w5\"") && s.contains("\"Staff\"") && !s.contains("\"ramp\"")
+    // On their own they are the picture.
+    assert !reply(t, "cell x=hour color=staff").views[0].scene.contains("\"c\":\"w100\"")
+}
+priv fn place_in(s: str, t: str) -> u64 { if (try std.text.find(s, t)) is .Ok(k) { k } else { s.len() } }
+
+const QUOTES: str = "firm,output,price,years,stars,weeks\nAlder,6900,15200,12,4.1,3\nBirch,8700,16900,10,3.4,4\nCedar,9100,18400,25,4.7,6\nDogwood,10800,21800,20,4.6,9\n"
+
+test "a line across bars leaves their numbers readable and has its name at its foot" {
+    let s = reply(QUOTES, "bar y=firm x=output\nrule x=9000 label=\"You need 9,000\"").views[0].scene
+    // Written out in full, inside the bars, one under the other.
+    assert ["6,900", "8,700", "9,100", "10,800"].all({ t => s.contains("\"$t\"") }) && !s.contains("10.8K")
+    assert s.contains("\"You need 9,000\"")
+    // Without a line they stand past the ends.
+    assert reply(QUOTES, "bar y=firm x=output").views[0].scene.contains("10,800")
+}
+test "a wide picture shortens its plot before it gives up its columns" {
+    let spec = "bar y=firm x=output\ncolumn \"{sum(output)}\" \"Output\"\ncolumn \"$${sum(price)}\" \"Price\"\ncolumn \"{sum(years)} yr\" \"Warranty\"\ncolumn \"{avg(stars)}\" \"Reviews\"\ncolumn \"{sum(weeks)} wk\" \"Wait\"\ncolumn \"Makes far too little\" \"Verdict\" where firm=Alder\ncolumn green \"The best fit by far\" \"Verdict\" where firm=Cedar"
+    let a = reply(QUOTES, spec)
+    assert a.check.contains("left out the column Output, which the bars say already")
+    let s = a.views[0].scene
+    // Each figure stands in a column of its own, and not in a line of words.
+    assert s.contains("\"$15,200\"") && s.contains("\"25 yr\"") && !s.contains("  ·  ")
+}
+test "a colour that was asked for never turns grey" {
+    let t = "m,who,v\n1,Ann,1\n1,Ben,2\n1,Cy,3\n2,Ann,4\n2,Ben,3\n2,Cy,5\n3,Ann,6\n3,Ben,4\n3,Cy,5\n"
+    let note = "note \"Ann passes\" where who=Ann and m=3"
+    assert reply(t, "line x=m y=v color=who\n$note").views[0].scene.contains("\"c\":\"other\"")
+    assert !reply(t, "line x=m y=v color=who Ann=green Ben=orange Cy=blue\n$note").views[0].scene.contains("\"c\":\"other\"")
+}
+test "small print at the very end of a page is about all of it" {
+    let a = reply(QUOTES, "\"T\"\nbar y=firm x=output\npart \"Prices\"\nbar x=firm y=price\npart \"Waits\" beside\nbar x=firm y=weeks\nfoot \"Four firms answered.\"")
+    let s = a.views[0].scene
+    assert s.contains("Four firms answered.")
+    let b = reply(QUOTES, "\"T\"\nbar y=firm x=output\nfoot \"Four firms answered.\"\npart \"Prices\"\nbar x=firm y=price\npart \"Waits\" beside\nbar x=firm y=weeks").views[0].scene
+    assert s == b
+}
+test "a scale has whole steps, and dots are not named by a number they were given" {
+    assert step_for(Unit.Plain, 0.0, 20.0, 9.0) == 2.0
+    assert coded_name("S32") && coded_name("4417") && !coded_name("Route 66") && !coded_name("Ohio")
+}
+test "what the shading means is said once" {
+    let spec = "table y=firm\ncolumn lowest \"{sum(price)}\" \"Price\"\ncolumn \"{sum(years)}\" \"Years\""
+    assert reply(QUOTES, spec).views[0].scene.contains("Shaded: lowest")
+    assert !reply(QUOTES, "\"Alder is cheapest\" \"The cheapest is shaded\"\n$spec").views[0].scene.contains("Shaded: lowest")
+}
+test "asked for by name a stack stays one, with a word on what it hides" {
+    assert reply(weeks_of_work(""), "bar x=week y=hours color=job stack").check.contains("without `stack` each gets a row of its own")
+    assert !reply(HOURS, "bar x=week y=hours color=job stack").check.contains("without `stack`")
+}
+test "letters with a place each stand in their boxes" {
+    let s = reply("", "\"T\"\n<svg viewBox=\"0 0 200 60\"><rect width=\"200\" height=\"60\" fill=\"#eee\"/><text x=\"20 52 84\" y=\"30\" font-size=\"20\">abc</text></svg>").views[0].scene
+    assert s.contains("\"a\"") && s.contains("\"b\"") && s.contains("\"c\"") && !s.contains("\"abc\"")
+}
+
+const RIDE: str = "min,speed,pulse,grade\n0,30,120,0\n5,31,128,1\n10,30,133,1\n15,29,139,2\n20,22,152,7\n25,19,161,8\n30,18,166,8\n35,27,150,1\n40,31,141,0\n"
+
+test "charts of other things along the same stretch stand under the first on one axis" {
+    let spec = "\"T\" \"S\"\nline x=min y=speed\nnote red \"The climb\" x=20..30\npart \"Pulse\" \"beats a minute\"\nline x=min y=pulse\npart beside \"Slope\"\nline x=min y=grade"
+    let a = reply(RIDE, spec)
+    assert a.ok && a.check.contains("on one axis")
+    let s = a.views[0].scene
+    let (pulse, slope) = (text_at(s, "Pulse"), text_at(s, "Slope"))
+    // One under the other, though the last was asked for beside, and the axis is written once.
+    assert pulse.0 == slope.0 && pulse.1 < slope.1 && times_in(s, "\"t\":\"40\"") == 1
+    // The stretch goes down through all of them, and each line is red inside it and quiet outside.
+    assert s.contains("\"run\":") && times_in(s, "\"c\":\"bad\"") + times_in(s, "\"c\":\"red\"") + times_in(s, "\"c\":\"base\"") >= 6
+    // Low charts say their first and last value.
+    assert s.contains("\"120\"") && s.contains("\"141\"")
+}
+test "charts of the same thing, or along something else, are left where they were put" {
+    assert !reply(RIDE, "\"T\"\nline x=min y=speed\npart \"Later\"\nline x=min y=speed where min>15").check.contains("on one axis")
+    assert !reply(RIDE, "\"T\"\nline x=min y=speed\npart \"Slope\"\ndot x=grade y=pulse").check.contains("on one axis")
+    // Only a small piece of the same stretch would be lost in it.
+    assert !reply(RIDE, "\"T\"\nline x=min y=speed\npart \"Climb\"\nline x=min y=pulse where min>=25").check.contains("on one axis")
+}
+test "bars inside a stretch that a note colours take its colour" {
+    let s = reply(RIDE, "bar x=min y=speed\nnote red \"The climb\" x=20..30").views[0].scene
+    assert times_in(s, "\"c\":\"other\"") >= 6
+    assert !reply(RIDE, "bar x=min y=speed\nnote \"The climb\" x=20..30").views[0].scene.contains("\"c\":\"other\"")
+}
+test "on a page with a title a line names its chart and its unit" {
+    let s = reply(RIDE, "\"T\" \"S\"\nline x=min y=speed \"Speed\" \"km an hour\"").views[0].scene
+    assert s.contains("\"title\":\"T\"") && s.contains("\"km an hour\"") && s.contains("\"F13\"")
+    // Without one they are the title, as ever.
+    assert reply(RIDE, "line x=min y=speed \"Speed\" \"km an hour\"").views[0].scene.contains("\"title\":\"Speed\"")
+}
+test "whatever is set against before came after it" {
+    assert older(["Before", "Since the jump"]) == .Some((0, 1)) && older(["With the new pump", "before"]) == .Some((1, 0)) && older(["North", "South"]).is_none()
+}
+test "hours of a day read as people say them" {
+    let rows = [
+        "2026-03-0${1 + i / 24} ${if i % 24 < 10 { "0" } else { "" }}${i % 24}:00,${i % 24 + i / 24}" for i in 0..72
+    ]
+    let t = "at,n\n${std.text.join(rows, "\n")}\n"
+    let s = reply(t, "bar x=hour(at) y=avg(n)").views[0].scene
+    assert s.contains("\"midnight\"") && s.contains("\"noon\"") && s.contains("\"6 pm\"") && !s.contains("\"t\":\"13\"")
+}
+test "figures carry the unit their column names, and shares are in percent" {
+    let t = "shop,cost_gbp,ok\nA,4.5,yes\nA,5.5,no\nB,7,yes\nB,8,yes\n"
+    assert reply(t, "bar y=shop x=avg(cost_gbp)").views[0].scene.contains("£")
+    assert reply(t, "bar y=shop x=avg(if(ok=yes,100,0))").views[0].scene.contains("\"50%\"")
+    // The tenths of an average of hundreds are left out of a large figure.
+    assert reply("d,l\n1,481.3\n2,484.1\n", "stat \"{avg(l)} L\" \"A day\"\nbar x=d y=l").views[0].scene.contains("\"483\"")
+}
+test "the longest bar keeps room for its number, as it is written" {
+    let t = "kind,amount\nHousing,25800\nFood,11676\nEating out,6258\nBills,2321\nTravel,1284\nOther,359.8\n"
+    let a = reply(t, "bar y=kind x=sum(amount)")
+    assert !a.check.contains("hidden for lack of room") && a.views[0].scene.contains("\"25,800\"")
+}
+test "what folds under a row on a phone stands below its bars" {
+    let t = "firm,place,ok,cost\nA,Near,96,9.19\nA,Far,100,9.19\nB,Near,83,6.15\nB,Far,78,6.15\nC,Near,71,5.38\nC,Far,67,5.38\n"
+    let s = on_phone(t, "bar y=firm x=avg(ok) color=place group\ncolumn \"{avg(cost)}\" \"Cost of a parcel\"\ncolumn \"{count()}\" \"Parcels sent this year\"\ncolumn \"{min(ok)}\" \"Worst of the two\"").views[0].scene
+    // Name, two bars, then the line of words, and only then the next name.
+    let (a, words, b) = (text_at(s, "A"), text_at(s, "Cost of a parcel $$9.19  ·  Parcels sent this year 2"), text_at(s, "B"))
+    assert a.1 + 18.0 < words.1 && words.1 + 18.0 < b.1
+}
+test "a coloured stretch goes before the colours of plus and minus, and runs down under its words" {
+    let plain = reply(RIDE, "bar x=min y=speed-25").views[0].scene
+    assert plain.contains("\"c\":\"s2\"") || plain.contains("\"c\":\"bad\"")
+    let a = reply(RIDE, "\"T\" \"S\"\nbar x=min y=speed-25\nnote \"Flat\" x=5..15\nnote red \"Climb\" x=20..30\npart \"Pulse\"\nline x=min y=pulse")
+    let s = a.views[0].scene
+    assert a.check.contains("on one axis") && !s.contains("\"c\":\"s2\"") && times_in(s, "\"c\":\"other\"") >= 6
+    // One wash over the bars and one over the line under them.
+    assert times_in(s, "\"o\":0.08}") == 2 && times_in(s, "\"o\":0.13}") == 2
+}
+test "the room between before and since has the colour that was given to the later line" {
+    let t = "h,v,when\n1,10,Before\n2,12,Before\n3,11,Before\n1,20,Since June\n2,25,Since June\n3,22,Since June\n"
+    assert reply(t, "line x=h y=v color=when").views[0].scene.contains("\"k\":\"area\"")
+    let s = reply(t, "line x=h y=v color=when Before=grey \"Since June\"=red").views[0].scene
+    let area = s.split("\"k\":\"area\"")[1].split("}")[0]
+    assert !area.contains("\"s1\"") && !area.contains("\"s2\"")
+}
+test "prices down a column all have their pence, or none has" {
+    let t = "crop,saved\nBeans,59.6\nPeas,4\nKale,0.032\nLeeks,9.25\n"
+    let s = reply(t, "bar y=crop x=saved\ncolumn \"£{sum(saved)}\" \"Saved\"").views[0].scene
+    assert s.contains("£59.60") && s.contains("£4.00") && s.contains("£0.03\"") && s.contains("£9.25")
+    let whole = reply("crop,saved\nBeans,59\nPeas,4\n", "bar y=crop x=saved\ncolumn \"£{sum(saved)}\" \"Saved\"").views[0].scene
+    assert whole.contains("£59\"") && !whole.contains("£59.00")
+}

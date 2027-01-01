@@ -31,6 +31,8 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
     let from: Vec<f64> = []
     let named = ""
     let base: u64 = 9999
+    let told: Vec<str> = []
+    let once = false
     let want = lower(expr_name(goal))
     if goal is .Num(k) { from = Vec.filled(r.n, k); named = number(k) } else {
         // A name among the colours wins over a column, since it is what the picture shows.
@@ -45,33 +47,59 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
             // Another column, worked out for each mark just as the amount is.
             let far_off = goal.clone()
             if !has_agg(goal) { for c in l.chans { if c.key == key { if c.vals[0] is .Call { f, args } { if is_agg(f) && args.len() == 1 { far_off = Expr.Call { f: f.clone(), args: [goal.clone()] } } } } } }
+            // What was added up or averaged because many rows share a place is held against the same of the other column, and never an average against a total.
+            if !has_agg(far_off) && r.count.any({ c => c > 1 }) { let f = if v.title.starts_with("Total ") { "sum" } else { if v.title.starts_with("Average ") { "avg" } else { "" } }; if f != "" { far_off = Expr.Call { f, args: [goal.clone()] } } }
+            let kept = rows_under(d, r.set, l.filter.clone()) ?? Vec.from_fn(d.sets[r.set].rows, { i => i.to_u32() })
+            let how = goal_once(d, r.set, kept, l, key, goal, r.count.any({ c => c > 1 }))
+            if how.len() > 0 { far_off = Expr.Call { f: how[0].clone(), args: [Expr.Call { f: "once", args: [goal.clone()] }] }; if how[1] != "" { told.push(how[1].clone()) } } else { once_told(d, r.set, kept, far_off, mut told) }
+            // Worked out in the same table, whichever other one could give it as well.
             let other = put(l, key, of_expr(far_off))
-            if goal is .Name(n) { if reach(d, r.set, n).is_none() {
+            other.set = .Some(r.set)
+            other.tops = []
+            if goal is .Name(n) { if reach(d, r.set, n).is_none() && many_to(d, r.set, n).is_none() {
                 let names: Vec<str> = if who is .Some(w) { w.levels.clone() } else { [] }
                 fail .Say { text: "`vs=` found no `$n`: it takes ${if names.len() > 0 { "one of ${std.text.join(names.slice(0, std.num.min(names.len(), 12)), ", ")}, " } else { "a name that `color=` splits by, " }}a number or a column" }
             } }
             let z = ready(d, other, .None, .None, mut s)?
             let w = if up { z.y.clone() } else { z.x.clone() }
             let .Some(far) = w else { fail .Say { text: "`vs=` needs an amount to compare with" } }
-            if z.n != r.n || far.kind != .Num { fail .Say { text: "`vs=` needs an amount to compare with; `${expr_name(goal)}` isn't one" } }
-            from = far.nums.clone()
+            if far.kind != .Num { fail .Say { text: "`vs=` needs an amount to compare with; `${expr_name(goal)}` isn't one" } }
+            // By what each stands for and not by its place in the list, which another order or a missing one would shift.
+            let theirs = stands_for(z, up)
+            let at: Map<str, f64> = Map.new()
+            for i in 0..z.n { at.insert(theirs[i].clone(), far.nums[i]) }
+            from = [at.lookup(q) ?? std.f64.NAN for q in stands_for(r, up)]
             named = far.title.clone()
+            // A part is held against a part in the same measure: 0.4 beside a count, and 40 beside 45%.
+            if far.unit == .Percent && v.unit != .Percent { from = [q / 100.0 for q in from] }
+            if v.unit == .Percent && far.unit != .Percent && from.any({ q => q != 0.0 && std.f64.is_finite(q) }) && from.all({ q => !std.f64.is_finite(q) || std.f64.abs(q) <= 1.0 }) { from = [q * 100.0 for q in from] }
+            if how.len() > 0 { for t in ["Total ", "Average ", "Median "] { if named.starts_with(t) { named = soft(named[t.len()..named.len()].clone()); once = true; break } } }
+            for t in s.look { if t.contains("goes by the order of the file") || t.contains("rows of its date") || t.contains("` leaves out ") || t.contains("looks like a total") { told.push(t.clone()) } }
+            for t in s.guess { if t.contains("in place of the picture's") || t.contains("goes over every row of") { told.push(t.clone()) } }
+            for w in total_rows(d.sets[r.set]) { if w.rows.any({ i => kept.contains(i) }) { told.push(total_note(d.sets[r.set], w)) } }
+            let gone: Vec<str> = []
+            for i in 0..r.n { if std.f64.is_finite(v.nums[i]) && !std.f64.is_finite(from[i]) { let t = say_at(along, i); if !gone.contains(t) { gone.push(t) } } }
+            if gone.len() > 0 && gone.len() < r.n { told.push("left out, as ${if gone.len() == 1 { "it has" } else { "they have" }} no ${soft(named)}: ${std.text.join(gone.slice(0, std.num.min(gone.len(), 6)), ", ")}${if gone.len() > 6 { " and ${gone.len() - 6} more" } else { "" }}") }
         }
     }
-    let ids: Vec<u64> = [i for i in 0..r.n if (if who is .Some(w) { base == 9999 || w.nums[i] != base.to_f64() } else { true }) && std.f64.is_finite(v.nums[i]) && std.f64.is_finite(from[i])]
+    let ids: Vec<u64> = [i for i in 0..r.n if (if who is .Some(w) { !std.f64.is_nan(w.nums[i]) && w.nums[i] != base.to_f64() } else { true }) && std.f64.is_finite(v.nums[i]) && std.f64.is_finite(from[i])]
     if ids.len() == 0 { fail .Say { text: "`vs=${expr_name(goal)}` leaves nothing to draw: nothing else shares a place with it" } }
     // What has an order of its own keeps it; the row numbers carry it.
     if along.kind == .Num || along.kind == .Time || along.ordered || r.sorted { ids.sort_by({ a, b => order(if r.sort is .Some(q) { if r.sort_down { -q.nums[a] } else { q.nums[a] } } else { along.nums[a] }, if r.sort is .Some(q) { if r.sort_down { -q.nums[b] } else { q.nums[b] } } else { along.nums[b] }) }) }
     let gap: Vec<f64> = [tidy(v.nums[i] - from[i], std.f64.max(std.f64.abs(v.nums[i]), std.f64.abs(from[i]))) for i in ids]
-    let both = v.title.starts_with("Total ") && named.starts_with("Total ")
-    if both { named = soft(named[6..named.len()]) }
-    let measure = if v.title == "" { "Value" } else { if both { "${upper(v.title[6..7])}${v.title[7..v.title.len()]}" } else { v.title.clone() } }
+    let both = v.title.starts_with("Total ") && (named.starts_with("Total ") || once)
+    if both && !once { named = soft(named[6..named.len()]) }
+    let measure = if v.title == "" { "Value" } else { if both { "${big_first(v.title[6..v.title.len()].clone())}" } else { v.title.clone() } }
     // 40% is 10 points above 30%, and not 10%.
     let gauge = if v.unit == .Percent { Vals { unit: .Plain, units: [], ..v.clone() } } else { v.clone() }
     let title = "$measure compared with $named${if v.unit == .Percent { " (points)" } else { "" }}"
     let beside = if base < 9999 { "$named, $measure" } else { named.clone() }
     let place = if along.title == "" { "Place" } else { along.title.clone() }
     let cols: Vec<data.Col> = [col_of(rows_in(along, ids), place), col_of(Vals { adds: false, nums: gap.clone(), ..gauge.clone() }, title), col_of(Vals { adds: false, ..rows_in(v, ids) }, measure), col_of(Vals { nums: [from[i] for i in ids], adds: false, ..v.clone() }, beside)]
+    // A month that isn't over is marked in the new table too, and tells nothing about who is ahead.
+    for i in ids { if along.kind == .Time && cut_short_at(r, i) && !cols[0].cut.any({ c => c.0 == along.nums[i] }) { cols[0].cut.push((along.nums[i], r.part[i].clone())) } }
+    cols[1].gathered = cols[0].cut.len() > 0
+    cols[2].gathered = cols[1].gathered
     let q = l.clone()
     q.filter = .None
     q.tops = []
@@ -95,14 +123,19 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
     if others == 1 && (q.mark == .Line || q.mark == .Area) && along.kind != .Num && ids.len() <= AS_BARS && untouched(l) { q.mark = .Bar }
     // With one thing left to measure, the colour says on which side it is.
     if others == 1 && q.mark == .Bar && l.wear.tint == "" && gap.any({ g => g < 0.0 }) && gap.any({ g => g > 0.0 }) {
-        cols.push(data.Col { name: "Side", kind: .Text, nums: [], texts: [if g < 0.0 { "Below $named" } else { "Above $named" } for g in gap], flat: true })
+        // What is exactly as planned is not above the plan.
+        let over = if gap.any({ g => g == 0.0 }) { "At or above" } else { "Above" }
+        cols.push(data.Col { name: "Side", kind: .Text, nums: [], texts: [if g < 0.0 { "Below $named" } else { "$over $named" } for g in gap], flat: true })
         q.chans.push(ink(.Color, "Side"))
         q.pile = .Stack
     }
     // Each one's own story, the one furthest away first.
     let tales: Vec<(f64, str)> = []
-    if r.each.is_none() { for one in here {
+    // Rank 1 stands above rank 2, so above and below would say the opposite.
+    let ranks = is_ranking(v)
+    if r.each.is_none() && !ranks { for one in here {
         let mine: Vec<u64> = [k for k in 0..ids.len() if (if who is .Some(w) { base == 9999 && w.levels.len() == 0 || w.nums[ids[k]] == one } else { true })]
+        if mine.any({ k => !cut_short_at(r, ids[k]) }) { mine.retain({ k => !cut_short_at(r, ids[k]) }) }
         let most: f64 = 0.0
         for k in mine { most = std.f64.max(most, std.f64.abs(gap[k])) }
         let name = if who is .Some(w) { say_at(w, ids[mine[0]]) } else { measure.clone() }
@@ -110,18 +143,47 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
     } }
     tales.sort_by({ a, b => order(b.0, a.0) })
     q.found = [t.1.clone() for t in tales if t.1 != ""]
-    if tales.len() == 1 && (along.ordered || along.kind == .Num || along.kind == .Time) { let t = biggest_step(rows_in(along, ids), Vals { signed: true, nums: gap.clone(), title: title.clone(), ..gauge.clone() }); if t != "" { q.found.push(t) } }
+    if tales.len() == 1 && (along.ordered || along.kind == .Num || along.kind == .Time) { let on: Vec<u64> = [k for k in 0..ids.len() if !cut_short_at(r, ids[k])]; let t = biggest_step(rows_in(along, [ids[k] for k in on]), Vals { signed: true, nums: [gap[k] for k in on], title: title.clone(), ..gauge.clone() }); if t != "" { q.found.push(t) } }
     if q.found.len() > 4 { q.found = q.found.slice(0, 4) }
     if q.found.len() > 0 { q.top = shortened(q.found[0], named) }
     q.gap = true
-    (data.Set { name: "compared", rows: ids.len(), cols, up: .None, link: .None, made: true }, q)
+    (data.Set { name: "compared", rows: ids.len(), cols, up: .None, link: .None, made: true, remarks: told }, q)
+}
+/// `vs=target`, a plain column of another table that is given once there for several rows here: what each of its rows once is worked out with, and what the reply says of it. Nothing for any other goal, nor where the amount itself comes from there, as in `x=sum(price) vs=cost`.
+priv fn goal_once(d: data.Data, set: u64, rows: [u32], l: Layer, key: Key, goal: Expr, many: bool) -> Vec<str> {
+    let sc = Scope { set, items: Items { row: rows.to_vec(), fld: Vec.filled(rows.len(), 0) }, fields: [] }
+    if has_agg(goal) { return [] }
+    let .Some(q) = far_values(d, sc, goal) else { return [] }
+    let .Some(c) = l.chan(key) else { return [] }
+    if !many && !has_agg(c.vals[0]) { return [] }
+    let names: Vec<str> = []
+    names_in(c.vals[0], mut names)
+    for n in names { if find_col(d.sets[set], n).is_none() { if reach(d, set, n) is .Some(k) { if k.set != set { return [] } } } }
+    let f = if c.vals[0] is .Call { f, args } { if one_of(f, ["avg", "median", "min", "max"]) && args.len() == 1 { f.clone() } else { if no_sum(c.vals[0]) { "avg" } else { "sum" } } } else { if no_sum(c.vals[0]) { "avg" } else { "sum" } }
+    let had: Set<u32> = Set.new()
+    if !q.1.any({ k => k != NONE && !had.insert(k) }) { return [f, ""] }
+    [f, "`vs=${copyable(goal)}` takes each row of ${d.sets[q.0].name} once; at every row of ${d.sets[set].name} it would be `vs=sum(${copyable(goal)})`"]
+}
+/// What each mark of a picture stands for, with a count behind those that stand for the same.
+priv fn stands_for(r: Ready, up: bool) -> Vec<str> {
+    let had: Map<str, u64> = Map.new()
+    let out: Vec<str> = []
+    let along = if up { r.x.clone() } else { r.y.clone() }
+    let who: Option<Vals> = if r.color is .Some(c) { if c.kind == .Text || c.kind == .Flag { .Some(as_levels(c)) } else { r.by.clone() } } else { r.by.clone() }
+    for i in 0..r.n {
+        let t = "${if along is .Some(a) { "${say_at(a, i)}|${if a.kind == .Text { "" } else { "${a.nums[i]}" }}" } else { "" }}|${if r.each is .Some(e) { say_at(as_levels(e), i) } else { "" }}|${if who is .Some(w) { say_at(w, i) } else { "" }}"
+        let k = had.lookup(t) ?? 0
+        had.insert(t.clone(), k + 1)
+        out.push("$t#$k")
+    }
+    out
 }
 
 /// A finding that fits over the picture: first without where it is largest, then without what it is measured from.
 priv fn shortened(t: str, named: str) -> str {
-    if t.len() <= TITLE_MOST { return t.clone() }
+    if place.long_as(t) <= TITLE_MOST { return t.clone() }
     let q = t.split(", ")[0].clone()
-    if q.len() <= TITLE_MOST { q } else { q.replace(" $named", "") }
+    if place.long_as(q) <= TITLE_MOST { q } else { q.replace(" $named", "") }
 }
 priv fn ink(key: Key, name: str) -> Chan { Chan { key, vals: [Expr.Name(name.clone())], to: .None, down: false } }
 /// The same place along the axis, in the same small picture.
@@ -157,8 +219,17 @@ priv fn gap_found(who: str, base: str, along: Vals, gap: Vals) -> str {
 
 priv fn all_against(mut d: data.Data, layers: [Layer], mut wrong: Vec<str>) -> Vec<Layer> {
     let out: Vec<Layer> = []
-    for l in layers { out.push(set_against(mut d, l, mut wrong)) }
+    let parts = in_fractions(layers, [])
+    for l in layers { out.push(set_against(mut d, if parts { l.clone() } else { whole_percents(d, l) }, mut wrong)) }
     out
+}
+/// A change such as `sales/plan-1` that is measured from a given place is a percentage as well, and so is that place, unless it is given as a fraction.
+priv fn whole_percents(d: data.Data, l: Layer) -> Layer {
+    let .Some(g) = l.vs else { return l.clone() }
+    if at_part(g) { return l.clone() }
+    let one = changes_in_percent(d, [l.clone()])[0].clone()
+    one.vs = .Some(in_hundredths(d, one.set ?? set_for(d, one, .None), g))
+    one
 }
 
 /// The distance and the amounts behind it, one click apart: a distance alone hides how large the two are.
@@ -168,7 +239,7 @@ priv fn gap_ways(mut d: data.Data, layers: [Layer], mut wrong: Vec<str>) -> Vec<
     let l = layers[0]
     if l.vs.is_some() {
         let had = wrong.len()
-        let q = set_against(mut d, l, mut wrong)
+        let q = set_against(mut d, if in_fractions(layers, []) { l.clone() } else { whole_percents(d, l) }, mut wrong)
         if wrong.len() > had || q.vs.is_some() { return [] }
         let plain = l.clone()
         plain.vs = .None
@@ -241,5 +312,5 @@ priv fn biggest_step(along: Vals, gap: Vals) -> str {
     let most = hops[at - 1]
     hops.sort_by({ a, b => order(b, a) })
     if most < (hi - lo) * 0.3 || most < hops[1] * 1.8 { return "" }
-    "The biggest step is from ${say(gap, gap.nums[at - 1])} at ${say_at(along, at - 1)} to ${say(gap, gap.nums[at])} at ${say_at(along, at)}"
+    "The distance changes most between ${say_at(along, at - 1)} and ${say_at(along, at)}, from ${say(gap, gap.nums[at - 1])} to ${say(gap, gap.nums[at])}"
 }
