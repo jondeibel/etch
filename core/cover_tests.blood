@@ -1,0 +1,110 @@
+/// A comparison between two periods knows from when to when the data runs. `page/check/reach_table.mjs` holds the whole table of cases; here are the rows of it that tell the kinds of time apart.
+namespace core
+
+/// Sales of two shops for each date of `step` from `from` to `to`, a seventh higher in 2026 than in 2025. East has none after 2025.
+priv fn sold_from(from: f64, to: f64, step: str) -> str {
+    let out = "date,shop,sales\n"
+    let t = from
+    while t <= to {
+        let c = civil(t)
+        let day = "${c.y}-${pad2(c.m)}-${pad2(c.d)}"
+        if !(step == "workday" && (day_at(t) + 4) % 7 % 6 == 0) { out.push("$day,North,${if c.y == 2026 { "80" } else { "70" }}\n"); if c.y == 2025 { out.push("$day,East,30\n") } }
+        t = match step { "month" => stretch_end(t, .Month, 0.0), "year" => stretch_end(t, .Year, 0.0), "week" => t + 7.0 * DAY, _ => t + DAY }
+    }
+    out
+}
+
+test "months the data doesn't reach stay blank, and one it has in part is pale and named" {
+    // What the rows are, from when to when, the part, and the blank ones.
+    let table = "
+day | 2025-01-01 | 2026-08-12 | Aug (to Aug 12) | Sep, Oct, Nov and Dec stay blank
+day | 2025-01-01 | 2026-07-31 | - | Aug, Sep, Oct, Nov and Dec stay blank
+day | 2025-01-01 | 2026-12-31 | - | -
+day | 2025-03-15 | 2026-08-12 | Mar (from Mar 15) and Aug (to Aug 12) | Sep, Oct, Nov, Dec, Jan and Feb stay blank
+workday | 2025-01-01 | 2026-08-12 | Aug (to Aug 12) | Sep, Oct, Nov and Dec stay blank
+workday | 2025-01-01 | 2026-05-29 | - | Jun, Jul, Aug, Sep, Oct, Nov and Dec stay blank
+month | 2025-01-01 | 2026-08-01 | - | Sep, Oct, Nov and Dec stay blank
+month | 2025-01-01 | 2026-12-01 | - | -
+"
+    let wrong: Vec<str> = []
+    for line in table.trim().lines() {
+        let p: Vec<str> = [q.trim().clone() for q in line.split(" | ")]
+        let text = sold_from(ms_at(p[1]), ms_at(p[2]), p[0])
+        for f in ["change(sum(sales where shop=North),year(date))", "sum(sales where year(date)=2026 and shop=North)/sum(sales where year(date)=2025 and shop=North)-1"] {
+            for mark in ["bar x=month(date) y=$f", "line x=month(date) y=$f", "cell x=month(date) color=$f"] {
+                let a = reply(text, mark)
+                let at = "$line, $mark: "
+                if !a.ok { wrong.push("$at${a.check}"); continue }
+                if a.check.contains("-100%") { wrong.push("${at}falls to nothing") }
+                if p[3] == "-" { if a.check.contains("only partly") { wrong.push("${at}calls a whole month a part") } } else if !a.check.contains("${p[3]} ") { wrong.push("$at${a.check}") }
+                if p[4] == "-" { if a.check.contains("blank") { wrong.push("${at}has blanks") } } else if !a.check.contains(p[4]) { wrong.push("$at${a.check}") }
+            }
+        }
+    }
+    assert std.text.join(wrong, "\n") == ""
+}
+priv fn ms_at(t: str) -> f64 { let p = t.split("-"); ms_of((std.num.parse_f64(p[0]) ?? 0.0).to_i64(), (std.num.parse_f64(p[1]) ?? 0.0).to_i64(), (std.num.parse_f64(p[2]) ?? 0.0).to_i64()) }
+
+test "one figure for each name, in a stat, a title and a column says that a year isn't over, and how to compare the same days" {
+    let text = sold_from(ms_at("2025-01-01"), ms_at("2026-08-12"), "day")
+    let like = "change(sum(sales where (month(date)<8) or ((month(date)=8) and (day(date)<=12))),year(date))"
+    for w in ["bar y=shop x=change(sum(sales),year(date))", "stat \"{change(sum(sales),year(date))}\" \"Now\"\nbar y=shop x=sum(sales)", "\"It is {change(sum(sales),year(date))}\"\nbar y=shop x=sum(sales)", "bar y=shop x=sum(sales)\ncolumn \"{change(sum(sales),year(date))}\" \"Now\""] {
+        let a = reply(text, w)
+        assert a.ok && a.check.contains("the data has 2026 only to Aug 12; `$like` compares the same days of both")
+        // What it says works, and has nothing more to say.
+        let b = reply(text, w.replace("change(sum(sales),year(date))", like))
+        assert b.ok && !b.check.contains("only to Aug") && !b.check.contains("only partly")
+    }
+    // East closed for good, which is a true fall to nothing.
+    assert reply(text, "bar y=shop x=change(sum(sales),year(date))").check.contains("East is lowest at -100%")
+    // Whole years need no word, and neither does one row a year.
+    for q in [("2025-01-01", "2026-12-31", "day"), ("2023-01-01", "2026-01-01", "year"), ("2025-01-01", "2026-12-01", "month")] { assert !reply(sold_from(ms_at(q.0), ms_at(q.1), q.2), "bar y=shop x=change(sum(sales),year(date))").check.contains("the data has") }
+}
+
+test "weeks of two years have nothing to set beside each other, and a table of months knows how far it goes" {
+    let text = sold_from(ms_at("2025-01-01"), ms_at("2026-08-12"), "day")
+    let a = reply(text, "bar x=week(date) y=change(sum(sales),year(date))")
+    assert !a.ok && a.check.contains("`month(date)` or `quarter(date)` in its place has both")
+    let d = data.read(text, "a.csv") ?? data.Data { sets: [], notes: [] }
+    let b = draw(d, "set t = a m=month(date) y=year(date) total=sum(sales)\nbar x=m y=change(sum(total),y)", 660.0)
+    assert b.ok && b.check.contains("Aug (to Aug 12) is only partly") && b.check.contains("Sep, Oct, Nov and Dec stay blank")
+    // A total with a test of its own, made before: behind that test there is nothing, and no fall to 0.
+    let c = draw(d, "set t = a month=bin(date,month) total=sum(sales where year(date)=2025)\nt line x=month y=change(sum(total))", 660.0)
+    assert c.ok && !c.check.contains("-100%")
+}
+
+test "a step beside a month that isn't whole, a start that isn't, and an average over one say so" {
+    let text = sold_from(ms_at("2025-03-20"), ms_at("2026-08-12"), "day")
+    let a = reply(text, "bar x=bin(date,month) y=sum(sales)/prev(sum(sales))-1")
+    assert a.ok && a.check.contains("Apr 2025 is set beside Mar 2025, which is only partly in the data")
+    // The change since the start begins with the first whole month.
+    let b = reply(text, "line x=bin(date,month) y=change(sum(sales))")
+    assert b.ok && b.check.contains("Apr 2025 0%")
+    let c = reply(text, "stat \"{sum(sales)/unique(bin(date,month))}\" \"A month\"\nbar y=shop x=sum(sales)")
+    assert c.ok && c.check.contains("counts Mar 2025 (from Mar 20) and Aug 2026 (to Aug 12) as whole") && c.check.contains("`where date>=2025-04-01 and date<2026-08-01` leaves them out")
+}
+
+test "only two periods of the same measure are compared, and the days named are ones the data has" {
+    let text = sold_from(ms_at("2025-01-01"), ms_at("2026-08-12"), "day")
+    // A part of a whole, and two measures that have nothing in common.
+    for f in ["sum(sales where month(date)>10)/sum(sales where month(date)>7)", "sum(sales where month(date)>10)-count(where year(date)=2026)"] {
+        let a = reply(text, "bar y=shop x=$f")
+        assert a.ok && !a.check.contains("compares") && !a.check.contains("only to")
+    }
+    assert reply(text, "bar y=shop x=sum(sales where year(date)=2026)-sum(sales where year(date)=2025)").check.contains("2026 only to Aug 12")
+    // The months of one year stand beside each other too.
+    let b = reply(text, "bar x=month(date) y=sum(sales where year(date)=2026)")
+    assert b.ok && b.check.contains("Aug (to Aug 12) is only partly in the data") && b.check.contains("Sep, Oct, Nov and Dec stay blank")
+    // A row now and then: the last one is of September 3.
+    let rare = "opened,kind\n2023-02-10,Tea\n2023-05-02,Tea\n2023-08-19,Tea\n2023-08-25,Tea\n2023-11-30,Tea\n2024-01-15,Tea\n2024-01-20,Tea\n2024-06-21,Tea\n2024-09-03,Tea\n"
+    let c = reply(rare, "bar y=kind x=change(count(),year(opened))")
+    assert c.ok && c.check.contains("2024 only to Sep 3") && !c.check.contains("Sep 30")
+}
+
+test "a chart that is blank all over says what is missing" {
+    let text = sold_from(ms_at("2025-01-01"), ms_at("2026-08-12"), "day")
+    for w in ["bar x=month(date) y=sum(sales)/prev(sum(sales))-1 where date>=2026-08-01", "line x=month(date) y=sum(sales)/0"] {
+        let a = reply(text, w)
+        assert !a.ok && a.check.contains(" is blank on ")
+    }
+}

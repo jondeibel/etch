@@ -86,6 +86,10 @@ pub struct Ready {
     pub turns: Vec<str> = []
     /// Whether those stretches lie along x, and the total of each item's line with every stretch in it.
     pub part_x: bool = true
+    /// What those stretches are, where a colour or a small picture stands for them, what goes into the small print, and which marks stay blank and why.
+    pub part_by: Option<Vals> = .None
+    pub foots: Vec<str> = []
+    pub blank: str = ""
     pub full: Vec<f64> = []
     /// Of two lines the earlier and the later one, with the room between them shaded.
     pub ahead: Option<(str, str)> = .None
@@ -753,6 +757,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         } else { r.rows = [[k] for k in sc.items.row] }
     }
     let cut_short: Vec<(f64, str)> = []
+    let along = Run { part: [], ord: [] }
     for pass in 0u64..2 {
         if pass == 1 { cut_short = partly(d, l, set, sc.items.row, r.x, r.y) }
         // A colour worked out from the numbers, such as `if(v>0,…)`, says nothing about which run a row belongs to.
@@ -760,11 +765,12 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         let runs_by = if named_color || pass == 0 { r.clone() } else { Ready { color: .None, ..r.clone() } }
         let run = if pass == 0 { Run { part: [], ord: [] } } else { Run { part: series_of(runs_by, true), ord: if r.x is .Some(x) { x.nums.clone() } else { if r.y is .Some(y) { y.nums.clone() } else { [] } }, fld: if sc.fields.len() > 1 { [sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })] for i in 0..n] } else { [] } } }
         if pass == 1 && sc.fields.len() > 1 && !by_name && r.color.is_none() { let p = run.part.clone(); if p.len() == n { split(mut p, numbers([sc.items.fld[(if grouped { gs.first[i].to_u64() } else { i })].to_f64() for i in 0..n], "")); run.part = p } }
-        if pass == 1 { run.short = [q.0 for q in cut_short] }
+        if pass == 1 && l.chans.any({ c => window_chan(c) }) { run.short = not_whole(d, l, r, cut_short, sc.items.row, if grouped { gs.of.clone() } else { Vec.new<u32>() }) }
         if pass == 1 && l.chans.any({ c => window_chan(c) }) {
             if l.chans.any({ c => windows_of(c).contains("rank") }) { let (w, t) = rank_among(l, r, mut say_to)?; run.peers = move w; run.among = move t }
             runs_beside(d, l, r, mut run)
             shares_and_order(d, sc, l, g, mut r, mut run)?
+            along = run.clone()
         }
         for c in l.chans {
             if window_chan(c) != (pass == 1) { continue }
@@ -941,7 +947,10 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     }
     r.live = l.live
     r.part = parts_of_items(d, l, mut r, cut_short)
-    if r.part.len() == 0 { r.part = parts_of_turns(d, l, mut r, sc.items.row, if grouped { gs.of.clone() } else { Vec.new<u32>() }) }
+    if r.part.len() == 0 { r.part = parts_of_turns(d, l, mut r, sc.items.row, if grouped { gs.of.clone() } else { Vec.new<u32>() }, false) }
+    if r.part.len() == 0 { r.part = parts_of_names(d, l, mut r) }
+    beside_short(l, along, mut r)
+    if grouped && src.at > 0 && n > 0 && !freely { periods_told(d, l, sc, gs, n, mut r, mut say_to)? }
     r.fields = std.num.max(sc.fields.len(), 1)
     if outline.len() > 0 && n > 0 { trace(d, sc, l, outline, g, mut r)? }
     if l.own != "" && n > 0 { printed(d, l, mut r, mut say_to)? }

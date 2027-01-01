@@ -222,11 +222,11 @@ priv fn rows_of(s: data.Set, idx: [u32]) -> data.Set {
     let twice = !idx.all({ k => seen.insert(k) })
     let cols: Vec<data.Col> = []
     for c in s.cols {
-        let one = data.Col { aid: c.aid, from: c.from.clone(), nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years, said: c.said.clone(), run: c.run, cut: c.cut.clone(), gathered: c.gathered, moved: c.moved, summer: c.summer, every: c.every }
+        let one = data.Col { aid: c.aid, from: c.from.clone(), nums: [c.nums[k.to_u64()] for k in idx if k.to_u64() < c.nums.len()], texts: [c.texts[k.to_u64()].clone() for k in idx if k.to_u64() < c.texts.len()], name: c.name.clone(), flat: c.flat || twice, unit: c.unit.clone(), kind: c.kind, clock: c.clock, zoned: c.zoned, zone: c.zone, years: c.years, said: c.said.clone(), run: c.run, cut: c.cut.clone(), void: if c.void.len() == s.rows { [c.void[k.to_u64()] for k in idx if k.to_u64() < s.rows] } else { [] }, gathered: c.gathered, moved: c.moved, summer: c.summer, every: c.every }
         cols.push(move one)
     }
     let up: Option<data.Up> = if s.up is .Some(u) { .Some(data.Up { set: u.set, row: [if k.to_u64() < u.row.len() { u.row[k.to_u64()] } else { NONE } for k in idx] }) } else { .None }
-    data.Set { name: s.name.clone(), rows: idx.len(), cols, up, link: s.link, made: s.made, said: s.said.clone() }
+    data.Set { name: s.name.clone(), rows: idx.len(), cols, up, link: s.link, made: s.made, said: s.said.clone(), days: s.days.clone(), days_at: s.days_at.clone(), days_has: s.days_has.clone(), days_step: s.days_step, days_off: s.days_off, days_lo: s.days_lo, days_hi: s.days_hi }
 }
 
 /// Whether all names in `e` that this table makes itself are there already.
@@ -603,6 +603,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
         t.have.push(lower(f.name))
         i += 1
     }
+    wind_up(mut d, home, m, late)
     if !grouped {
         if m.need is .Some(q) { let v = eval(d, scope_all(d, home), meant(d, home, q)?, .None, none)?; let next = rows_of(d.sets[home], [i.to_u32() for i in 0..v.nums.len() if v.nums[i] == 1.0]); d.sets[home] = move next }
         settle_rows(mut d, mut t, m, true)?
@@ -617,6 +618,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
     let sort = std.mem.replace(mut t.sort, .None)
     let later = t.filter.is_some() || t.tops.len() > 0
     let sc = scope_all(d, home)
+    sc.frame = .Some(About { along: [Expr.Name(f.name.clone()) for f in m.fields if !late.contains(lower(f.name))] })
     let of: Vec<u32> = Vec.filled(sc.items.row.len(), 0)
     let cols: Vec<data.Col> = []
     let first_key: Option<Vals> = .None
@@ -654,6 +656,7 @@ priv fn fill_table(mut d: data.Data, home: u64, m: Making) fails { Fault } {
         ends_told(d, sc, gs, n, e, mut odd)
         let made = told_col(d, home, e, eval(d, sc, e, .Some(gs), Run { part: part.clone(), ord: ord.clone(), timed })?, f.name)
         made.gathered = made.kind == .Num && gathers(d, home, f.vals[0])
+        if e is .Call { f: by, args } { if by == "among" && args.len() == 2 && made.kind == .Num { let off = off_time(d, sc, [e.clone()], .Some(gs), n); if off.any({ q => q }) { made.void = off } } }
         if made.aid { let from = goes_by(f.vals[0], keep); if from.len() > 0 { made.from = move from } }
         keep.push(move made)
     }

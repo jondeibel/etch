@@ -1,0 +1,864 @@
+/// From when to when the data runs, for every figure that compares one period with another.
+/// The days a figure asks for are found by asking its tests of a calendar, so years, quarters, weeks and hours all go the same way.
+namespace core
+
+/// Every step of time that the data could have a row for, from the first year of it to the last, and whether it goes that far.
+pub struct Clock {
+    /// The same date columns as in the table, a row for each step.
+    pub d: data.Data
+    pub at: Vec<f64>
+    pub has: Vec<bool>
+    pub names: Vec<str>
+    /// How long a step is, and how many in a row may be missing without a word, such as a day off.
+    pub step: Grain
+    pub off: u64 = 0
+    /// The first and the last day there is a row for, where whole weeks or months count as reached.
+    pub lo: f64 = 0.0
+    pub hi: f64 = 0.0
+}
+/// The nearest day to this one that the data has, so that no day is named that it never heard of.
+priv fn told_day(ck: Clock, t: f64) -> f64 { if ck.hi > ck.lo { std.f64.max(ck.lo, std.f64.min(ck.hi, t)) } else { t } }
+
+/// What there is of the time one figure asks for: `void` when no such time exists, `none` when the data doesn't reach any of it, and `part` in words when it reaches only some.
+pub struct Cover { pub void: bool = false, pub none: bool = false, pub part: str = "", pub turns: u64 = 0, pub steps: u64 = 0, pub last: f64 = 0.0, pub first: f64 = 0.0, pub late: bool = false, pub early: bool = false }
+
+priv fn day_at(t: f64) -> i64 { std.f64.floor(t / DAY).to_i64() }
+
+/// The time columns that `names` speak of, or nothing where no date is among them.
+priv fn clock_from(d: data.Data, set: u64, names: [str], hours: bool) -> Option<Clock> {
+    let s = d.sets[set]
+    if s.days.len() > 0 && names.any({ n => s.days.any({ c => lower(c.name) == lower(n) }) }) {
+        let own = data.Data { sets: [data.Set { name: s.name.clone(), rows: s.days[0].nums.len(), cols: s.days.clone(), up: .None, link: .None }], notes: [] }
+        return .Some(Clock { d: own, at: s.days_at.clone(), has: s.days_has.clone(), names: [lower(c.name) for c in s.days], step: match s.days_step { 1 => .Month, 2 => .Hour, _ => .Day }, off: s.days_off, lo: s.days_lo, hi: s.days_hi })
+    }
+    for n in names {
+        let r = reach(d, set, n) ?? continue
+        let c = d.sets[r.set].cols[r.col]
+        if c.kind != .Time { continue }
+        let q = time_steps(if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }, hours) ?? return .None
+        let col = data.Col { name: c.name.clone(), kind: .Time, nums: q.at.clone(), texts: [] }
+        let all = [lower(m) for m in names if if reach(d, set, m) is .Some(o) { o.set == r.set && o.col == r.col } else { false }]
+        return .Some(Clock { d: data.Data { sets: [data.Set { name: d.sets[r.set].name.clone(), rows: q.at.len(), cols: [col], up: .None, link: .None }], notes: [] }, names: all, ..q })
+    }
+    in_two_columns(d, set, names)
+}
+
+/// A year in one column and a month or a quarter in another.
+priv fn in_two_columns(d: data.Data, set: u64, names: [str]) -> Option<Clock> {
+    let s = d.sets[set]
+    let (year, part, per): (Option<u64>, Option<u64>, i64) = (.None, .None, 12)
+    for n in names {
+        let k = find_col(s, n) ?? continue
+        let c = s.cols[k]
+        if c.kind == .Num && (c.unit == "year" || one_of(lower(c.name), ["year", "yr", "y"])) { year = .Some(k); continue }
+        if part_place(c, "", 1.0) < 0 && !one_of(lower(c.name), ["month", "quarter"]) { continue }
+        part = .Some(k)
+        per = if lower(c.name).contains("quarter") || c.texts.any({ t => t.starts_with("Q") }) { 4 } else { 12 }
+    }
+    let (Option.Some(y), Option.Some(p)) = (year, part) else { return .None }
+    let cy = s.cols[y].clone()
+    let cp = s.cols[p].clone()
+    let seen: Map<i64, u64> = Map.new()
+    let (lo, hi): (i64, i64) = (99999999, -1)
+    for i in 0..s.rows {
+        let a = cy.nums[i]
+        let b = part_place(cp, if i < cp.texts.len() { cp.texts[i].clone() } else { "" }, if i < cp.nums.len() { cp.nums[i] } else { std.f64.NAN })
+        if !std.f64.is_finite(a) || a < 1.0 || b < 1 || b > per { continue }
+        let t = a.to_i64() * per + b - 1
+        let _ = seen.ensure(t, i)
+        lo = std.num.min(lo, t)
+        hi = std.num.max(hi, t)
+    }
+    if hi < lo || hi - lo > 6000 || seen.len() < 3 { return .None }
+    let words: Map<i64, str> = Map.new()
+    if cp.kind == .Text { for t in seen.keys() { if seen.lookup(t) is .Some(i) { words.insert(t % per, cp.texts[i].clone()) } } }
+    let (at, has, ys, ps, ts): (Vec<f64>, Vec<bool>, Vec<f64>, Vec<f64>, Vec<str>) = ([], [], [], [], [])
+    for t in lo / per * per..(hi / per + 1) * per {
+        at.push(ms_of(t / per, t % per * (12 / per) + 1, 1))
+        has.push(seen.lookup(t).is_some())
+        ys.push((t / per).to_f64())
+        ps.push((t % per + 1).to_f64())
+        ts.push(words.get_cloned(t % per) ?? "")
+    }
+    let cols: Vec<data.Col> = [data.Col { name: cy.name.clone(), kind: .Num, nums: ys, texts: [], unit: cy.unit.clone() }, data.Col { name: cp.name.clone(), kind: cp.kind, nums: if cp.kind == .Text { [] } else { ps }, texts: if cp.kind == .Text { ts } else { [] } }]
+    .Some(Clock { names: [lower(cy.name), lower(cp.name)], step: .Month, at, has, d: data.Data { sets: [data.Set { name: s.name.clone(), rows: cols[1].nums.len() + cols[1].texts.len(), cols, up: .None, link: .None }], notes: [] } })
+}
+/// March is 3 and Q2 is 2, however it is written; below zero for anything else.
+priv fn part_place(c: data.Col, t: str, x: f64) -> i64 {
+    if c.kind == .Text {
+        let some = if t == "" { if c.texts.len() > 0 { c.texts[0].clone() } else { "" } } else { t.clone() }
+        let l = lower(some.trim())
+        for m in 1i64..13 { let short = lower(month_name(m)); if l == short || l.len() > 3 && l.starts_with(short) && !l.contains(" ") { return m } }
+        for q in 1i64..5 { if l == "q$q" { return q } }
+        return -1
+    }
+    if one_of(lower(c.name), ["month", "quarter"]) && std.f64.is_finite(x) && x == std.f64.floor(x) { x.to_i64() } else { -1 }
+}
+
+/// The steps that dates such as these keep: hours, days, working days, one day a week, or one row a month, a quarter or a year.
+priv fn time_steps(nums: [f64], hours: bool) -> Option<Clock> {
+    let times = nums.to_vec()
+    plain_dates(mut times)
+    let (lo, hi): (f64, f64) = (std.f64.INFINITY, -std.f64.INFINITY)
+    for t in times { if std.f64.is_finite(t) { lo = std.f64.min(lo, t); hi = std.f64.max(hi, t) } }
+    if !(hi > lo) { return .None }
+    let none = data.Data { sets: [], notes: [] }
+    if hours && (hi - lo) / 3600000.0 < 60000.0 {
+        if beat(times, 3600000.0, 24, lo, hi) is .Some(q) { return .Some(Clock { d: none, names: [], step: .Hour, at: q.0.clone(), has: q.1.clone(), off: q.2 }) }
+    }
+    let seen: Vec<i64> = []
+    for t in times { if std.f64.is_finite(t) { seen.push(day_at(t)) } }
+    seen.sort_by({ a, b => order(a.to_f64(), b.to_f64()) })
+    seen.dedup()
+    // One row for each month, quarter or year: what has its row is there, whichever day it bears.
+    for g in [Grain.Month, Grain.Quarter, Grain.Year] {
+        let had: Map<i64, f64> = Map.new()
+        for k in seen { let t = k.to_f64() * DAY; had.insert((floor_to(t, g) / DAY).to_i64(), t) }
+        if had.len() < seen.len() || seen.len() < 2 { continue }
+        let (at, has): (Vec<f64>, Vec<bool>) = ([], [])
+        let (s, end) = (floor_to(lo, .Year), stretch_end(floor_to(hi, .Year), .Year, 0.0))
+        let (inside, there): (u64, u64) = (0, 0)
+        while s < end {
+            let q = had.lookup((s / DAY).to_i64())
+            at.push(q ?? s)
+            has.push(q.is_some())
+            if stretch_end(s, g, 0.0) > lo && s <= hi { inside += 1; if q.is_some() { there += 1 } }
+            s = stretch_end(s, g, 0.0)
+        }
+        if there * 4 < inside * 3 { continue }
+        return .Some(Clock { d: none, names: [], step: .Month, at, has })
+    }
+    if beat(times, DAY, 7, lo, hi) is .Some(q) { return .Some(Clock { d: none, names: [], step: .Day, at: q.0.clone(), has: q.1.clone(), off: q.2 }) }
+    // Now and then a row: all that can be told is which weeks, months or years are over.
+    for g in [Grain.Week, Grain.Month, Grain.Quarter, Grain.Year] {
+        let had: Set<i64> = Set.new()
+        for k in seen { had.insert((floor_to(k.to_f64() * DAY, g) / DAY).to_i64()) }
+        let (s, n): (f64, u64) = (floor_to(lo, g), 0)
+        while s <= hi { n += 1; s = stretch_end(s, g, 0.0) }
+        if g != .Year && had.len() * 4 < n * 3 { continue }
+        let (from, past) = (floor_to(lo, g), s)
+        let (at, has): (Vec<f64>, Vec<bool>) = ([], [])
+        let t = floor_to(lo, .Year)
+        while t < stretch_end(floor_to(hi, .Year), .Year, 0.0) { at.push(t); has.push(t >= from && t < past); t += DAY }
+        return .Some(Clock { d: none, names: [], step: .Day, at, has, off: 2, lo: seen[0].to_f64() * DAY, hi: seen[seen.len() - 1].to_f64() * DAY })
+    }
+    .None
+}
+priv fn beats_in(t: f64, wide: f64) -> i64 { std.f64.floor(t / wide + 1e-9).to_i64() }
+/// Times that come every `wide` ms, but for those of the `turn` places in a week or a day that never have any. Nothing when they keep no such pace.
+priv fn beat(times: [f64], wide: f64, turn: i64, lo: f64, hi: f64) -> Option<(Vec<f64>, Vec<bool>, u64)> {
+    let seen: Set<i64> = Set.new()
+    for t in times { if std.f64.is_finite(t) { seen.insert(beats_in(t, wide)) } }
+    let (a, z) = (beats_in(lo, wide), beats_in(hi, wide))
+    let (had, all): (Vec<u64>, Vec<u64>) = (Vec.filled(turn.to_u64(), 0), Vec.filled(turn.to_u64(), 0))
+    for k in a..z + 1 { let m = (k % turn).to_u64(); all[m] += 1; if seen.contains(k) { had[m] += 1 } }
+    let long = z - a + 1 >= turn * 3
+    let used: Vec<bool> = [if long { had[m] * 2 >= all[m] && had[m] > 0 } else { true } for m in 0..turn.to_u64()]
+    let (want, got): (u64, u64) = (0, 0)
+    for m in 0..turn.to_u64() { if used[m] { want += all[m]; got += had[m] } }
+    if want == 0 || got * 4 < want * 3 { return .None }
+    // Rows on days that have none as a rule say the pace is another.
+    if (seen.len() - got) * 5 > seen.len() { return .None }
+    let (at, has): (Vec<f64>, Vec<bool>) = ([], [])
+    let (from, past) = (beats_in(floor_to(lo, .Year), wide), beats_in(stretch_end(floor_to(hi, .Year), .Year, 0.0), wide))
+    // A hole of a month or more, in data that otherwise comes close together, is no month of nothing.
+    let gaps: Vec<u64> = []
+    let gap: Vec<i64> = []
+    for k in from..past {
+        if !used[(k % turn).to_u64()] { continue }
+        at.push(k.to_f64() * wide)
+        has.push(k >= a && k <= z)
+        if k < a || k > z { continue }
+        if !seen.contains(k) { gap.push(at.len().to_i64() - 1); continue }
+        if gap.len() > 0 { if gap.len().to_f64() * wide * turn.to_f64() / [1u64 for u in used if u].len().to_f64() >= 27.0 * DAY { for i in gap { has[i.to_u64()] = false } } else { gaps.push(gap.len()) } }
+        gap = []
+    }
+    gaps.sort_by({ p, q => order(q.to_f64(), p.to_f64()) })
+    // A gap that comes more than once is usual, as a day off is.
+    let off = if gaps.len() > 1 { gaps[1] } else { 0 }
+    if off == 0 && used.any({ u => !u }) && turn == 7 && got * 2 > seen.len() && [1u64 for u in used if u].len() > 1 { off = 1 }
+    .Some((at, has, off))
+}
+
+/// The columns in a formula, without the `month` of `bin(date,month)`.
+priv fn date_names(e: Expr, mut out: Vec<str>) {
+    match e {
+        .Call { f, args } => { if one_of(f, ["bin", "date"]) && args.len() > 1 { date_names(args[0], mut out); if !(args[1] is .Name(_)) { date_names(args[1], mut out) } } else { for a in args { date_names(a, mut out) } } }
+        .Two { op, a, b } => { if (op == .Eq || op == .Ne || op == .Has) && b.view() is .Name(_) { date_names(a.view(), mut out) } else { date_names(a.view(), mut out); date_names(b.view(), mut out) } }
+        .Not(a) => { date_names(a.view(), mut out) }
+        _ => { names_in(e, mut out) }
+    }
+}
+/// Whether single days are asked for, so that the hours of them count.
+priv fn asks_days(e: Expr) -> bool { let l: Vec<Expr> = []; calls_in(e, mut l); l.any({ q => if q is .Call { f, .. } { f == "day" } else { false } }) }
+/// Whether a test or a formula speaks of nothing but the clock.
+priv fn about_time(ck: Clock, e: Expr) -> bool { let l: Vec<str> = []; date_names(e, mut l); l.len() > 0 && l.all({ n => ck.names.contains(lower(n)) }) }
+priv fn asks_hours(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => f == "hour" || f == "bin" && args.len() > 1 && !(if args[1] is .Name(n) { !one_of(lower(n), ["hour", "minute"]) } else { false }) || args.any({ a => asks_hours(a) })
+        .Two { op: _, a, b } => asks_hours(a.view()) || asks_hours(b.view())
+        .Not(a) => asks_hours(a.view())
+        .When(from, _) => from != std.f64.floor(from / DAY) * DAY
+        _ => false
+    }
+}
+/// A test of the date itself, `date<2026-07-01`, draws the line where the data ends; one of its parts, `month(date)<8`, says which days are meant.
+priv fn bare_date(e: Expr) -> bool { if e is .Two { op: _, a, b } { a.view() is .Name(_) && b.view() is .When(_, _) || b.view() is .Name(_) && a.view() is .When(_, _) } else { false } }
+/// Which of the steps pass, or nothing when that can't be told.
+priv fn steps_passing(ck: Clock, e: Expr) -> Option<Vec<bool>> {
+    try {
+        let v = eval(ck.d, Scope { set: 0, items: Items { row: Vec.from_fn(ck.at.len(), { i => i.to_u32() }), fld: Vec.filled(ck.at.len(), 0) }, fields: [] }, meant(ck.d, 0, e)?, .None, still())?
+        if v.nums.len() != ck.at.len() { return .None }
+        .Some([q == 1.0 for q in v.nums])
+    } catch { _ => .None }
+}
+/// On which side `date>=2026-01-01` and `year(date)>=2026` have no end of their own: 1 behind, -1 before, 0 neither.
+priv fn open_side(ck: Clock, e: Expr) -> i64 {
+    let .Two { op, a, b } = e else { return 0 }
+    let flipped = about_time(ck, b.view()) && !about_time(ck, a.view())
+    let of = if flipped { b.view().clone() } else { a.view().clone() }
+    let up = op == .Gt || op == .Ge
+    if !up && op != .Lt && op != .Le { return 0 }
+    let timed = try { let v = eval(ck.d, Scope { set: 0, items: Items { row: [0], fld: [0] }, fields: [] }, meant(ck.d, 0, of)?, .None, still())?; v.kind == .Time || v.unit == .Year } catch { _ => false }
+    if !timed { 0 } else if up != flipped { 1 } else { -1 }
+}
+
+/// What tells the figures apart in time: for each step of the clock and for each figure the same words where they belong together. Empty when none of the keys is about time.
+priv struct TimeSlots { priv step: Vec<str>, priv item: Vec<str>, priv told: bool, priv open: bool = false }
+priv fn slots_of(d: data.Data, sc: Scope, ck: Clock, keys: [Expr], g: Option<view Groups>, n: u64) -> TimeSlots {
+    let out = TimeSlots { step: Vec.filled(ck.at.len(), ""), item: Vec.filled(n, ""), told: false }
+    for k in keys {
+        if !about_time(ck, k) || has_agg(k) { continue }
+        let mine = try { eval(d, Scope { set: sc.set, items: sc.items.clone(), fields: sc.fields.clone(), vars: sc.vars.clone() }, k, g, still())? } catch { _ => continue }
+        if mine.nums.len() != n { continue }
+        if mine.kind == .Time {
+            // A stretch of time: the steps that begin within it.
+            let starts: Vec<f64> = [x for x in mine.nums if std.f64.is_finite(x)]
+            starts.sort_by({ a, b => order(a, b) })
+            starts.dedup()
+            let at = 0u64
+            for i in 0..ck.at.len() {
+                while at + 1 < starts.len() && starts[at + 1] <= ck.at[i] { at += 1 }
+                let hit = starts.len() > 0 && starts[at] <= ck.at[i] && ck.at[i] < stretch_end(starts[at], mine.grain, mine.every)
+                out.step[i] = "${out.step[i]}/${if hit { "$at" } else { "-" }}"
+            }
+            let nth: Map<u64, u64> = Map.new()
+            for i in 0..starts.len() { nth.insert(std.f64.to_bits(starts[i]), i) }
+            for i in 0..n { out.item[i] = "${out.item[i]}/${nth.lookup(std.f64.to_bits(mine.nums[i])) ?? 999999999}" }
+            out.open = true
+        } else {
+            let all = try { eval(ck.d, Scope { set: 0, items: Items { row: Vec.from_fn(ck.at.len(), { i => i.to_u32() }), fld: Vec.filled(ck.at.len(), 0) }, fields: [] }, meant(ck.d, 0, k)?, .None, still())? } catch { _ => continue }
+            if all.nums.len() != ck.at.len() || all.kind != mine.kind { continue }
+            for i in 0..ck.at.len() { out.step[i] = "${out.step[i]}/${time_word(all, i)}" }
+            for i in 0..n { out.item[i] = "${out.item[i]}/${time_word(mine, i)}" }
+        }
+        out.told = true
+    }
+    out
+}
+
+priv fn time_word(v: Vals, i: u64) -> str { if !std.f64.is_finite(v.nums[i]) { "?" } else if v.kind == .Text { v.levels[v.nums[i].to_u64()].clone() } else { "${v.nums[i]}" } }
+
+/// What there is, for each of the figures, of the time that these tests ask for.
+priv fn reach_of(ck: Clock, slots: TimeSlots, filter: Option<Expr>, tests: Option<Expr>) -> Vec<Cover> {
+    let n = ck.at.len()
+    let (asked, has): (Vec<bool>, Vec<bool>) = (Vec.filled(n, true), ck.has.clone())
+    let (all, own): (Vec<Expr>, Vec<Expr>) = ([], [])
+    if filter is .Some(f) { each_test(f, mut all) }
+    if tests is .Some(f) { each_test(f, mut own) }
+    let cut = false
+    let (after, before) = (false, false)
+    for t in all {
+        if !about_time(ck, t) { continue }
+        let .Some(ok) = steps_passing(ck, t) else { continue }
+        if bare_date(t) { cut = true; for i in 0..n { if !ok[i] { has[i] = false } }; continue }
+        let side = open_side(ck, t)
+        if side > 0 { after = true } else if side < 0 { before = true }
+        for i in 0..n { if !ok[i] { asked[i] = false } }
+    }
+    // Months of other years than those that the picture keeps are none of its business.
+    if cut {
+        let (lo, hi): (i64, i64) = (999999, -999999)
+        for i in 0..n { if has[i] { let y = civil(ck.at[i]).y; lo = std.num.min(lo, y); hi = std.num.max(hi, y) } }
+        for i in 0..n { let y = civil(ck.at[i]).y; if y < lo || y > hi { asked[i] = false } }
+    }
+    // The 20th comes in every month, and those the data has nothing of are no part of the question. A step counts where one of the tests has something in the same go.
+    let (near, any): (Vec<bool>, bool) = (Vec.filled(n, false), false)
+    for t in own {
+        if !about_time(ck, t) { continue }
+        let .Some(ok) = steps_passing(ck, t) else { continue }
+        let from = 0u64
+        while from < n {
+            if !ok[from] { from += 1; continue }
+            let past = from
+            let hit = false
+            while past < n && (if past < n { ok[past] } else { false }) { if ck.has[past] { hit = true }; past += 1 }
+            if hit { any = true; for i in from..past { near[i] = true } }
+            from = past
+        }
+        let side = open_side(ck, t)
+        if side > 0 { after = true } else if side < 0 { before = true }
+        for i in 0..n { if !ok[i] { asked[i] = false } }
+    }
+    // `date>=2026-01-01` asks for what there is since then, and not for the rest of the year. With an end on both sides the whole of it is meant.
+    let (first, last): (u64, u64) = (n, 0)
+    for i in 0..n { if ck.has[i] { if first == n { first = i }; last = i } }
+    let of: Map<str, Vec<u32>> = Map.new()
+    let known: Set<str> = Set.new()
+    for i in 0..n {
+        if slots.told { known.insert(slots.step[i].clone()) }
+        if !asked[i] || any && !near[i] || after && !before && i > last || before && !after && i < first { continue }
+        of.push_entry(slots.step[i].clone(), i.to_u32())
+    }
+    let done: Map<str, Cover> = Map.new()
+    let out: Vec<Cover> = []
+    for t in slots.item {
+        if done.get_cloned_str(t) is .Some(c) { out.push(c); continue }
+        // A figure whose own time is nowhere on the clock can't be judged by it.
+        let c = if slots.told && !known.contains(t) { Cover { turns: 1 } } else { cover_of(ck, has, of.get_cloned_str(t) ?? []) }
+        done.insert(t.clone(), c.clone())
+        out.push(c)
+    }
+    out
+}
+
+priv fn cover_of(ck: Clock, has: [bool], idx: [u32]) -> Cover {
+    if idx.len() == 0 { return Cover { void: true } }
+    let c = Cover { none: true }
+    let (all, from): (u64, u64) = (0, 0)
+    let (half, holed) = (false, false)
+    while from < idx.len() {
+        let past = from + 1
+        while past < idx.len() && idx[past] == idx[past - 1] + 1 { past += 1 }
+        let run = idx[from..past]
+        from = past
+        all += 1
+        let there: Vec<u64> = [k for k in 0..run.len() if has[run[k].to_u64()]]
+        if there.len() == 0 { if c.turns == 0 { c.early = true } else { c.late = true }; continue }
+        if c.turns == 0 { c.first = told_day(ck, ck.at[run[there[0]].to_u64()]) }
+        c.turns += 1
+        c.steps += there.len()
+        c.none = false
+        c.last = told_day(ck, ck.at[run[there[there.len() - 1]].to_u64()])
+        let gone = run.len() - there.len()
+        if gone <= std.num.max(std.num.min(ck.off, run.len() / 10), run.len() / 100) { c.late = false; continue }
+        half = true
+        let (head, tail) = (there[0], run.len() - 1 - there[there.len() - 1])
+        if head > 0 && c.turns == 1 { c.early = true }
+        c.late = tail > 0
+        if head + tail < gone { holed = true }
+    }
+    if c.none { return c }
+    // Of several stretches, such as a month of every year, a whole one more or less is told by how many there are.
+    let years = civil(ck.at[idx[0].to_u64()]).y != civil(ck.at[idx[idx.len() - 1].to_u64()]).y
+    if half || c.turns < all && !years { c.part = if c.early && c.late { "from ${moment_words(ck, c.first, idx)} to ${moment_words(ck, c.last, idx)}" } else if c.late { "to ${moment_words(ck, c.last, idx)}" } else if c.early { "from ${moment_words(ck, c.first, idx)}" } else if holed { "partly" } else { "" } }
+    c
+}
+priv fn moment_words(ck: Clock, t: f64, idx: [u32]) -> str {
+    let c = civil(t)
+    match ck.step { .Month => month_name(c.m), .Hour => { let long = ck.at[idx[idx.len() - 1].to_u64()] - ck.at[idx[0].to_u64()] > 1.5 * DAY; "${if long { "${month_name(c.m)} ${c.d}, " } else { "" }}${c.h}:00" }, _ => "${month_name(c.m)} ${c.d}" }
+}
+priv fn whole_moment(ck: Clock, t: f64) -> str { let c = civil(t); match ck.step { .Month => "${month_name(c.m)} ${c.y}", .Hour => "${month_name(c.m)} ${c.d}, ${c.h}:00", _ => "${month_name(c.m)} ${c.d}, ${c.y}" } }
+
+// ---- a figure whose time the data doesn't reach
+
+priv fn keys_in(sc: Scope) -> Vec<Expr> { if sc.frame is .Some(fr) { let l = fr.along.clone(); for k in fr.keys ?? [] { l.push(k.clone()) }; l } else { [] } }
+priv fn clock_for(d: data.Data, set: u64, keys: [Expr], filter: Option<Expr>, tests: [Expr]) -> Option<Clock> {
+    let names: Vec<str> = []
+    for t in tests { date_names(t, mut names) }
+    for k in keys { date_names(k, mut names) }
+    if filter is .Some(f) { date_names(f, mut names) }
+    if names.len() == 0 { return .None }
+    clock_from(d, set, names, tests.any({ t => asks_hours(t) || asks_days(t) }) || keys.any({ t => asks_hours(t) }) || (if filter is .Some(f) { asks_hours(f) } else { false }))
+}
+/// `sum(v where year(date)=2026)` for September, where the data ends in August: that is no 0 but nothing at all.
+priv fn reached(d: data.Data, sc: Scope, e: Expr, passes: Expr, g: Groups, mut v: Vals) fails { Fault } {
+    let n = v.nums.len()
+    if n != g.first.len() || !v.nums.any({ x => x == 0.0 }) { return }
+    let keys = keys_in(sc)
+    let filter: Option<Expr> = if sc.frame is .Some(fr) { joined_all(kept_and_lost(d, sc.set, fr.filter, passes).0) } else { .None }
+    let ck = clock_for(d, sc.set, keys, .None, [passes.clone()]) ?? return
+    let slots = slots_of(d, sc, ck, keys, .Some(g), n)
+    let c = reach_of(ck, slots, filter, .Some(passes.clone()))
+    if c.len() != n { return }
+    if n == 1 && c[0].none { if sc.frame is .Some(fr) { if !fr.many && fr.along.len() == 0 && (if fr.keys is .Some(k) { k.len() == 0 } else { false }) {
+        fail .Say { text: "`${copyable(.Call { f: "among", args: [e.clone(), passes.clone()] })}` has nothing to go over: ${runs_from_to(ck)}" }
+    } } }
+    for i in 0..n { if v.nums[i] == 0.0 && c[i].none { v.nums[i] = std.f64.NAN } }
+}
+priv fn runs_from_to(ck: Clock) -> str { let (a, z): (f64, f64) = (std.f64.NAN, std.f64.NAN); for i in 0..ck.at.len() { if ck.has[i] { if std.f64.is_nan(a) { a = ck.at[i] }; z = ck.at[i] } }; "the data goes from ${whole_moment(ck, told_day(ck, a))} to ${whole_moment(ck, told_day(ck, z))}" }
+
+/// Which figures take the time of a test that has nothing in common with their own, such as a week of 2025 asked for 2026.
+priv fn off_time(d: data.Data, sc: Scope, parts: [Expr], g: Option<view Groups>, n: u64) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(n, false)
+    let own: Vec<Expr> = []
+    for e in parts { own_wheres(e, mut own) }
+    let names: Vec<str> = []
+    for e in parts { date_names(e, mut names) }
+    // A column of a table made before knows which of its rows its own test leaves out.
+    for q in names { if find_col(d.sets[sc.set], q) is .Some(k) { let off = d.sets[sc.set].cols[k].void; if off.len() > 0 && off.len() == d.sets[sc.set].rows { if g is .None { if sc.items.row.len() == n { for i in 0..n { if off[sc.items.row[i].to_u64()] { out[i] = true } } } }; if g is .Some(gs) {
+        let (any, on): (Vec<bool>, Vec<bool>) = (Vec.filled(n, false), Vec.filled(n, false))
+        for i in 0..gs.of.len() { let at = gs.of[i].to_u64(); if at < n { any[at] = true; if !off[sc.items.row[i].to_u64()] { on[at] = true } } }
+        for i in 0..n { if any[i] && !on[i] { out[i] = true } }
+    } } } }
+    let keys = keys_in(sc)
+    if own.len() == 0 || keys.len() == 0 { return out }
+    let ck = clock_for(d, sc.set, keys, .None, own) ?? return out
+    let slots = slots_of(d, sc, ck, keys, g, n)
+    if !slots.told { return out }
+    for t in own { let c = reach_of(ck, slots, .None, .Some(t.clone())); for i in 0..n { if c[i].void || c[i].none { out[i] = true } } }
+    out
+}
+
+priv fn voids_in(d: data.Data, set: u64, e: Expr) -> bool { if d.sets[set].cols.all({ c => c.void.len() == 0 }) { return false }; let names: Vec<str> = []; date_names(e, mut names); names.any({ q => if find_col(d.sets[set], q) is .Some(k) { d.sets[set].cols[k].void.any({ v => v }) } else { false } }) }
+
+/// Gives a table that is being made the clock of the dates it is made from, with its own columns on it.
+priv fn wind_up(mut d: data.Data, home: u64, m: Making, late: [str]) {
+    let names: Vec<str> = []
+    let plain: Vec<(str, Expr)> = [(f.name.clone(), f.vals[0].clone()) for f in m.fields if f.vals.len() == 1 && f.to.is_none() && !late.any({ q => q == lower(f.name) })]
+    for f in plain { date_names(f.1, mut names) }
+    let ck = clock_from(d, home, names, plain.any({ f => asks_hours(f.1) })) ?? return
+    let (has, keep): (Vec<bool>, Vec<bool>) = (ck.has.clone(), Vec.filled(ck.at.len(), true))
+    if m.filter is .Some(q) { let l: Vec<Expr> = []; each_test(q, mut l); for t in l { if !about_time(ck, t) { continue }; if steps_passing(ck, t) is .Some(ok) { let bare = bare_date(t); for i in 0..ok.len() { if !ok[i] { if bare { has[i] = false } else { keep[i] = false } } } } } }
+    let on: Vec<u32> = [i.to_u32() for i in 0..keep.len() if keep[i]]
+    let cols: Vec<data.Col> = []
+    for f in plain {
+        if !about_time(ck, f.1) || has_agg(f.1) || (if f.1 is .Call { f: by, args } { by == "bin" && args.len() < 2 } else { false }) { continue }
+        let v = try { eval(ck.d, Scope { set: 0, items: Items { row: on.clone(), fld: Vec.filled(on.len(), 0) }, fields: [] }, meant(ck.d, 0, f.1)?, .None, still())? } catch { _ => continue }
+        if v.nums.len() == on.len() { cols.push(col_of(v, f.0)) }
+    }
+    let bare = rows_of(ck.d.sets[0], on)
+    for c in bare.cols { if !cols.any({ q => lower(q.name) == lower(c.name) }) { cols.push(c.clone()) } }
+    if cols.len() == 0 || on.len() == 0 { return }
+    let s = d.sets[home].clone()
+    s.days = move cols
+    s.days_at = [ck.at[i.to_u64()] for i in on]
+    s.days_has = [has[i.to_u64()] for i in on]
+    s.days_step = match ck.step { .Month => 1, .Hour => 2, _ => 0 }
+    s.days_off = ck.off
+    s.days_lo = ck.lo
+    s.days_hi = ck.hi
+    d.sets[home] = move s
+}
+
+// ---- two periods side by side
+
+/// A total that grows as long as its time goes on.
+priv fn grows(e: Expr) -> bool {
+    match e {
+        .Call { f, args } => one_of(f, ["sum", "count", "unique"]) || one_of(f, ["among", "round", "abs"]) && args.len() > 0 && grows(args[0]) || f == "named" && args.len() == 2 && grows(args[1])
+        .Two { op, a, b } => if op == .Div { grows(a.view()) != grows(b.view()) } else { grows(a.view()) || grows(b.view()) }
+        _ => false
+    }
+}
+/// The tests of time in a formula, one for each period, each with the whole `where` it stands in.
+priv fn time_tests(ck: Clock, e: Expr) -> Vec<(Expr, Expr)> { let (own, out): (Vec<Expr>, Vec<(Expr, Expr)>) = ([], []); own_wheres(e, mut own); for t in own { let l: Vec<Expr> = []; each_test(t, mut l); if joined_all([q.clone() for q in l if about_time(ck, q)]) is .Some(q) { if !out.any({ o => copyable(o.0) == copyable(q) }) { out.push((q.clone(), t.clone())) } } }; out }
+/// What is left of the picture's `where` beside a test of its own, such as nothing with `all`.
+priv fn beside_own(d: data.Data, set: u64, filter: Option<Expr>, own: Expr) -> Option<Expr> { if filter.is_none() { .None } else { joined_all(kept_and_lost(d, set, filter, own).0) } }
+/// What a formula measures, whatever rows it goes over: `sum(v)` of `sum(v where year(date)=2026)`.
+priv fn bare_measure(e: Expr) -> Expr {
+    match e {
+        .Call { f, args } => if f == "among" && args.len() == 2 { bare_measure(args[0]) } else if f == "named" && args.len() == 2 { bare_measure(args[1]) } else { Expr.Call { f: f.clone(), args: [bare_measure(q) for q in args] } }
+        .Two { op, a, b } => Expr.Two { op, a: Box.new(bare_measure(a.view())), b: Box.new(bare_measure(b.view())) }
+        _ => e.clone()
+    }
+}
+/// Whether one of two times lies within the other, as November does in the second half of the year: a part of a whole is no comparison of two periods.
+priv fn one_in_other(ck: Clock, p: [(Expr, Expr)], q: [(Expr, Expr)]) -> bool {
+    let (a, b) = (steps_of_all(ck, p), steps_of_all(ck, q))
+    let (left, right, both_): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..a.len() { if a[i] { left += 1 }; if b[i] { right += 1 }; if a[i] && b[i] { both_ += 1 } }
+    both_ > 0 && (both_ == left || both_ == right)
+}
+priv fn steps_of_all(ck: Clock, l: [(Expr, Expr)]) -> Vec<bool> { let out: Vec<bool> = Vec.filled(ck.at.len(), false); for t in l { if steps_passing(ck, t.0) is .Some(ok) { for i in 0..ok.len() { if ok[i] { out[i] = true } } } }; out }
+/// What the tests of a period speak of, such as years or months. How often the data has one is only told beside another of the same kind.
+priv fn kind_of_time(t: Expr) -> str {
+    let (l, names): (Vec<Expr>, Vec<str>) = ([], [])
+    calls_in(t, mut l)
+    for c in l { if c is .Call { f, .. } { names.push(f.clone()) } }
+    date_names(t, mut names)
+    let all = [lower(n) for n in names]
+    all.sort()
+    all.dedup()
+    std.text.join(all, " ")
+}
+priv fn of_a_kind(ck: Clock, p: (Expr, Expr)) -> bool { let l: Vec<str> = []; for side in [p.0.clone(), p.1.clone()] { for t in time_tests(ck, side) { l.push(kind_of_time(t.0)) } }; l.all({ t => t == l[0] }) }
+/// The places in a formula where the total of one period is set against that of another: both formulas, the newer or upper one first.
+priv fn sides_in(ck: Clock, e: Expr, mut out: Vec<(Expr, Expr)>) {
+    match e {
+        .Two { op, a, b } => {
+            if (op == .Div || op == .Sub) && grows(a.view()) && grows(b.view()) {
+                let (p, q) = (time_tests(ck, a.view()), time_tests(ck, b.view()))
+                if p.len() > 0 && q.len() > 0 && copyable(bare_measure(a.view())) == copyable(bare_measure(b.view())) && !one_in_other(ck, p, q) { out.push((own_copy(a.view()), own_copy(b.view()))); return }
+            }
+            sides_in(ck, a.view(), mut out)
+            sides_in(ck, b.view(), mut out)
+        }
+        .Call { f: _, args } => { for a in args { sides_in(ck, a, mut out) } }
+        .Not(a) => { sides_in(ck, a.view(), mut out) }
+        _ => {}
+    }
+}
+priv fn one_period(e: Expr) -> bool { let own: Vec<Expr> = []; own_wheres(e, mut own); own.len() == 1 }
+priv fn compares_periods(e: Expr) -> bool { let own: Vec<Expr> = []; own_wheres(e, mut own); own.len() > 1 }
+
+/// For each figure what the data has of the two periods that it compares, in words such as `to Aug 12`, and which of them stay blank.
+priv struct Halves { priv words: Vec<str>, priv blank: Vec<bool>, priv void: Vec<bool>, priv timed: bool, priv why: str }
+priv fn halves(d: data.Data, sc: Scope, keys: [Expr], filter: Option<Expr>, e: Expr, g: Option<view Groups>, n: u64) -> Option<Halves> {
+    let own: Vec<Expr> = []
+    own_wheres(e, mut own)
+    if own.len() == 0 { return .None }
+    let ck = clock_for(d, sc.set, keys, filter, own)?
+    let pairs: Vec<(Expr, Expr)> = []
+    sides_in(ck, e, mut pairs)
+    if pairs.len() == 0 { return if own.len() == 1 { alone_in_time(d, sc, ck, keys, filter, e, g, n) } else { .None } }
+    let slots = slots_of(d, sc, ck, keys, g, n)
+    let out = Halves { words: Vec.filled(n, ""), blank: Vec.filled(n, false), void: Vec.filled(n, false), timed: slots.told, why: runs_from_to(ck) }
+    for p in pairs {
+        let sides: Vec<Vec<Cover>> = []
+        for side in [p.0.clone(), p.1.clone()] { for t in time_tests(ck, side) { sides.push(reach_of(ck, slots, beside_own(d, sc.set, filter, t.1), .Some(t.0.clone()))) } }
+        for i in 0..n {
+            for s in sides { if s[i].void { out.void[i] = true } else if s[i].none { out.blank[i] = true } }
+            if out.void[i] || out.blank[i] || out.words[i] != "" { continue }
+            for s in sides { if out.words[i] == "" { out.words[i] = s[i].part.clone() } }
+            if out.words[i] == "" { let (lo, hi): (u64, u64) = (999999, 0); for s in sides { lo = std.num.min(lo, s[i].turns); hi = std.num.max(hi, s[i].turns) }; if hi <= 12 && lo * 10 < hi * 9 && of_a_kind(ck, p) { out.words[i] = "in $lo of $hi years" } }
+        }
+    }
+    .Some(out)
+}
+
+/// The same for a total of one period only, such as the months of `sum(v where year(date)=2026)`: they stand beside each other, so one that isn't whole or isn't there has to be told from the rest.
+priv fn alone_in_time(d: data.Data, sc: Scope, ck: Clock, keys: [Expr], filter: Option<Expr>, e: Expr, g: Option<view Groups>, n: u64) -> Option<Halves> {
+    let l = time_tests(ck, e)
+    let slots = slots_of(d, sc, ck, keys, g, n)
+    if l.len() != 1 || !slots.told || !counts_up(e) { return .None }
+    let c = reach_of(ck, slots, beside_own(d, sc.set, filter, l[0].1), .Some(l[0].0.clone()))
+    let out = Halves { words: [if grows(e) && !q.none && !q.void { q.part.clone() } else { "" } for q in c], blank: [q.none && !q.void for q in c], void: Vec.filled(n, false), timed: true, why: runs_from_to(ck) }
+    if all_or_none(out) { for i in 0..n { out.words[i] = "" } }
+    .Some(out)
+}
+priv fn counts_up(e: Expr) -> bool { let l: Vec<Expr> = []; calls_in(e, mut l); l.any({ c => if c is .Call { f, .. } { one_of(f, ["sum", "count", "unique"]) } else { false } }) }
+
+/// `change(sum(v),year(date))` as it was asked, out of the two totals it was written out as, with the names of both periods.
+priv fn as_change(e: Expr) -> Option<(Expr, Expr, str, str)> {
+    let .Two { op, a, b } = e else { return .None }
+    if op != .Sub || !(b.view() is .Num(_)) { return .None }
+    let .Two { op: by, a: x, b: y } = a.view().clone() else { return .None }
+    if by != .Div { return .None }
+    let ends: Vec<(Expr, Expr, str)> = []
+    for side in [x.view().clone(), y.view().clone()] {
+        let .Call { f, args } = side else { return .None }
+        if f != "among" || args.len() != 2 { return .None }
+        let l: Vec<Expr> = []
+        each_test(args[1], mut l)
+        let step = [t.clone() for t in l if added_here(t)]
+        let rest = joined_all([t.clone() for t in l if !added_here(t)])
+        if step.len() != 1 { return .None }
+        let .Call { args: inner, .. } = step[0].clone() else { return .None }
+        let .Two { op: _, a: key, b: at } = inner[1].clone() else { return .None }
+        ends.push((if rest is .Some(r) { Expr.Call { f: "among", args: [args[0].clone(), r] } } else { args[0].clone() }, own_copy(key.view()), match at.view() { .Num(k) => plain(k), .Quote(s) => s.clone(), _ => "" }))
+    }
+    .Some((ends[0].0.clone(), ends[0].1.clone(), ends[0].2.clone(), ends[1].2.clone()))
+}
+priv fn find_change(e: Expr) -> Option<Expr> {
+    if as_change(e).is_some() { return .Some(e.clone()) }
+    match e { .Two { op: _, a, b } => { if find_change(a.view()) is .Some(q) { return .Some(q) }; find_change(b.view()) }, .Call { f: _, args } => { for a in args { if find_change(a) is .Some(q) { return .Some(q) } }; .None }, _ => .None }
+}
+priv fn in_both(e: Expr, more: Expr) -> Expr { if as_change(e) is .Some(q) { .Call { f: "change", args: [held_back(q.0, more), q.1.clone()] } } else { held_back(e, more) } }
+
+priv fn part_call(f: str, date: Expr) -> Expr { .Call { f: f.clone(), args: [date.clone()] } }
+priv fn two_of(a: Expr, op: Op, b: Expr) -> Expr { .Two { op, a: Box.new(a.clone()), b: Box.new(b.clone()) } }
+
+/// The tests that leave the same days in both periods, the most exact first.
+priv fn like_tests(ck: Clock, date: Expr, c: Cover) -> Vec<Expr> {
+    let out: Vec<Expr> = []
+    let ends: Vec<(f64, bool)> = []
+    if c.late { ends.push((c.last, true)) }
+    if c.early { ends.push((c.first, false)) }
+    let by_day: Option<Expr> = .None
+    let by_month: Option<Expr> = .None
+    let of_month: Option<Expr> = .None
+    let by_hour: Option<Expr> = .None
+    for q in ends {
+        let t = civil(q.0)
+        let (past, till): (Op, Op) = if q.1 { (.Lt, .Le) } else { (.Gt, .Ge) }
+        let whole = ck.step == .Month || (if q.1 { t.m != civil(q.0 + DAY).m } else { t.d == 1 })
+        by_month = .Some(both(by_month, two_of(part_call("month", date), if whole { till } else { past }, Expr.Num(t.m.to_f64()))))
+        by_day = .Some(both(by_day, if whole { two_of(part_call("month", date), till, Expr.Num(t.m.to_f64())) } else { two_of(two_of(part_call("month", date), past, Expr.Num(t.m.to_f64())), .Or, two_of(two_of(part_call("month", date), .Eq, Expr.Num(t.m.to_f64())), .And, two_of(part_call("day", date), till, Expr.Num(t.d.to_f64())))) }))
+        of_month = .Some(both(of_month, two_of(part_call("day", date), till, Expr.Num(t.d.to_f64()))))
+        by_hour = .Some(both(by_hour, two_of(part_call("hour", date), till, Expr.Num(t.h.to_f64()))))
+    }
+    let ways: Vec<Option<Expr>> = if ck.step == .Hour { [by_hour, of_month, by_day, by_month] } else { [by_day, of_month, by_month] }
+    for q in ways { if q is .Some(e) { out.push(e.clone()) } }
+    out
+}
+
+/// What to say of a figure that compares a period with one that the data has only in part, and how to compare like with like. Nothing where both are whole.
+priv struct Half { priv look: str = "", priv short: str = "" }
+priv fn half_said(d: data.Data, set: u64, rows: [u32], filter: Option<Expr>, given: Expr) -> Half {
+    if !compares_periods(given) { return Half {} }
+    let e = find_change(given) ?? as_part(given)
+    let own: Vec<Expr> = []
+    own_wheres(e, mut own)
+    let ck = clock_for(d, set, [], filter, own) ?? return Half {}
+    let pairs: Vec<(Expr, Expr)> = []
+    sides_in(ck, e, mut pairs)
+    let slots = TimeSlots { step: Vec.filled(ck.at.len(), ""), item: [""], told: false }
+    for p in pairs {
+        let (said, worst, turns): (Vec<str>, Option<Cover>, Vec<(str, u64)>) = ([], .None, [])
+        let names = as_change(e)
+        for k in 0u64..2 {
+            for t in time_tests(ck, if k == 0 { p.0 } else { p.1 }) {
+                let c = reach_of(ck, slots, beside_own(d, set, filter, t.1), .Some(t.0.clone()))[0].clone()
+                let name = if names is .Some(q) { if k == 0 { q.2.clone() } else { q.3.clone() } } else { test_name(t.0) }
+                turns.push((name.clone(), c.turns))
+                if c.part == "" || c.void || c.none { continue }
+                said.push("$name only ${c.part}")
+                worst = .Some(if worst is .Some(w) { Cover { late: w.late || c.late, early: w.early || c.early, last: if w.late { w.last } else { c.last }, first: if w.early { w.first } else { c.first }, ..c } } else { c })
+            }
+        }
+        let what = if names is .Some(q) { copyable(.Call { f: "change", args: [q.0.clone(), q.1.clone()] }) } else { copyable(e) }
+        if said.len() == 0 {
+            let (lo, hi): (u64, u64) = (999999, 0)
+            for q in turns { lo = std.num.min(lo, q.1); hi = std.num.max(hi, q.1) }
+            if hi == 0 || hi > 12 || lo * 10 >= hi * 9 || !of_a_kind(ck, p) { continue }
+            let (least, most) = ([q.0.clone() for q in turns if q.1 == lo], [q.0.clone() for q in turns if q.1 == hi])
+            return Half { look: "`$what` compares ${least[0]}, which the data has $lo ${if lo == 1 { "time" } else { "times" }}, with ${most[0]}, which it has $hi times", short: "${least[0]} $lo of $hi times" }
+        }
+        let head = "`$what` ${if names is .Some(q) { "is ${q.2} over ${q.3}, and " } else { "compares two periods, and " }}the data has ${std.text.join(said, " and ")}"
+        let short = std.text.join(said, ", ")
+        let .Some(w) = worst else { return Half { look: head, short } }
+        // Each way is tried here, so what is said works.
+        for n in ck.d.sets[0].cols { if n.kind != .Time { continue }; for t in like_tests(ck, .Name(n.name.clone()), w) {
+            if !alike_with(d, set, ck, slots, filter, p, t) { continue }
+            return Half { look: "$head; `${copyable(in_both(e, t))}` compares the same ${match ck.step { .Hour => "hours", .Month => "months", _ => "days" }} of both", short }
+        } }
+        // Where no part of one is like a part of the other, there is still what each comes to for a day of it.
+        for n in ck.d.sets[0].cols { if n.kind == .Time {
+            let date = Expr.Name(n.name.clone())
+            let each: Option<Expr> = if names is .Some(q) { if grows(q.0) { .Some(.Call { f: "change", args: [two_of(q.0, .Div, .Call { f: "unique", args: [date.clone()] }), q.1.clone()] }) } else { .None } } else { each_a_day(e, date) }
+            if each is .Some(t) { return Half { look: "$head; `${copyable(t)}` compares both per ${match ck.step { .Hour => "hour", .Month => "month", _ => "day" }}", short } }
+        } }
+        // Or else the one that isn't whole has to go.
+        if names is .Some(q) { for n in ck.d.sets[0].cols { if n.kind == .Time && w.late != w.early {
+            let at = if w.late { q.2.clone() } else { q.3.clone() }
+            let t = against(q.1, .Ne, if at.len() > 0 && is_number(at) { Expr.Num(std.num.parse_f64(at) ?? 0.0) } else { Expr.Quote(at) })
+            let left = try { ends_among(d, set, rows, (q.0.clone(), q.1.clone(), Option<Expr>.Some(t.clone())), About { filter: filter.clone(), keys: .Some([]) })? } catch { _ => continue }
+            if half_said(d, set, rows, filter, left.0).look != "" { continue }
+            return Half { look: "$head; `${copyable(.Call { f: "change", args: [held_back(q.0, t), q.1.clone()] })}` leaves it out", short }
+        } } }
+        return Half { look: head, short }
+    }
+    Half {}
+}
+/// `sum(v where A)/sum(v where B)` with each total divided by the number of dates it has.
+priv fn each_a_day(e: Expr, date: Expr) -> Option<Expr> {
+    let .Two { op, a, b } = e else { return .None }
+    if op != .Div || !grows(a.view()) || !grows(b.view()) { if a.view() is .Two { .. } { return .Some(two_of(each_a_day(a.view(), date)?, op, b.view())) }; return .None }
+    let sides: Vec<Expr> = []
+    for q in [own_copy(a.view()), own_copy(b.view())] {
+        let .Call { f, args } = q.clone() else { return .None }
+        if f != "among" || args.len() != 2 { return .None }
+        sides.push(two_of(q, .Div, .Call { f: "among", args: [Expr.Call { f: "unique", args: [date.clone()] }, args[1].clone()] }))
+    }
+    .Some(two_of(sides[0], .Div, sides[1]))
+}
+/// `year(date)=2026` is 2026 for people.
+priv fn test_name(t: Expr) -> str {
+    if t is .Two { op, a: _, b } { if op == .Eq { if b.view() is .Num(k) { return plain(k) }; if b.view() is .Quote(s) { return s.clone() }; if b.view() is .Words(s) { return s.clone() } } }
+    let said = in_words(t)
+    if said == "" { copyable(t) } else { said }
+}
+/// Whether both sides are whole, and have something, with this test beside their own.
+priv fn alike_with(d: data.Data, set: u64, ck: Clock, slots: TimeSlots, filter: Option<Expr>, p: (Expr, Expr), more: Expr) -> bool {
+    let (turns, steps): (Vec<u64>, Vec<f64>) = ([], [])
+    for side in [p.0.clone(), p.1.clone()] { for t in time_tests(ck, side) { let c = reach_of(ck, slots, beside_own(d, set, filter, t.1), .Some(both(.Some(t.0.clone()), more)))[0].clone(); if c.void || c.none || c.part != "" { return false }; turns.push(c.turns); steps.push(c.steps.to_f64()) } }
+    let (lo, hi) = range_of(steps)
+    turns.len() > 1 && turns.all({ n => n == turns[0] }) && lo >= hi * 0.9
+}
+
+/// The names of some figures, each once and in their order, few enough to be read.
+priv fn names_once(all: [str]) -> str { let l: Vec<str> = []; for t in all { if t != "" && !l.contains(t) { l.push(t.clone()) } }; if l.len() < 8 { return in_list(l) }; "${std.text.join(l[0..6].to_vec(), ", ")} and ${l.len() - 6} more" }
+
+/// Marks what a chart compares with a period that the data has only in part, and tells of what stays blank.
+priv fn periods_told(d: data.Data, l: Layer, sc: Scope, gs: Groups, n: u64, mut r: Ready, mut s: Said) fails { Fault } {
+    let keys = keys_in(sc)
+    let list: Vec<(Expr, bool)> = []
+    let shown: Vec<Expr> = []
+    for c in l.chans { for e in c.vals { shown.push(e.clone()) } }
+    let low: Vec<str> = []
+    averages_told(d, r.set, l.filter, shown, mut low)
+    for t in low { if !s.look.contains(t) { add(mut s.look, t.clone()) } }
+    for c in l.chans { for e in c.vals { if compares_periods(e) || one_period(e) && (if r.mark == .Cell { c.key == .Color } else { c.key == .X || c.key == .Y }) { list.push((e.clone(), if r.mark == .Cell { c.key == .Color } else { c.key == .X || c.key == .Y })) } } }
+    for t in l.tops { if t.by is .Some(e) { if compares_periods(e) { list.push((e.clone(), false)) } } }
+    for q in list {
+        let .Some(h) = halves(d, sc, keys, l.filter, q.0, .Some(gs), n) else { continue }
+        // Where no mark has the whole of both, such as the weekdays of a year that isn't over, it is said once for all of them.
+        if !h.timed || h.words.count({ t => t != "" }) > 2 && all_or_none(h) {
+            let t = half_said(d, r.set, sc.items.row, l.filter, q.0)
+            if t.look != "" { if !s.look.contains(t.look) { add(mut s.look, t.look) }; let foot = "${t.short}."; if !r.foots.contains(foot) { r.foots.push(foot) } }
+            continue
+        }
+        // Which side of the chart, or which of its colours or pictures, the time is on.
+        let by: Option<Vals> = .None
+        let side: Option<bool> = .None
+        let what = ""
+        for c in l.chans { if c.vals.len() == 1 && by.is_none() && !has_agg(c.vals[0]) {
+            let v = match c.key { .X => r.x.clone(), .Y => r.y.clone(), .Color => r.color.clone(), .Each => r.each.clone(), .By => r.by.clone(), _ => Option<Vals>.None }
+            if v is .Some(w) { let one = halves(d, sc, [c.vals[0].clone()], l.filter, q.0, .Some(gs), n); if one is .Some(o) { if o.timed { by = .Some(w); what = copyable(c.vals[0]); if c.key == .X { side = .Some(true) } else if c.key == .Y { side = .Some(false) } } } }
+        } }
+        let .Some(v) = by else { continue }
+        if h.void.count({ t => t }) * 2 >= n && !h.void.all({ t => !t }) {
+            let own: Vec<Expr> = []
+            own_wheres(q.0, mut own)
+            fail .Say { text: "`${if find_change(q.0) is .Some(c) { if as_change(c) is .Some(p) { copyable(.Call { f: "change", args: [p.0.clone(), p.1.clone()] }) } else { copyable(q.0) } } else { copyable(q.0) }}` compares two periods, and each step of `$what` lies in one of them alone, so there is nothing to set beside it${if own.any({ t => copyable(t).contains("year(") }) && !what.starts_with("year") { "; `month(${date_named(q.0)})` or `quarter(${date_named(q.0)})` in its place has both" } else { "" }}" }
+        }
+        let bare: Vec<u64> = [i for i in 0..n if h.blank[i] || h.void[i]]
+        if v.kind != .Text || v.ordered { bare.sort_by({ a, b => order(v.nums[a], v.nums[b]) }) }
+        let gone = [say_at(v, i) for i in bare]
+        // What stays blank isn't drawn pale as well.
+        if r.part.len() == n && gone.len() > 0 { let kept = [if h.blank[i] { "" } else { r.part[i].clone() } for i in 0..n]; r.part = if kept.any({ t => t != "" }) { kept } else { [] } }
+        if gone.len() > 0 { let t = "${names_once(gone)} ${if names_once(gone).contains(" and ") { "stay" } else { "stays" }} blank, since ${h.why}"; if r.blank == "" { r.blank = t } }
+        if !h.words.any({ t => t != "" }) || !may_be_cut(r) { continue }
+        if q.1 && r.part.len() == 0 {
+            r.part = h.words.clone()
+            if side is .Some(on_x) { r.part_x = on_x } else { r.part_by = .Some(v.clone()); for i in 0..n { if h.words[i] != "" { let t = "${say_at(v, i)} only ${h.words[i]}."; if !r.foots.contains(t) { r.foots.push(t) } } } }
+        } else if !q.1 { let t = "${names_once(["${say_at(v, i)} (${h.words[i]})" for i in 0..n if h.words[i] != ""])} is only partly in the data"; if !s.look.contains(t) { add(mut s.look, t) } }
+    }
+}
+priv fn date_named(e: Expr) -> str { match e { .Call { f, args } => { if f == "year" && args.len() == 1 { if args[0] is .Name(n) { return n.clone() } }; for a in args { let t = date_named(a); if t != "" { return t } }; "" }, .Two { op: _, a, b } => { let t = date_named(a.view()); if t != "" { t } else { date_named(b.view()) } }, _ => "" } }
+
+/// The same for one figure in words: what stands under it, and what the reply says.
+priv fn half_figure(d: data.Data, words: [Expr], t: Told) -> Half {
+    let rows: Vec<u32> = []
+    for q in t.like { for k in q { rows.push(k) } }
+    if rows.len() == 0 { rows = t.rows.clone() }
+    let fr = t.about ?? About {}
+    for w in words {
+        if !changes_in(w) && !compares_periods(w) { continue }
+        let e = try { meant(d, t.set, if changes_in(w) { ends_put(d, t.set, rows, w, false, About { within: if t.like.len() > 0 { fr.names.clone() } else { fr.within.clone() }, ..fr.clone() })? } else { w.clone() })? } catch { _ => continue }
+        if fr.along.len() > 0 {
+            let sc = Scope { set: t.set, items: Items { fld: Vec.filled(t.rows.len(), 0), row: t.rows.clone() }, fields: [], frame: .Some(fr.clone()) }
+            let .Some(h) = halves(d, sc, fr.along, fr.filter, e, .Some(Groups { of: Vec.filled(t.rows.len(), 0), first: [0] }), 1) else { continue }
+            if h.timed { if h.blank[0] || h.void[0] { return Half { look: h.why.clone() } }; if h.words[0] != "" { return Half { short: h.words[0].clone() } }; continue }
+        }
+        let q = half_said(d, t.set, rows, fr.filter, e)
+        if q.look != "" { return q }
+    }
+    if fr.along.len() == 0 { let low: Vec<str> = []; averages_told(d, t.set, fr.filter, words, mut low); if low.len() > 0 { return Half { look: low[0].clone() } } }
+    Half {}
+}
+/// Whether names such as these are stretches of time.
+priv fn timely(d: data.Data, set: u64, e: Expr) -> bool { let l: Vec<str> = []; date_names(e, mut l); if l.len() == 0 { return false }; let ck = clock_from(d, set, l, false) ?? return false; about_time(ck, e) }
+
+// ---- one step beside the next
+
+/// Which of the marks stand for a stretch that isn't whole, before anything is worked out along them.
+priv fn not_whole(d: data.Data, l: Layer, r: Ready, cut: [(f64, str)], rows: [u32], of: [u32]) -> Vec<bool> {
+    for v in [r.x.clone(), r.y.clone()] { if v is .Some(w) { if w.kind == .Time && cut.len() > 0 { return [cut.any({ q => q.0 == t }) for t in w.nums] } } }
+    let q = r.clone()
+    let words = parts_of_turns(d, l, mut q, rows, of, true)
+    if words.any({ t => t != "" }) { [t != "" for t in words] } else { [] }
+}
+/// A step that is set beside a stretch which isn't whole says as little as that stretch itself.
+priv fn beside_short(l: Layer, run: Run, mut r: Ready) {
+    if run.short.len() != r.n || run.ord.len() != r.n || !run.short.any({ q => q }) || !may_be_cut(r) { return }
+    let calls: Vec<Expr> = []
+    for c in l.chans { if one_of_keys(c.key, [.X, .Y, .Color, .Label]) { for e in c.vals { calls_in(e, mut calls) } } }
+
+    let (back, on) = (steps_with(calls, "prev"), steps_with(calls, "next"))
+    if !back && !on { return }
+    let time_x = if r.x is .Some(x) { x.nums == run.ord } else { false }
+    let .Some(v) = (if time_x { r.x.clone() } else { r.y.clone() }) else { return }
+    let lists: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..r.n { lists.push_entry(if run.part.len() == r.n { run.part[i] } else { 0 }, i) }
+    let words: Vec<str> = if r.part.len() == r.n { r.part.clone() } else { Vec.filled(r.n, "") }
+    for l_ in lists.values_view() {
+        let ids = l_.clone()
+        ids.sort_by({ a, b => order(run.ord[a], run.ord[b]) })
+        for k in 0..ids.len() {
+            if words[ids[k]] != "" || run.short[ids[k]] { continue }
+            if back && k > 0 { if run.short[ids[k - 1]] { words[ids[k]] = "$BESIDE${say_at(v, ids[k - 1])}" } }
+            if on && k + 1 < ids.len() { if run.short[ids[k + 1]] { words[ids[k]] = "$BESIDE${say_at(v, ids[k + 1])}" } }
+        }
+    }
+    if words.any({ t => t != "" }) { if r.part.len() != r.n { r.part_x = time_x }; r.part = words }
+}
+priv const BESIDE: str = "vs part of "
+
+/// `sum(v)/unique(bin(date,month))` counts a month that has only begun as a whole one, and comes out too low.
+priv fn averages_told(d: data.Data, set: u64, filter: Option<Expr>, words: [Expr], mut out: Vec<str>) {
+    for w in words {
+        let all: Vec<(Expr, Expr)> = []
+        parts_divided(w, mut all)
+        for q in all {
+            let ck = clock_for(d, set, [q.1.clone()], .None, []) ?? continue
+            if !about_time(ck, q.1) { continue }
+            let v = try { eval(ck.d, Scope { set: 0, items: Items { row: Vec.from_fn(ck.at.len(), { i => i.to_u32() }), fld: Vec.filled(ck.at.len(), 0) }, fields: [] }, meant(ck.d, 0, q.1)?, .None, still())? } catch { _ => continue }
+            if v.nums.len() != ck.at.len() || v.kind != .Time && v.unit != .Year { continue }
+            let tests: Vec<Expr> = []
+            if filter is .Some(f) { each_test(f, mut tests) }
+            let has = ck.has.clone()
+            for t in tests { if about_time(ck, t) { if steps_passing(ck, t) is .Some(ok) { for i in 0..ok.len() { if !ok[i] { has[i] = false } } } } }
+            let of: Map<u64, Vec<u32>> = Map.new()
+            for i in 0..has.len() { if std.f64.is_finite(v.nums[i]) { of.push_entry(std.f64.to_bits(v.nums[i]), i.to_u32()) } }
+            let (seen, names, from, to, count): (Set<u64>, Vec<str>, Option<f64>, Option<f64>, u64) = (Set.new(), [], .None, .None, 0)
+            for i in 0..has.len() {
+                let bits = std.f64.to_bits(v.nums[i])
+                if !std.f64.is_finite(v.nums[i]) || !seen.insert(bits) { continue }
+                let c = cover_of(ck, has, of.get_cloned(bits) ?? [])
+                if c.none || c.void { continue }
+                count += 1
+                if c.part == "" { continue }
+                names.push("${say_at(v, i)} (${c.part})")
+                if c.late { to = .Some(ck.at[i]) } else if c.early { from = .Some(stretch_end(floor_to(ck.at[i], v.grain), v.grain, v.every)) }
+            }
+            if names.len() == 0 || count < 3 { continue }
+            let date = ""
+            for c in ck.d.sets[0].cols { if c.kind == .Time { date = tick(c.name) } }
+            let cuts: Vec<str> = []
+            if date != "" { if from is .Some(a) { cuts.push("$date>=${name_as_date(a, .Day)}") }; if to is .Some(z) { cuts.push("$date<${name_as_date(z, .Day)}") } }
+            let t = "`${copyable(w)}` counts ${in_list(names)} as whole, so the average is too low${if cuts.len() > 0 { "; `where ${std.text.join(cuts, " and ")}` leaves ${if names.len() == 1 { "it" } else { "them" }} out" } else { "" }}"
+            if !out.contains(t) { out.push(t) }
+        }
+    }
+}
+/// Every total that is divided by a number of stretches of time.
+priv fn parts_divided(e: Expr, mut out: Vec<(Expr, Expr)>) {
+    match e {
+        .Two { op, a, b } => {
+            if op == .Div && grows(a.view()) { if b.view() is .Call { f, args } { if f == "unique" && args.len() == 1 { out.push((own_copy(a.view()), args[0].clone())) } } }
+            parts_divided(a.view(), mut out)
+            parts_divided(b.view(), mut out)
+        }
+        .Call { f: _, args } => { for a in args { parts_divided(a, mut out) } }
+        _ => {}
+    }
+}
+/// The same where a table was made with a name for each stretch, which it knows by their rows.
+priv fn parts_of_names(d: data.Data, l: Layer, mut r: Ready) -> Vec<str> {
+    if !may_be_cut(r) || r.row.len() != r.n { return [] }
+    for on_x in [true, false] {
+        let .Some(c) = l.chan(if on_x { .X } else { .Y }) else { continue }
+        let .Name(n) = c.vals[0].clone() else { continue }
+        let .Some(k) = find_col(d.sets[r.set], n) else { continue }
+        let col = d.sets[r.set].cols[k]
+        if col.kind != .Text || col.cut.len() == 0 { continue }
+        r.part_x = on_x
+        return [names_cut(col, i) for i in r.row]
+    }
+    []
+}
+priv fn names_cut(c: data.Col, i: u32) -> str { for q in c.cut { if q.0 == i.to_f64() { return q.1.clone() } }; "" }
+priv fn steps_with(calls: [Expr], f: str) -> bool { calls.any({ c => if c is .Call { f: g, args } { g == f && args.len() > 0 && grows(args[0]) } else { false } }) }
+priv fn own_copy(e: Expr) -> Expr { e.clone() }
+/// Two totals in one sentence, `{sum(v where year(date)=2026)} against {sum(v where year(date)=2025)}`, are compared by whoever reads it.
+priv fn both_totals(words: [Expr]) -> Vec<Expr> {
+    let out: Vec<Expr> = []
+    for i in 0..words.len() { for j in i + 1..words.len() {
+        let (.Call { f: f, args: a }, .Call { f: g, args: b }) = (words[i].clone(), words[j].clone()) else { continue }
+        if f == "among" && g == "among" && a.len() == 2 && b.len() == 2 && grows(a[0]) && copyable(a[0]) == copyable(b[0]) { out.push(two_of(words[i], .Sub, words[j])) }
+    } }
+    out
+}
+priv fn all_or_none(h: Halves) -> bool { for i in 0..h.words.len() { if h.words[i] == "" && !h.blank[i] && !h.void[i] { return false } }; true }

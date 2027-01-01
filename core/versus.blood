@@ -98,6 +98,12 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
     let cols: Vec<data.Col> = [col_of(rows_in(along, ids), place), col_of(Vals { adds: false, nums: gap.clone(), ..gauge.clone() }, title), col_of(Vals { adds: false, ..rows_in(v, ids) }, measure), col_of(Vals { nums: [from[i] for i in ids], adds: false, ..v.clone() }, beside)]
     // A month that isn't over is marked in the new table too, and tells nothing about who is ahead.
     for i in ids { if along.kind == .Time && cut_short_at(r, i) && !cols[0].cut.any({ c => c.0 == along.nums[i] }) { cols[0].cut.push((along.nums[i], r.part[i].clone())) } }
+    // The same for the months of a year, and where the amount and what it is measured from are totals of two periods.
+    let apart = if goal is .Num(_) { Option<Halves>.None } else { two_periods(d, l, r, key, goal, up, mut told) }
+    if along.kind == .Text { for k in 0..ids.len() {
+        let t = if cut_short_at(r, ids[k]) { r.part[ids[k]].clone() } else if apart is .Some(h) { h.words[ids[k]].clone() } else { "" }
+        if t != "" { cols[0].cut.push((k.to_f64(), t)) }
+    } }
     cols[1].gathered = cols[0].cut.len() > 0
     cols[2].gathered = cols[1].gathered
     let q = l.clone()
@@ -148,6 +154,20 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
     if q.found.len() > 0 { q.top = shortened(q.found[0], named) }
     q.gap = true
     (data.Set { name: "compared", rows: ids.len(), cols, up: .None, link: .None, made: true, remarks: told }, q)
+}
+/// What the data has of the two periods that an amount and its goal are of, for each mark; what is said of the whole picture goes to `told`.
+priv fn two_periods(d: data.Data, l: Layer, r: Ready, key: Key, goal: Expr, up: bool, mut told: Vec<str>) -> Option<Halves> {
+    let c = l.chan(key)?
+    let e = try { meant(d, r.set, .Two { op: .Sub, a: Box.new(c.vals[0].clone()), b: Box.new(goal.clone()) })? } catch { _ => return .None }
+    if !compares_periods(e) { return .None }
+    let keys: Vec<Expr> = [q.vals[0].clone() for q in l.chans if (q.key == (if up { Key.X } else { Key.Y }) || q.key == .Each || q.key == .Color || q.key == .By) && q.vals.len() == 1 && !has_agg(q.vals[0])]
+    let sc = Scope { set: r.set, items: Items { row: r.row.clone(), fld: Vec.filled(r.n, 0) }, fields: [], frame: .Some(About { along: keys.clone() }) }
+    let h = halves(d, sc, keys, l.filter, e, .Some(Groups { of: Vec.from_fn(r.n, { i => i.to_u32() }), first: Vec.from_fn(r.n, { i => i.to_u32() }) }), r.n)?
+    if h.timed { return .Some(h) }
+    let kept = rows_under(d, r.set, l.filter.clone()) ?? Vec.from_fn(d.sets[r.set].rows, { i => i.to_u32() })
+    let q = half_said(d, r.set, kept, l.filter, e)
+    if q.look != "" { told.push(q.look.clone()) }
+    .None
 }
 /// `vs=target`, a plain column of another table that is given once there for several rows here: what each of its rows once is worked out with, and what the reply says of it. Nothing for any other goal, nor where the amount itself comes from there, as in `x=sum(price) vs=cost`.
 priv fn goal_once(d: data.Data, set: u64, rows: [u32], l: Layer, key: Key, goal: Expr, many: bool) -> Vec<str> {

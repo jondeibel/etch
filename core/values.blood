@@ -707,7 +707,7 @@ pub fn has_own_window(e: Expr) -> bool {
 /// `part` and `ord` say, per output value, which run it belongs to and its place in it; both empty until known.
 /// `wide` gives every row its group's total instead of one value per group, as a filter needs.
 /// `whole` says which bar a value is part of, when shares are taken of each bar, and `of` what one such whole is called.
-pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false, pub whole: Vec<u32> = [], pub of: str = "", pub short: Vec<f64> = [], pub label: bool = false, pub peers: Vec<u32> = [], pub among: str = "", pub sums: Vec<f64> = [], pub from: str = "", pub within: str = "", pub mine: str = "", pub loose: bool = false, pub span: u64 = 0, pub timed: bool = false }
+pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false, pub whole: Vec<u32> = [], pub of: str = "", pub short: Vec<bool> = [], pub label: bool = false, pub peers: Vec<u32> = [], pub among: str = "", pub sums: Vec<f64> = [], pub from: str = "", pub within: str = "", pub mine: str = "", pub loose: bool = false, pub span: u64 = 0, pub timed: bool = false }
 
 priv fn pick(move v: Vals, g: Option<view Groups>) -> Vals {
     let .Some(gs) = g else { return v }
@@ -865,6 +865,7 @@ priv fn reduce_one(f: str, l: Vec<f64>) -> f64 {
 /// `change(sum(v where year(date)=2025))` along months goes from the first to the last month that has a row of 2025: what lies before or behind them is no fall to 0. A month in between without a row is a true 0.
 priv fn within_own(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, run: Run, nums: [f64]) -> Vec<f64> fails { Fault } {
     let out = nums.to_vec()
+    if voids_in(d, sc.set, e) { let off = off_time(d, sc, [e.clone()], g, out.len()); for i in 0..out.len() { if off[i] { out[i] = std.f64.NAN } } }
     let own: Vec<Expr> = []
     own_wheres(e, mut own)
     if own.len() == 0 || g.is_none() || run.ord.len() != nums.len() || !run.timed { return out }
@@ -886,7 +887,8 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
     let out: Vec<f64> = Vec.filled(n, std.f64.NAN)
     let given = run.ord.len() == n
     // A trend doesn't bend down at the end because the last month has only begun.
-    let xs: Vec<f64> = if given && v.adds && run.short.len() > 0 && one_of(f, ["trend", "fit", "smooth"]) { [if run.short.contains(run.ord[i]) { std.f64.NAN } else { v.nums[i] } for i in 0..n] } else { v.nums.clone() }
+    let cut = given && v.adds && run.short.len() == n
+    let xs: Vec<f64> = if cut && one_of(f, ["trend", "fit", "smooth"]) { [if run.short[i] { std.f64.NAN } else { v.nums[i] } for i in 0..n] } else { v.nums.clone() }
     let named = ""
     for l in lists.values_view() {
         let ids = l.clone()
@@ -908,14 +910,18 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
             }
             "change" => {
                 let base = std.f64.NAN
-                for i in ids { if std.f64.is_nan(base) && xs[i] != 0.0 { base = xs[i] }; out[i] = xs[i] / base - 1.0 }
+                // Neither is a month that the data has only the end of anything to start from.
+                for i in ids { if std.f64.is_nan(base) && xs[i] != 0.0 && !(cut && run.short[i]) { base = xs[i] } }
+                if std.f64.is_nan(base) { for i in ids { if std.f64.is_nan(base) && xs[i] != 0.0 { base = xs[i] } } }
+                for i in ids { out[i] = xs[i] / base - 1.0 }
             }
             "prev" => { for k in 1..ids.len() { out[ids[k]] = xs[ids[k - 1]] } }
             "next" => { for k in 1..ids.len() { out[ids[k - 1]] = xs[ids[k]] } }
             "norm" => {
-                let part: Vec<f64> = [xs[i] for i in ids]
+                let part: Vec<f64> = [xs[i] for i in ids if !(cut && run.short[i])]
+                if part.len() < 2 { part = [xs[i] for i in ids] }
                 let (lo, hi) = range_of(part)
-                for i in ids { out[i] = if hi > lo || std.f64.is_nan(xs[i]) { (xs[i] - lo) / (hi - lo) } else { 0.5 } }
+                for i in ids { out[i] = if cut && run.short[i] && hi > lo { std.f64.min(std.f64.max((xs[i] - lo) / (hi - lo), 0.0), 1.0) } else if hi > lo || std.f64.is_nan(xs[i]) { (xs[i] - lo) / (hi - lo) } else { 0.5 } }
             }
             "rank" => {
                 // What has no value has no rank, and equals share theirs.
@@ -1392,6 +1398,11 @@ priv fn held_back(e: Expr, t: Expr) -> Expr {
 
 /// A figure over the rows that pass a test, one for each group.
 priv fn among(d: data.Data, sc: Scope, e: Expr, passes: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
+    let v = among_all(d, sc, e, passes, g, run)?
+    if g is .Some(gs) { if e is .Call { f, args } { if one_of(f, ["sum", "count", "unique"]) && !is_maths(f, args.len()) && sc.fields.len() < 2 { reached(d, sc, e, passes, gs, mut v)? } } }
+    v
+}
+priv fn among_all(d: data.Data, sc: Scope, e: Expr, passes: Expr, g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
     let direct = if e is .Call { f, args } { is_agg(f) && !is_maths(f, args.len()) } else { false }
     if !direct && has_agg(e) && !has_window(e) { return eval(d, sc, held_back(e, passes), g, run)? }
     if direct && g.is_none() && run.wide {
@@ -1591,6 +1602,8 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         let nums: Vec<f64> = Vec.from_fn(n, { i =>
             tidy(match op { .Add => x.nums[i] * ax + y.nums[i] * ay, .Sub => x.nums[i] * ax - y.nums[i] * ay, .Mul => x.nums[i] * y.nums[i], _ => if y.nums[i] == 0.0 { std.f64.NAN } else { x.nums[i] / y.nums[i] } }, if op == .Add || op == .Sub { std.f64.max(std.f64.abs(x.nums[i]), std.f64.abs(y.nums[i])) } else { 0.0 })
         })
+        // A week of 2025 has no 2026 to be compared with.
+        if (op == .Div || op == .Sub) && g.is_some() && (x.nums.any({ q => q == 0.0 }) || y.nums.any({ q => q == 0.0 })) && has_agg(a) && has_agg(b) { let off = off_time(d, sc, [a.clone(), b.clone()], g, n); for i in 0..n { if off[i] { nums[i] = std.f64.NAN } } }
         let base = if x.title == "" { y.clone() } else { x.clone() }
         base.made = false
         // Twice a bin of ten is no bin of ten any more, and what lies between two dates is none at all.

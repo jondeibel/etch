@@ -105,7 +105,7 @@ jobs.forEach((j, i) => {
   if (j.broken) broken += 1; else plain += 1
   if (/^WRONG/.test(s)) { if (!j.broken && fine && !(j.none === 'slip' && /nothing to go over/.test(s))) { refused += 1; if (!/isn.t clear|it isn.t clear| has no `/.test(s)) out.push(`is refused, and comes to ${many ? j.want.map(q => q[1].toFixed(2)).join(' ') : j.want.toFixed(2)}: ${s.split('\n')[1]?.slice(0, 260)}`) } }
   else if (j.where === 'column' || j.where === 'bars') {
-    const l = j.where === 'column' ? s.match(/^Column Now: (.*)\.$/m)?.[1] : null
+    const l = j.where === 'column' ? s.match(/^Column Now(?: \(.*?\))?: (.*)\.$/m)?.[1] : null
     for (const [name, x] of j.want) { const m = l !== null && l !== undefined ? l.split('; ').find(q => q.startsWith(name + ' '))?.slice(name.length + 1) : s.match(/^Every value.*$/m)?.[0].match(new RegExp(`(?:: |, )${name} ([-−]?\\d[\\d,]*(?:\\.\\d+)?)(?=[,.]? |\\.?$)`, 'm'))?.[1]
       if (j.where === 'bars' && m === undefined) { if (!same(s.match(/^Total \w+: ([\d,.]+) in all/m)?.[1] ?? '', sum(j.want.map(q => q[1])))) out.push(`the bars add up to ${sum(j.want.map(q => q[1]))} | ${s.split('\n')[2]}`); break }
       if (Number.isFinite(x) ? !near(m, x, j.off) : m !== undefined && /\d/.test(m) && !(x === null && near(m, 0))) { if (!j.rank) out.push(`${name} is ${x?.toFixed(3)} | ${m}`) } } }

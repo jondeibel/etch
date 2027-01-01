@@ -79,7 +79,7 @@ priv fn cut_figure(d: data.Data, l: Layer, t: Told) -> (str, str) {
     for w in l.words { calls_in(w, mut calls) }
     // In a table of months: the last of them, or one that an average takes in.
     for c in s.cols {
-        if c.cut.len() == 0 { continue }
+        if c.cut.len() == 0 || c.kind != .Time { continue }
         let at = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
         for e in calls {
             let .Call { f, args } = e else { continue }
@@ -175,11 +175,11 @@ priv fn grows_on(d: data.Data, l: Layer, r: Ready, time_x: bool) -> bool {
 priv fn years_there(has: f64, most: f64) -> str { if (most - has) / most > 0.1 { "${number(std.f64.floor(has))} of ${number(std.f64.ceil(most))} years" } else { "" } }
 /// The same for `month(date)` and `quarter(date)`, which put the same month of every year together: how far the data goes in the only one, or in how many of the years a month is there.
 /// Where a colour, a panel or the other axis splits the years, each stands for itself.
-priv fn parts_of_turns(d: data.Data, l: Layer, mut r: Ready, rows: [u32], of: [u32]) -> Vec<str> {
+priv fn parts_of_turns(d: data.Data, l: Layer, mut r: Ready, rows: [u32], of: [u32], any: bool) -> Vec<str> {
     if !may_be_cut(r) || r.n == 0 { return [] }
     for on_x in [true, false] {
         let .Some(c) = l.chan(if on_x { .X } else { .Y }) else { continue }
-        if c.vals.len() != 1 || c.to.is_some() || !grows_on(d, l, r, on_x) { continue }
+        if c.vals.len() != 1 || c.to.is_some() || !any && !grows_on(d, l, r, on_x) { continue }
         let .Call { f, args } = c.vals[0].clone() else { continue }
         if !one_of(f, ["month", "quarter"]) || args.len() != 1 { continue }
         let .Name(name) = args[0] else { continue }
@@ -261,14 +261,21 @@ priv fn month_of_year(t: f64, step: Grain) -> i64 { let c = civil(t); if step ==
 
 /// What a picture says, read from its whole stretches alone.
 priv fn whole_facts(d: data.Data, r: Ready, mut s: Said) {
+    facts_of_whole(d, r, mut s)
+    if r.blank != "" && !s.facts.contains("${r.blank}.") { add(mut s.facts, "${r.blank}.") }
+}
+priv fn facts_of_whole(d: data.Data, r: Ready, mut s: Said) {
     if !r.part.any({ t => t != "" }) { facts(d, r, mut s); return }
     let at: Vec<u64> = [i for i in 0..r.n if r.part[i] == ""]
     let time_x = r.part_x
-    let .Some(v) = (if time_x { r.x.clone() } else { r.y.clone() }) else { return }
-    let amount = if r.mark == .Cell { r.color.clone() } else if time_x { r.y.clone() } else { r.x.clone() }
+    let .Some(v) = (if r.part_by.is_some() { r.part_by.clone() } else if time_x { r.x.clone() } else { r.y.clone() }) else { return }
+    let amount = if r.mark == .Cell { r.color.clone() } else if (if r.part_by.is_some() { if r.y is .Some(q) { q.kind == .Num } else { false } } else { time_x }) { r.y.clone() } else { r.x.clone() }
     let spots: Vec<u64> = []
     for i in 0..r.n { if r.part[i] != "" && !spots.any({ k => v.nums[k] == v.nums[i] }) { spots.push(i) } }
     spots.sort_by({ a, b => order(v.nums[a], v.nums[b]) })
+    let next: Vec<str> = ["${say_at(v, i)} is set beside ${r.part[i][BESIDE.len()..r.part[i].len()].clone()}, which is only partly in the data." for i in spots if r.part[i].starts_with(BESIDE)]
+    for t in next { add(mut s.facts, t.clone()) }
+    spots.retain({ i => !r.part[i].starts_with(BESIDE) })
     let said = std.text.join(["${say_at(v, i)} (${r.part[i]})" for i in spots], " and ")
     let rest: Vec<f64> = []
     for i in at { if !rest.contains(v.nums[i]) { rest.push(v.nums[i]) } }
@@ -286,7 +293,7 @@ priv fn whole_facts(d: data.Data, r: Ready, mut s: Said) {
         s.facts = told
         s.first = first
         s.star = star
-        add(mut s.look, "$said ${if spots.len() == 1 { "is" } else { "are" }} only partly in the data, so ${if spots.any({ i => r.part[i].ends_with(" years") }) { "their totals can't be compared; `avg()` can" } else { "nothing can be said about a rise or a fall; a finer step such as `bin(…,week)` can be compared" }}")
+        if spots.len() > 0 { add(mut s.look, "$said ${if spots.len() == 1 { "is" } else { "are" }} only partly in the data, so ${if spots.any({ i => r.part[i].ends_with(" years") }) { "their totals can't be compared; `avg()` can" } else { "nothing can be said about a rise or a fall; a finer step such as `bin(…,week)` can be compared" }}") }
         return
     }
     let was = s.star
@@ -303,7 +310,7 @@ priv fn whole_facts(d: data.Data, r: Ready, mut s: Said) {
     }
     facts(d, Ready { whole: .Some(std.f64.max(r.whole ?? full, full)), ..only_these(Ready { full: own, ..r.clone() }, at) }, mut s)
     if s.star is .Some((k, i)) { if k == r.at && i < at.len() { s.star = .Some((k, at[i])) } } else { s.star = was }
-    add(mut s.facts, "$said ${if spots.len() == 1 { "is" } else { "are" }} only partly in the data, so ${if spots.len() == 1 { "it is" } else { "they are" }} ${if r.mark == .Bar { "drawn pale" } else { if r.mark == .Line { "drawn dashed" } else { "marked" } }} and not compared above.")
+    if spots.len() > 0 { add(mut s.facts, "$said ${if spots.len() == 1 { "is" } else { "are" }} only partly in the data, so ${if spots.len() == 1 { "it is" } else { "they are" }} ${if r.mark == .Bar { "drawn pale" } else { if r.mark == .Line { "drawn dashed" } else { "marked" } }} and not compared above.") }
 }
 
 /// The places next to `here`, and next to those, whose marks are cut short in the same words.
@@ -345,9 +352,29 @@ priv fn words_over(w: Drawn, p: Panel, idx: [u64], run: Vec<f64>, said: str, mut
     o.solid.push(place.Rect { x: std.f64.min(left, mid - wide / 2.0), y: y - 16.0, w: std.f64.max(right - left, wide), h: 20.0 })
 }
 
+/// How far the data goes, for a bar that goes below zero: on the bar where that is wide enough, or else past its end. False where neither has room.
+priv fn words_on_falling(w: Drawn, p: Panel, idx: [u64], q: place.Rect, said: str, time_x: bool, figure: f64, mut o: Out) -> bool {
+    let wide = width_of(said, "note")
+    let (x, y, align) = if time_x {
+        let under = q.y + q.h + (if figure > 0.0 { 27.0 } else { 11.0 })
+        if q.w >= wide + 4.0 && q.h >= 18.0 { (q.x + q.w / 2.0, q.y + 11.0, "middle") }
+        else {
+            let left = std.f64.clamp(q.x + q.w / 2.0 - wide / 2.0, p.box.x, std.f64.max(p.box.x + p.box.w - wide, p.box.x))
+            if q.x >= p.box.x + p.box.w / 2.0 || under + 7.0 > p.box.y + p.box.h + 2.0 || idx.any({ k => if o.spots.get_cloned_str(w.r.ids[k]) is .Some(b) { b.x != q.x && b.x < left + wide + 2.0 && b.x + b.w > left - 2.0 && b.y + b.h > under - 8.0 } else { false } }) { return false }
+            (left, under, "start")
+        }
+    } else {
+        let past = q.x - (if figure > 0.0 { figure + 12.0 } else { 6.0 })
+        if q.w >= wide + 14.0 { (q.x + 8.0, q.y + q.h / 2.0, "start") } else if past - wide >= p.box.x { (past, q.y + q.h / 2.0, "end") } else { return false }
+    }
+    o.text(x, y, said, align, "note", "", "")
+    o.solid.push(place.Rect { x: match align { "middle" => x - wide / 2.0, "end" => x - wide, _ => x }, y: y - 7.0, w: wide, h: 14.0 })
+    true
+}
+
 /// How far the data goes, written once at the highest mark of each stretch that is cut short.
 priv fn short_words(ws: [Drawn], w: Drawn, p: Panel, idx: [u64], mut o: Out) {
-    if w.r.part.len() != w.r.n { return }
+    if w.r.part.len() != w.r.n || w.r.part_by.is_some() { return }
     let time_x = w.r.part_x
     // A cell's colour is its figure, so nothing is written on it.
     if w.r.mark == .Cell {
@@ -396,6 +423,9 @@ priv fn short_words(ws: [Drawn], w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         // Over a bar its figure comes first, and these words behind that.
         let figure: f64 = 0.0
         for q in o.tags { if q.id == w.r.ids[far] && w.r.mark == .Bar { figure = width_of(q.text, "label") } }
+        // A bar below zero has its figure at the other end, and mostly no room over it.
+        let falls = at.is_some() && (if time_x { w.y[far] } else { w.x[far] }) < 0.0
+        if falls { if at is .Some(q) { if words_on_falling(w, p, idx, q, w.r.part[i], time_x, figure, mut o) { continue } }; if time_x { figure = 0.0 } }
         let spot = if at is .Some(q) { if figure == 0.0 { q } else if time_x { place.Rect { x: q.x, y: q.y - 17.0, w: q.w, h: q.h + 17.0 } } else { place.Rect { x: q.x, y: q.y, w: q.w + figure + 4.0, h: q.h } } } else { place.Rect { x: p.x.pos(w.x[far]) - 5.0, y: p.y.pos(w.y[far]) - 5.0, w: 10.0, h: 10.0 } }
         if time_x { if at is .Some(q) {
             // Where the words are wider than the bar they stand over its neighbours too, with a thin line down when those are taller.
@@ -417,7 +447,13 @@ priv fn short_words(ws: [Drawn], w: Drawn, p: Panel, idx: [u64], mut o: Out) {
                 let (a, z) = if early { (q.x, q.x + wide + 4.0) } else { (q.x + q.w - wide - 4.0, q.x + q.w) }
                 let tall = q.y
                 for k in idx { if o.spots.get_cloned_str(w.r.ids[k]) is .Some(b) { if b.x < z && b.x + b.w > a { tall = std.f64.min(tall, b.y) } } }
-                let y = std.f64.max(tall - (if figure > 0.0 { 27.0 } else { 12.0 }), p.box.y - (if figure > 0.0 { 20.0 } else { 6.0 }))
+                // In one of several small pictures the name stands over it, so they go beside a bar that is higher than the next ones.
+                if early && w.r.each.is_some() && figure == 0.0 && tall >= q.y && q.y - 12.0 < p.box.y + 2.0 && q.h > 20.0 && !idx.any({ k => if o.spots.get_cloned_str(w.r.ids[k]) is .Some(b) { b.x > q.x + 1.0 && b.x < q.x + q.w + wide + 8.0 && b.y < q.y + 18.0 } else { false } }) {
+                    o.text(q.x + q.w + 4.0, q.y + 9.0, w.r.part[i], "start", "note", "", "")
+                    o.solid.push(place.Rect { x: q.x + q.w + 4.0, y: q.y + 2.0, w: wide, h: 14.0 })
+                    continue
+                }
+                let y = std.f64.max(tall - (if figure > 0.0 { 27.0 } else { 12.0 }), p.box.y - (if figure > 0.0 { 20.0 } else if falls { 10.0 } else { 6.0 }))
                 if tall < q.y - 6.0 { o.path("M${px(q.x + q.w / 2.0)} ${px(q.y - (if figure > 0.0 { 18.0 } else { 2.0 }))}V${px(y + 7.0)}", Look { c: "axis", sw: 1.0 }) }
                 o.text(if early { q.x } else { q.x + q.w }, y, w.r.part[i], if early { "start" } else { "end" }, "note", "", "")
                 o.solid.push(place.Rect { x: if early { q.x } else { q.x + q.w - wide }, y: y - 7.0, w: wide, h: 14.0 })

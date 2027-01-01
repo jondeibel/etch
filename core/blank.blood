@@ -1,0 +1,56 @@
+/// A chart whose amounts are all blank draws an empty frame, and that is no answer: what is missing is said instead.
+namespace core
+
+/// Tells of every layer that has rows and yet nothing to show, as a fault when the whole picture is empty.
+pub fn blanks_told(d: data.Data, layers: [Layer], rs: [Ready], mut s: Said) {
+    let bare = [is_blank(r) for r in rs]
+    let empty = bare.len() > 0 && bare.all({ b => b })
+    for i in 0..rs.len() {
+        if !bare[i] { continue }
+        let r = rs[i]
+        for l in layers { if l.at == r.at { for c in l.chans {
+            if c.key != (if r.mark == .Cell { .Color } else { .X }) && c.key != .Y { continue }
+            let v = match c.key { .X => r.x.clone(), .Y => r.y.clone(), _ => r.color.clone() }
+            let along = if c.key == .X { r.y.clone() } else { r.x.clone() }
+            if v is .Some(q) { if all_nan(q) {
+                let t = "line ${r.at}: `${copyable(as_part(c.vals[0]))}` is blank on ${if r.n == 1 { "the one ${mark_word(r.mark)}" } else { "all ${r.n} ${mark_word(r.mark)}s" }}${if r.blank == "" { why_blank(c.vals[0], along, r.n) } else { ", since ${why_words(r.blank)}" }}"
+                if empty { if !s.wrong.contains(t) { add(mut s.wrong, t) } } else if !s.look.contains(t) { add(mut s.look, t) }
+            } }
+        } } }
+    }
+}
+
+priv fn all_nan(v: Vals) -> bool { v.kind == .Num && v.nums.len() > 0 && v.nums.all({ x => !std.f64.is_finite(x) }) }
+
+priv fn is_blank(r: Ready) -> bool {
+    if r.n == 0 || !(r.mark == .Bar || r.mark == .Line || r.mark == .Dot || r.mark == .Area || r.mark == .Cell) || r.x2.is_some() || r.y2.is_some() { return false }
+    let shown: Vec<Option<Vals>> = if r.mark == .Cell { [r.color.clone()] } else { [r.x.clone(), r.y.clone()] }
+    for q in shown { if q is .Some(v) { if all_nan(v) { return true } } }
+    false
+}
+
+/// The likeliest reason, in the words of the formula.
+priv fn why_blank(e: Expr, along: Option<Vals>, n: u64) -> str {
+    let calls: Vec<Expr> = []
+    calls_in(e, mut calls)
+    let names: Vec<str> = [if c is .Call { f, .. } { f.clone() } else { "" } for c in calls]
+    if names.any({ f => f == "prev" || f == "next" }) {
+        let f = if names.contains("prev") { "prev" } else { "next" }
+        let only = if along is .Some(a) { if n == 1 && a.nums.len() > 0 { ", ${say_at(a, 0)}" } else { "" } } else { "" }
+        return if n == 1 { ": `$f()` needs a step ${if f == "prev" { "before" } else { "after" }} it, and only one is left$only. A `where` on the steps takes the others away; test them inside the total instead, or show the total itself" } else { ": `$f()` finds no step ${if f == "prev" { "before" } else { "after" }} any of them" }
+    }
+    if by_nothing(e) { return ", since it divides by zero" }
+    if names.contains("log") { return ", since a logarithm needs amounts above zero" }
+    ", since none of ${if n == 1 { "its" } else { "their" }} rows has an amount there"
+}
+/// What comes after "since" in what was found to be blank.
+priv fn why_words(t: str) -> str { let l = t.split(", since "); l[l.len() - 1].clone() }
+priv fn by_nothing(e: Expr) -> bool {
+    match e {
+        .Two { op, a, b } => { let zero = if b.view() is .Num(k) { k == 0.0 } else { false }; op == .Div && zero || by_nothing(a.view()) || by_nothing(b.view()) }
+        .Call { f: _, args } => args.any({ q => by_nothing(q) })
+        _ => false
+    }
+}
+/// `(a/b-1)*100` as it was written, `a/b-1`.
+priv fn as_part(e: Expr) -> Expr { if e is .Two { op, a, b } { if op == .Mul && (if b.view() is .Num(k) { k == 100.0 } else { false }) && a.view() is .Two { .. } { return own_copy(a.view()) } }; e.clone() }
