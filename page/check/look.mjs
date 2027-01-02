@@ -20,8 +20,8 @@ const profiles = () => readdirSync(temp).filter(n => n.startsWith('etch-browser-
 async function until(is, what, ms = 12000) { for (const end = Date.now() + ms; Date.now() < end; await nap(100)) if (is()) return; await nap(250); if (is()) return; throw new Error('Never happened: ' + what) }
 
 /** One server, and an agent's app that talks to it. */
-async function app({ client = 'claude-code', browser } = {}) {
-  const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: saved, XDG_CACHE_HOME: saved, ETCH_NO_UPDATE: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: '' }
+async function app({ client = 'claude-code', browser, t3 = '' } = {}) {
+  const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: saved, XDG_CACHE_HOME: saved, ETCH_NO_UPDATE: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: t3 }
   delete env.ETCH_BROWSER
   if (browser !== undefined) env.ETCH_BROWSER = browser
   const run = spawn(exe, ['mcp'], { cwd: work, env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true }), waiting = new Map(), gone = new Promise(r => run.on('exit', r))
@@ -30,7 +30,7 @@ async function app({ client = 'claude-code', browser } = {}) {
   const ask = (method, params) => new Promise(done => { waiting.set(++id, done); run.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
   await ask('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: client, version: '1' } })
   return {
-    run,
+    run, ask,
     async draw(data, spec) {
       const t0 = performance.now(), m = await ask('tools/call', { name: 'draw', arguments: { data, spec } }), c = m.result.content
       return { ms: performance.now() - t0, words: c[0].text, image: c.find(q => q.type === 'image'), under: c.filter(q => q.type === 'text')[1]?.text || '', parts: c.length, all: c }
@@ -77,6 +77,15 @@ for (const [data, spec, why] of [[CUPS, 'facts\n' + LINE, 'facts'], [CUPS, 'line
 // A change is seen again, in fewer words.
 const name = /#[a-z2-9]{4,8}/.exec(one.words)[0], again = await probe.draw(name, 'bar')
 ok(again.image && again.under.startsWith('This is how it looks now.') && again.image.data !== one.image.data, 'a change: ' + again.under)
+// In T3 Code every call of a tool with the page's address shows a picture, so there the drafts go without it.
+const t3 = await app({ browser: process.argv[3], t3: 'a-thread' }), tools = Object.fromEntries((await t3.ask('tools/list', {})).result.tools.map(t => [t.name, t]))
+ok(!tools.draw._meta.ui && tools.show._meta.ui.resourceUri === 'ui://etch/view', 'the tools in T3 Code: ' + JSON.stringify(Object.values(tools).map(t => [t.name, t._meta])))
+let draft = await t3.draw(CUPS, LINE)
+if (!draft.image) draft = await t3.draw(CUPS, LINE)
+ok(draft.image && draft.under.startsWith('This is the page as the person will see it.') && /call show now/.test(draft.under), 'a draft: ' + draft.under)
+const drawn = /Picture (#[a-z2-9]{4,8})/.exec(draft.words)[1], put = (await t3.ask('tools/call', { name: 'show', arguments: { data: drawn } })).result
+ok(!put.isError && put.content.length === 1 && put.content[0].text.startsWith(`The person sees ${drawn} now.`), 'show: ' + JSON.stringify(put).slice(0, 300))
+await t3.end()
 // A story is caught at its fullest moment, and a long page says where it was cut.
 const story = await probe.draw('things: []\n', 'step "First" "One box."\n<svg viewBox="0 0 400 160"><rect x="20" y="40" width="80" height="60" fill="#578"/></svg>\nstep "Then" "Three boxes."\n<svg viewBox="0 0 400 160"><rect x="20" y="40" width="80" height="60" fill="#578"/><rect x="140" y="40" width="80" height="60" fill="#578"/><rect x="260" y="40" width="80" height="60" fill="#578"/></svg>')
 ok(story.image, 'a story: ' + story.words)

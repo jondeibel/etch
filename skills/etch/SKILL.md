@@ -9,6 +9,8 @@ description: Draw charts and diagrams with Etch (the mcp__etch__draw tool). Use 
 2. Call it with `data` and a `spec`. For a file in the project its name is enough, as in `sales.csv`. Give the whole path for a file elsewhere, or write the data out as text. When you're explaining something and there's no file, write the data yourself, for example `Browser -> API: POST /login` lines.
 3. There's no need to look for the file or open it first. Guess the column names you don't know: a near miss is put right, and a wrong guess gets you the real ones. `facts` tells the size of the file, its columns and values, the first and last figure of every line, where one jumps for good and what it was before and after, and the first rows (a small file whole). `facts where town=Hill` lists the values of one line. So count nothing in the shell that is in there already.
 
+4. Where there is a tool `mcp__etch__show`, the person sees nothing of what `draw` makes until you call `show` with the name of the picture, as in `data="#k3f9"`. Draw, put right what has to be, then show each finished picture once. Without that tool the person sees every picture as it is drawn.
+
 ## A question about data
 
 **First the numbers.** Put `facts` on the first line and under it every picture that could answer the question, with `---` between them. You get their numbers and the person sees nothing.
@@ -139,7 +141,7 @@ shared bar x=till y=waiting
 ## Reading the reply
 
 - `OK` means it was drawn as written. Its values are worked out from the whole file, so don't work them out again.
-- Often a picture of the page comes with the reply, as the person sees it. Look at it once and put right only what would trip a reader up: words cut off, a pointer that misses, a title that says something else than the chart. Taste is no reason to draw again, and there is no page to open or test.
+- Often a picture of the page comes with the reply, as the person sees it or will see it. Look at it once and put right only what would trip a reader up: words cut off, a pointer that misses, a title that says something else than the chart. Taste is no reason to draw again, and there is no page to open or test.
 - `Guessed` and `Look` are worth a glance. Check that totals cover the rows you meant.
 - `WRONG` names the line and the nearest valid word. Send only the fix.
 

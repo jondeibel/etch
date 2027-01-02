@@ -58,14 +58,14 @@ priv fn with_look(mut desk: Desk, mut cam: Camera, reply: str) -> str needs { st
     let .Some(at) = desk.look.take() else { return reply.clone() }
     let .Some(seen) = cam.look(at.page) else { return reply.clone() }
     if !desk.looked.contains(at.data) { desk.looked.push(at.data.clone()) }
-    pictured(reply, seen, at.again)
+    pictured(reply, seen, at.again, false, desk.drafts)
 }
 /// Puts the picture behind the words of a reply. It is for the agent: the person has the page.
-pub fn pictured(reply: str, seen: Seen, again: bool, file: bool = false) -> str {
+pub fn pictured(reply: str, seen: Seen, again: bool, file: bool = false, draft: bool = false) -> str {
     let end = "]}}"
     if !reply.ends_with(end) { return reply.clone() }
     let own = "\"annotations\":{\"audience\":[\"assistant\"]}"
-    "${reply[0..reply.len() - end.len()]},{\"type\":\"image\",\"data\":\"${seen.png}\",\"mimeType\":\"image/png\",$own},{\"type\":\"text\",\"text\":${quoted(under_picture(seen, again, file))},$own}$end"
+    "${reply[0..reply.len() - end.len()]},{\"type\":\"image\",\"data\":\"${seen.png}\",\"mimeType\":\"image/png\",$own},{\"type\":\"text\",\"text\":${quoted(under_picture(seen, again, file, draft))},$own}$end"
 }
 
 /// False when nobody is listening any more.
@@ -121,12 +121,13 @@ priv fn handle(mut desk: Desk, method: str, params: std.json.DocNode) -> str nee
             desk.linked = !desk.shows && !shows_pictures(params)
             // T3 Code shows the page itself, but it is still Claude Code that reads the reply there.
             desk.seer = (desk.linked || desk.shows) && sees_pictures(params)
+            desk.drafts = desk.seer && desk.shows
             let asked = word(params, "protocolVersion") ?? NEWEST
             let version = match asked { "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => asked, _ => NEWEST }
-            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"etch\",\"version\":\"$VERSION\"},\"instructions\":\"${HELLO}\"}"
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"etch\",\"version\":\"$VERSION\"},\"instructions\":\"${if desk.drafts { HELLO_DRAFTS } else { HELLO }}\"}"
         }
         "ping" => "{}"
-        "tools/list" => tools()
+        "tools/list" => tools(desk.drafts)
         "tools/call" => call(mut desk, params)?
         "resources/list" => "{\"resources\":[{\"uri\":\"$VIEW\",\"name\":\"Picture\",\"mimeType\":\"$PAGE_TYPE\"}]}"
         "resources/templates/list" => "{\"resourceTemplates\":[]}"
@@ -157,11 +158,14 @@ priv fn sees_pictures(params: std.json.DocNode) -> bool {
     ["claude-code"].any({ n => n == name })
 }
 
-priv fn tools() -> str {
+/// An app shows a picture for every call of a tool that has the address of the page, so an agent that draws until it is right needs one without it.
+priv fn tools(drafts: bool) -> str {
     let input = r#"{"type":"object","properties":{"data":{"type":"string","description":"A file (CSV, JSON, YAML, TOML, XML, log, Markdown table, Mermaid, DOT): just its name if it's in the project, or else its whole path; several with commas between or as C:/runs/*.jsonl, or the data itself as text. Or the name of a picture you drew, such as #k3f9, to change it"},"spec":{"type":"string","description":"The picture, one layer per line; `facts` alone describes the data and shows nobody anything, empty shows the person a first picture. For a picture you drew: only what changes"}},"required":["data"]}"#
     let more = input.replace("},\"required\"", ",\"only\":{\"type\":\"string\",\"description\":\"A filter over the whole drawing\"},\"since\":{\"type\":\"string\",\"description\":\"The state of the data the picture shows\"}},\"required\"")
     let safe = r#""annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
-    let out = "{\"tools\":[{\"name\":\"draw\",\"title\":\"Draw\",\"description\":${quoted(BRIEF)},\"inputSchema\":$input,$safe,\"_meta\":{\"anthropic/alwaysLoad\":true,\"ui\":{\"resourceUri\":\"$VIEW\"}}},"
+    let page = "\"ui\":{\"resourceUri\":\"$VIEW\"}"
+    let out = "{\"tools\":[{\"name\":\"draw\",\"title\":\"Draw\",\"description\":${quoted(if drafts { brief_for_drafts() } else { BRIEF })},\"inputSchema\":$input,$safe,\"_meta\":{\"anthropic/alwaysLoad\":true${if drafts { "" } else { ",$page" }}}},"
+    if drafts { out.push("{\"name\":\"show\",\"title\":\"Show\",\"description\":\"Puts a picture you drew in front of the person, who sees nothing before that. Once for each finished picture, and never for a draft. Call it again to bring an earlier picture back.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"string\",\"description\":\"The name of the picture, such as #k3f9\"}},\"required\":[\"data\"]},$safe,\"_meta\":{\"anthropic/alwaysLoad\":true,$page}},") }
     out.push("{\"name\":\"guide\",\"title\":\"Guide\",\"description\":\"How to say what the description of draw leaves out. about= takes a part or a few words. Without it: colours, own order, dashes and the list of parts. about=drawing: read it before you draw a thing as <svg>. about=code: for questions about a codebase.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"about\":{\"type\":\"string\",\"description\":\"looks, values, page, which, charts, diagrams, notes, shapes, tables, maps, round, 3d, motion, profiles, changes, drawing or code; or in words, such as: band between two lines\"}}},$safe,\"_meta\":{\"anthropic/alwaysLoad\":true}},")
     out.push("{\"name\":\"save\",\"title\":\"Save as PNG\",\"description\":\"Draws like draw, in one call, and writes the picture as a PNG file, laid out for the size asked for. For a chart that goes into a report, a slide or a post.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"data\":{\"type\":\"string\",\"description\":\"As for draw; #k3f9 saves that picture\"},\"spec\":{\"type\":\"string\",\"description\":\"As for draw\"},\"file\":{\"type\":\"string\",\"description\":\"C:/work/sales.png, or sales.png for the project's folder\"},\"size\":{\"type\":\"string\",\"description\":\"Pixels, as 1200x630, or only the width. Without it 1440 wide\"},\"dark\":{\"type\":\"boolean\",\"description\":\"On a dark ground\"}},\"required\":[\"data\",\"file\"]},\"annotations\":{\"readOnlyHint\":false,\"destructiveHint\":false,\"idempotentHint\":true,\"openWorldHint\":false},\"_meta\":{\"anthropic/alwaysLoad\":true}},")
     out.push("{\"name\":\"redraw\",\"title\":\"Redraw\",\"description\":\"Used by the picture itself when the person edits it.\",\"inputSchema\":$more,$safe,\"_meta\":{\"ui\":{\"visibility\":[\"app\"]}}}]}")
@@ -171,6 +175,7 @@ priv fn tools() -> str {
 priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs } fails { Refused } {
     let name = word(params, "name") ?? ""
     if name == "guide" { let about = if params.get("arguments") is .Some(a) { word(a, "about") ?? "" } else { "" }; return told(guide_about(about), false) }
+    if name == "show" { return shown(mut desk, if params.get("arguments") is .Some(a) { word(a, "data") ?? "" } else { "" }) }
     if name != "draw" && name != "redraw" && name != "save" { fail Refused { code: PARAMS, why: "There is no tool $name. Use draw." } }
     let .Some(args) = params.get("arguments") else { return told("Pass data: the name or path of a file, or the data itself as text.", true) }
     let .Some(data) = word(args, "data") else { return told("Pass data: the name or path of a file, or the data itself as text.", true) }
@@ -213,6 +218,17 @@ priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs
     let d = desk.drawn[at]
     let p: view str = d.payload[0..d.payload.len() - 1]
     "{\"content\":[],\"structuredContent\":$p,\"check\":${quoted(d.check)}}}"
+}
+
+/// Puts a picture that was drawn before in front of the person.
+priv fn shown(mut desk: Desk, name: str) -> str needs { std.sys.Fs } {
+    if picture_named(name).is_none() { return told("Pass data: the name of a picture you drew, such as #k3f9. New ones are made with draw.", true) }
+    let a = try { desk.ask(name, "")? } catch { NoData { why } => return told(why, true) }
+    desk.look = .None
+    let d = desk.drawn[a.at]
+    if d.check.starts_with("WRONG") { return told(a.text, true) }
+    desk.shown = in_the_words(d, name, "")
+    told("The person sees $name now. $ANSWER", false)
 }
 
 /// The page also gets the call as the agent wrote it. That is how it knows its own picture, since the file has its whole path by then and names may have been put right.

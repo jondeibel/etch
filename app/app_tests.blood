@@ -94,6 +94,42 @@ test "the lists are valid and the page can call only what it needs" {
     }
 }
 
+test "an agent that looks at its drafts shows only the picture it is done with" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a.csv", "k,n\na,1\nb,3\n")?
+        let d = Desk.new("/home/etch")
+        d.shows = true
+        let hi = sent(mut d, r#"{"id":1,"method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"claude-code"}}}"#)
+        assert d.drafts && text_at(hi, "/result/instructions")[0..165].contains("not html_render") && text_at(hi, "/result/instructions").contains("until you call show")
+        // Only the tool with the address of the page puts anything in front of the person.
+        let r = sent(mut d, r#"{"id":1,"method":"tools/list"}"#)
+        assert text_at(r, "/result/tools/0/name") == "draw" && value_at(r, "/result/tools/0/_meta/ui") == std.json.Value.Null
+        assert text_at(r, "/result/tools/1/name") == "show" && text_at(r, "/result/tools/1/_meta/ui/resourceUri") == VIEW
+        let brief = text_at(r, "/result/tools/0/description")
+        assert brief.starts_with(FOR_THE_AGENT) && !brief.contains(FOR_THE_PERSON) && brief.len() < 4000
+        let call: fn(str, str) -> str = { name, args => "{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$name\",\"arguments\":$args}}" }
+        let first = text_at(sent(mut d, call("draw", r#"{"data":"/a.csv","spec":"bar y=k x=n"}"#)), "/result/content/0/text")
+        let id = first[(first.find("Picture #"))? + 9..first.len()].trim().clone()
+        assert first.contains("call show with data=#$id") && !first.contains("The person sees the picture") && !first.contains(ANSWER)
+        let _ = sent(mut d, call("draw", r#"{"data":"/a.csv","spec":"dot y=k x=n"}"#))
+        // The one that is named is shown, not the one that was drawn last, and the page knows it as its own.
+        let out = sent(mut d, call("show", "{\"data\":\"#$id\"}"))
+        assert text_at(out, "/result/content/0/text").starts_with("The person sees #$id now.") && text_at(out, "/result/content/0/text").contains(ANSWER) && d.look.is_none()
+        let page = text_at(sent(mut d, r#"{"id":3,"method":"resources/read","params":{"uri":"ui://etch/view"}}"#), "/result/contents/0/text")
+        assert page.contains("\"call\":{\"data\":\"#$id\",\"spec\":\"\"}}</script>") && page.contains(r#""spec":"bar y=k x=n""#)
+        for args in ["{}", r#"{"data":"/a.csv"}"#, "{\"data\":\"#zzzz\"}"] { assert value_at(sent(mut d, call("show", args)), "/result/isError").as_bool() ?? false }
+        assert d.shown.contains("\"data\":\"#$id\"")
+        // Everyone else goes on with one call.
+        for (app, shows) in [("claude-code", false), ("codex", true), ("claude-ai", true)] {
+            let e = Desk.new("/home/etch")
+            e.shows = shows
+            let _ = sent(mut e, "{\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{},\"clientInfo\":{\"name\":\"$app\"}}}")
+            let l = sent(mut e, r#"{"id":1,"method":"tools/list"}"#)
+            assert !e.drafts && text_at(l, "/result/tools/0/_meta/ui/resourceUri") == VIEW && text_at(l, "/result/tools/1/name") == "guide" && text_at(l, "/result/tools/0/description") == BRIEF
+        }
+    }
+}
+
 test "the description stays short and the guide has the whole language" {
     provide { std.sys.MemFs } {
         let d = Desk.new()

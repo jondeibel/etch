@@ -378,6 +378,7 @@ Look: 61 names hidden because they don't fit.
 
 - Tool needs `_meta.ui.resourceUri` starting `ui://`; the resource is `text/html;profile=mcp-app`, at most 5,242,880 bytes.
 - T3 reads the resource after each tool call finishes and keeps that HTML for the thread, so the server puts the picture it just drew inside the page. Keep the last few draws keyed by their arguments: calls can be parallel.
+- T3 puts a picture in the chat for every call of a tool with that address. Claude Code looks at its picture and draws again until it is right, so the person saw every draft. For Claude Code in T3 Code (`desk.drafts`) `draw` therefore has no address, and a tool `show` with the name of the picture has it. Agents that get no picture of their page keep the one call.
 - The host sends `ui/notifications/tool-input {arguments}`, `ui/notifications/tool-result`, `ui/notifications/host-context-changed`. The page sends `ui/initialize`, then `ui/notifications/initialized`, `ui/notifications/size-changed {width,height}`, and may use `tools/call`, `ui/message`, `ui/update-model-context`, `ui/request-display-mode`, `ui/download-file`. Page to host messages: 256 KB at most.
 - Theme arrives in `hostContext.theme` and `hostContext.styles.variables` (`--color-background-primary`, `--color-text-primary`, ...).
 - Page policy: inline script and style only, images from `data:` and `blob:`, no network, no WebAssembly.
