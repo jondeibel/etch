@@ -141,7 +141,7 @@ pub fn made_by(name: str) -> Option<(u64, u64)> {
     .Some((pid, at))
 }
 
-/// Clears up after a crash: every profile whose server is gone. `mine` is in use, and anything else of its server has lost its keeper. False when something is still held.
+/// Clears up after a crash: every profile whose server is gone. `mine` is in use, and anything else of its server has lost its keeper. True when there was nothing to clear up.
 pub fn sweep_profiles(temp: str, mine: str, server: u64) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, Win } {
     let all = std.sys.Fs.list(temp) catch { _ => return true }
     let clean = true
@@ -157,13 +157,20 @@ pub fn sweep_profiles(temp: str, mine: str, server: u64) -> bool needs { std.sys
             if now - used < LEFT_NS { continue }
         }
         forget(path, std.sys.Fs.read_text("$path/$USED") catch { _ => "" })
-        if (try std.sys.Fs.remove_tree(path)) is .Err(_) { clean = false }
+        let _ = try std.sys.Fs.remove_tree(path)
+        clean = false
     }
     clean
 }
-/// The same as a process of its own, which has the time to wait until a browser that is just ending lets go of its files.
+/// The same as a process of its own, which has the time to wait for a browser that is just ending. On Windows that one still holds its files. Elsewhere they can be
+/// taken from under it, and it writes some of them anew before it is gone, so once something was cleared up it has to stay quiet for a while.
 pub fn sweep_all(temp: str, server: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, Win } {
-    for _ in 0u64..60 { if sweep_profiles(temp, "", server) { return }; std.sys.Clock.sleep(std.time.millis(500)) }
+    let (quiet, enough): (u64, u64) = (0, 1)
+    for _ in 0u64..60 {
+        if sweep_profiles(temp, "", server) { quiet += 1 } else { quiet = 0; enough = 6 }
+        if quiet >= enough { return }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
 }
 
 /// Whether the process that made something at `at`, in milliseconds, still runs. Another program that has its number by now started later than that.
@@ -180,8 +187,9 @@ priv fn still_runs(pid: u64, at: u64) -> bool needs { std.sys.Process, std.sys.C
     }
     let c = std.sys.command("ps")
     c.args = ["-o", "etime=", "-p", "$pid"]
-    let said = std.sys.Process.run(c) catch { _ => return true }
-    if said.stdout.trim() == "" { return false }
+    // `ps` ends with 1 and says nothing when there is no such process. Anything it complains about isn't an answer, so the process counts as running.
+    let said = std.sys.Process.run_status(c) catch { _ => return true }
+    if said.stdout.trim() == "" { return said.stderr.trim() != "" }
     std.sys.Clock.wall().ns / 1_000_000 - (seconds_in(said.stdout.trim()) * 1000).to_i64() <= at.to_i64() + 1500
 }
 /// `2-03:04:05`, `03:04:05` or `04:05` as `ps` writes how long a process has run.

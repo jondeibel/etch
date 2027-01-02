@@ -62,6 +62,13 @@ async function program_in_place() {
   return run.stdout.trim().replace('etch', 'Etch')
 }
 
+/** Deletes a folder. Windows keeps a program that still runs, and the one that ends the hidden browser outlives its session for a moment. */
+async function cleared(folder, ms = 8000) {
+  for (const end = Date.now() + ms; ; await new Promise(r => setTimeout(r, 250))) {
+    try { rmSync(folder, { recursive: true, force: true }); return true } catch { if (Date.now() > end) return false }
+  }
+}
+
 /** Adds or removes the skill, which is what gets an agent to think of Etch. */
 function skill(...args) {
   const cli = createRequire(import.meta.url).resolve('skills/package.json')
@@ -75,7 +82,7 @@ if (task === 'remove') {
   const gone = found.filter(a => removeServer(a, 'etch').removed)
   if (!only.length) {
     skill('remove', 'etch')
-    try { rmSync(home, { recursive: true, force: true }) } catch { console.log(`Close your agents and delete ${home} to finish.`) }
+    if (!await cleared(home)) console.log(`Close your agents and delete ${home} to finish.`)
   }
   console.log(gone.length ? `Etch is out of ${gone.map(shown).join(', ')}.` : 'Etch was in none of your agents.')
 } else {
