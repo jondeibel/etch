@@ -397,7 +397,7 @@ priv fn in_figures(d: data.Data, lines: [str], line: str, said: str) -> Option<(
         let now = line[i + 1..z].clone()
         if values_quoted(d, now) is .Some(q) { now = q.0.clone(); took.push("${q.1} is a value of several words, which goes in quotes") }
         if bracket_shut(now) { now = "${now.trim_end()})"; took.push("closed the bracket in `{$now}`") }
-        if tables_off(d, lines, now, said) is .Some(q) { now = q.0.clone(); took.push(q.1.clone()) }
+        if tables_off(d, lines, now, said) is .Some(q) { now = q.0.clone(); took.push(q.1.clone()) } else if named_near(d, now, said) is .Some(q) { now = q.0.clone(); took.push(q.1.clone()) }
         out.push(line[from..i + 1])
         out.push(now)
         from = z
@@ -463,6 +463,16 @@ priv fn name_swapped(s: str, asked: str, by: str) -> str {
     out
 }
 
+/// `{max(less)}` where the only column with that word is `% less energy`: the name that a key would be given, too.
+priv fn named_near(d: data.Data, s: str, said: str) -> Option<(str, str)> {
+    let (table, asked) = lacking(said)?
+    if asked.contains(".") || !s.contains("(") || !s.contains(asked) { return .None }
+    let home = set_of(table, [q.name.clone() for q in d.sets])?
+    let near = near_col(d, reachable(d, home), asked)
+    let name = if near is .Some(n) { n.clone() } else { like_column(d, home, asked)? }
+    let now = name_swapped(s, asked, if plain_name(name) { name.clone() } else { "`$name`" })
+    if now == s { .None } else { .Some((now, "`$asked` is `$name`")) }
+}
 /// `homes.area` where only `homes` has an `area`, and `count(homes)` for its rows.
 priv fn tables_off(d: data.Data, lines: [str], s: str, said: str) -> Option<(str, str)> {
     let .Some(m) = lacking(said) else { return .None }

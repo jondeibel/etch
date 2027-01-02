@@ -69,15 +69,31 @@ priv fn shown_in(d: data.Data, set: u64, e: Expr) -> Vec<str> {
 }
 /// The columns in `e` that `set` doesn't have, words that a test compares with left out.
 priv fn strangers(d: data.Data, set: u64, l: Layer) -> bool {
-    let cols = asked_columns(l)
-    cols.any({ c => reach(d, set, c).is_none() && many_to(d, set, c).is_none() }) || l.words.any({ e => torn(d, set, e) }) || elsewhere(d, set, cols).is_some()
+    // `count(payments)` counts the rows of that table.
+    let cols = [c.clone() for c in asked_columns(l) if lower(c) != lower(d.sets[set].name) || find_col(d.sets[set], c).is_some()]
+    cols.any({ c => reach(d, set, c).is_none() && many_to(d, set, c).is_none() }) || l.words.any({ e => torn(d, set, e) }) || elsewhere(d, set, l, cols).is_some()
+}
+/// How many rows there are is the same whoever asks, so that is told of a table that isn't drawn as well.
+priv fn counts_only(l: Layer) -> bool {
+    let all: Vec<Expr> = []
+    for e in l.words { if !(e is .Quote(_)) { totals_of(e, mut all) } }
+    all.len() > 0 && all.all({ t => if t is .Call { f, .. } { f == "count" } else { false } })
+}
+/// Every total of a formula, with or without a test of its own.
+priv fn totals_of(e: Expr, mut out: Vec<Expr>) {
+    match e {
+        .Call { f, args } => { if is_agg(f) && !is_maths(f, args.len()) { out.push(e.clone()) } else if f == "among" && args.len() == 2 { totals_of(args[0], mut out) } else { for a in args { totals_of(a, mut out) } } }
+        .Two { op: _, a, b } => { totals_of(a.view(), mut out); totals_of(b.view(), mut out) }
+        .Not(a) => { totals_of(a.view(), mut out) }
+        _ => {}
+    }
 }
 /// The other table that has every column asked for, where this one leads to one of them only by a name that stands there several times and the page draws that table too: a figure of it by itself. Of a table that isn't drawn nobody can tell, as with `sum(price)` over sales beside a list with every price there was.
-priv fn elsewhere(d: data.Data, set: u64, cols: [str]) -> Option<u64> {
+priv fn elsewhere(d: data.Data, set: u64, l: Layer, cols: [str]) -> Option<u64> {
     let to: Option<u64> = .None
     for c in cols { if to.is_none() { if many_to(d, set, c) is .Some(m) { if !m.sure { to = .Some(m.set) } } } }
     let k = to ?? return .None
-    if !d.sets[k].on_page { return .None }
+    if !d.sets[k].on_page && !counts_only(l) { return .None }
     if cols.all({ c => if reach(d, k, c) is .Some(r) { r.set == k } else { false } }) { .Some(k) } else { .None }
 }
 priv fn asked_columns(l: Layer) -> Vec<str> {
@@ -424,7 +440,7 @@ priv fn told_words(d: data.Data, words: [Expr], t: Told, rs: [Ready], must: bool
             let x = std.num.parse_f64(text.replace(",", "")) ?? std.f64.NAN
             text = if unit == "ms" { let v = amount_of(d, words[k], t, rs)?; data.lasted_text(if std.f64.is_nan(v) { x } else { v }, "ms") } else { if unit == "¢" { "$text¢" } else { "$text $unit" } }
         }
-        if next.starts_with("%") { if text.ends_with("%") { text = text[0..text.len() - 1].clone() }; if !as_asked(words[k]) { text = tidy_share(text) } }
+        if next.starts_with("%") { if text.ends_with("%") { text = text[0..text.len() - 1].clone() }; if !as_asked(words[k]) { text = tidy_share(text, try { amount_of(d, words[k], t, rs)? } catch { _ => std.f64.NAN }) } }
         // A sign written before a formula whose figure has it already is written once.
         out = less_sign(out, text)
         out.push(if about_so(words[k]) && !as_asked(words[k]) { without_cents(text, try { amount_of(d, words[k], t, rs)? } catch { _ => std.f64.NAN }) } else { text })
@@ -456,7 +472,7 @@ priv fn as_asked(e: Expr) -> bool {
 /// Whether a figure was worked out, as an average is, and is nothing that anybody paid.
 priv fn about_so(e: Expr) -> bool {
     match e {
-        .Call { f, args } => one_of(f, ["avg", "median", "p10", "p25", "p75", "p90", "sd"]) || args.any({ a => about_so(a) })
+        .Call { f, args } => one_of(f, ["avg", "median", "sd", "gap", "corr"]) || percentile_of(f).is_some() || args.any({ a => about_so(a) })
         .Two { op, a, b } => op == .Div || about_so(a.view()) || about_so(b.view())
         _ => false
     }
@@ -736,7 +752,7 @@ priv fn uses_rows_of(e: Expr) -> bool { let n: Vec<str> = []; names_in(e, mut n)
 priv fn keeps_unit(e: Expr) -> bool {
     match e {
         .Name(_) => true
-        .Call { f, args } => (one_of(f, ["max", "min", "sum", "avg", "median", "first", "last", "sd", "p10", "p25", "p75", "p90", "abs", "round", "among"])) && args.len() > 0 && keeps_unit(args[0])
+        .Call { f, args } => (one_of(f, ["max", "min", "sum", "avg", "median", "first", "last", "sd", "abs", "round", "among", "ci_low", "ci_high"]) || percentile_of(f).is_some()) && args.len() > 0 && keeps_unit(args[0])
         .Two { op, a, b } => (op == .Add || op == .Sub) && keeps_unit(a.view()) && keeps_unit(b.view())
         _ => false
     }

@@ -1,7 +1,7 @@
 // A made-up training behind the real server and a fake host, written step by step while the page follows it:
 // `bun page/check/feed.mjs [etch.exe] [dark] [width]` leaves pictures of the moves in out/feed.
 import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { browser } from './chrome.mjs'
 export const at = p => fileURLToPath(new URL('../../' + p, import.meta.url)).replace(/\\/g, '/')
@@ -16,10 +16,14 @@ export function server(exe, home) {
   return { ask, draw: (data, spec) => ask('tools/call', { name: 'draw', arguments: { data, spec } }), page: async () => (await ask('resources/read', { uri: 'ui://etch/view' })).result.contents[0].text, end: () => run.kill() }
 }
 
+const shelf = at('out/feed/pages-' + process.pid)
+/** A shelf for each process, so that two checks at once don't show each other's pages. */
+function shelve() { if (existsSync(shelf)) return; mkdirSync(shelf, { recursive: true }); process.on('exit', () => rmSync(shelf, { recursive: true, force: true })) }
 /** The page in a frame of a host that answers it. A tool call waits until "serve" passes it on; "stop" and "tick" put the page's clock in the test's hands. */
 export async function watch(b, s, name, html, args, { dark = false, width = 720, height = 640 } = {}) {
-  const file = at('out/feed/' + name + '.html'), clock = '<script>window.T=null;{const real=performance.now.bind(performance),raf=requestAnimationFrame.bind(window);performance.now=()=>T??real();window.requestAnimationFrame=f=>raf(t=>f(T??t));window.stop=()=>{T=real()};window.soon=()=>new Promise(d=>raf(()=>raf(d)))}</script>'
+  const file = at('out/feed/pages-' + process.pid + '/' + name + '.html'), clock = '<script>window.T=null;{const real=performance.now.bind(performance),raf=requestAnimationFrame.bind(window);performance.now=()=>T??real();window.requestAnimationFrame=f=>raf(t=>f(T??t));window.stop=()=>{T=real()};window.soon=()=>new Promise(d=>raf(()=>raf(d)))}</script>'
   const quoted = html.replace('<body>', () => '<body>' + clock).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+  shelve()
   writeFileSync(file, '<!doctype html><meta charset="utf-8"><body style="margin:0;background:' + (dark ? '#101418' : '#fff') + '"><iframe id="f" style="display:block;border:0;width:100%;height:320px;color-scheme:' + (dark ? 'dark' : 'light') + '" srcdoc="' + quoted + '"></iframe>' + `<script>
 const f=document.getElementById('f'),calls=[];let heights=[];
 const post=m=>f.contentWindow.postMessage({jsonrpc:'2.0',...m},'*');

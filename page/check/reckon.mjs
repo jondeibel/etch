@@ -152,14 +152,15 @@ const hasTotal = t => !!t && typeof t === 'object' && (AGG.includes(t.f) && !(t.
 export { hasTotal }
 
 /** `change(sum(v),year(date))` in words: the total of the last year over that of the first, minus 1. Beside rows the two years are the same for every row. They are the first and the last of the rows that its own test keeps. */
-function changed(t, env, test) {
+function changed(t, env, test) { const { of, ends } = steps(t, env, test), [b, a] = ends.map(q => number(value({ of, test: q }, env))); return a === null || b === null || b === 0 ? null : a / b - 1 }
+/** What a change goes over, and the tests of its first and its last step. */
+function steps(t, env, test) {
   let [of, along] = t.args; if (of?.test && (of.of || of.f)) { test = test ? { op: 'and', a: of.test, b: test } : of.test; of = of.of ?? { ...of, test: null } } if (t.args.length !== 2 || !hasTotal(of) || hasTotal(along)) throw new Unclear('change() of something else')
   const every = env.belongs ? env.db.sets[env.set].rows.filter(r => (!env.where || passes(env.where, { ...env, row: r })) && env.drawn(r)) : env.rows, rows = test ? ownRows(test, { ...env, rows: every, belongs: undefined }).rows : every; if (!rows.length) throw new Refuse('no row passes the test of the change')
   // Months of less than a year stand in the order of time, so November comes before January where they run over New Year.
   const part = { month: 12, quarter: 4 }[along.f], turn = part ? rows.map(r => value(along.args[0], { ...env, row: r })).filter(isDate).map(t => t.getUTCFullYear() * part + Math.floor(t.getUTCMonth() / (12 / part))) : [], start = Math.min(...turn), run = part && Math.max(...turn) - start < part ? x => (x - 1 - start % part + part) % part : x => x
   const l = rows.map(r => value(along, { ...env, row: r })).filter(v => !empty(v)); if (l.some(v => !isNum(v))) throw new Unclear('steps that are no numbers')
-  const by = [...l].sort((a, b) => run(a) - run(b)), lo = by[0], hi = by.at(-1); if (!l.length || lo === hi) throw new Refuse('there is one step only'); const at = x => { const own = { op: '=', a: along, b: { num: x }, beside: true }; return number(value({ of, test: test ? { op: 'and', a: test, b: own } : own }, env)) }
-  const a = at(hi), b = at(lo); return a === null || b === null || b === 0 ? null : a / b - 1 }
+  const by = [...l].sort((a, b) => run(a) - run(b)), lo = by[0], hi = by.at(-1); if (!l.length || lo === hi) throw new Refuse('there is one step only'); return { of, ends: [lo, hi].map(x => { const own = { op: '=', a: along, b: { num: x }, beside: true }; return test ? { op: 'and', a: test, b: own } : own }) } }
 function called(t, env) {
   const { f, args } = t; if (f === 'change') return changed(t, env, t.test); if (t.test) { const to = manyOf(t.test, env); if (to && AGG.includes(f)) return value({ ...t, test: null, there: t.test }, env); return value({ ...t, test: null }, ALONG.includes(f) ? env : AGG.includes(f) ? ownRows(t.test, env) : kept(t.test, env)) }
   if (AGG.includes(f) && !(args.length > 1 && (f === 'min' || f === 'max'))) { if (env.row) throw new Unclear(`${f}() of a single row`); return total(f, args, env, t.there) }
@@ -205,8 +206,9 @@ function total(f, args, env, there) {
 export function addsUp(t) { if (t.group) return addsUp(t.group); if (t.of) return addsUp(t.of); if (t.f === 'sum' || t.f === 'count') return true; if (AGG.includes(t.f)) return false; if (t.f) return null
   if (t.op === '/' || t.op === '*') { const n = [t.a, t.b].map(hasTotal); if (n[0] && n[1] || t.op === '/' && n[1]) return false; return n[0] ? addsUp(t.a) : n[1] ? addsUp(t.b) : null } if (t.op === '+' || t.op === '-') { const l = [t.a, t.b].filter(hasTotal).map(addsUp); return l.includes(false) ? false : null } return null }
 
-/** Rows that a total of several columns leaves out, since one of them is missing there and another isn't. */
-export function holes(t, env, out = []) { if (!t || typeof t !== 'object') return out; if (t.f && ['sum', 'avg', 'median', 'sd', 'min', 'max', 'p10', 'p25', 'p75', 'p90'].includes(t.f) && t.args.length === 1 && !t.test && !manyOf(t.args[0], env)) { const l = names(t.args[0]).filter((n, i, a) => a.findIndex(q => low(q.name) === low(n.name)) === i); if (l.length > 1 && t.args[0].op && env.rows.length) { const n = env.rows.filter(r => { const c = l.map(q => empty(cell(q, r, env))); return c.includes(true) && c.includes(false) }).length; if (n) out.push(n) } return out }
+/** Rows that a total of several columns leaves out, since one of them is missing there and another isn't. A change takes only its first and its last step. */
+export function holes(t, env, out = []) { if (!t || typeof t !== 'object') return out; const step = t.f === 'change' ? t : t.of?.f === 'change' ? t.of : null; if (step) { try { const { of, ends } = steps(step, env, t.test); ends.forEach(test => holes({ of, test }, env, out)) } catch (e) { if (!(e instanceof Refuse)) throw e } return out }
+  if (t.f && ['sum', 'avg', 'median', 'sd', 'min', 'max', 'p10', 'p25', 'p75', 'p90'].includes(t.f) && t.args.length === 1 && !t.test && !manyOf(t.args[0], env)) { const l = names(t.args[0]).filter((n, i, a) => a.findIndex(q => low(q.name) === low(n.name)) === i); if (l.length > 1 && t.args[0].op && env.rows.length) { const n = env.rows.filter(r => { const c = l.map(q => empty(cell(q, r, env))); return c.includes(true) && c.includes(false) }).length; if (n) out.push(n) } return out }
   if (t.test && (t.f || hasTotal(t.of))) { if (manyOf(t.test, env)) return out; try { return holes(t.f ? { ...t, test: null } : t.of, env.about ? ownRows(t.test, env) : kept(t.test, env), out) } catch (e) { if (e instanceof Refuse) return out; throw e } } if (t.of || t.test) return out; for (const k of ['a', 'b', 'group']) holes(t[k], env, out); t.args?.forEach(a => holes(a, env, out)); return out }
 
 /** What the text comes to over these rows: every value it may have where a sum of nothing may be 0 or nothing. */

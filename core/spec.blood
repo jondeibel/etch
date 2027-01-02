@@ -79,6 +79,8 @@ namespace core
     pub wind: Option<Wind> = .None
     /// `nokey` leaves out the lines that say how to read a made-up shape, which are kept in `teach`.
     pub no_key: bool = false
+    /// `line steps`: a value stays until the next one, so the line goes across and then up or down.
+    pub stairs: bool = false
     /// `vs=`: what amounts are measured from, and what came of it.
     pub vs: Option<Expr> = .None
     pub found: Vec<str> = []
@@ -530,12 +532,21 @@ priv fn call_name(s: str) -> str {
         "normalize" => "norm"
         "q1" => "p25"
         "q3" => "p75"
+        "correlation" => "corr"
+        "cor" => "corr"
+        "moving_average" => "smooth"
+        "rolling_mean" => "smooth"
+        "rolling_avg" => "smooth"
+        "ci95" => "ci"
+        "duplicated" => "repeated"
+        "duplicate" => "repeated"
+        "is_duplicate" => "repeated"
         _ => w
     }
 }
 
 pub fn call_names() -> Vec<str> {
-    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "trend", "season", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "name", "time", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "under", "above", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick", "once"]
+    ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "share", "cum", "rank", "norm", "change", "smooth", "fit", "trend", "density", "season", "bin", "log", "year", "quarter", "month", "week", "weekday", "day", "hour", "date", "name", "time", "abs", "round", "sqrt", "if", "at", "degree", "into", "out", "hops", "under", "above", "folder", "with", "sin", "cos", "tan", "asin", "acos", "atan", "exp", "ln", "pow", "floor", "ceil", "mod", "sign", "mix", "rand", "prev", "next", "pick", "rolling", "corr", "gap", "ci", "ci_low", "ci_high", "once", "repeated"]
 }
 
 /// Whether a brace opened after `from` is still open at `to` and is closed later on, with a formula in it.
@@ -579,6 +590,7 @@ priv fn in_braces(given: str, odd: [str]) -> Expr fails { Fault } {
     let f = Feed { toks: move toks, i: 0, odd: odd.to_vec() }
     let e = any_of(mut f)?
     if !f.done() { fail .Say { text: "`{$s}` holds more than one value; a name of several words goes in backticks, as in `{max(`Unit price`)}`" } }
+    if ends_of_range(e) is .Some(q) { return in_text(q.0, q.1) }
     e
 }
 /// `sum(v) where year=2025 - sum(v) where year=2024`: a test behind each figure belongs to that figure. Read so only where it can mean nothing else: one sign with a total behind it between two tests, and no sum in the last test, but for the `-1` that ends a change.
@@ -618,6 +630,8 @@ priv fn tests_apart(toks: [Tok]) -> Option<Vec<Tok>> {
     if end == all { out.push(sym(")")) }
     .Some(out)
 }
+/// "3 to 9"
+priv fn in_text(a: Expr, b: Expr) -> Expr { .Two { op: .Add, a: Box.new(.Two { op: .Add, a: Box.new(a.clone()), b: Box.new(Expr.Words(" to ")) }), b: Box.new(b.clone()) } }
 /// `{median(price) where kind=Tea}`: the figure over some of the rows.
 priv fn only_where(given: str, odd: [str]) -> Expr fails { Fault } {
     let s = given.clone()
@@ -715,7 +729,7 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
         .Word => {
             if !f.is_sym("(") { return .Name(s) }
             let name = call_name(s)
-            if !call_names().contains(name) && name != "named" {
+            if !call_names().contains(name) && percentile_of(name).is_none() && !one_of(name, ["percentile", "quantile"]) && name != "named" {
                 fail .Say { text: "no function `$s`. ${nearest(name, call_names())}Functions: ${std.text.join(call_names(), " ")}" }
             }
             f.i += 1
@@ -745,6 +759,11 @@ priv fn atom(mut f: Feed) -> Expr fails { Fault } {
             if name == "if" { return choice(args) }
             // Each `rand()` on a line throws its own dice, and the same ones every time the picture is drawn.
             if name == "rand" && args.len() == 0 { return .Call { f: "dice", args: [.Num((f.i + f.toks.len() * 131).to_f64())] } }
+            // `percentile(wait,95)` and `quantile(wait,.95)` are `p95(wait)`.
+            if one_of(name, ["percentile", "quantile"]) {
+                if args.len() == 2 { if plain_num(args[1]) is .Some(k) { let p = std.f64.round(if name == "quantile" && k < 1.0 { k * 100.0 } else { k }); if p >= 1.0 && p <= 99.0 && (std.f64.abs(p - k) < 1e-9 || std.f64.abs(p - k * 100.0) < 1e-9) { return .Call { f: "p${plain(p)}", args: [args[0].clone()] } } } }
+                fail .Say { text: "a percentile is written with its number, 1 to 99: `p95(sales)`" }
+            }
             // `bin(time,6 hours)` is one width in two words.
             if name == "bin" && args.len() == 3 { if args[1] is .Num(many) { if args[2] is .Name(unit) { args = [args[0].clone(), Expr.Quote("${plain(many)} $unit")] } } }
             .Call { f: name, args }
@@ -1035,7 +1054,7 @@ priv fn recipe(w: str) -> str {
 }
 
 priv fn words() -> Vec<str> {
-    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "note", "canvas", "sharp", "nokey", "bold", "moving", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "shine", "shadow", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
+    ["dot", "bar", "line", "area", "box", "cell", "arrow", "text", "rule", "path", "note", "canvas", "sharp", "nokey", "steps", "bold", "moving", "style", "outline", "soft", "hatch", "glow", "sketch", "dash", "shine", "shadow", "pack", "layers", "web", "tree", "ring", "grid", "map", "swarm", "polar", "spiral", "rail", "stack", "group", "fill", "center", "mirror", "down", "across", "free", "where", "top", "x", "y", "color", "size", "label", "by", "sort", "in", "each", "focus", "from", "to", "play"]
 }
 
 /// What `vs=` names: a value, a number or an amount.
@@ -1045,6 +1064,7 @@ priv fn measured_by(mut f: Feed) -> Expr fails { Fault } {
     c.vals[0].clone()
 }
 
+priv fn ends_of_range(e: Expr) -> Option<(Expr, Expr)> { if e is .Call { f, args } { if f == "ci" && args.len() == 1 { return .Some((.Call { f: "ci_low", args: args.clone() }, .Call { f: "ci_high", args: args.clone() })) } }; .None }
 priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
     let vals: Vec<Expr> = []
     let to: Option<Expr> = .None
@@ -1063,6 +1083,8 @@ priv fn chan(mut f: Feed, key: Key) -> Chan fails { Fault } {
     while f.eat(",") || (wrapped && !f.is_sym("]") && !f.done()) { vals.push(plus(mut f)?) }
     if wrapped { f.eat("]") }
     if key == .Sort && f.eat("desc") { down = true }
+    // `x=ci(avg(rent))` runs from one end of the range to the other.
+    if vals.len() == 1 && to.is_none() { if ends_of_range(vals[0]) is .Some(q) { if key == .Label || key == .Tip { vals = [in_text(q.0, q.1)] } else { vals = [q.0.clone()]; to = .Some(q.1.clone()) } } }
     Chan { key, vals, to, down }
 }
 
@@ -1345,6 +1367,7 @@ priv fn layer(mut f: Feed, at: u64, depth: u64, sets: [str], names: [str], loose
             "canvas" => { l.bare = true }
             "sharp" => { l.sharp = true }
             "nokey" => { l.no_key = true }
+            "steps" | "step" | "stepped" => { if l.mark == .Line { l.stairs = true } else { hit = false } }
             "moving" => { l.moving = true }
             "bold" => { l.bold = true }
             _ => { hit = false }

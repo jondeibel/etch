@@ -1,0 +1,426 @@
+/// Ranges around averages, and differences between groups with other columns held equal.
+namespace core
+
+priv struct Fitted { priv b: Vec<f64>, priv se: Vec<f64> }
+
+/// Least squares on columns of numbers. The ranges hold where the scatter isn't the same everywhere. None when two columns say the same.
+priv fn least_squares(xs: [Vec<f64>], ys: [f64]) -> Option<Fitted> {
+    let (n, k) = (ys.len(), xs.len())
+    if k == 0 || n < k + 3 { return .None }
+    let a: Vec<f64> = Vec.filled(k * k, 0.0)
+    for i in 0..k { for j in 0..i + 1 { let s: f64 = 0.0; for r in 0..n { s += xs[i][r] * xs[j][r] }; a[i * k + j] = s; a[j * k + i] = s } }
+    let p = inverse(a, k)?
+    let side: Vec<f64> = [{ let s: f64 = 0.0; for r in 0..n { s += xs[i][r] * ys[r] }; s } for i in 0..k]
+    let b: Vec<f64> = [{ let s: f64 = 0.0; for j in 0..k { s += p[i * k + j] * side[j] }; s } for i in 0..k]
+    let m: Vec<f64> = Vec.filled(k * k, 0.0)
+    for r in 0..n {
+        let e = ys[r]
+        for i in 0..k { e -= b[i] * xs[i][r] }
+        for i in 0..k { for j in 0..k { m[i * k + j] += e * e * xs[i][r] * xs[j][r] } }
+    }
+    let more = n.to_f64() / (n - k).to_f64()
+    let se: Vec<f64> = Vec.filled(k, 0.0)
+    for i in 0..k {
+        let s: f64 = 0.0
+        for u in 0..k { for w in 0..k { s += p[i * k + u] * m[u * k + w] * p[w * k + i] } }
+        se[i] = std.f64.sqrt(std.f64.max(s * more, 0.0))
+    }
+    .Some(Fitted { b, se })
+}
+
+priv fn inverse(given: [f64], k: u64) -> Option<Vec<f64>> {
+    let a = given.to_vec()
+    let out: Vec<f64> = Vec.filled(k * k, 0.0)
+    for i in 0..k { out[i * k + i] = 1.0 }
+    let size: Vec<f64> = [std.f64.abs(given[i * k + i]) for i in 0..k]
+    for i in 0..k {
+        let top = i
+        for r in i + 1..k { if std.f64.abs(a[r * k + i]) > std.f64.abs(a[top * k + i]) { top = r } }
+        if std.f64.abs(a[top * k + i]) <= size[i] * 1e-9 { return .None }
+        if top != i { for c in 0..k { let u = a[i * k + c]; a[i * k + c] = a[top * k + c]; a[top * k + c] = u; let w = out[i * k + c]; out[i * k + c] = out[top * k + c]; out[top * k + c] = w } }
+        let d = a[i * k + i]
+        for c in 0..k { a[i * k + c] = a[i * k + c] / d; out[i * k + c] = out[i * k + c] / d }
+        for r in 0..k { if r != i { let f = a[r * k + i]; if f != 0.0 { for c in 0..k { a[r * k + c] = a[r * k + c] - f * a[i * k + c]; out[r * k + c] = out[r * k + c] - f * out[i * k + c] } } } }
+    }
+    .Some(out)
+}
+
+/// The rates `exp(b·x)` that fit amounts of zero or more, so that a group's share of another is that of their averages, and its range holds however the scatter looks.
+priv fn rates(xs: [Vec<f64>], ys: [f64]) -> Option<Fitted> {
+    let (n, k) = (ys.len(), xs.len())
+    let m = mean_of(ys)
+    if k == 0 || n < k + 3 || !(m > 0.0) { return .None }
+    let b: Vec<f64> = Vec.filled(k, 0.0)
+    b[0] = std.f64.ln(m)
+    let (p, mu) = (Vec.new<f64>(), Vec.filled(n, m))
+    let near = false
+    for turn in 0..60 {
+        let a: Vec<f64> = Vec.filled(k * k, 0.0)
+        for i in 0..k { for j in 0..i + 1 { let s: f64 = 0.0; for r in 0..n { s += mu[r] * xs[i][r] * xs[j][r] }; a[i * k + j] = s; a[j * k + i] = s } }
+        p = inverse(a, k)?
+        if near { break }
+        let off: Vec<f64> = [{ let s: f64 = 0.0; for r in 0..n { s += (ys[r] - mu[r]) * xs[i][r] }; s } for i in 0..k]
+        let far: f64 = 0.0
+        let go: Vec<f64> = [{ let s: f64 = 0.0; for j in 0..k { s += p[i * k + j] * off[j] }; s } for i in 0..k]
+        for g in go { far = std.f64.max(far, std.f64.abs(g)) }
+        // No step goes further than the number e, so that a far first guess can't run away.
+        let less = if far > 1.0 { 1.0 / far } else { 1.0 }
+        for i in 0..k { b[i] += go[i] * less }
+        mu = [{ let s: f64 = 0.0; for i in 0..k { s += b[i] * xs[i][r] }; std.f64.exp(s) } for r in 0..n]
+        near = far < 1e-10
+        if turn == 58 && !near { return .None }
+    }
+    let q: Vec<f64> = Vec.filled(k * k, 0.0)
+    for r in 0..n { let e = ys[r] - mu[r]; for i in 0..k { for j in 0..k { q[i * k + j] += e * e * xs[i][r] * xs[j][r] } } }
+    let more = n.to_f64() / (n - k).to_f64()
+    .Some(Fitted { se: [{ let s: f64 = 0.0; for u in 0..k { for w in 0..k { s += p[i * k + u] * q[u * k + w] * p[w * k + i] } }; std.f64.sqrt(std.f64.max(s * more, 0.0)) } for i in 0..k], b })
+}
+
+/// How many standard errors to each side hold 95%.
+priv fn errors_wide(free: f64) -> f64 {
+    let known: [f64] = [12.706205, 4.3026527, 3.1824463, 2.7764451, 2.5705818, 2.4469119, 2.3646243, 2.3060041, 2.2621572, 2.2281389, 2.2009852, 2.1788128, 2.1603687, 2.1447867, 2.1314495, 2.1199053, 2.1098156, 2.100922, 2.0930241, 2.0859634]
+    let f = std.f64.max(free, 1.0)
+    if f <= 20.0 { return known[f.to_u64() - 1] }
+    1.959963985 + 2.3722712 / f + 2.8224986 / (f * f) + 2.5558497 / (f * f * f) + 1.589534 / (f * f * f * f)
+}
+
+/// The two ends of the 95% range of an average, or of the share of rows that meet a test.
+priv fn mean_range(l: [f64], share: bool) -> (f64, f64) {
+    let n = l.len().to_f64()
+    if n < 2.0 { return (std.f64.NAN, std.f64.NAN) }
+    let m = mean_of(l)
+    if share {
+        let z: f64 = 1.96
+        let mid = (m + z * z / (2.0 * n)) / (1.0 + z * z / n)
+        let off = z * std.f64.sqrt(m * (1.0 - m) / n + z * z / (4.0 * n * n)) / (1.0 + z * z / n)
+        return (std.f64.max(mid - off, 0.0), std.f64.min(mid + off, 1.0))
+    }
+    let off = errors_wide(n - 1.0) * reduce_one("sd", l.to_vec()) / std.f64.sqrt(n)
+    (m - off, m + off)
+}
+
+/// The two ends of the 95% range of a median: two of the values, as many places from the lowest as from the highest. Fewer than that many lie below the median in less than one of 40 tables.
+priv fn median_range(l: [f64]) -> (f64, f64) {
+    let n = l.len()
+    if n < 6 { return (std.f64.NAN, std.f64.NAN) }
+    let s = l.to_vec()
+    s.sort_by({ a, b => order(a, b) })
+    let (k, sum): (u64, f64) = (0, 0.0)
+    // The logarithm of how likely it is that k of n tosses of a coin show heads.
+    let odds = (0.0 - n.to_f64()) * std.f64.ln(2.0)
+    while k < n / 2 {
+        sum += std.f64.exp(odds)
+        if sum >= 0.025 { break }
+        odds += std.f64.ln((n - k).to_f64() / (k + 1).to_f64())
+        k += 1
+    }
+    (s[std.num.max(k, 1) - 1], s[n - std.num.max(k, 1)])
+}
+
+/// How far the groups of a measure lie from one of them. `rows` is how many of the data it rests on.
+priv struct Apart { priv at: Vec<f64>, priv low: Vec<f64>, priv high: Vec<f64>, priv percent: bool, priv rows: u64 }
+
+/// `group` says for each value which of `n` groups it is in, or NONE. With columns in `beside` the groups are compared as if those were equal.
+/// Amounts of zero or more are compared in percent, all others and what is a `share` itself in their own unit.
+priv fn far_from(v: [f64], group: [u32], n: u64, base: u32, beside: [Vals], share: bool) -> Option<Apart> {
+    let use: Vec<u64> = [i for i in 0..v.len() if std.f64.is_finite(v[i]) && group[i] != NONE && beside.all({ q => std.f64.is_finite(q.nums[i]) && !(q.kind == .Text && q.levels[q.nums[i].to_u64()].trim() == "") })]
+    if use.len() < 4 { return .None }
+    let percent = !share && use.all({ i => v[i] >= 0.0 }) && use.any({ i => group[i] == base && v[i] > 0.0 })
+    let have: Vec<u64> = Vec.filled(n, 0)
+    for i in use { have[group[i].to_u64()] += 1 }
+    let b0 = base.to_u64()
+    if have[b0] < 2 { return .None }
+    let out = Apart { at: Vec.filled(n, std.f64.NAN), low: Vec.filled(n, std.f64.NAN), high: Vec.filled(n, std.f64.NAN), percent, rows: use.len() }
+    if beside.len() == 0 {
+        let lists: Vec<Vec<f64>> = Vec.from_fn(n, { _ => Vec.new<f64>() })
+        for i in use { lists[group[i].to_u64()].push(v[i]) }
+        let m0 = mean_of(lists[b0])
+        let e0 = reduce_one("sd", lists[b0].clone()) / std.f64.sqrt(have[b0].to_f64())
+        for g in 0..n {
+            if g == b0 || have[g] < 2 { continue }
+            let m = mean_of(lists[g])
+            let e = reduce_one("sd", lists[g].clone()) / std.f64.sqrt(have[g].to_f64())
+            let t = errors_wide(std.num.min(have[g], have[b0]).to_f64() - 1.0)
+            if percent && m == 0.0 { out.at[g] = -100.0; continue }
+            if percent {
+                let off = t * std.f64.sqrt(e * e / (m * m) + e0 * e0 / (m0 * m0))
+                out.at[g] = (m / m0 - 1.0) * 100.0
+                out.low[g] = (m / m0 * std.f64.exp(0.0 - off) - 1.0) * 100.0
+                out.high[g] = (m / m0 * std.f64.exp(off) - 1.0) * 100.0
+            } else {
+                let off = t * std.f64.sqrt(e * e + e0 * e0)
+                out.at[g] = m - m0
+                out.low[g] = m - m0 - off
+                out.high[g] = m - m0 + off
+            }
+        }
+        return .Some(out)
+    }
+    // Where nothing but zeros stand there is no rate to fit.
+    if percent {
+        for g in 0..n { if have[g] >= 2 && use.all({ i => group[i].to_u64() != g || v[i] == 0.0 }) { out.at[g] = -100.0; have[g] = 0 } }
+        use = [i for i in use if have[group[i].to_u64()] > 0]
+        for q in beside { if q.kind == .Text { let some: Set<u64> = Set.new(); for i in use { if v[i] > 0.0 { some.insert(q.nums[i].to_u64()) } }; use = [i for i in use if some.contains(q.nums[i].to_u64())] } }
+        if use.len() < 4 { return .None }
+    }
+    let xs: Vec<Vec<f64>> = [Vec.filled(use.len(), 1.0)]
+    let who: Vec<u64> = []
+    for g in 0..n { if g != b0 && have[g] >= 2 { who.push(g); xs.push([if group[i].to_u64() == g { 1.0 } else { 0.0 } for i in use]) } }
+    // Groups of a single row are left out with their row.
+    let first_beside = xs.len()
+    for q in beside {
+        if q.kind == .Text {
+            let seen: Map<u64, u64> = Map.new()
+            for i in use { let k = q.nums[i].to_u64(); seen.insert(k, (seen.lookup(k) ?? 0) + 1) }
+            let ks: Vec<u64> = [k.0 for k in seen.entries()]
+            ks.sort_by({ a, b => a.cmp(b) })
+            if ks.len() > 40 { return .None }
+            for k in 1..ks.len() { xs.push([if q.nums[i].to_u64() == ks[k] { 1.0 } else { 0.0 } for i in use]) }
+        } else {
+            let own: Vec<f64> = [q.nums[i] for i in use]
+            let (lo, hi) = range_of(own)
+            if !(hi > lo) { continue }
+            // What spans several times itself works by its ratio, such as an area; a year of building doesn't.
+            if percent && lo > 0.0 && hi / lo > 3.0 { own = [std.f64.ln(x) for x in own] }
+            let m = mean_of(own)
+            let wide: f64 = 0.0
+            for x in own { wide = std.f64.max(wide, std.f64.abs(x - m)) }
+            xs.push([(x - m) / wide for x in own])
+        }
+    }
+    let _ = first_beside
+    let lone = [i for i in 0..use.len() if have[group[use[i]].to_u64()] >= 2]
+    let ys: Vec<f64> = [v[use[i]] for i in lone]
+    if lone.len() < use.len() { xs = [[c[i] for i in lone] for c in xs] }
+    let f = if percent { rates(xs, ys)? } else { least_squares(xs, ys)? }
+    let t = errors_wide((lone.len() - xs.len()).to_f64())
+    for k in 0..who.len() {
+        let (b, e) = (f.b[k + 1], f.se[k + 1] * t)
+        out.at[who[k]] = as_percent(b, percent)
+        out.low[who[k]] = as_percent(b - e, percent)
+        out.high[who[k]] = as_percent(b + e, percent)
+    }
+    out.rows = lone.len()
+    .Some(out)
+}
+
+priv fn as_percent(x: f64, so: bool) -> f64 { if so { (std.f64.exp(x) - 1.0) * 100.0 } else { x } }
+
+/// `p95`: the value that 95% lie below.
+priv fn percentile_of(f: str) -> Option<f64> {
+    if f.len() < 2 || f.len() > 3 || f.byte(0) != 112 { return .None }
+    for i in 1..f.len() { if !digit(f.byte(i)) { return .None } }
+    let k = std.num.parse_f64(f[1..f.len()]) ?? 0.0
+    if k > 0.0 { .Some(k / 100.0) } else { .None }
+}
+
+priv fn nth_word(k: i64) -> str { "$k${if k % 100 >= 11 && k % 100 <= 13 { "th" } else { match k % 10 { 1 => "st", 2 => "nd", 3 => "rd", _ => "th" } }}" }
+/// `lowest` for `min`, in front of an "of 7 in a row".
+priv fn how_word(f: str) -> str { match f { "min" => "lowest", "max" => "highest", "sum" => "total", "sd" => "spread", "avg" => "average", "median" => "median", "first" => "first", "last" => "last", "count" => "number", "unique" => "different ones", _ => if percentile_of(f) is .Some(q) { "${nth_word(std.f64.round(q * 100.0).to_i64())} percentile" } else { f.clone() } } }
+
+/// `repeated()` is true for a row that stands above word for word already, so `where not repeated()` counts each once. `repeated(home)` looks at that column alone.
+priv fn repeated(d: data.Data, sc: Scope, args: [Expr]) -> Vals fails { Fault } {
+    // Above is above in the file, whatever a filter keeps.
+    let n = d.sets[sc.set].rows
+    let all = Scope { set: sc.set, items: Items { row: Vec.from_fn(n, { i => i.to_u32() }), fld: Vec.filled(n, 0) }, fields: [] }
+    let cols: Vec<Vals> = []
+    if args.len() == 0 { for c in d.sets[sc.set].cols { if column(d, all, c.name) is .Some(v) { cols.push(v) } } } else { for a in args { cols.push(eval(d, all, a, .None, Run { part: [], ord: [] })?) } }
+    let seen: Set<str> = Set.new()
+    let met: Vec<f64> = []
+    for i in 0..n {
+        let key: str = ""
+        for c in cols { key.push(if c.kind == .Text { "${c.levels[c.nums[i].to_u64()]}\u{1}" } else { "${c.nums[i]}\u{1}" }) }
+        met.push(if seen.insert(key) { 0.0 } else { 1.0 })
+    }
+    Vals { kind: .Flag, nums: [met[k.to_u64()] for k in sc.items.row], levels: [], title: "repeated", adds: false }
+}
+
+/// `corr(cost,sales)`: how closely two columns go together in each group.
+priv fn corr(d: data.Data, sc: Scope, args: [Expr], gs: Groups) -> Vals fails { Fault } {
+    if args.len() != 2 { fail .Say { text: "`corr()` takes two columns: `corr(price,sales)`" } }
+    let a = as_turns(eval(d, sc, args[0], .None, Run { part: [], ord: [] })?)
+    let b = as_turns(eval(d, sc, args[1], .None, Run { part: [], ord: [] })?)
+    if a.kind == .Text || b.kind == .Text { fail .Say { text: "`corr()` needs two columns of numbers, and ${if a.kind == .Text { a.title } else { b.title }} is text" } }
+    let at: Vec<Vec<u64>> = Vec.from_fn(gs.first.len(), { _ => Vec.new<u64>() })
+    for i in 0..a.nums.len() { if std.f64.is_finite(a.nums[i]) && std.f64.is_finite(b.nums[i]) { at[gs.of[i].to_u64()].push(i) } }
+    let v = numbers([if l.len() < 3 { std.f64.NAN } else { correlation([a.nums[i] for i in l], [b.nums[i] for i in l]) } for l in at], "Correlation of ${soft(a.title)} and ${soft(b.title)}")
+    v.adds = false
+    v
+}
+
+/// Hours, weekdays and months as the numbers they stand for, so that they can go together with an amount.
+priv fn as_turns(v: Vals) -> Vals { if v.kind == .Text && v.ordered && v.levels.len() > 2 { numbers(v.nums.clone(), v.title) } else { v.clone() } }
+
+/// `ci_low(avg(rent))` and `ci_high(…)`: the ends of the 95% range. Between them they are `x=ci(avg(rent))`.
+priv fn ci_end(d: data.Data, sc: Scope, e: Expr, gs: Groups, high: bool) -> Vals fails { Fault } {
+    let one: Vec<Expr> = [e.clone()]
+    let (f, args) = match e { .Call { f, args } => if one_of(f, ["avg", "median", "gap"]) { (f.clone(), args.clone()) } else { if has_agg(e) { fail .Say { text: "`ci()` is the 95% range of an average, a median or a `gap()`: `x=ci(avg(sales))`, `x=ci(gap(sales,Fern))`" } }; ("avg", one.clone()) }, _ => ("avg", one.clone()) }
+    if f == "gap" { let v = gap(d, sc, args, gs, if high { 2 } else { 1 })?; return v }
+    if args.len() != 1 { fail .Say { text: "`ci($f())` needs a column: `ci($f(sales))`" } }
+    let r = call(d, sc, f, args.clone(), .Some(gs), Run { part: [], ord: [] })?
+    let v = eval(d, sc, args[0], .None, Run { part: [], ord: [] })?
+    let lists: Vec<Vec<f64>> = Vec.from_fn(gs.first.len(), { _ => Vec.new<f64>() })
+    for i in 0..v.nums.len() { if std.f64.is_finite(v.nums[i]) { lists[gs.of[i].to_u64()].push(v.nums[i]) } }
+    r.nums = [{ let q = if f == "median" { median_range(l) } else { mean_range(l, v.kind == .Flag) }; if high { q.1 } else { q.0 } } for l in lists]
+    r.title = "${r.title}, 95% range"
+    r.adds = false
+    r
+}
+
+/// `gap(rent,Old Town,size,floor)`: how far each group lies from that one, in percent where the amounts are above zero, with the other columns held equal.
+/// `side` 1 and 2 are the ends of its 95% range.
+priv fn gap(d: data.Data, sc: Scope, args: [Expr], gs: Groups, side: u64) -> Vals fails { Fault } {
+    let none = Run { part: [], ord: [] }
+    // `gap(late=yes,Harbour,size)`: what follows the first name goes with the call, and not with `late=yes`.
+    if args.len() > 0 { if one_of_several(args[0]) is .Some(q) { let all = q.clone(); for a in args[1..args.len()] { all.push(a.clone()) }; return gap(d, sc, all, gs, side)? } }
+    if args.len() < 2 { fail .Say { text: "`gap(VALUE,BASE,OTHERS…)` is how far each group lies from the group BASE, with the columns OTHERS held equal: `bar y=shop x=gap(sales,Fern,price)`" } }
+    let v = eval(d, sc, args[0], .None, none)?
+    if v.kind == .Text { fail .Say { text: "`gap()` needs numbers, and ${v.title} is text" } }
+    // Of what is a share itself the distance is in points: 40% is 10 points above 30%.
+    let share = v.kind == .Flag || v.unit == .Percent
+    if v.kind == .Flag { v.nums = [x * 100.0 for x in v.nums] }
+    let what = if v.kind == .Flag { let t = in_words(args[0]); "Share of ${things(d.sets[sc.set])}${if t == "" { "" } else { " with $t" }}" } else { v.title.clone() }
+    let base = match args[1] { .Name(t) => t.clone(), .Quote(t) => t.clone(), .Num(x) => plain(x), _ => fail .Say { text: "`gap(VALUE,BASE,OTHERS…)` needs the name of the group to compare with, as in `gap(sales,Fern,price)`" } }
+    let beside: Vec<Vals> = []
+    for a in args[2..args.len()] { beside.push(eval(d, sc, a, .None, none)?) }
+    let taken: Vec<str> = [lower(expr_name(a)) for a in args[2..args.len()]]
+    let n = gs.first.len()
+    // What the things drawn are told apart by, and in which of it the base is.
+    let same: Vec<Vals> = []
+    let who: Option<Vals> = .None
+    let away = false
+    for c in d.sets[sc.set].cols {
+        let .Some(q) = column(d, sc, c.name) else { continue }
+        if q.kind != .Text && !(q.kind == .Num && distinct(q) <= 40) { continue }
+        let w = as_levels(q)
+        let holds = w.levels.any({ l => lower(l) == lower(base) })
+        let fixed = Vec.from_fn(w.nums.len(), { i => w.nums[i] == w.nums[gs.first[gs.of[i].to_u64()].to_u64()] || std.f64.is_nan(w.nums[i]) && std.f64.is_nan(w.nums[gs.first[gs.of[i].to_u64()].to_u64()]) }).all({ t => t })
+        if !fixed { if holds { away = true }; continue }
+        if holds && who.is_none() && distinct(w) > 1 { who = .Some(w); continue }
+        if !holds && c.kind == .Text && c.texts.any({ t => lower(t) == lower(base) }) { away = true }
+        if !taken.contains(lower(c.name)) { same.push(w) }
+    }
+    let .Some(f) = who else { fail .Say { text: if away { "`gap(…,$base,…)` compares the names on the picture with `$base`, and `$base` isn't among its rows; leave it in, as in `bar y=COLUMN x=gap(…)` with no `where` against it" } else { "nothing here is called `$base`; `gap(VALUE,BASE,OTHERS…)` compares each name on the picture with BASE, one of these names" } } }
+    let k0: u64 = 0
+    for k in 0..f.levels.len() { if lower(f.levels[k]) == lower(base) { k0 = k } }
+    // Within each town and year, when those tell the things apart as well.
+    let layer: Vec<u32> = Vec.filled(v.nums.len(), 0)
+    for q in same {
+        let of: Map<u64, f64> = Map.new()
+        let free = false
+        for i in 0..q.nums.len() { if std.f64.is_finite(f.nums[i]) { let k = f.nums[i].to_u64(); if of.lookup(k) is .Some(x) { if x != q.nums[i] { free = true } } else { of.insert(k, q.nums[i]) } } }
+        if free { split(mut layer, q) }
+    }
+    let out: Vec<f64> = Vec.filled(n, std.f64.NAN)
+    let most: u32 = 0
+    for k in layer { most = std.num.max(most, k) }
+    let percent = true
+    for k in 0..most.to_u64() + 1 {
+        let ids: Vec<u64> = [i for i in 0..layer.len() if layer[i].to_u64() == k]
+        if ids.len() == 0 { continue }
+        let part: Vec<Vals> = [{ let q = b.clone(); q.nums = [b.nums[i] for i in ids]; q } for b in beside]
+        let which: Vec<u32> = [if std.f64.is_finite(f.nums[i]) { f.nums[i].to_u32() } else { NONE } for i in ids]
+        let .Some(a) = far_from([v.nums[i] for i in ids], which, f.levels.len(), k0.to_u32(), part, share) else { continue }
+        percent = percent && a.percent
+        let l = if side == 1 { a.low.clone() } else { if side == 2 { a.high.clone() } else { a.at.clone() } }
+        for j in 0..ids.len() { if which[j] != NONE { out[gs.of[ids[j]].to_u64()] = l[which[j].to_u64()] } }
+    }
+    if !out.any({ x => std.f64.is_finite(x) }) { fail .Say { text: "`gap()` can't tell the groups apart here: each needs several rows, and ${if beside.len() > 0 { "the columns held equal mustn't say the same as the names" } else { "`$base` needs some too" }}" } }
+    // The one the others are compared with is no distance from itself.
+    if side == 0 { for i in 0..f.nums.len() { if f.nums[i] == k0.to_f64() { out[gs.of[i].to_u64()] = 0.0 } } }
+    let r = numbers(out, "$what against $base${if share { " (points)" } else { "" }}${if beside.len() > 0 { " at equal ${in_list([soft(q.title) for q in beside])}" } else { "" }}${if side > 0 { ", 95% range" } else { "" }}")
+    r.unit = if percent { .Percent } else { if share { .Plain } else { v.unit } }
+    r.signed = true
+    r.adds = false
+    r
+}
+
+/// Each value with its neighbours, as many before it as after it, brought down to one. Nothing where they aren't all there.
+priv fn in_a_row(xs: [f64], n: u64, f: str) -> Vec<f64> {
+    let out: Vec<f64> = Vec.filled(xs.len(), std.f64.NAN)
+    if xs.len() < n { return out }
+    for a in 0..xs.len() - n + 1 {
+        let l: Vec<f64> = [x for x in xs[a..a + n] if std.f64.is_finite(x)]
+        if l.len() * 2 >= n && l.len() == n { out[a + n / 2] = reduce_one(f, l) }
+    }
+    out
+}
+
+/// `rolling(p90(wait),7)`: any total over so many values in a row along the picture.
+priv fn rolling(d: data.Data, sc: Scope, args: [Expr], g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
+    let count = if args.len() == 2 { plain_num(args[1]) } else { Option<f64>.None }
+    let .Some(k) = count else { fail .Say { text: "`rolling()` takes what to work out and over how many in a row: `y=rolling(median(sales),7)`" } }
+    if k < 2.0 || k != std.f64.floor(k) { fail .Say { text: "`rolling(…,${number(k)})` goes over that many values in a row, so it takes a whole number from 2" } }
+    let (f, inner) = match args[0] { .Call { f, args: q } => if is_agg(f) && !is_maths(f, q.len()) && !one_of(f, ["corr", "gap", "ci_low", "ci_high", "season"]) { (f.clone(), if q.len() == 1 { q[0].clone() } else { args[0].clone() }) } else { ("avg", args[0].clone()) }, _ => ("avg", args[0].clone()) }
+    // Several rows at one place are brought down to one first, and the lowest of the lowest is the lowest.
+    let each = if g.is_none() || has_agg(inner) { inner.clone() } else { Expr.Call { f: if one_of(f, ["sum", "min", "max", "count"]) { f.clone() } else { "avg" }, args: [inner.clone()] } }
+    let v = eval(d, sc, each, g, run)?
+    if v.kind == .Text { fail .Say { text: "`rolling()` needs numbers, and ${v.title} is text" } }
+    if v.base != "" && !has_agg(inner) { v.title = v.base.clone() }
+    v.nums = within_own(d, sc, args[0], g, run, v.nums)?
+    let w = window("smooth", v, Run { span: k.to_u64(), how: if f == "avg" { "" } else { if f == "count" { "sum" } else { f.clone() } }, ..run.clone() })
+    if !w.nums.any({ z => std.f64.is_finite(z) }) && v.nums.any({ z => std.f64.is_finite(z) }) { fail .Say { text: "`rolling(…,${number(k)})` goes over ${number(k)} values in a row, and no line here has that many" } }
+    w
+}
+
+/// `y=density()`: how close together the values of x lie, as the part of them in a stretch of a round length. A histogram without its corners.
+priv fn density(d: data.Data, sc: Scope, args: [Expr], g: Option<view Groups>, run: Run) -> Vals fails { Fault } {
+    if g.is_some() { fail .Say { text: "`density()` goes over single rows, so nothing else here can be a total: `line x=sales y=density() color=shop`" } }
+    let given = if args.len() > 0 { plain_num(args[args.len() - 1]) } else { Option<f64>.None }
+    let v = if args.len() > (if given.is_some() { 1 } else { 0 }) { eval(d, sc, args[0], .None, Run { part: [], ord: [] })? } else { numbers(run.ord.clone(), "") }
+    if v.kind != .Num || v.nums.len() != sc.items.row.len() { fail .Say { text: "`density()` needs a column of numbers along the axis: `line x=sales y=density() color=shop`" } }
+    let all: Vec<f64> = [x for x in v.nums if std.f64.is_finite(x)]
+    if all.len() < 5 { fail .Say { text: "`density()` needs five values or more" } }
+    let (lo, hi) = range_of(all)
+    let wide = given ?? nice_step(lo, hi, 20.0)
+    if !(wide > 0.0) { fail .Say { text: "`density(${number(wide)})` counts within stretches of that length, so it takes a number above zero" } }
+    let out: Vec<f64> = Vec.filled(v.nums.len(), std.f64.NAN)
+    let lists: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..v.nums.len() { if std.f64.is_finite(v.nums[i]) { lists.push_entry(if run.part.len() == v.nums.len() { run.part[i] } else { 0 }, i) } }
+    for l in lists.values_view() {
+        let q = hump(Vec.from_fn(l.len(), { k => v.nums[l[k]] }))
+        for k in 0..l.len() { out[l[k]] = q[k] * wide * 100.0 }
+    }
+    let r = numbers(out, "Share of ${things(d.sets[sc.set])} per ${number(wide)}")
+    r.unit = .Percent
+    r.adds = false
+    r.dense = true
+    r
+}
+
+/// How many of the values lie at each of them for one unit of length, each spread out as a bell. Its width follows from how many there are and how far they lie apart.
+priv fn hump(l: Vec<f64>) -> Vec<f64> {
+    let n = l.len().to_f64()
+    let s = l.clone()
+    s.sort_by({ a, b => order(a, b) })
+    let mid = (quantile(s, 0.75) - quantile(s, 0.25)) / 1.34
+    let sd = reduce_one("sd", l.clone())
+    let h = 0.9 * (if mid > 0.0 { std.f64.min(sd, mid) } else { sd }) * std.f64.pow(n, -0.2)
+    if !(h > 0.0) { return Vec.filled(l.len(), std.f64.NAN) }
+    // Equal and very close values are taken together, so that a long file takes no longer than a short one.
+    let step = std.f64.max(h / 40.0, (s[s.len() - 1] - s[0]) / 4000.0)
+    let at: Vec<f64> = []
+    let many: Vec<f64> = []
+    for x in s { if at.len() > 0 && (if l.len() <= 2000 { x == at[at.len() - 1] } else { x - at[at.len() - 1] < step }) { many[many.len() - 1] += 1.0 } else { at.push(x); many.push(1.0) } }
+    let high: Vec<f64> = [{ let t: f64 = 0.0; for k in 0..at.len() { let z = (x - at[k]) / h; if std.f64.abs(z) < 6.0 { t += many[k] * std.f64.exp(-0.5 * z * z) } }; t / (n * h * std.f64.sqrt(std.f64.TAU)) } for x in at]
+    [{ let (a, b) = (0u64, at.len()); while b - a > 1 { let m = (a + b) / 2; if at[m] <= x { a = m } else { b = m } }; high[a] } for x in l]
+}
+
+/// `late=yes,Harbour,size`, read as one test, taken apart into the test and the names behind it.
+priv fn one_of_several(e: Expr) -> Option<Vec<Expr>> {
+    let .Two { op, a, b } = e else { return .None }
+    let .Two { op: p, a: u, .. } = b.view() else { return .None }
+    if op != .Or || p != .Eq { return .None }
+    let first = a.view().to_owned()
+    let more: Vec<Expr> = []
+    if one_of_several(first) is .Some(l) { first = l[0].clone(); for q in l[1..l.len()] { more.push(q.clone()) } }
+    let .Two { op: q, a: v, .. } = first else { return .None }
+    if q != .Eq || expr_text(u.view()) != expr_text(v.view()) { return .None }
+    if b.view() is .Two { b: w, .. } { more.push(match w.view() { .Quote(t) => Expr.Name(t.clone()), _ => w.view().to_owned() }) }
+    let out: Vec<Expr> = [first.clone()]
+    for m in more { out.push(m.clone()) }
+    .Some(out)
+}
+
+/// "size, floor and age"
+priv fn in_list(l: [str]) -> str { if l.len() < 2 { return std.text.join(l.to_vec(), "") }; "${std.text.join(l[0..l.len() - 1].to_vec(), ", ")} and ${l[l.len() - 1]}" }

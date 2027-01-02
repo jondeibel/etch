@@ -22,6 +22,8 @@ const test = (name, run) => tests.push({ name, run })
 const open = []
 /** Answers the page until there is something new. */
 async function news(t) { for (;;) { const g = await t.serve(); if (!g.got || !g.got.same) return g } }
+/** Waits until the picture has stopped moving, with this name in it. New data glides in for up to a second and a half, and a busy computer draws the last of it later than that. */
+async function landed(t, name = '') { await t.wait(100); const now = `${QUIET}&&(${JSON.stringify(name)}===''||${NAMES}.includes(${JSON.stringify(name)}))`; try { await t.until('f.contentWindow.eval(' + JSON.stringify(now) + ')', name, 12000) } catch (e) { if (!/^Never happened/.test(e.message)) throw e } }
 /** A folder with two runs in it and a page that follows them. */
 async function start(name, spec, how = {}) {
   const d = `${home}/${name}`; mkdirSync(d, { recursive: true })
@@ -74,10 +76,10 @@ test('a new run joins in, and the others keep their colours', async () => {
   // The dot at a tip says which line it belongs to.
   const hue = `Object.fromEntries([...document.querySelectorAll('.heads g')].map(g=>[g.dataset.who.split('/')[2],g.style.color]))`
   appendFileSync(`${d}/a.jsonl`, rows(1, 21, 21)); appendFileSync(`${d}/b.jsonl`, rows(2, 13, 13))
-  await news(t); await t.wait(1800)
+  await news(t); await landed(t, 'a  ' + loss(1, 21).toFixed(4))
   const was = await t.in(hue)
   writeFileSync(`${d}/c.jsonl`, rows(5, 1, 3))
-  await news(t); await t.wait(1800)
+  await news(t); await landed(t, 'c  ' + loss(5, 3).toFixed(4))
   const is_now = await t.in(hue)
   is([is_now.a, is_now.b, Object.keys(is_now).sort()], [was.a, was.b, ['a', 'b', 'c']], 'colours')
   await end()
@@ -92,11 +94,11 @@ test('half a line waits for its end, and a file that starts over is read afresh'
   await t.in(`new Promise(d=>setTimeout(d,1700))`)
   appendFileSync(`${d}/a.jsonl`, row.slice(20))
   await news(t)
-  await t.in(`new Promise(d=>setTimeout(d,1700))`)
+  await landed(t, 'a  ' + loss(1, 21).toFixed(4))
   ok((await t.in(NAMES)).includes('a  ' + loss(1, 21).toFixed(4)), 'the whole line: ' + await t.in(NAMES))
   writeFileSync(`${d}/a.jsonl`, rows(1, 1, 3))
   await news(t)
-  await t.in(`new Promise(d=>setTimeout(d,1700))`)
+  await landed(t, 'a  ' + loss(1, 3).toFixed(4))
   ok((await t.in(NAMES)).includes('a  ' + loss(1, 3).toFixed(4)), 'started over: ' + await t.in(NAMES))
   await end()
 })
@@ -110,7 +112,7 @@ test('pause holds it still, going on catches up', async () => {
   appendFileSync(`${d}/a.jsonl`, rows(1, 21, 22)); await t.wait(1500)
   is(await t.eval('calls.length'), 0, 'asks nothing while paused')
   await t.hit('.live')
-  ok((await news(t)).got.wide, 'news'); await t.wait(1700)
+  ok((await news(t)).got.wide, 'news'); await landed(t, 'a  ' + loss(1, 22).toFixed(4))
   is([await t.in(STATE), (await t.in(NAMES))[0]], ['on', 'a  ' + loss(1, 22).toFixed(4)], 'caught up')
   await end()
 })
@@ -122,7 +124,7 @@ test('a file that goes away is said, and comes back by itself', async () => {
   is([await t.in(STATE), await t.in(CHIP)], ['lost', 'The data can’t be read right now'], 'said')
   ok(await t.in(`document.querySelectorAll('.stage path').length`) > 0, 'the picture stays')
   writeFileSync(`${d}/a.jsonl`, rows(1, 1, 22))
-  await t.serve(); await t.wait(1700)
+  await t.serve(); await landed(t)
   is([await t.in(STATE), (await t.in(NAMES)).length], ['on', 0], 'back')
   await end()
 })
@@ -136,7 +138,7 @@ test('the tab, a pinned line and a filter stay while the data moves on', async (
   await t.soon(() => t.in(PIN), p => p[0] && p[1].startsWith('a'), 'pinned')
   appendFileSync(`${d}/b.jsonl`, rows(2, 13, 16))
   await news(t)
-  await t.wait(1800)
+  await landed(t)
   is([await t.in(`document.querySelector('[role=tab][aria-selected=true]').textContent`), (await t.in(PIN))[0]], [tab, true], 'kept')
   await end()
 })

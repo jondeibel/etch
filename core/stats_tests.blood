@@ -1,0 +1,71 @@
+/// Percentiles, correlations, 95% ranges and like-for-like differences. The expected figures come from numpy, scipy and statsmodels, and not from Etch.
+namespace core
+
+priv const LETS: str = "town,size,floor,rent,late\nAsh,44,1,425,no\nBirch,30,1,427,no\nCedar,58,2,442,yes\nAsh,57,1,530,no\nBirch,22,3,410,no\nCedar,27,3,271,yes\nAsh,27,3,359,yes\nBirch,27,3,422,yes\nCedar,43,2,380,yes\nAsh,33,3,380,no\nBirch,39,3,475,yes\nCedar,29,3,247,no\nAsh,58,1,481,yes\nBirch,46,1,534,no\nCedar,46,3,370,no\nAsh,24,3,331,no\nBirch,26,1,444,no\nCedar,55,2,411,no\nAsh,32,1,391,yes\nBirch,54,3,601,no\nCedar,51,3,432,yes\nAsh,20,2,329,no\nBirch,38,3,507,yes\nCedar,41,1,411,yes\nAsh,38,3,395,no\nBirch,24,3,410,no\nCedar,48,3,405,no\nAsh,30,2,327,no\nBirch,34,1,421,no\nCedar,36,3,308,no\nAsh,31,3,364,no\nBirch,38,1,492,yes\nCedar,53,3,377,yes\nAsh,38,1,343,yes\nBirch,49,2,527,yes\nCedar,57,3,430,yes\n"
+/// Two lines of one price, and a row that stands there twice.
+priv const TWICE: str = "town,home,n\nAsh,A1,3\nAsh,A2,4\nAsh,A1,3\nBirch,B1,5\nBirch,B1,6\n"
+priv fn told(spec: str) -> str { reply(LETS, spec).check }
+
+test "a percentile is the value that so many of 100 lie below" {
+    assert told("bar y=town x=p95(rent)").contains("Ash 503.1 (12 rows), Birch 564.2 (12 rows), Cedar 436.5 (12 rows)")
+    for same in ["percentile(rent,95)", "quantile(rent,0.95)"] { assert told("bar y=town x=$same").contains("Ash 503.1") }
+    assert told("bar y=town x=percentile(rent,195)").contains("1 to 99")
+}
+
+test "a correlation says how closely two columns go together in each group" {
+    assert told("bar y=town x=corr(size,rent)").contains("Ash 0.918 (12 rows), Birch 0.941 (12 rows), Cedar 0.902 (12 rows)")
+}
+
+test "the 95% range of an average, a share and a median" {
+    assert told("rule y=town x=ci(avg(rent))").contains("Ash 347.6 to 428.2, Birch 433.8 to 511.2, Cedar 332.6 to 414.7")
+    assert told("rule y=town x=ci(late=yes)").contains("Ash 0.138 to 0.609, Birch 0.193 to 0.68, Cedar 0.32 to 0.807")
+    assert told("rule y=town x=ci(median(rent))").contains("Ash 331 to 425, Birch 421 to 527, Cedar 308 to 430")
+}
+
+test "a group is compared with another as if size and floor were the same" {
+    assert told("bar y=town x=gap(rent,Ash,size,floor)").contains("Birch +22.9% (12 rows), Cedar -14.0% (12 rows)")
+    assert told("rule y=town x=ci(gap(rent,Ash,size,floor))").contains("Birch +17.4% to +28.6%, Cedar -20.5% to -6.91%")
+    // A base that isn't on the picture is no base.
+    assert !reply(LETS, "bar y=town x=gap(rent,Nowhere,size)").ok || told("bar y=town x=gap(rent,Nowhere,size)").contains("Nowhere")
+}
+
+test "a row that stands there twice can be counted once" {
+    assert reply(TWICE, "bar y=town x=count() where not repeated()").check.contains("4 in all. All 2 are equal at 2")
+    assert reply(TWICE, "bar y=town x=count() where not repeated(home)").check.contains("Ash is highest at 2 (67%); Birch is lowest at 1")
+}
+
+test "a rolling window takes any total of so many in a row" {
+    let t = "day,v\n1,4\n2,9\n3,2\n4,7\n5,5\n"
+    let s = reply(t, "line x=day y=rolling(max(v),3)").check
+    assert s.contains("highest of 3 in a row") && s.contains("9") && !s.contains("WRONG")
+    assert reply(t, "line x=day y=rolling(max(v),30)").check.contains("no line here has that many")
+}
+
+test "a stepped line goes across until the next value and then up or down" {
+    let s = reply("day,price\n2025-01-01,12\n2025-02-01,14\n2025-04-01,13\n", "line steps x=day y=price").views[0].scene
+    let path = [t.clone() for t in s.split("\"d\":\"") if t.starts_with("M") && t.contains("H") && t.contains("V")]
+    assert path.len() >= 1
+    assert !reply("day,price\n2025-01-01,12\n2025-02-01,14\n2025-04-01,13\n", "line x=day y=price").views[0].scene.contains("V")
+}
+
+test "ranges of two colours at one name stand beside each other, each with its own dot" {
+    let s = reply(LETS, "bar y=town x=p25(rent)..p75(rent) color=late\ndot y=town x=median(rent) color=late").views[0].scene
+    let bars: Vec<f64> = [number_after(t, "\"y\":") for t in s.split("{") if t.contains("\"k\":\"rect\"") && t.contains("\"id\"")]
+    bars.sort_by({ a, b => order(a, b) })
+    assert bars.len() == 6
+    for i in 1..bars.len() { assert bars[i] - bars[i - 1] > 4.0 }
+}
+
+test "facts tells a change in one group, and none where there is none" {
+    for moved in [true, false] {
+        let rows: Vec<str> = ["day,town,wait"]
+        for i in 0u64..360 {
+            let at = i / 3
+            let base = 20 + (i * 7919 % 101) % 11
+            rows.push("2025-${two_digits(at / 28 + 1)}-${two_digits(at % 28 + 1)},${["Ash", "Birch", "Cedar"][i % 3]},${if moved && i % 3 == 2 && at > 60 { base * 2 } else { base }}")
+        }
+        let t = std.text.join(rows, "\n")
+        let said = findings(data.read("$t\n", "waits.csv") ?? data.Data { sets: [], notes: [] })
+        assert said.contains("What stands out") == moved && said.contains("town=Cedar") == moved
+    }
+}

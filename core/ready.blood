@@ -149,6 +149,8 @@ pub struct Ready {
     pub filter: Option<Expr> = .None
     pub pool: Vec<u32> = []
     pub drawn: Vec<u32> = []
+    /// Each value stays until the next one.
+    pub stairs: bool = false
     /// What `vs=` found out, and whether the amounts are distances.
     pub found: Vec<str> = []
     pub top: str = ""
@@ -526,7 +528,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     } } } }
     for i in 0..l.tops.len() { if l.tops[i].by is .Some(b) { let e = meant(d, set, b)?; l.tops[i].by = .Some(e) } }
     // `x=field y=Jan..Dec` takes every column from one to the other.
-    let heaped = l.pile == .Center || l.pile == .Fill || l.pile == .Stack || l.pile == .Group
+    let heaped = l.pile == .Center || l.pile == .Fill || l.pile == .Stack || l.pile == .Group && !l.has(.Color)
     if l.mark == .Line || heaped || by_field {
         for i in 0..l.chans.len() {
             let c = l.chans[i].clone()
@@ -553,7 +555,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     // `log(a,b,c)` and `sum(a,b,c)` do the same to each of several columns.
     for i in 0..l.chans.len() {
         if l.chans[i].vals.len() != 1 { continue }
-        let many: Vec<Expr> = if l.chans[i].vals[0] is .Call { f, args } { if args.len() > 1 && one_of(f, ["log", "abs", "sqrt", "sum", "avg", "median", "min", "max", "first", "last", "sd", "unique", "p10", "p25", "p75", "p90", "cum", "norm", "change", "year", "quarter", "month", "week", "weekday", "day", "hour", "date"]) && args.all({ a => a is .Name(_) || a is .Quote(_) }) { [Expr.Call { f: f.clone(), args: [a.clone()] } for a in args] } else { [] } } else { [] }
+        let many: Vec<Expr> = if l.chans[i].vals[0] is .Call { f, args } { if args.len() > 1 && (percentile_of(f).is_some() || one_of(f, ["log", "abs", "sqrt", "sum", "avg", "median", "min", "max", "first", "last", "sd", "unique", "cum", "norm", "change", "year", "quarter", "month", "week", "weekday", "day", "hour", "date"])) && args.all({ a => a is .Name(_) || a is .Quote(_) }) { [Expr.Call { f: f.clone(), args: [a.clone()] } for a in args] } else { [] } } else { [] }
         if many.len() > 0 { l.chans[i].vals = move many }
     }
     // A line at a fixed date or a note at a fixed spot is one thing, however many rows there are.
@@ -752,6 +754,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     if grouped {
         let ends: Vec<str> = []
         for c in l.chans { for e in c.vals { ends_told(d, sc, gs, n, e, mut ends) }; if c.to is .Some(t) { ends_told(d, sc, gs, n, t, mut ends) } }
+        for c in l.chans { swings_tied(d, set, sc.items.row, c.vals, say_to.look, mut ends) }
         for t in ends { if !say_to.look.contains(t) { add(mut say_to.look, t.clone()) } }
     }
     if src.at > 0 {
@@ -974,6 +977,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
         if side_x { r.x = .Some(w) } else { r.y = .Some(w) }
         add(mut say_to.look, "$k ${if k == 1 { "value" } else { "values" }} of zero or less can't be shown on a log scale")
     } } }
+    r.stairs = l.stairs && r.mark == .Line
     if l.chan(.Y) is .Some(c) { if c.vals[0] is .Call { f, .. } { r.smooth = f == "fit" || f == "smooth" || f == "trend" } }
     if r.mark == .Line && r.smooth && r.color.is_none() && r.by.is_none() && r.each.is_none() && !r.polar { if r.y is .Some(y) { if y.title.ends_with(" average") { if try { y.title.rfind(", ")? } is .Ok(k) { r.mean = y.title[k + 2..y.title.len()].clone() } } } }
     if r.mark == .Bar && r.x2.is_none() && r.y2.is_none() {
@@ -1182,6 +1186,15 @@ priv fn of_part(d: data.Data, mut sc: Scope, e: Expr, part: [u32], joined: bool,
 priv fn name_blanks(mut r: Ready) {
     let point = r.mark == .Dot || r.mark == .Line
     if (r.mark != .Bar && r.mark != .Cell && r.mark != .Area && !point) || r.x2.is_some() || r.y2.is_some() { return }
+    call_blanks(mut r)
+}
+/// A range or a dot on such a bar belongs to it.
+priv fn blanks_like_bars(mut rs: Vec<Ready>) {
+    if !rs.any({ r => r.mark == .Bar && [r.x.clone(), r.y.clone(), r.color.clone()].any({ v => if v is .Some(k) { k.kind == .Text && k.levels.contains("Not given") } else { false } }) }) { return }
+    for r in mut rs { if r.mark == .Rule || r.mark == .Dot || r.mark == .Text { call_blanks(mut r) } }
+}
+priv fn call_blanks(mut r: Ready) {
+    let point = r.mark == .Dot || r.mark == .Line
     let amount: Vec<f64> = if r.mark == .Cell { if r.color is .Some(c) { if c.kind == .Num { c.nums.clone() } else { [] } } else { [] } } else {
         if r.x is .Some(x) { if x.kind == .Num { x.nums.clone() } else { if r.y is .Some(y) { if y.kind == .Num { y.nums.clone() } else { [] } } else { [] } } } else { if r.y is .Some(y) { if y.kind == .Num { y.nums.clone() } else { [] } } else { [] } }
     }

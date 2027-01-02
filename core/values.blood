@@ -70,6 +70,8 @@ pub struct Vals {
     pub pairs: bool = false
     /// Runs from 0% for the lowest to 100% for the highest.
     pub scored: bool = false
+    /// How close together the values along the other side lie.
+    pub dense: bool = false
     /// A share of a whole that was turned into percent without being asked for.
     pub part: bool = false
     /// Written as `50%`, and held as 0.5 until it meets numbers that are in percent.
@@ -666,8 +668,8 @@ priv fn tidy(x: f64, beside: f64) -> f64 {
     if std.f64.is_finite(r) { r } else { x }
 }
 
-priv fn is_agg(f: str) -> bool { one_of(f, ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "season"]) }
-priv fn is_window(f: str) -> bool { one_of(f, ["share", "cum", "rank", "norm", "change", "smooth", "fit", "trend", "season", "prev", "next"]) }
+priv fn is_agg(f: str) -> bool { one_of(f, ["count", "sum", "avg", "median", "min", "max", "unique", "first", "last", "sd", "p10", "p25", "p75", "p90", "season", "corr", "gap", "ci_low", "ci_high"]) || percentile_of(f).is_some() }
+priv fn is_window(f: str) -> bool { one_of(f, ["rolling", "density", "share", "cum", "rank", "norm", "change", "smooth", "fit", "trend", "season", "prev", "next"]) }
 
 pub fn has_agg(e: Expr) -> bool {
     match e {
@@ -710,7 +712,7 @@ pub fn has_own_window(e: Expr) -> bool {
 /// `part` and `ord` say, per output value, which run it belongs to and its place in it; both empty until known.
 /// `wide` gives every row its group's total instead of one value per group, as a filter needs.
 /// `whole` says which bar a value is part of, when shares are taken of each bar, and `of` what one such whole is called.
-pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false, pub whole: Vec<u32> = [], pub of: str = "", pub short: Vec<bool> = [], pub label: bool = false, pub peers: Vec<u32> = [], pub among: str = "", pub sums: Vec<f64> = [], pub from: str = "", pub within: str = "", pub mine: str = "", pub loose: bool = false, pub span: u64 = 0, pub timed: bool = false }
+pub struct Run { pub part: Vec<u32>, pub ord: Vec<f64>, pub fld: Vec<u32> = [], pub wide: bool = false, pub whole: Vec<u32> = [], pub of: str = "", pub short: Vec<bool> = [], pub label: bool = false, pub peers: Vec<u32> = [], pub among: str = "", pub sums: Vec<f64> = [], pub from: str = "", pub within: str = "", pub mine: str = "", pub loose: bool = false, pub span: u64 = 0, pub timed: bool = false, pub how: str = "" }
 
 priv fn pick(move v: Vals, g: Option<view Groups>) -> Vals {
     let .Some(gs) = g else { return v }
@@ -860,7 +862,7 @@ priv fn reduce_one(f: str, l: Vec<f64>) -> f64 {
         _ => {
             let s = l.clone()
             s.sort_by({ a, b => order(a, b) })
-            quantile(s, match f { "p10" => 0.1, "p25" => 0.25, "p75" => 0.75, "p90" => 0.9, _ => 0.5 })
+            quantile(s, percentile_of(f) ?? 0.5)
         }
     }
 }
@@ -896,6 +898,7 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
     for l in lists.values_view() {
         let ids = l.clone()
         if given && f != "share" && f != "norm" && f != "rank" { ids.sort_by({ a, b => order(run.ord[a], run.ord[b]) }) }
+        if run.span > 0 && run.how != "" { let q = in_a_row([xs[i] for i in ids], run.span, run.how); for k in 0..ids.len() { out[ids[k]] = q[k] }; continue }
         if run.span > 0 { let q = centred([xs[i] for i in ids], run.span, run.span.to_f64()); for k in 0..ids.len() { out[ids[k]] = q[k] }; continue }
         match f {
             "share" => {
@@ -968,7 +971,7 @@ priv fn window(f: str, v: Vals, run: Run) -> Vals {
     }
     if f == "prev" { r.title = "${v.title} before${run.within}"; r.adds = false }
     if f == "next" { r.title = "${v.title} after${run.within}"; r.adds = false }
-    if run.span > 0 { r.title = "${v.title}, average of ${run.span} in a row"; r.adds = false; return r }
+    if run.span > 0 { r.title = "${v.title}, ${if run.how == "" { "average" } else { how_word(run.how) }} of ${run.span} in a row"; r.adds = false; return r }
     if f == "smooth" { r.title = "${v.title}, smoothed" }
     if f == "fit" || f == "trend" { r.title = "${v.title}, ${if named == "" { "trend" } else { named }}"; if named != "" { r.adds = false } }
     r
@@ -1615,7 +1618,7 @@ priv fn two(d: data.Data, sc: Scope, op: Op, a: Expr, b: Expr, g: Option<view Gr
         base.nums = nums
         if x.title != "" && y.title != "" {
             let sign = match op { .Add => "plus", .Sub => "minus", .Mul => "times", _ => "per" }
-            base.title = if x.title == y.title { x.title.clone() } else { "${x.title} $sign ${soft(y.title)}" }
+            base.title = if x.title == y.title { if expr_name(a) != expr_name(b) { x.title.clone() } else { match op { .Add => "${x.title} × 2", .Mul => "${x.title} squared", _ => "${x.title} $sign itself" } } } else { "${x.title} $sign ${soft(y.title)}" }
             let below = "${y.title} expected from "
             if op == .Sub && x.title.starts_with(below) { base.title = "${y.title} below the trend for ${x.title[below.len()..x.title.len()]}"; base.adds = false }
             let trend_of = "${x.title} expected from "
@@ -1724,7 +1727,7 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         return v
     }
     // Taking the first of several and dropping the rest would be a wrong answer that looks right.
-    let most: u64 = match f { "across" => 99, "if" => 99, "pick" => 99, "with" => 99, "season" => 4, "bin" => 2, "folder" => 2, "round" => 2, _ => if is_window(f) { 2 } else { 1 } }
+    let most: u64 = match f { "across" => 99, "if" => 99, "pick" => 99, "with" => 99, "season" => 4, "bin" => 2, "folder" => 2, "round" => 2, "corr" => 99, "gap" => 99, "repeated" => 99, _ => if is_window(f) { 2 } else { 1 } }
     if args.len() > most {
         let names = std.text.join([expr_name(a) for a in args], "+")
         fail .Say { text: if f == "avg" { "`avg()` takes one column here; for the average of these on each row write `($names)/${args.len()}`" } else { if f == "sum" { "`sum()` takes one column here; write `sum($names)`" } else { "`$f()` takes ${if most == 1 { "one value" } else { "$most values at most" }}, not ${args.len()}" } } }
@@ -1743,7 +1746,12 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
     if is_agg(f) {
         let .Some(gs) = g else { fail .Say { text: "`$f()` can't sit inside a filter or another `$f()`; filter with `where` and rank with `top N by`" } }
         let set_name = things(d.sets[sc.set])
-        if args.len() == 0 {
+        if f == "corr" { return corr(d, sc, args, gs)? }
+        if f == "gap" { return gap(d, sc, args, gs, 0)? }
+        if f == "ci_low" || f == "ci_high" { if args.len() == 0 { fail .Say { text: "`ci()` needs what it is the range of: `x=ci(avg(sales))`" } }; return ci_end(d, sc, args[0], gs, f == "ci_high")? }
+        // `count(orders)` on the rows of orders counts them.
+        let own = if f == "count" && args.len() == 1 { if args[0] is .Name(n) { lower(n) == lower(d.sets[sc.set].name) && find_col(d.sets[sc.set], n).is_none() } else { false } } else { false }
+        if args.len() == 0 || own {
             if f != "count" { fail .Say { text: "`$f()` needs a column: `$f(VALUE)`" } }
             let v = numbers(reduce("count", Vec.filled(sc.items.row.len(), 1.0), gs), "Number of $set_name")
             v.counted = true
@@ -1791,9 +1799,12 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
             r.adds = false
             return r
         } } }
-        r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", "first" => if v.title == "" || v.kind != .Num || v.unit == .Year { v.title.clone() } else { "First ${soft(v.title)}" }, _ => v.title.clone() }
+        r.title = match f { "sum" => if lower(v.title).split(" ").any({ t => t == "total" }) { v.title.clone() } else { "Total ${soft(v.title)}" }, "avg" => "Average ${soft(v.title)}", "median" => "Median ${soft(v.title)}", "min" => "Lowest ${soft(v.title)}", "max" => "Highest ${soft(v.title)}", "sd" => "Spread of ${soft(v.title)}", "p10" => "10th percentile of ${soft(v.title)}", "p25" => "Lower quarter of ${soft(v.title)}", "p75" => "Upper quarter of ${soft(v.title)}", "p90" => "90th percentile of ${soft(v.title)}", "p50" => "Median ${soft(v.title)}", "first" => if v.title == "" || v.kind != .Num || v.unit == .Year { v.title.clone() } else { "First ${soft(v.title)}" }, _ => if percentile_of(f).is_some() { let t = how_word(f); "$t of ${soft(v.title)}" } else { v.title.clone() } }
         return r
     }
+    if f == "repeated" { return pick(repeated(d, sc, args)?, g) }
+    if f == "rolling" { return rolling(d, sc, args, g, run)? }
+    if f == "density" { return density(d, sc, args, g, run)? }
     if f == "across" { return pick(across(d, sc, args)?, g) }
     if f == "at" {
         let v = numbers([(k + 1).to_f64() for k in sc.items.row], "Step")
@@ -1928,8 +1939,10 @@ priv fn call(d: data.Data, sc: Scope, f: str, args: Vec<Expr>, g: Option<view Gr
         "quarter" => { r = in_time(v.nums, 3, ["Q1", "Q2", "Q3", "Q4"], "Quarter") }
         "month" => { r = in_time(v.nums, 1, [month_name(m) for m in 1i64..13], "Month") }
         "weekday" => { r = levels_from([if std.f64.is_nan(x) { x } else { weekday_of(x).to_f64() } for x in v.nums], ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], "Day of the week") }
+        // Dates that all bear the same hour are plain dates, but who asks for the hour gets the one that is written.
+        "hour" => { r = levels_from([if std.f64.is_nan(x) { x } else { civil(x).h.to_f64() } for x in hours_written(d, sc, args[0], g, v.nums)], ["$k" for k in 0u64..24], "Hour") }
         "day" => { r = levels_from([if std.f64.is_nan(x) { x } else { (civil(x).d - 1).to_f64() } for x in v.nums], ["$k" for k in 1u64..32], "Day of the month") }
-        _ => { r = levels_from([if std.f64.is_nan(x) { x } else { civil(x).h.to_f64() } for x in v.nums], ["$k" for k in 0u64..24], "Hour") }
+        _ => {}
     }
     r
 }
@@ -2069,11 +2082,22 @@ priv fn in_words(e: Expr) -> str {
         .Name(n) => if n == "null" { "blank" } else { soft(pretty(n)) }
         .Words(q) | .Quote(q) => q.clone()
         .Num(n) => number(n)
-        .Not(a) => { if a.view() is .Two { op, a: l, b: r } { if op == .Eq || op == .Ne { return in_words(.Two { op: if op == .Eq { .Ne } else { .Eq }, a: Box.new(l.view().to_owned()), b: Box.new(r.view().to_owned()) }) } }; let t = in_words(a.view()); if t == "" { "" } else { "not ($t)" } }
+        .Call { f, args } => if f == "repeated" { if args.len() == 0 { "repeated" } else { "${std.text.join([in_words(a) for a in args], ", ")} is repeated" } } else { "" }
+        .Not(a) => { if a.view() is .Call { f, args } { if f == "repeated" { return if args.len() == 0 { "not repeated" } else { "${std.text.join([in_words(a) for a in args], ", ")} isn't repeated" } } }; if a.view() is .Two { op, a: l, b: r } { if op == .Eq || op == .Ne { return in_words(.Two { op: if op == .Eq { .Ne } else { .Eq }, a: Box.new(l.view().to_owned()), b: Box.new(r.view().to_owned()) }) } }; let t = in_words(a.view()); if t == "" { "" } else { "not ($t)" } }
         _ => ""
     }
 }
 
+/// The times of a column with the hour they were written with.
+priv fn hours_written(d: data.Data, sc: Scope, e: Expr, g: Option<view Groups>, nums: [f64]) -> Vec<f64> {
+    let .Name(n) = e else { return nums.to_vec() }
+    let .Some(r) = reach(d, sc.set, n) else { return nums.to_vec() }
+    let c = d.sets[r.set].cols[r.col]
+    let every = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+    if c.kind != .Time || dates_shift(every).is_none() { return nums.to_vec() }
+    let raw: Vec<f64> = [{ let k = if r.rows is .Some(m) { if i.to_u64() < m.len() { m[i.to_u64()] } else { NONE } } else { i }; if k.to_u64() < every.len() { every[k.to_u64()] } else { std.f64.NAN } } for i in sc.items.row]
+    pick(Vals { kind: .Time, nums: raw, levels: [], title: "", adds: false }, g).nums
+}
 priv fn levels_from(move nums: Vec<f64>, move levels: Vec<str>, title: str) -> Vals {
     Vals { kind: .Text, nums, levels, ordered: true, title: title.clone(), adds: false }
 }

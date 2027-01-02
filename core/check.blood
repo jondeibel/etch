@@ -4,7 +4,8 @@ namespace core
 /// Plain facts about one layer: extremes, totals, change over time, how two numbers move together.
 /// The first thing worth saying about the whole picture also becomes its line under the title.
 pub fn facts(d: data.Data, r: Ready, mut s: Said) {
-    if r.n == 0 || r.mark == .Rule { return }
+    if r.n == 0 { return }
+    if r.mark == .Rule { if r.x2 is .Some(far) { if r.x is .Some(x) { ranges_told(d, r, x, far, r.y.clone(), mut s) } } else { if r.y2 is .Some(far) { if r.y is .Some(y) { ranges_told(d, r, y, far, r.x.clone(), mut s) } } }; return }
     if r.found.len() > 0 {
         add(mut s.facts, "${std.text.join(r.found, ". ")}.")
         if r.gap { s.lead(r.top); return }
@@ -41,8 +42,8 @@ pub fn facts(d: data.Data, r: Ready, mut s: Said) {
     if r.x2.is_some() && r.y2.is_some() && d.sets[r.set].cols.any({ c => c.run }) { return }
     // Where a drawn band lies says nothing; what its edges are worked out from does.
     if r.sources.len() > 0 && (r.loose_x && r.x2.is_some() || r.loose_y && r.y2.is_some()) { for q in r.sources { if distinct(q) > 1 { rank_fact(d, r, q, mut s) } }; return }
-    if r.y2 is .Some(far) { span_fact(d, r, y, far, mut s); return }
-    if r.x2 is .Some(far) { span_fact(d, r, x, far, mut s); return }
+    if r.y2 is .Some(far) { ranges_told(d, r, y, far, .Some(x.to_owned()), mut s); span_fact(d, r, y, far, mut s); return }
+    if r.x2 is .Some(far) { ranges_told(d, r, x, far, .Some(y.to_owned()), mut s); span_fact(d, r, x, far, mut s); return }
     if is_place(x.title) {
         let there = [1u64 for i in 0..r.n if std.f64.is_finite(x.nums[i]) && std.f64.is_finite(y.nums[i])].len()
         if r.size is .Some(z) { if r.moving && z.kind == .Num && distinct(z) > 1 { rank_fact(d, r, Vals { adds: false, ..z.clone() }, mut s) } }
@@ -86,7 +87,7 @@ priv fn in_order(nums: [f64]) -> bool {
 
 /// Stretches without a single value on a line that is otherwise measured evenly.
 priv fn gaps(d: data.Data, r: Ready, x: Vals, mut s: Said) {
-    if r.sort.is_some() || r.pile == .Center && r.mark == .Area { return }
+    if r.sort.is_some() || r.stairs || r.pile == .Center && r.mark == .Area { return }
     let what = if r.mark == .Area { "area" } else { "line" }
     let ends = if r.keeps { "the running total stays level there" } else { "the $what breaks there" }
     let runs = series_of(r, true)
@@ -291,6 +292,15 @@ priv fn whole_bars(r: Ready, v: Vals, along: Vals, mut s: Said) {
     if sums[0].1 > sums[1].1 && all > 0.0 { s.lead("${sums[0].0} is highest at ${say(v, sums[0].1)} (${fixed(sums[0].1 / all * 100.0, 0)}%), then ${sums[1].0} ${say(v, sums[1].1)}") }
 }
 
+/// Both ends of every range, where they stand beside names and are few.
+priv fn ranges_told(d: data.Data, r: Ready, v: Vals, far: Vals, along: Option<Vals>, mut s: Said) {
+    let .Some(a) = along else { return }
+    if v.kind != .Num || a.kind != .Text || r.n < 2 || r.n > 24 || r.wear.tint != "" { return }
+    let l: Vec<str> = ["${who(d, r, i, v.title)} ${say_at(v, i)} to ${say_at(far, i)}" for i in 0..r.n if std.f64.is_finite(v.nums[i]) && std.f64.is_finite(far.nums[i])]
+    if l.len() == 0 { return }
+    add(mut s.facts, "Every range${if v.title == "" { "" } else { " (${if v.title == far.title || far.title == "" { v.title } else if both_ends_of(v.title, far.title) { "${v.title} to last" } else { "${v.title} to ${soft(far.title)}" }})" }}: ${std.text.join(l, ", ")}.")
+}
+
 /// The widest and narrowest of a set of ranges.
 priv fn span_fact(d: data.Data, r: Ready, v: Vals, far: Vals, mut s: Said) {
     if v.kind != .Num { return }
@@ -336,6 +346,8 @@ priv fn span_fact(d: data.Data, r: Ready, v: Vals, far: Vals, mut s: Said) {
         s.lead("$t")
         return
     }
+    let (most, least) = (std.f64.abs(far.nums[wide] - v.nums[wide]), std.f64.abs(far.nums[thin] - v.nums[thin]))
+    if tidy(most - least, std.f64.max(std.f64.abs(far.nums[wide]), std.f64.abs(far.nums[thin]))) == 0.0 { return }
     add(mut s.facts, "Widest range: ${who(d, r, wide, v.title)}, ${say_at(v, wide)} to ${say_at(far, wide)}; narrowest: ${who(d, r, thin, v.title)}, ${say_at(v, thin)} to ${say_at(far, thin)}.")
 }
 
@@ -813,7 +825,8 @@ priv fn trend(d: data.Data, r: Ready, x: Vals, y: Vals, mut s: Said) {
     // Who is highest at the end is asked of the lines that get there; one that stopped long before is none of them.
     let (from, until) = range_of([x.nums[q.1] for q in list])
     let (start, _) = range_of([x.nums[q.0] for q in list])
-    let near = until - (until - start) * 0.05
+    // What holds until its next value is still there at the end.
+    let near = if r.stairs { -std.f64.INFINITY } else { until - (until - start) * 0.05 }
     let lead_at: u64 = 0
     while lead_at < list.len() && x.nums[list[lead_at].1] < near { lead_at += 1 }
     if from < near && lead_at > 0 && lead_at < list.len() {

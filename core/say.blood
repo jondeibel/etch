@@ -114,7 +114,7 @@ priv fn is_long(v: Vals, e: Expr) -> bool {
 }
 
 /// Whether the numbers are years themselves, and not a share or a sum "within each year".
-priv fn counts_years(v: Vals) -> bool { let t = lower(v.title); t.ends_with("year") && v.unit != .Percent && !is_money(v.unit) && !t.contains("each year") && !t.contains("per year") }
+priv fn counts_years(v: Vals) -> bool { let t = lower(v.title); t.ends_with("year") && !v.nums[0..std.num.min(v.nums.len(), 60)].any({ x => std.f64.abs(x) > 3000.0 }) && v.unit != .Percent && !is_money(v.unit) && !t.contains("each year") && !t.contains("per year") }
 
 priv fn say_in(v: Vals, given: f64, unit: Unit, whole: bool) -> str {
     if std.f64.is_nan(given) { return "missing" }
@@ -178,11 +178,13 @@ pub fn less_sign(words: str, figure: str) -> str {
 }
 
 /// "65.32" before a percent sign is 65: what stands behind the point says nothing there. Close to all or to nothing it does.
-pub fn tidy_share(t: str) -> str {
+/// `exact` is the figure before it was put in words, so that 16.49 written as 16.5 doesn't become 17.
+pub fn tidy_share(t: str, exact: f64 = std.f64.NAN) -> str {
     let b = std.bytes.of_str(t)
     let from = b.len()
     while from > 0 && (b[from - 1] >= 48 && b[from - 1] <= 57 || b[from - 1] == 46) { from -= 1 }
     let x = std.num.parse_f64(t[from..t.len()]) ?? 0.0
     if x == std.f64.floor(x) || x > 99.0 && x < 100.0 || x < 1.0 { return t.clone() }
+    x = std.f64.abs(unrounded(x, std.f64.abs(if std.f64.abs(std.f64.abs(exact) - x) <= 0.5 { exact } else { exact * 100.0 })))
     "${t[0..from]}${if x >= 10.0 { fixed(x, 0) } else { trim_zeros(fixed(x, 1)) }}"
 }

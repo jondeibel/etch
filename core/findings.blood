@@ -1,0 +1,456 @@
+/// What a table says before anything is drawn: rows and values that look wrong, the figures of its groups and months, where something changed, and what a difference comes to when like is compared with like.
+/// Nothing here is sure to be a fault, so it is told and never mended.
+namespace core
+
+/// Something every row has an amount of: a column of numbers, or whether the row is of the rarer of two kinds, as 0 and 100.
+priv struct Gauge { priv name: str, priv v: Vals, priv share: bool }
+/// A column that sorts the rows into a few groups. `of` is the group of each row, or NONE.
+priv struct Sorted { priv col: u64, priv name: str, priv of: Vec<u32>, priv levels: Vec<str> }
+/// The rows of a table to go by, and the tests that leave the others out.
+priv struct Clean { priv use: Vec<bool>, priv tests: Vec<str> }
+
+/// So much of it goes into a reply, and so many rows it takes to say anything.
+priv const MOST_FOUND: u64 = 3400
+priv const LEAST_ROWS: u64 = 30
+
+pub fn findings(d: data.Data) -> str {
+    let .Some(k) = main_set(d) else { return "" }
+    let s = d.sets[k]
+    if s.rows < LEAST_ROWS || s.link.is_some() || s.cols.any({ c => c.hid }) { return "" }
+    let clean = Clean { use: Vec.filled(s.rows, true), tests: [] }
+    let sorts = sorts_in(s)
+    let gauges = gauges_in(s, sorts)
+    let doubts = doubts_in(d, k, mut gauges, sorts, mut clean)
+    let out = ""
+    if doubts.len() > 0 { out.push("Look at these first, each may be real:\n"); for t in doubts { out.push("- $t\n") } }
+    let date = date_col(s)
+    let rest: Vec<str> = []
+    if date is .Some(at) { for t in turns_found(s, at, gauges, sorts, clean) { rest.push("- $t") } }
+    for t in like_for_like(s, gauges, sorts, clean) { rest.push("- $t") }
+    if rest.len() > 0 { out.push("What stands out${if clean.tests.len() > 0 { ", without the rows and values above" } else { "" }}:\n"); for t in rest { out.push("$t\n") } }
+    let own = figures_found(s, date, gauges, sorts, clean)
+    if own.len() > 0 { out.push("Averages and shares, rows in brackets${if clean.tests.len() > 0 { ", without them too" } else { "" }}:\n"); for t in own { if out.len() + t.len() <= MOST_FOUND { out.push("- $t\n") } } }
+    out
+}
+
+/// The columns that sort the rows into 2 to 12 groups. One that sorts them as an earlier one does is left out.
+priv fn sorts_in(s: data.Set) -> Vec<Sorted> {
+    let out: Vec<Sorted> = []
+    for i in 0..s.cols.len() {
+        let c = s.cols[i]
+        if c.aid || c.kind != .Text && c.kind != .Num || c.kind == .Num && (measures(c, s.rows) || lower(c.name).ends_with("id")) { continue }
+        let n = kinds_in(c, 13)
+        if n < 2 || n > 12 || n * 3 > s.rows { continue }
+        let known: Map<str, u32> = Map.new()
+        let one = Sorted { col: i, name: c.name.clone(), of: [], levels: [] }
+        for r in 0..s.rows {
+            let t = if c.kind == .Text { c.texts[r].trim().clone() } else if std.f64.is_nan(c.nums[r]) { "" } else { plain(c.nums[r]) }
+            if t == "" { one.of.push(NONE); continue }
+            if known.lookup(t).is_none() { known.insert(t.clone(), one.levels.len().to_u32()); one.levels.push(t.clone()) }
+            one.of.push(known.lookup(t) ?? NONE)
+        }
+        if one.levels.len() < 2 || out.any({ q => same_sort(q, one) }) { continue }
+        out.push(move one)
+        if out.len() == 6 { break }
+    }
+    out
+}
+priv fn same_sort(a: Sorted, b: Sorted) -> bool {
+    if a.levels.len() != b.levels.len() { return false }
+    let to: Vec<u32> = Vec.filled(a.levels.len(), NONE)
+    for i in 0..a.of.len() { if a.of[i] == NONE || b.of[i] == NONE { continue }; let q = a.of[i].to_u64(); if to[q] == NONE { to[q] = b.of[i] } else if to[q] != b.of[i] { return false } }
+    true
+}
+
+/// The amounts of a table, and the rarer half of what is one of two kinds.
+priv fn gauges_in(s: data.Set, sorts: [Sorted]) -> Vec<Gauge> {
+    let out: Vec<Gauge> = []
+    for c in s.cols {
+        if c.kind != .Num || c.aid || c.years || !measures(c, s.rows) { continue }
+        let v = numbers(c.nums.clone(), c.name)
+        v.unit = unit_for(c, c.nums)
+        out.push(Gauge { name: c.name.clone(), v, share: v.unit == .Percent })
+        if out.len() == 5 { break }
+    }
+    for q in sorts {
+        if q.levels.len() != 2 || s.cols[q.col].kind != .Text { continue }
+        let ones = q.of.count({ k => k == 1 })
+        let there = q.of.count({ k => k != NONE })
+        let rare: u32 = if ones * 2 <= there { 1 } else { 0 }
+        // Where both are as many, it is a sort of thing and no outcome.
+        if std.num.min(ones, there - ones) * 5 > there * 2 { continue }
+        let v = numbers([if k == NONE { std.f64.NAN } else if k == rare { 100.0 } else { 0.0 } for k in q.of], q.name)
+        v.unit = .Percent
+        out.push(Gauge { name: "${tick(q.name)}=${name_said(q.levels[rare.to_u64()])}", v, share: true })
+    }
+    out
+}
+priv fn name_said(t: str) -> str { let k = tick(t); if k.starts_with("`") { in_quotes(t) } else { k } }
+
+/// What may be wrong with the rows and values, and the tests that leave it out.
+priv fn doubts_in(d: data.Data, set: u64, mut gauges: Vec<Gauge>, sorts: [Sorted], mut clean: Clean) -> Vec<str> {
+    let s = d.sets[set]
+    let out: Vec<str> = []
+    // Rows that stand there twice.
+    let seen: Set<str> = Set.new()
+    let twice: u64 = 0
+    for r in 0..s.rows {
+        if s.rows > 200000 { break }
+        let key = ""
+        for c in s.cols { key.push(if c.kind == .Text { c.texts[r].clone() } else { "${c.nums[r]}" }); key.push("\u{1}") }
+        if !seen.insert(key) { clean.use[r] = false; twice += 1 }
+    }
+    // Of a table whose rows are only names and small numbers many are bound to be alike.
+    if twice * 5 > s.rows { clean.use = Vec.filled(s.rows, true) } else if twice > 0 {
+        out.push("${if twice == 1 { "1 row says" } else { "$twice rows say" }} the same as an earlier one in every column; `where not repeated()` counts each once")
+        clean.tests.push("not repeated()")
+    }
+    let date = date_col(s)
+    for g in mut gauges {
+        if g.share { continue }
+        let there: Vec<f64> = [g.v.nums[i] for i in 0..s.rows if clean.use[i] && std.f64.is_finite(g.v.nums[i])]
+        if there.len() < LEAST_ROWS { continue }
+        there.sort_by({ a, b => order(a, b) })
+        let (q1, mid, q3) = (quantile(there, 0.25), quantile(there, 0.5), quantile(there, 0.75))
+        let few = std.num.max(there.len() / 50, 1)
+        // Far beyond all others, by several times the width of the middle half and with a hole in between.
+        let high = there.len()
+        while high > 0 && there[high - 1] > q3 + (q3 - q1) * 8.0 { high -= 1 }
+        let low: u64 = 0
+        while low < there.len() && there[low] < q1 - (q3 - q1) * 8.0 { low += 1 }
+        let name = tick(g.name)
+        if q3 > q1 && high < there.len() && there.len() - high <= few && there[high] - there[high - 1] > there[high - 1] - q3 {
+            let far: Vec<f64> = [x for x in there[high..there.len()]]
+            let times = if mid > 0.0 { quantile(far, 0.5) / mid } else { 0.0 }
+            let by: f64 = 0.0
+            for p in [1000.0f64, 100.0, 10.0] { if by == 0.0 && times > p * 0.6 && times < p * 1.7 { by = p } }
+            out.push("$name: ${if far.len() == 1 { "1 value is ${say(g.v, far[0])}" } else { "${far.len()} values lie between ${say(g.v, far[0])} and ${say(g.v, far[far.len() - 1])}" }}, and all others end at ${say(g.v, there[high - 1])}${if by > 0.0 { "; that is about ${commas(plain(by))} times the usual, as another unit or a slipped point would be" } else { "" }}; `where $name<=${plain(there[high - 1])}` leaves ${if far.len() == 1 { "it" } else { "them" }} out")
+            let end = there[high - 1]
+            for i in 0..s.rows { if g.v.nums[i] > end { g.v.nums[i] = std.f64.NAN } }
+            clean.tests.push("$name<=${plain(end)}")
+        }
+        if q3 > q1 && low > 0 && low <= few && there[low] - there[low - 1] > q1 - there[low] {
+            out.push("$name: ${if low == 1 { "1 value is ${say(g.v, there[0])}" } else { "$low values lie between ${say(g.v, there[0])} and ${say(g.v, there[low - 1])}" }}, and all others begin at ${say(g.v, there[low])}; `where $name>=${plain(there[low])}` leaves ${if low == 1 { "it" } else { "them" }} out")
+            let end = there[low]
+            for i in 0..s.rows { if g.v.nums[i] < end { g.v.nums[i] = std.f64.NAN } }
+            clean.tests.push("$name>=${plain(end)}")
+        } else {
+            let under = there.count({ x => x < 0.0 })
+            if under > 0 && under <= few && q1 > 0.0 { out.push("$name: ${if under == 1 { "1 value is" } else { "$under values are" }} below 0, down to ${say(g.v, there[0])}, and all others aren't") }
+        }
+        // Noughts among amounts that otherwise stay well away from it.
+        let noughts = there.count({ x => x == 0.0 })
+        let above = [x for x in there if x > 0.0]
+        if noughts > 1 && noughts * 5 <= there.len() && above.len() > 0 && there[0] >= 0.0 && quantile(above, 0.02) > quantile(above, 0.5) * 0.08 {
+            let ids: Vec<u64> = [i for i in 0..s.rows if clean.use[i] && g.v.nums[i] == 0.0]
+            out.push("$name is 0 in $noughts rows${mostly(s, ids, sorts, clean)} and otherwise at least ${say(g.v, above[0])}")
+        }
+    }
+    if date is .Some(at) {
+        for t in stuck_in(s, at, gauges) { out.push(t.clone()) }
+        for t in gaps_there(s, at) { out.push(t.clone()) }
+    }
+    out
+}
+/// ", 20 of them with site=Library": the group that has far more of these rows than of all.
+priv fn mostly(s: data.Set, ids: [u64], sorts: [Sorted], clean: Clean) -> str {
+    let (best, words): (f64, str) = (2.0, "")
+    for q in sorts { for k in 0..q.levels.len() {
+        let own = [1u64 for i in ids if q.of[i].to_u64() == k].len()
+        let all = [1u64 for i in 0..s.rows if clean.use[i] && q.of[i].to_u64() == k].len()
+        let rate = own.to_f64() / ids.len().to_f64() / (all.to_f64() / s.rows.to_f64())
+        if all > 0 && own * 2 >= ids.len() && rate > best { best = rate; words = ", ${if own == ids.len() { "all" } else { "$own" }} of them with ${tick(q.name)}=${name_said(q.levels[k])}," }
+    } }
+    words
+}
+/// The rows of each line of the table in the order of time: one line for the whole table, or one for each name.
+priv fn lines_there(s: data.Set, date: u64) -> Option<(Vec<Vec<u64>>, Vec<str>)> {
+    if lines_by(s, date, .None) is .Some(q) { return .Some((q.0.clone(), q.1.clone())) }
+    for c in 0..s.cols.len() { if s.cols[c].kind == .Text { if lines_by(s, date, .Some(c)) is .Some(q) { return .Some((q.0.clone(), q.1.clone())) } } }
+    .None
+}
+/// A reading that stays the same for much longer than any other does.
+priv fn stuck_in(s: data.Set, date: u64, gauges: [Gauge]) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some((runs, titles)) = lines_there(s, date) else { return out }
+    let times = s.cols[date].nums
+    let g0 = grain_of(times)
+    for g in gauges {
+        if g.share && g.v.levels.len() > 0 || !s.cols.any({ c => c.name == g.name }) { continue }
+        let same: Vec<(u64, u64, u64, u64)> = []
+        for r in 0..runs.len() {
+            let l: Vec<u64> = [i for i in runs[r] if std.f64.is_finite(g.v.nums[i])]
+            let from: u64 = 0
+            for k in 1..l.len() + 1 { if k == l.len() || g.v.nums[l[k]] != g.v.nums[l[from]] { if k - from > 1 { same.push((k - from, r, l[from], l[k - 1])) }; from = k } }
+        }
+        same.sort_by({ a, b => b.0.cmp(a.0) })
+        for n in 1..std.num.min(same.len(), 3) + 1 {
+            let next = if n < same.len() { same[n].0 } else { 1 }
+            if same[n - 1].0 < 8 || same[n - 1].0 < next * 3 { continue }
+            for q in same[0..n] { out.push("${if titles[q.1] == "" { "" } else { "${titles[q.1]}: " }}${tick(g.name)} stays at ${say(g.v, g.v.nums[q.2])} for ${q.0} readings in a row, ${say_time(times[q.2], g0)} to ${say_time(times[q.3], g0)}, and nowhere else for more than $next") }
+            break
+        }
+    }
+    out
+}
+/// Stretches of time without a row, far longer than usual.
+priv fn gaps_there(s: data.Set, date: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let times = s.cols[date].nums
+    let lines: Vec<Vec<f64>> = []
+    let titles: Vec<str> = []
+    if lines_there(s, date) is .Some(q) { for r in q.0 { lines.push([times[i] for i in r]) }; titles = q.1.clone() } else {
+        let days: Vec<f64> = [std.f64.floor(t / DAY) * DAY for t in times if !std.f64.is_nan(t)]
+        days.sort_by({ a, b => order(a, b) })
+        lines.push(days)
+        titles.push("")
+    }
+    let steps: Vec<f64> = []
+    for l in lines { for k in 1..l.len() { if l[k] > l[k - 1] { steps.push(l[k] - l[k - 1]) } } }
+    if steps.len() < 10 { return out }
+    steps.sort_by({ a, b => order(a, b) })
+    let usual = quantile(steps, 0.95)
+    let g = grain_of(if lines.len() == 1 && titles[0] == "" { lines[0] } else { times })
+    for r in 0..lines.len() { for k in 1..lines[r].len() {
+        if lines[r][k] - lines[r][k - 1] < usual * 2.9 || g == .Day && lines[r][k] - lines[r][k - 1] < DAY * 2.9 { continue }
+        out.push("${if titles[r] == "" { "no row" } else { "${titles[r]}: no row" }} between ${say_time(lines[r][k - 1], g)} and ${say_time(lines[r][k], g)}")
+    } }
+    // Many of them are the way this table is.
+    if out.len() > 4 { [] } else { out }
+}
+
+/// How much of the scatter of an amount goes with the group, 0 to 1.
+priv fn goes_with(v: [f64], of: [u32], n: u64, use: [bool]) -> f64 {
+    let (sum, have): (Vec<f64>, Vec<f64>) = (Vec.filled(n, 0.0), Vec.filled(n, 0.0))
+    let (all, count, square): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..v.len() { if use[i] && of[i] != NONE && std.f64.is_finite(v[i]) { let k = of[i].to_u64(); sum[k] += v[i]; have[k] += 1.0; all += v[i]; count += 1.0 } }
+    if count < 2.0 { return 0.0 }
+    let m = all / count
+    for i in 0..v.len() { if use[i] && of[i] != NONE && std.f64.is_finite(v[i]) { square += (v[i] - m) * (v[i] - m) } }
+    if square <= 0.0 { return 0.0 }
+    let between: f64 = 0.0
+    for k in 0..n { if have[k] > 0.0 { let off = sum[k] / have[k] - m; between += off * off * have[k] } }
+    between / square
+}
+/// Whether groups differ by more than so many of them would by chance.
+priv fn sure_tie(v: [f64], of: [u32], n: u64, use: [bool], least: f64) -> bool {
+    let t = goes_with(v, of, n, use)
+    let rows = [1u64 for i in 0..v.len() if use[i] && of[i] != NONE && std.f64.is_finite(v[i])].len()
+    t >= least && rows > n && t > (n - 1).to_f64() / (rows - 1).to_f64() * 3.0
+}
+/// "Library 9.39% (23 of 245), Town hall 0.93% (…)", the highest first unless the groups have an order of their own.
+priv fn told_by_group(g: Gauge, of: [u32], levels: [str], use: [bool], ordered: bool, rows: bool) -> str {
+    let l: Vec<(str, f64, u64)> = []
+    for k in 0..levels.len() {
+        let own = [g.v.nums[i] for i in 0..of.len() if use[i] && of[i].to_u64() == k && std.f64.is_finite(g.v.nums[i])]
+        if own.len() > 0 { l.push((levels[k].clone(), mean_of(own), own.len())) }
+    }
+    if !ordered { l.sort_by({ a, b => order(b.1, a.1) }) }
+    std.text.join(["${q.0} ${figure_said(g, q.1)}${if rows { " (${q.2})" } else { "" }}" for q in l], ", ")
+}
+/// Three figures are enough to compare by.
+priv fn figure_said(g: Gauge, x: f64) -> str {
+    let a = std.f64.abs(x)
+    let near = if a >= 100.0 || a == 0.0 { std.f64.round(x) } else if a >= 10.0 { std.f64.round(x * 10.0) / 10.0 } else if a >= 1.0 { std.f64.round(x * 100.0) / 100.0 } else { std.f64.round(x * 1000.0) / 1000.0 }
+    if g.share { "${plain(near)}%" } else { say(g.v, near) }
+}
+/// Months, or years, weeks and days where the table spans more or less: the bin of every row, and what each is called.
+priv fn spans_of(times: [f64]) -> (str, Vec<u32>, Vec<str>) {
+    let (lo, hi) = range_of([t for t in times if !std.f64.is_nan(t)])
+    let long = (hi - lo) / DAY
+    let g: Grain = if long > 1000.0 { .Year } else if long > 50.0 { .Month } else if long > 1.5 { .Day } else { .Hour }
+    let known: Map<u64, u32> = Map.new()
+    let starts: Vec<f64> = []
+    for t in times { if !std.f64.is_nan(t) { let q = floor_to(t, g); if known.lookup(q.to_bits()).is_none() { known.insert(q.to_bits(), 0); starts.push(q) } } }
+    starts.sort_by({ a, b => order(a, b) })
+    for k in 0..starts.len() { known.insert(starts[k].to_bits(), k.to_u32()) }
+    let years = civil(lo).y != civil(hi).y
+    let of: Vec<u32> = [if std.f64.is_nan(t) { NONE } else { known.lookup(floor_to(t, g).to_bits()) ?? NONE } for t in times]
+    (match g { .Year => "year", .Month => "month", .Day => "day", _ => "hour" }, of, [match g { .Year => "${civil(t).y}", .Month => if years { say_time(t, .Month) } else { month_name(civil(t).m) }, .Day => "${month_name(civil(t).m)} ${civil(t).d}", _ => "${civil(t).h}:00" } for t in starts])
+}
+/// The figures by group, by month, by weekday and by hour, the closest tie first.
+priv fn figures_found(s: data.Set, date: Option<u64>, gauges: [Gauge], sorts: [Sorted], clean: Clean) -> Vec<str> {
+    let out: Vec<str> = []
+    let times: Vec<f64> = if date is .Some(c) { s.cols[c].nums.clone() } else { [] }
+    let clock = times.len() > 0 && times.any({ t => !std.f64.is_nan(t) && t != std.f64.floor(t / DAY) * DAY })
+    let there = times.any({ t => !std.f64.is_nan(t) })
+    if there {
+        let (word, of, levels) = spans_of(times)
+        if levels.len() > 1 && levels.len() <= 14 { out.push("rows by $word: ${std.text.join(["${levels[k]} ${[1u64 for i in 0..s.rows if clean.use[i] && of[i].to_u64() == k].len()}" for k in 0..levels.len()], ", ")}") }
+    }
+    for g in gauges {
+        let ties: Vec<(f64, str)> = []
+        for q in sorts {
+            if g.name.starts_with("${tick(q.name)}=") { continue }
+            let tie = goes_with(g.v.nums, q.of, q.levels.len(), clean.use)
+            if sure_tie(g.v.nums, q.of, q.levels.len(), clean.use, 0.01) { ties.push((tie, "by ${tick(q.name)}: ${told_by_group(g, q.of, q.levels, clean.use, false, true)}")) }
+        }
+        ties.sort_by({ a, b => order(b.0, a.0) })
+        if there {
+            let (word, of, levels) = spans_of(times)
+            if levels.len() > 1 && levels.len() <= 14 && sure_tie(g.v.nums, of, levels.len(), clean.use, 0.005) { ties.push((0.0, "by $word: ${told_by_group(g, of, levels, clean.use, true, false)}")) }
+            let days: Vec<str> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            let on: Vec<u32> = [if std.f64.is_nan(t) { NONE } else { weekday_of(t).to_u32() } for t in times]
+            if sure_tie(g.v.nums, on, 7, clean.use, 0.01) { ties.push((0.0, "by weekday: ${told_by_group(g, on, days, clean.use, true, false)}")) }
+            if clock {
+                let hours: Vec<str> = ["$k" for k in 0..24]
+                let when: Vec<u32> = [if std.f64.is_nan(t) { NONE } else { civil(t).h.to_u32() } for t in times]
+                if sure_tie(g.v.nums, when, 24, clean.use, 0.01) { ties.push((0.0, "by hour: ${told_by_group(g, when, hours, clean.use, true, false)}")) }
+            }
+        }
+        let all: Vec<f64> = [g.v.nums[i] for i in 0..s.rows if clean.use[i] && std.f64.is_finite(g.v.nums[i])]
+        if all.len() == 0 { continue }
+        out.push("${tick_once(g.name)} ${figure_said(g, mean_of(all))}${if ties.len() == 0 { ", much the same in every group" } else { "; ${std.text.join([t.1.clone() for t in ties[0..std.num.min(ties.len(), 5)]], "; ")}" }}")
+    }
+    out
+}
+priv fn tick_once(t: str) -> str { if t.contains("=") { "share of $t" } else { "average ${tick(t)}" } }
+
+/// A group in which an amount or a share changed at some date while the others stayed as they were, and what changed everywhere.
+priv struct Turned { priv force: f64, priv gauge: str, priv cut: f64, priv level: str, priv words: str }
+priv fn turns_found(s: data.Set, date: u64, gauges: [Gauge], sorts: [Sorted], clean: Clean) -> Vec<str> {
+    let times = s.cols[date].nums
+    let all: Vec<u64> = [i for i in 0..s.rows if clean.use[i] && !std.f64.is_nan(times[i])]
+    if all.len() < LEAST_ROWS || times.any({ t => !std.f64.is_nan(t) }) == false { return [] }
+    all.sort_by({ a, b => order(times[a], times[b]) })
+    let found: Vec<Turned> = []
+    for g in gauges {
+        let ids: Vec<u64> = [i for i in all if std.f64.is_finite(g.v.nums[i])]
+        if turn_in(times, g, ids) is .Some(t) {
+            let (a, b) = two_sides(g, ids, times, t.0)
+            found.push(Turned { force: t.1, gauge: g.name.clone(), cut: t.0, level: "", words: "over all rows ${tick_once(g.name)} is ${rows_told(g, a)} before ${say_time(t.0, .Day)} and ${rows_told(g, b)} from then on" })
+        }
+        for q in sorts {
+            if g.name.starts_with("${tick(q.name)}=") { continue }
+            for k in 0..q.levels.len() {
+                let own: Vec<u64> = [i for i in ids if q.of[i].to_u64() == k]
+                // Nearly all rows are no group beside the others.
+                if own.len() * 5 > ids.len() * 4 { continue }
+                let .Some((cut, force)) = turn_in(times, g, own) else { continue }
+                let (a, b) = two_sides(g, own, times, cut)
+                let (c, e) = two_sides(g, [i for i in ids if q.of[i] != NONE && q.of[i].to_u64() != k], times, cut)
+                // What the others do as well is no matter of this group.
+                if a.1 == 0 || b.1 == 0 || c.1 == 0 || e.1 == 0 || std.f64.abs((b.0 - a.0) - (e.0 - c.0)) < std.f64.abs(b.0 - a.0) * 0.6 { continue }
+                let day = say_time(std.f64.floor(cut / DAY) * DAY, .Day)
+                found.push(Turned { force, gauge: g.name.clone(), cut, level: "${q.name}=${q.levels[k]}", words: "with ${tick(q.name)}=${name_said(q.levels[k])} ${tick_once(g.name)} is ${rows_told(g, a)} before $day and ${rows_told(g, b)} from then on; elsewhere ${figure_said(g, c.0)} and ${figure_said(g, e.0)}" })
+            }
+        }
+    }
+    found.sort_by({ a, b => order(b.force, a.force) })
+    let out: Vec<str> = []
+    let had: Vec<str> = []
+    for t in found {
+        // What one group did moves the average of all rows as well.
+        if t.level == "" && found.any({ o => o.level != "" && o.gauge == t.gauge && std.f64.abs(o.cut - t.cut) < DAY * 7.0 }) { continue }
+        if out.len() < 3 && had.count({ l => l == t.level }) < 2 { had.push(t.level.clone()); out.push(t.words.clone()) }
+    }
+    out
+}
+priv fn rows_told(g: Gauge, h: (f64, u64)) -> str { "${figure_said(g, h.0)} (${if g.share && g.name.contains("=") { "${std.f64.round(h.0 * h.1.to_f64() / 100.0).to_u64()} of ${h.1}" } else { "${h.1} rows" }})" }
+priv fn two_sides(g: Gauge, ids: [u64], times: [f64], cut: f64) -> ((f64, u64), (f64, u64)) {
+    let a = [g.v.nums[i] for i in ids if times[i] < cut]
+    let b = [g.v.nums[i] for i in ids if times[i] >= cut]
+    ((mean_of(a), a.len()), (mean_of(b), b.len()))
+}
+/// The day that divides the values of one group best into a before and an after, where the two lie clearly apart, and how clearly. The rows come in the order of time.
+priv fn turn_in(times: [f64], g: Gauge, ids: [u64]) -> Option<(f64, f64)> {
+    // Readings of one day hang together, so many of them count as their average.
+    let (days, sums, have): (Vec<f64>, Vec<f64>, Vec<f64>) = ([], [], [])
+    for i in ids {
+        let t = std.f64.floor(times[i] / DAY) * DAY
+        if days.len() == 0 || days[days.len() - 1] != t { days.push(t); sums.push(0.0); have.push(0.0) }
+        sums[sums.len() - 1] += g.v.nums[i]
+        have[have.len() - 1] += 1.0
+    }
+    if days.len() < 10 { return .None }
+    let heavy = !g.share && ids.len() > days.len() * 3
+    let weight: Vec<f64> = if heavy { Vec.filled(days.len(), 1.0) } else { have.clone() }
+    let sum: Vec<f64> = if heavy { [sums[k] / have[k] for k in 0..days.len()] } else { sums.clone() }
+    let square: Vec<f64> = if heavy { [x * x for x in sum] } else { Vec.filled(days.len(), 0.0) }
+    if !heavy { let k: u64 = 0; for i in ids { let t = std.f64.floor(times[i] / DAY) * DAY; while days[k] != t { k += 1 }; square[k] += g.v.nums[i] * g.v.nums[i] } }
+    let (n, total, power): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for k in 0..days.len() { n += weight[k]; total += sum[k]; power += square[k] }
+    let least = if heavy { 5.0 } else { 15.0 }
+    let (a, before): (f64, f64) = (0.0, 0.0)
+    let (best, cut, at): (f64, f64, u64) = (0.0, 0.0, 0)
+    let own: f64 = 0.0
+    for k in 0..days.len() - 1 {
+        a += weight[k]
+        before += sum[k]
+        own += square[k]
+        let b = n - a
+        if a < least || b < least { continue }
+        let (m1, m2) = (before / a, (total - before) / b)
+        let inside = own - m1 * m1 * a + (power - own) - m2 * m2 * b
+        let spread = std.f64.max(inside / (n - 2.0), std.f64.abs(total / n) * 1e-9 + 1e-12)
+        let force = std.f64.abs(m1 - m2) / std.f64.sqrt(spread * (1.0 / a + 1.0 / b))
+        if force > best { best = force; cut = days[k + 1]; at = k + 1 }
+    }
+    // Seasons and slow rises leave neighbouring days alike on either side of any cut, so the days tell less than their number.
+    let mean: Vec<f64> = [sum[k] / weight[k] for k in 0..days.len()]
+    let (m1, m2) = (mean_of([x for x in mean[0..at]]), mean_of([x for x in mean[at..mean.len()]]))
+    let left: Vec<f64> = [mean[k] - (if k < at { m1 } else { m2 }) for k in 0..mean.len()]
+    let (near, whole): (f64, f64) = (0.0, 0.0)
+    for k in 0..left.len() { whole += left[k] * left[k]; if k > 0 { near += left[k] * left[k - 1] } }
+    let alike = if whole > 0.0 { std.f64.min(std.f64.max(near / whole, 0.0), 0.99) } else { 0.0 }
+    best *= std.f64.sqrt((1.0 - alike) / (1.0 + alike))
+    if best < 5.0 { .None } else { .Some((cut, best)) }
+}
+
+/// Differences between groups that come out otherwise when like is compared with like.
+priv fn like_for_like(s: data.Set, gauges: [Gauge], sorts: [Sorted], clean: Clean) -> Vec<str> {
+    let ties: Vec<(f64, u64, u64)> = []
+    for j in 0..gauges.len() { for k in 0..sorts.len() {
+        if gauges[j].name.starts_with("${tick(sorts[k].name)}=") { continue }
+        let tie = goes_with(gauges[j].v.nums, sorts[k].of, sorts[k].levels.len(), clean.use)
+        if s.rows <= 20000 && sure_tie(gauges[j].v.nums, sorts[k].of, sorts[k].levels.len(), clean.use, 0.01) { ties.push((tie, j, k)) }
+    } }
+    ties.sort_by({ a, b => order(b.0, a.0) })
+    let out: Vec<str> = []
+    let told: Vec<(str, str)> = []
+    for t in ties[0..std.num.min(ties.len(), 6)] {
+        if out.len() == 2 { break }
+        let (g, q) = (gauges[t.1].clone(), sorts[t.2].clone())
+        let of: Vec<u32> = [if clean.use[i] { q.of[i] } else { NONE } for i in 0..s.rows]
+        let have: Vec<u64> = [of.count({ x => x.to_u64() == k }) for k in 0..q.levels.len()]
+        let base: u64 = 0
+        for k in 0..have.len() { if have[k] > have[base] { base = k } }
+        for k in 0..have.len() { if one_of(lower(q.levels[k]), ["none", "no", "without", "control", "never", "0"]) { base = k } }
+        // Held equal is what differs between the groups and goes with the amount.
+        let (beside, names): (Vec<Vals>, Vec<str>) = ([], [])
+        for o in sorts {
+            if o.col == q.col || g.name.starts_with("${tick(o.name)}=") || beside.len() >= 3 { continue }
+            // Groups that share hardly any of its values can't be compared at equal ones.
+            if goes_with([if x == NONE { std.f64.NAN } else { x.to_f64() } for x in o.of], q.of, q.levels.len(), clean.use) > 0.5 || goes_with(g.v.nums, o.of, o.levels.len(), clean.use) < 0.005 || goes_with([if x == NONE { std.f64.NAN } else { x.to_f64() } for x in o.of], q.of, q.levels.len(), clean.use) < 0.003 { continue }
+            beside.push(Vals { kind: .Text, nums: [if x == NONE { std.f64.NAN } else { x.to_f64() } for x in o.of], levels: o.levels.clone(), title: o.name.clone(), adds: false })
+            names.push(tick(o.name))
+        }
+        for o in gauges {
+            // Of two amounts that go together only one is held equal, not each in turn.
+            if o.name == g.name || o.name.contains("=") || beside.len() >= 4 || told.any({ p => p.0 == o.name && p.1 == g.name }) || goes_with(o.v.nums, q.of, q.levels.len(), clean.use) > 0.5 { continue }
+            let l: Vec<u64> = [i for i in 0..s.rows if clean.use[i] && std.f64.is_finite(o.v.nums[i]) && std.f64.is_finite(g.v.nums[i])]
+            if l.len() < LEAST_ROWS || std.f64.abs(correlation([o.v.nums[i] for i in l], [g.v.nums[i] for i in l])) < 0.1 || goes_with(o.v.nums, q.of, q.levels.len(), clean.use) < 0.005 { continue }
+            beside.push(o.v.clone())
+            names.push(tick(o.name))
+            told.push((g.name.clone(), o.name.clone()))
+        }
+        if beside.len() == 0 { continue }
+        let .Some(raw) = far_from(g.v.nums, of, q.levels.len(), base.to_u32(), [], g.share) else { continue }
+        let .Some(fair) = far_from(g.v.nums, of, q.levels.len(), base.to_u32(), beside, g.share) else { continue }
+        let parts: Vec<str> = []
+        let moved = false
+        for k in 0..q.levels.len() {
+            if k == base || !std.f64.is_finite(raw.at[k] + fair.at[k] + fair.low[k] + fair.high[k]) { continue }
+            let far = std.f64.abs(fair.at[k] - raw.at[k])
+            if far > std.f64.abs(raw.at[k]) * 0.15 && (raw.at[k] < fair.low[k] || raw.at[k] > fair.high[k]) { moved = true }
+            parts.push("${q.levels[k]} ${off_said(g, raw, raw.at[k])}, and ${off_said(g, fair, fair.at[k])} like for like (${off_said(g, fair, fair.low[k])} to ${off_said(g, fair, fair.high[k])})")
+        }
+        if !moved || parts.len() == 0 { continue }
+        out.push("${tick_once(g.name)} against ${tick(q.name)}=${name_said(q.levels[base])}: ${std.text.join(parts, "; ")}. Like for like is at equal ${in_list(names)}, which is fair unless ${if names.len() == 1 { "that is" } else { "those are" }} a result of ${tick(q.name)}: `bar y=${tick(q.name)} x=gap(${if g.name.contains("=") { g.name } else { tick(g.name) }},${name_said(q.levels[base])},${std.text.join(names, ",")})${if clean.tests.len() > 0 { " where ${std.text.join(clean.tests, " and ")}" } else { "" }}`")
+    }
+    out
+}
+priv fn off_said(g: Gauge, a: Apart, x: f64) -> str {
+    let t = figure_said(Gauge { name: "", v: g.v.clone(), share: false }, x)
+    "${if x > 0.0 { "+" } else { "" }}${if a.percent { "${plain(std.f64.round(x * 10.0) / 10.0)}%" } else if g.share { "${plain(std.f64.round(x * 10.0) / 10.0)} points" } else { t }}"
+}

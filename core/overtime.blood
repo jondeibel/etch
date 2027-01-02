@@ -1,0 +1,88 @@
+/// `last(x)-first(x)` said of a change over time: right where every reading is drawn as it is, and one row against one row where the picture adds many up.
+namespace core
+
+priv struct EndGap { priv of: Expr, priv asks: Option<Expr>, priv ratio: bool, priv said: str }
+
+/// `last(x)` or `last(x where …)`.
+priv fn an_end(e: Expr, which: str) -> Option<(Expr, Option<Expr>)> {
+    let .Call { f, args } = e else { return .None }
+    if f == "among" && args.len() == 2 { if an_end(args[0], which) is .Some(q) { return .Some((q.0.clone(), .Some(args[1].clone()))) }; return .None }
+    if f == which && args.len() == 1 { .Some((args[0].clone(), .None)) } else { .None }
+}
+priv fn last_less_first(e: Expr, mut out: Vec<EndGap>) {
+    match e {
+        .Two { op, a, b } => {
+            if op == .Sub || op == .Div { if an_end(a.view(), "last") is .Some(p) { if an_end(b.view(), "first") is .Some(q) {
+                let same = copyable(p.0) == copyable(q.0) && (if p.1 is .Some(s) { copyable(s) } else { "" }) == (if q.1 is .Some(s) { copyable(s) } else { "" })
+                if same { out.push(EndGap { of: p.0.clone(), asks: p.1.clone(), ratio: op == .Div, said: copyable(e) }); return }
+            } } }
+            last_less_first(a.view(), mut out)
+            last_less_first(b.view(), mut out)
+        }
+        .Call { f: _, args } => { for a in args { last_less_first(a, mut out) } }
+        .Not(a) => { last_less_first(a.view(), mut out) }
+        _ => {}
+    }
+}
+/// The total that a chart makes of this column, `sum` or `avg`, and the part of the date it goes by.
+priv fn made_of(l: Layer, of: Expr) -> (str, str) {
+    let (f, part) = ("", "")
+    for c in l.chans { for e in c.vals {
+        let calls: Vec<Expr> = []
+        calls_in(e, mut calls)
+        for q in calls { if q is .Call { f: g, args } {
+            if f == "" && one_of(g, ["sum", "avg", "median"]) && args.len() == 1 && copyable(args[0]) == copyable(of) { f = g.clone() }
+            if part == "" && one_of(g, ["year", "quarter", "month"]) && args.len() == 1 { part = g.clone() }
+        } }
+    } }
+    (f, part)
+}
+/// What the change from the first period to the last is written as, where each holds several of these rows. Without a chart it is that of the totals.
+priv fn swing_told(d: data.Data, set: u64, rows: [u32], main: Option<Layer>, q: EndGap) -> str {
+    let (f, part) = if main is .Some(l) { made_of(l, q.of) } else { ("sum", "") }
+    if f == "" { return "" }
+    let s = d.sets[set]
+    let kept = rows.to_vec()
+    if q.asks is .Some(t) { let on: Set<u32> = Set.new(); for k in rows_under(d, set, .Some(t.clone())) ?? [] { on.insert(k) }; kept = [k for k in kept if on.contains(k)] }
+    let dates = dates_in(s)
+    let at: Option<u64> = if s.runs_by is .Some(k) { .Some(k) } else if dates.len() == 1 { .Some(dates[0]) } else { .None }
+    let years: Option<u64> = .None
+    for k in 0..s.cols.len() { if years.is_none() && s.cols[k].kind == .Num && (s.cols[k].years || lower(s.cols[k].name) == "year") { years = .Some(k) } }
+    let ways: Vec<(str, Vec<f64>)> = []
+    if at is .Some(k) {
+        let c = s.cols[k]
+        let v = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+        let name = copyable(.Name(c.name.clone()))
+        let days = [v[i.to_u64()] for i in kept if std.f64.is_finite(v[i.to_u64()])]
+        ways.push(("year($name)", [civil(x).y.to_f64() for x in days]))
+        if part == "quarter" { ways.push(("quarter($name)", [((civil(x).m - 1) / 3 + 1).to_f64() for x in days])) }
+        ways.push(("month($name)", [civil(x).m.to_f64() for x in days]))
+    } else if years is .Some(k) {
+        let c = s.cols[k]
+        let v = if c.hid { c.true_nums.view_of() } else { c.nums.view_of() }
+        ways.push((copyable(.Name(c.name.clone())), [v[i.to_u64()] for i in kept if std.f64.is_finite(v[i.to_u64()])]))
+    }
+    for w in ways {
+        if w.1.len() < 2 { continue }
+        let (lo, hi) = range_of(w.1)
+        if lo == hi { continue }
+        if w.1.count({ x => x == lo }) < 2 && w.1.count({ x => x == hi }) < 2 { return "" }
+        let more = if q.asks is .Some(t) { " and ${copyable(t)}" } else { "" }
+        let x = copyable(q.of)
+        let one = "$f($x where ${w.0}=${plain(hi)}$more)${if q.ratio { "/" } else { "-" }}$f($x where ${w.0}=${plain(lo)}$more)"
+        let pct = if f == "sum" && more == "" && w.0.starts_with("year(") { ", or as a percentage `change(sum($x),${w.0})`" } else { "" }
+        return "`${q.said}` sets one row against one row, the last against the first${if main.is_some() { ", and the picture has the ${if f == "sum" { "total" } else if f == "avg" { "average" } else { "median" }} of many" } else { "" }}; the change from ${plain(lo)} to ${plain(hi)} is `$one`$pct"
+    }
+    ""
+}
+/// The same for every formula of some words over the rows they are about.
+priv fn swings_told(d: data.Data, set: u64, rows: [u32], main: Option<Layer>, words: [Expr], mut out: Vec<str>) {
+    let all: Vec<EndGap> = []
+    for e in words { last_less_first(e, mut all) }
+    for q in all { if out.any({ t => t.starts_with("`${q.said}` sets one row") }) { continue }; let t = swing_told(d, set, rows, main, q); if t != "" { out.push(t) } }
+}
+/// Where the first or the last is one of several rows of its date.
+priv fn swings_tied(d: data.Data, set: u64, rows: [u32], words: [Expr], known: [str], mut ends: Vec<str>) {
+    if !ends.any({ t => t.contains("rows of its date") }) || known.any({ t => t.contains("` sets one row against one row") }) { return }
+    swings_told(d, set, rows, .None, words, mut ends)
+}

@@ -87,6 +87,7 @@ priv fn row_height(ws: [Drawn], f: Frame, plot_w: f64) -> f64 {
     for w in ws {
         if w.r.mark == .Bar && w.apart { h = std.f64.max(h, w.runs.to_f64() * (if few_apart(w, f) { 18.0 } else { 13.0 }) + 10.0) }
         if w.r.mark == .Bar && !w.apart { h = std.f64.max(h, if w.lanes > 1 { w.lanes.to_f64() * 13.0 + 10.0 } else { if f.y.levels.len() <= 3 { 38.0 } else { 28.0 } }) }
+        if w.r.mark != .Bar && w.stand.len() > 0 && !w.up { h = std.f64.max(h, w.lanes.to_f64() * (if w.r.label.is_some() { 17.0 } else if many_each(w, false) { 24.0 } else { 13.0 }) + 12.0) }
         // A few dozen dots may overlap a little, which keeps the rows low enough to be compared at one glance.
         if swarms(w, f) { let n = most_abreast(w, f, plot_w); h = std.f64.max(h, std.f64.clamp(n * (if n <= CLOSE { 7.5 } else { 10.5 }) + 8.0, if f.y.levels.len() > 8 { 30.0 } else { 52.0 }, std.f64.max(52.0, std.f64.min(if n <= CLOSE { 84.0 } else { 110.0 }, 640.0 / f.y.levels.len().to_f64())))) }
         if w.r.mark == .Cell && f.x.kind == .Band { h = std.f64.clamp(plot_w / std.f64.max(f.x.levels.len().to_f64(), 1.0), if f.x.same { 8.0 } else { 16.0 }, 32.0); if f.x.same { return h } }
@@ -640,6 +641,7 @@ pub fn plot(d: data.Data, move rs: Vec<Ready>, at: place.Rect, mini: bool, fixed
         if map0 && !canvas && !mini { land_under(pan, mut o); o.land = true }
         if edge_on && !quiet { edge_scale(pan, level.is_none(), mut o) }
         if plain_plot { let q = own_rim.clone(); q.box = pan.box.clone(); q.pads = pads; q.named = y_title; q.on_x = pan.x.clone(); q.on_y = pan.y.clone(); o.rims.push(move q) }
+        if moved_in(ws, pan) is .Some(q) { ws = move q }
         let mark = o.items.len()
         if tier is .Some(t) { write_peak(t, ws, pan, p, mut o) }
         let after: u64 = 0
@@ -1272,16 +1274,8 @@ priv fn draw_bars(d: data.Data, w: Drawn, p: Panel, idx: [u64], lines: [place.Re
         if along.kind == .Band {
             let slot = along.place_of(at) - (if w.up { 0.0 } else { p.words_y })
             let lanes = if w.apart { w.runs.to_f64() } else { w.lanes.to_f64() }
-            thick = std.f64.min(slot * 0.78 / lanes, if ranged { 16.0 } else { THICK })
-            // Upright bars are as wide as their figures need, side by side too.
-            if w.up && !ranged { thick = std.f64.min(slot * 0.82 / lanes, if lanes == 1.0 { 68.0 } else { 44.0 }) }
-            // Days side by side are read as a calendar, with the names inside.
-            if w.up && ranged && (grow.kind == .Time || parts_of(grow.like.unit) == 2) { thick = std.f64.min(slot * 0.92, 150.0) / lanes }
-            if asked > 0.0 { thick = std.f64.min(asked + (if lanes > 1.0 { 2.0 } else { 0.0 }), slot * 0.98 / lanes) }
-            // As wide as an amount: the whole place, but for a line of light between two bars. As a share: that much of it.
-            if along.broad.len() > 0 && asked <= 0.0 { thick = std.f64.max(slot - 2.0, slot * 0.7) / lanes }
-            if w.r.wide > 0.0 { thick = std.f64.max(slot * w.r.wide, 1.0) / lanes }
-            mid = along.pos(at) + ((if w.apart { w.run[i].to_f64() } else { w.lane.to_f64() }) - (lanes - 1.0) / 2.0) * thick
+            thick = lane_in(w, slot, along.broad.len() > 0, grow)
+            mid = along.pos(at) + (if w.stand.len() > i { w.stand[i] } else { (if w.apart { w.run[i].to_f64() } else { w.lane.to_f64() }) - (lanes - 1.0) / 2.0 }) * thick
             if lanes > 1.0 { thick = std.f64.max(thick - 2.0, 1.0) }
         } else {
             if along.kind == .Nothing { mid = along.pos(0.0); thick = std.f64.min(THICK, b.h * 0.6) } else {
@@ -1464,6 +1458,7 @@ priv fn draw_dots(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], min
         // Those that stand beside the middle of their row keep to what is left of it there.
         let aside: f64 = 0.0
         for v in if on_x { w.r.off_x.view_of() } else { w.r.off_y.view_of() } { if !std.f64.is_nan(v) { aside = std.f64.max(aside, std.f64.abs(v)) } }
+        if w.lane_px > 0.0 { half = std.f64.max(w.lane_px / 2.0 - 2.0, 3.0) }
         if aside > 0.0 && (if on_x { p.x.kind } else { p.y.kind }) == .Band { half = std.f64.max(half - aside * (if on_x { p.x.slot() } else { p.y.slot() }), 4.0) }
         // One size for all, or it would look as if size meant something: the size at which the most crowded lane fits, also those of the other panels.
         let r = std.f64.min(base, if figures { 15.0 } else { 4.5 })
@@ -1610,7 +1605,7 @@ priv fn outliers(xs: [f64], ys: [f64], idx: [u64]) -> Vec<u64> {
 /// The step beyond which a line through evenly spaced times breaks off, since nothing was measured there; 0 when times come at random.
 priv fn holes(w: Drawn, l: [u64]) -> f64 {
     let timed = if w.r.x is .Some(x) { x.kind == .Time || x.kind == .Num && x.unit == .Year } else { false }
-    if !timed || w.r.sort.is_some() || w.r.smooth && straight(w.r) { return 0.0 }
+    if !timed || w.r.stairs || w.r.sort.is_some() || w.r.smooth && straight(w.r) { return 0.0 }
     // The other lines tell how often things were read where this one has too few readings to say so.
     widest_step([w.x[i] for i in l], w.x, w.r)
 }
@@ -1768,10 +1763,13 @@ priv fn draw_lines(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mi
             if !pen { if begun == 1 { lone.push(l[last_one]) }; begun = 0 }
             begun += 1
             last_one = j
-            path.push(if pen { "L" } else { "M" })
-            path.push("${px(x)} ${px(y)}")
+            if w.r.stairs && pen { path.push("H${px(x)}V${px(y)}") } else {
+                path.push(if pen { "L" } else { "M" })
+                path.push("${px(x)} ${px(y)}")
+            }
             pen = true
         }
+        if w.r.stairs && pen && p.x.kind == .Time { let end = p.x.pos(range_of(w.x).1); if std.f64.is_finite(end) && end > p.x.pos(was) { path.push("H${px(end)}") } }
         let own = "line/${w.r.set}/${names[k]}/${if p.level >= 0.0 { px(p.level) } else { "" }}"
         if !w.r.behind || o.sought.keys().any({ q => q.starts_with(UNDER_MEAN) }) { o.seek(own, [w.r.ids[i].clone() for i in l], [(p.x.pos(if w.x.len() > 0 { w.x[i] } else { 0.0 }), p.y.pos(if w.y.len() > 0 { w.y[i] } else { 0.0 })) for i in l], [], if w.r.behind { UNDER_MEAN } else { "" }) }
         let timed = false
@@ -2340,7 +2338,9 @@ priv fn draw_rules(d: data.Data, w: Drawn, p: Panel, idx: [u64], ws: [Drawn], mu
         if ranged || (std.f64.is_finite(x) && std.f64.is_finite(y)) {
             if !std.f64.is_finite(x + x2 + y + y2) { continue }
             let tip = o.tell(d, w.r, i)
-            o.path("M${px(x)} ${px(y)}L${px(x2)} ${px(y2)}", Look { c: if worn || own_colours(w) { c } else if w.r.echo { "ink" } else { "link" }, sw: if w.r.echo { 1.5 } else { 2.0 }, o: if w.r.echo { 0.55 } else { 1.0 }, id: w.r.ids[i].clone(), tip })
+            // A range that starts inside a bar of its colour couldn't be seen there.
+            let inside = !w.r.echo && w.r.wear.tint == "" && ws.any({ q => q.r.mark == .Bar && q.r.x2.is_none() && q.r.y2.is_none() && !q.r.polar && q.up == (w.y2.len() > 0) && (if q.up { p.x.kind } else { p.y.kind }) == .Band })
+            o.path("M${px(x)} ${px(y)}L${px(x2)} ${px(y2)}", Look { c: if inside { "ink" } else if worn || own_colours(w) { c } else if w.r.echo { "ink" } else { "link" }, sw: if w.r.echo { 1.5 } else { 2.0 }, o: if w.r.echo { 0.55 } else { 1.0 }, id: w.r.ids[i].clone(), tip })
             if line_box(x, y, x2, y2) is .Some(q) { o.solid.push(q) }
             continue
         }

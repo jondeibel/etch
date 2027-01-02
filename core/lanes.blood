@@ -1,0 +1,154 @@
+/// Ranges of different colours at one name stand beside each other, and what belongs to a range or a bar stands with it.
+namespace core
+
+/// How far each mark stands from the middle of its place, in lanes.
+priv fn in_lanes(mut ws: Vec<Drawn>, ax: Axis, ay: Axis) {
+    let first = ws.len()
+    for k in 0..ws.len() {
+        if ws[k].r.mark != .Bar || ws[k].r.polar || ws[k].r.wide > 0.0 { continue }
+        let ranged = ws[k].r.x2.is_some() || ws[k].r.y2.is_some()
+        if ranged && !ws[k].r.echo && ws[k].r.off_x.len() == 0 && ws[k].r.off_y.len() == 0 && (if ws[k].up { ax.kind } else { ay.kind }) == .Band {
+            if first < ws.len() {
+                // What is drawn inside another bar, such as the part that is done, stays in it.
+                if ws[first].stand.len() > 0 && ws[first].up == ws[k].up {
+                    let of: Map<str, f64> = Map.new()
+                    for i in 0..ws[first].r.n { of.insert(ws[first].r.ids[i].clone(), ws[first].stand[i]) }
+                    let own: Vec<f64> = [of.lookup(id) ?? 0.0 for id in ws[k].r.ids]
+                    let n = ws[first].lanes
+                    ws[k].stand = move own
+                    ws[k].lanes = n
+                }
+                continue
+            }
+            let (own, n) = lanes_of(ws[k], ws[k].up)
+            if n > 1 { ws[k].stand = move own; ws[k].lanes = n }
+        }
+        if first == ws.len() { first = k }
+    }
+    // Ranges drawn as lines, dots and words go with the bar of their colour, or have lanes of their own.
+    let lead: Option<u64> = .None
+    for k in 0..ws.len() { if ws[k].r.mark == .Bar && (ws[k].apart || ws[k].stand.len() > 0) && coloured_by(ws[k].r.color).is_some() { lead = .Some(k); break } }
+    if lead.is_none() {
+        for k in 0..ws.len() {
+            let w = ws[k].clone()
+            if w.r.polar || w.r.echo || w.r.about.is_some() || coloured_by(w.r.color).is_none() || w.runs < 2 || w.runs > 8 || w.x.len() == 0 || w.y.len() == 0 { continue }
+            let spans = w.r.mark == .Rule && (w.x2.len() > 0) != (w.y2.len() > 0)
+            let up = if spans { w.y2.len() > 0 } else { ax.kind == .Band }
+            if (if up { ax.kind } else { ay.kind }) != .Band || (if up { ay.kind } else { ax.kind }) == .Band { continue }
+            let cloud = w.r.mark == .Dot && w.r.pile == .Group && many_each(w, up)
+            if !cloud && !(spans && (w.r.pile == .Group || lanes_of(w, up).1 > 1)) { continue }
+            ws[k].stand = [q.to_f64() - (w.runs - 1).to_f64() / 2.0 for q in w.run]
+            ws[k].lanes = w.runs
+            ws[k].up = up
+            lead = .Some(k)
+            break
+        }
+    }
+    let .Some(l) = lead else { return }
+    let on = ws[l].up
+    let mids: Map<str, f64> = Map.new()
+    if coloured_by(ws[l].r.color) is .Some(c) { for i in 0..ws[l].r.n { if std.f64.is_finite(c.nums[i]) { mids.insert(c.levels[c.nums[i].to_u64()].clone(), if ws[l].stand.len() > 0 { ws[l].stand[i] } else { ws[l].run[i].to_f64() - (ws[l].runs - 1).to_f64() / 2.0 }) } } }
+    // Lanes that differ from row to row are nobody's in particular.
+    if ws[l].stand.len() > 0 { if coloured_by(ws[l].r.color) is .Some(c) { for i in 0..ws[l].r.n { if std.f64.is_finite(c.nums[i]) { if mids.lookup(c.levels[c.nums[i].to_u64()]) != .Some(ws[l].stand[i]) { return } } } } }
+    let n = if ws[l].stand.len() > 0 { ws[l].lanes } else { ws[l].runs }
+    for k in 0..ws.len() {
+        if k == l || ws[k].r.mark != .Rule && ws[k].r.mark != .Dot && ws[k].r.mark != .Text || ws[k].r.about.is_some() || ws[k].x.len() == 0 || ws[k].y.len() == 0 { continue }
+        let .Some(c) = coloured_by(ws[k].r.color) else { continue }
+        let own: Vec<f64> = [if std.f64.is_finite(q) { mids.lookup(c.levels[q.to_u64()]) ?? 0.0 } else { 0.0 } for q in c.nums]
+        if own.all({ t => t == 0.0 }) { continue }
+        ws[k].stand = move own
+        ws[k].lanes = n
+        ws[k].up = on
+    }
+}
+
+priv fn coloured_by(c: Option<Vals>) -> Option<Vals> { let .Some(v) = c else { return .None }; if v.kind == .Text { .Some(v.clone()) } else { .None } }
+
+/// The lanes that ranges need so that none hides another: one for each colour where most names have all of them, else as many as lie over each other.
+priv fn lanes_of(w: Drawn, up: bool) -> (Vec<f64>, u64) {
+    let (at, a, b) = if up { (w.x.clone(), w.y.clone(), w.y2.clone()) } else { (w.y.clone(), w.x.clone(), w.x2.clone()) }
+    let none: Vec<f64> = Vec.filled(w.r.n, 0.0)
+    if at.len() != w.r.n || a.len() != w.r.n || b.len() != w.r.n { return (none, 1) }
+    let rows: Map<str, Vec<u64>> = Map.new()
+    for i in 0..w.r.n { if std.f64.is_finite(at[i] + a[i] + b[i]) { rows.push_entry("${at[i]}/${if w.r.each is .Some(e) { e.nums[i] } else { 0.0 }}", i) } }
+    let out = none.clone()
+    let most: u64 = 1
+    let own_colour = true
+    let filled: u64 = 0
+    for l in rows.values_view() {
+        let ids: Vec<u64> = [i for i in l]
+        ids.sort_by({ p, q => order(std.f64.min(a[p], b[p]), std.f64.min(a[q], b[q])) })
+        let runs: Set<u32> = Set.new()
+        for i in ids { if !runs.insert(w.run[i]) { own_colour = false }; filled += 1 }
+        let ends: Vec<f64> = []
+        let lane: Vec<u64> = []
+        for i in ids {
+            let (lo, hi) = (std.f64.min(a[i], b[i]), std.f64.max(a[i], b[i]))
+            let k = ends.len()
+            for q in 0..ends.len() { if lo >= ends[q] - std.f64.abs(hi - lo) * 1e-6 { k = q; break } }
+            if k == ends.len() { ends.push(hi) } else { ends[k] = std.f64.max(ends[k], hi) }
+            lane.push(k)
+        }
+        for q in 0..ids.len() { out[ids[q]] = lane[q].to_f64() - (ends.len() - 1).to_f64() / 2.0 }
+        most = std.num.max(most, ends.len())
+    }
+    if most == 1 && w.r.pile != .Group { return (none, 1) }
+    if w.runs > 1 && w.runs <= 8 && (own_colour && filled * 10 >= rows.len() * w.runs * 6 || w.r.pile == .Group) { return ([q.to_f64() - (w.runs - 1).to_f64() / 2.0 for q in w.run], w.runs) }
+    // So many over each other would leave each a thread.
+    if most > 8 { return (none, 1) }
+    (out, most)
+}
+
+/// Whether a name has several marks of one colour.
+priv fn many_each(w: Drawn, up: bool) -> bool {
+    let seen: Set<str> = Set.new()
+    for i in 0..w.r.n { if !seen.insert("${if up { w.x[i] } else { w.y[i] }}/${w.run[i]}/${if w.r.each is .Some(e) { e.nums[i] } else { 0.0 }}") { return true } }
+    false
+}
+
+/// How wide a lane is on this panel, where these layers have lanes.
+priv fn lane_wide(ws: [Drawn], w: Drawn, p: Panel) -> f64 {
+    for q in ws { if q.r.mark == .Bar && (q.apart || q.stand.len() > 0) && q.up == w.up { return bar_lane(q, p) } }
+    let slot = if w.up { p.x.slot() } else { p.y.slot() - p.words_y }
+    let cloud = ws.any({ q => q.r.mark == .Dot && q.stand.len() > 0 && many_each(q, q.up) })
+    std.f64.min(slot * 0.8 / std.num.max(w.lanes, 1).to_f64(), if cloud { 90.0 } else { 22.0 })
+}
+
+/// Dots, lines and words moved into their lanes, for one panel.
+priv fn moved_in(ws: [Drawn], p: Panel) -> Option<Vec<Drawn>> {
+    if !ws.any({ w => w.r.mark != .Bar && w.stand.len() > 0 }) { return .None }
+    let out: Vec<Drawn> = [w.clone() for w in ws]
+    for w in mut out {
+        if w.r.mark == .Bar || w.stand.len() == 0 || (if w.up { p.x.kind } else { p.y.kind }) != .Band { continue }
+        let wide = lane_wide(ws, w, p)
+        let slot = if w.up { p.x.slot() } else { p.y.slot() }
+        w.lane_px = wide
+        for i in 0..w.r.n {
+            let off = w.stand[i] * wide / std.f64.max(slot, 0.001)
+            if w.up { w.x[i] += off; if w.x2.len() > i { w.x2[i] += off } } else { w.y[i] += off; if w.y2.len() > i { w.y2[i] += off } }
+        }
+    }
+    .Some(out)
+}
+
+/// The room of one bar where several stand beside each other.
+priv fn bar_lane(w: Drawn, p: Panel) -> f64 {
+    let along = if w.up { p.x.clone() } else { p.y.clone() }
+    let grow = if w.up { p.y.clone() } else { p.x.clone() }
+    lane_in(w, along.slot() - (if w.up { 0.0 } else { p.words_y }), along.broad.len() > 0, grow)
+}
+priv fn lane_in(w: Drawn, slot: f64, broad: bool, grow: Axis) -> f64 {
+    let ranged = w.r.x2.is_some() || w.r.y2.is_some()
+    let lanes = if w.apart { w.runs.to_f64() } else { w.lanes.to_f64() }
+    let asked = bar_thick(w.r.wear)
+    let thick = std.f64.min(slot * 0.78 / lanes, if ranged { 16.0 } else { THICK })
+    // Upright bars are as wide as their figures need, side by side too.
+    if w.up && !ranged { thick = std.f64.min(slot * 0.82 / lanes, if lanes == 1.0 { 68.0 } else { 44.0 }) }
+    // Days side by side are read as a calendar, with the names inside.
+    if w.up && ranged && (grow.kind == .Time || parts_of(grow.like.unit) == 2) { thick = std.f64.min(slot * 0.92, 150.0) / lanes }
+    if asked > 0.0 { thick = std.f64.min(asked + (if lanes > 1.0 { 2.0 } else { 0.0 }), slot * 0.98 / lanes) }
+    // As wide as an amount: the whole place, but for a line of light between two bars. As a share: that much of it.
+    if broad && asked <= 0.0 { thick = std.f64.max(slot - 2.0, slot * 0.7) / lanes }
+    if w.r.wide > 0.0 { thick = std.f64.max(slot * w.r.wide, 1.0) / lanes }
+    thick
+}
