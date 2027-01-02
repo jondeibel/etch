@@ -108,3 +108,81 @@ test "a chart that is blank all over says what is missing" {
         assert !a.ok && a.check.contains(" is blank on ")
     }
 }
+
+/// Hours that are planned to the end of 2026 and worked up to a month of it.
+priv fn worked_and_planned(till: u64) -> str {
+    let out = "month,team,kind,hours\n"
+    for y in 2025u64..2027 { for m in 1u64..13 { for t in ["Kitchen", "Garden"] { for k in ["planned", "actual"] {
+        if k == "actual" && y == 2026 && m > till { continue }
+        let hours: u64 = m % 4 * 10 + (if t == "Garden" { 120u64 } else { 80u64 }) + (if y == 2026 { 20u64 } else { 0u64 })
+        out.push("$y-${if m < 10 { "0" } else { "" }}$m,$t,$k,$hours\n")
+    } } } }
+    out
+}
+
+test "rows that stop before the table does keep their figure, and it is said how far they go" {
+    let text = worked_and_planned(8)
+    let like = "change(sum(hours where month(month)<=8),year(month))"
+    for w in ["\"{change(sum(hours),year(month))}\"\nbar x=month(month) y=sum(hours) where kind=actual", "stat \"{change(sum(hours),year(month))}\" \"Now\" where kind=actual\nbar y=team x=sum(hours)", "bar y=team x=change(sum(hours),year(month)) where kind=actual"] {
+        let a = reply(text, w)
+        assert a.ok && a.check.contains("`kind=actual` runs only to Aug 2026") && a.check.contains("`$like` compares the same months of both")
+        // What is advised works, and needs no note of its own.
+        let b = reply(text, w.replace("change(sum(hours),year(month))", like))
+        assert b.ok && !b.check.contains("runs only") && !b.check.contains("-2")
+    }
+    // The months behind the last one are there, but not like the others.
+    for w in ["bar x=month(month) y=change(sum(hours),year(month)) where kind=actual", "line x=month(month) y=change(sum(hours),year(month)) color=kind", "cell x=month(month) y=kind color=change(sum(hours),year(month))"] {
+        let a = reply(text, w)
+        assert a.ok && a.check.contains("Sep, Oct, Nov and Dec have no rows, since ") && a.check.contains("runs only to Aug 2026") && !a.check.contains("lowest at -100%") && !a.check.contains("throughout")
+    }
+    // Nothing is said where no periods are compared, or where the rows go as far as the table.
+    for w in ["bar y=team x=sum(hours) where kind=actual", "line x=month y=sum(hours) color=kind"] { assert !reply(text, w).check.contains("runs only") }
+    assert !reply(worked_and_planned(12), "bar y=team x=change(sum(hours),year(month)) where kind=actual").check.contains("runs only")
+}
+
+test "a shop that closed keeps its fall to nothing, and it is said when its rows end" {
+    let text = "date,shop,sales\n"
+    for y in 2025u64..2027 { for m in 1u64..13 { for s in ["North", "Old"] { if s == "North" || y == 2025 || m < 4 { text.push("$y-${if m < 10 { "0" } else { "" }}$m-01,$s,${100 + m}\n") } } } }
+    let a = reply(text, "bar x=month(date) y=change(sum(sales),year(date)) where shop=Old")
+    assert a.ok && a.check.contains("have no rows, since `shop=Old` runs only to Mar 2026") && a.views[0].scene.contains("-100%")
+    let b = reply(text, "bar y=shop x=change(sum(sales),year(date))")
+    assert b.ok && b.check.contains("Old is lowest at -7") && b.check.contains("Old runs only to Mar 2026")
+    // A name that only came later has no change to tell of, so its row has no note, and a figure of all that is shown is about no name.
+    for m in 1u64..13 { text.push("2026-${if m < 10 { "0" } else { "" }}$m-01,Young,50\n") }
+    let c = reply(text, "bar y=shop x=sum(sales)\ncolumn \"{change(sum(sales),year(date))}\" \"Now\"")
+    assert c.ok && c.check.contains("Old runs only to Mar 2026") && !c.check.contains("Young runs") && !c.check.contains("Young  (")
+    assert !reply(text, "bar y=shop x=sum(sales)\ncolumn \"{change(sum(sales where shown),year(date))}\" \"Now\"").check.contains("runs only")
+}
+
+test "a season that isn't over is like any year that isn't, and the months it is always shut stay out of it" {
+    let text = "date,sales\n"
+    for y in 2025..2027 { let t = ms_at("$y-05-01"); let z = ms_at(if y == 2026 { "2026-08-12" } else { "2025-09-30" }); while t <= z { text.push("${iso_day(t)},${100 + (y - 2025) * 10}\n"); t += DAY } }
+    let a = reply(text, "bar x=month(date) y=change(sum(sales),year(date))")
+    assert a.ok && a.check.contains("Aug (to Aug 12) is only partly in the data") && a.check.contains("Sep stays blank") && !a.check.contains("-100%") && !a.check.contains("no rows")
+    let b = reply(text, "stat \"{change(sum(sales),year(date))}\" \"Now\"\nbar x=bin(date,month) y=sum(sales)")
+    assert b.ok && b.check.contains("2026 only to Aug 12") && b.check.contains("compares the same days of both") && !b.check.contains("no rows")
+}
+
+test "a hole in the middle is a true nothing, and it is said where it lies" {
+    let text = "date,sales\n"
+    let t = ms_at("2019-01-01")
+    while t <= ms_at("2020-12-31") { if t < ms_at("2020-03-20") || t > ms_at("2020-05-31") { text.push("${iso_day(t)},${if t >= ms_at("2020-01-01") { "110" } else { "100" }}\n") }; t += DAY }
+    let a = reply(text, "bar x=month(date) y=change(sum(sales),year(date))")
+    assert a.ok && a.views[0].scene.contains("-100%") && a.views[0].scene.contains("No rows from Mar 20 to May 31, 2020") && !a.check.contains("blank") && !a.check.contains("only partly")
+    let b = reply(text, "stat \"{change(sum(sales),year(date))}\" \"Now\"\nbar x=bin(date,month) y=sum(sales)")
+    assert b.ok && b.check.contains("no rows from Mar 20 to May 31, 2020") && !b.check.contains("only to")
+    // Beside each month only those that it lies in name it.
+    let c = reply(text, "bar y=month(date) x=sum(sales)\ncolumn \"{change(sum(sales),year(date))}\" \"Now\"")
+    let line = [q.clone() for q in c.check.split("\n") if q.starts_with("Column Now: ")][0].clone()
+    let months = line["Column Now: ".len()..line.len()].clone()
+    let now: Vec<str> = [q.clone() for q in months.split("; ")]
+    assert c.ok && now.len() == 12
+    for q in now { assert q.contains("no rows from Mar 20 to May 31, 2020") == ["Mar", "Apr", "May"].any({ m => q.starts_with(m) }) }
+    // A closure in spring is no season because the data ends at that time of the year.
+    let spring = "date,sales\n"
+    t = ms_at("2025-01-01")
+    while t <= ms_at("2026-04-10") { if t < ms_at("2025-03-17") || t > ms_at("2025-05-16") { spring.push("${iso_day(t)},100\n") }; t += DAY }
+    assert reply(spring, "stat \"{change(sum(sales),year(date))}\" \"Now\"\nbar x=bin(date,month) y=sum(sales)").check.contains("no rows from Mar 17 to May 16, 2025")
+    // Nothing of it where no periods are compared.
+    assert !reply(text, "bar x=year(date) y=sum(sales)").check.contains("no rows")
+}

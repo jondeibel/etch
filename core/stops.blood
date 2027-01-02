@@ -1,0 +1,195 @@
+/// Rows that stop before the table does, or begin after it: the actual hours beside the planned ones, or a shop that closed.
+/// Nobody can tell from the rows alone whether what is missing is still to come or is truly nothing. So the figure stays as it is, and it is always said how far its rows go.
+namespace core
+
+/// What a period has where none of these rows lie in it, though the table goes on.
+priv const NO_ROWS: str = "no rows"
+
+/// From which step of the clock to which some rows go: truly, and as far as their own pace says that nothing more was due.
+priv struct Reached { priv lo: u64, priv hi: u64, priv from: u64, priv to: u64 }
+/// The same for one figure: whether its period lies outside of them, what it has of it in words, whose rows they are and how far they go.
+priv struct Kin { priv none: bool = false, priv part: str = "", priv who: str = "", priv name: str = "", priv run: str = "", priv begins: str = "", priv ends: str = "", priv lo: u64 = 0, priv hi: u64 = 999999999 }
+/// The first and the last step of each row of a table.
+priv struct RowSteps { priv lo: Vec<i64>, priv hi: Vec<i64> }
+
+priv fn col_word(c: data.Col, i: u64) -> str { if c.kind == .Text { if i < c.texts.len() { c.texts[i].clone() } else { "" } } else if i < c.nums.len() { "${c.nums[i]}" } else { "" } }
+
+/// Where on the clock each row of the table stands, -1 for one without a date.
+priv fn row_steps(d: data.Data, set: u64, ck: Clock) -> RowSteps {
+    let n = d.sets[set].rows
+    let out = RowSteps { lo: Vec.filled(n, -1), hi: Vec.filled(n, -1) }
+    let cols = ck.d.sets[0].cols
+    if d.sets[set].days.len() == 0 && cols.len() == 1 && cols[0].kind == .Time {
+        let .Some(r) = reach(d, set, cols[0].name) else { return out }
+        let c = d.sets[r.set].cols[r.col]
+        let times: Vec<f64> = if c.hid { c.true_nums.clone() } else { c.nums.clone() }
+        plain_dates(mut times)
+        for i in 0..n {
+            let k = if r.rows is .Some(l) { if i < l.len() { l[i].to_u64() } else { times.len() } } else { i }
+            if k >= times.len() || !std.f64.is_finite(times[k]) || ck.at.len() == 0 { continue }
+            let (a, z): (u64, u64) = (0, ck.at.len())
+            while a + 1 < z { let m = (a + z) / 2; if ck.at[m] <= times[k] { a = m } else { z = m } }
+            out.lo[i] = a.to_i64()
+            out.hi[i] = a.to_i64()
+        }
+        return out
+    }
+    let pairs: Vec<(u64, u64)> = []
+    for j in 0..cols.len() { if find_col(d.sets[set], cols[j].name) is .Some(k) { pairs.push((j, k)) } }
+    if pairs.len() == 0 { return out }
+    let first: Map<str, i64> = Map.new()
+    let last: Map<str, i64> = Map.new()
+    for i in 0..ck.at.len() {
+        if i < ck.has.len() && !ck.has[i] { continue }
+        let w = ""
+        for p in pairs { w = "$w/${col_word(cols[p.0], i)}" }
+        if first.get_cloned_str(w).is_none() { first.insert(w.clone(), i.to_i64()) }
+        last.insert(w, i.to_i64())
+    }
+    for i in 0..n {
+        let w = ""
+        for p in pairs { w = "$w/${col_word(d.sets[set].cols[p.1], i)}" }
+        out.lo[i] = first.get_cloned_str(w) ?? -1
+        out.hi[i] = last.get_cloned_str(w) ?? -1
+    }
+    out
+}
+
+/// How far these rows go beside all of the table, or nothing where none of them has a date.
+priv fn span_of(ck: Clock, rs: RowSteps, rows: [u32]) -> Option<Reached> {
+    let (at, from): (Vec<f64>, Vec<f64>) = ([], [])
+    for i in rows { let k = i.to_u64(); if rs.hi[k] >= 0 { at.push(rs.hi[k].to_f64()); from.push(rs.lo[k].to_f64()) } }
+    if at.len() == 0 { return .None }
+    at.sort_by({ a, b => order(a, b) })
+    at.dedup()
+    let (_, hi) = range_of(at)
+    let (lo, _) = range_of(from)
+    let (first, last): (f64, f64) = (1e12, -1.0)
+    for i in 0..rs.hi.len() { if rs.hi[i] >= 0 { first = std.f64.min(first, rs.lo[i].to_f64()); last = std.f64.max(last, rs.hi[i].to_f64()) } }
+    let hops: Vec<f64> = [at[i] - at[i - 1] for i in 1..at.len()]
+    hops.sort_by({ a, b => order(a, b) })
+    // Rows that come at a steady pace are late as soon as the next one is due, and others only after twice their longest pause.
+    let (usual, most): (f64, f64) = if hops.len() > 0 { (hops[hops.len() / 2], hops[hops.len() - 1]) } else { (1e12, 1e12) }
+    // A few rows now and then keep no pace at all.
+    let due = if most <= usual * (if at.len() < 8 { 1.2 } else { 2.0 }) { usual } else if at.len() < 4 { 1e12 } else { most * 2.0 + 1.0 }
+    let end = std.num.max(ck.at.len(), 1) - 1
+    .Some(Reached { lo: if lo <= first { 0 } else { lo.to_u64() }, hi: if hi >= last { end } else { hi.to_u64() }, from: if lo <= first || lo - first < due { 0 } else { lo.to_u64() }, to: if hi >= last || last - hi < due { end } else { hi.to_u64() } })
+}
+
+/// The tests of a `where` that say nothing of the time.
+priv fn timeless(ck: Clock, l: [Expr]) -> Vec<Expr> {
+    let out: Vec<Expr> = []
+    for q in l { let each: Vec<Expr> = []; each_test(q, mut each); for t in each { let names: Vec<str> = []; names_in(t, mut names); if names.len() > 0 && !about_time(ck, t) && !has_agg(t) && !out.any({ o => copyable(o) == copyable(t) }) { out.push(t.clone()) } } }
+    out
+}
+/// What those tests leave of the table.
+priv fn rows_of_tests(d: data.Data, set: u64, l: [Expr]) -> Option<Vec<u32>> { rows_under(d, set, joined_all(l)) }
+
+priv fn short_of(ck: Clock, s: Reached, idx: [u32], has: [bool], whole: Cover) -> Kin {
+    if whole.none || whole.void { return Kin {} }
+    let end = ck.at.len() - 1
+    let (ahead, behind, inside) = (false, false, false)
+    for i in idx { let k = i.to_u64(); if !has[k] { continue }; if k > s.hi { ahead = true } else if k < s.lo { behind = true } else { inside = true } }
+    if !inside { return Kin { none: true, part: NO_ROWS.clone(), run: run_words(ck, s, behind, ahead), begins: if behind { moment_of(ck, s.lo) } else { "" }, ends: if ahead { moment_of(ck, s.hi) } else { "" }, lo: if behind { s.lo } else { 0 }, hi: if ahead { s.hi } else { end } } }
+    if s.from == 0 && s.to == end { return Kin {} }
+    let less: Vec<bool> = [has[i] && i >= s.from && i <= s.to for i in 0..has.len()]
+    let c = cover_of(ck, less, idx)
+    if c.none || c.void || c.part == "" || c.part == whole.part { return Kin {} }
+    let (late, early) = (s.to < end && idx.any({ i => i.to_u64() > s.to && has[i.to_u64()] }), s.from > 0 && idx.any({ i => i.to_u64() < s.from && has[i.to_u64()] }))
+    if !late && !early { return Kin {} }
+    Kin { part: c.part, run: run_words(ck, s, early, late), begins: if early { moment_of(ck, s.lo) } else { "" }, ends: if late { moment_of(ck, s.hi) } else { "" }, lo: if early { s.from } else { 0 }, hi: if late { s.to } else { end } }
+}
+priv fn run_words(ck: Clock, s: Reached, early: bool, late: bool) -> str { ends_words(if early { moment_of(ck, s.lo) } else { "" }, if late { moment_of(ck, s.hi) } else { "" }) }
+priv fn moment_of(ck: Clock, i: u64) -> str { whole_moment(ck, told_day(ck, ck.at[i])) }
+priv fn ends_words(a: str, z: str) -> str { if a != "" && a == z { "${if a.contains(", ") { "on" } else { "in" }} $a" } else if a != "" && z != "" { "from $a to $z" } else if a != "" { "from $a" } else { "to $z" } }
+/// One that begins later in one period and ends earlier in the other, as one.
+priv fn with_ends_of(q: Kin, l: [Kin]) -> Kin {
+    let out = q.clone()
+    if q.run == "" { return out }
+    for o in l { if o.who == q.who && o.run != "" { if out.begins == "" { out.begins = o.begins.clone() }; if out.ends == "" { out.ends = o.ends.clone() }; out.lo = std.num.max(out.lo, o.lo); out.hi = std.num.min(out.hi, o.hi) } }
+    out.run = ends_words(out.begins, out.ends)
+    out
+}
+
+/// For each figure how its own rows stand to its period, where tests, colours, groups or small pictures take only some rows of the table. Empty where nothing does.
+priv fn kin_of(d: data.Data, sc: Scope, ck: Clock, rs: RowSteps, keys: [Expr], g: Option<view Groups>, tests: [Expr], asked: Wanted, slots: TimeSlots, whole: [Cover]) -> Vec<Kin> {
+    let n = whole.len()
+    let apart: Vec<Expr> = [k.clone() for k in keys if !about_time(ck, k) && !has_agg(k)]
+    if apart.len() == 0 && tests.len() == 0 { return [] }
+    let .Some(rows) = rows_of_tests(d, sc.set, tests) else { return [] }
+    let (mine, theirs): (Vec<str>, Vec<str>) = (Vec.filled(n, ""), Vec.filled(rows.len(), ""))
+    for k in apart {
+        let a = try { eval(d, Scope { set: sc.set, items: sc.items.clone(), fields: sc.fields.clone(), vars: sc.vars.clone() }, k, g, still())? } catch { _ => continue }
+        let b = try { eval(d, Scope { set: sc.set, items: Items { row: rows.clone(), fld: Vec.filled(rows.len(), 0) }, fields: [] }, k, .None, still())? } catch { _ => continue }
+        if a.nums.len() != n || b.nums.len() != rows.len() || a.kind != b.kind { continue }
+        for i in 0..n { let w = time_word(a, i); mine[i] = if mine[i] == "" { w } else { "${mine[i]}, $w" } }
+        for i in 0..rows.len() { let w = time_word(b, i); theirs[i] = if theirs[i] == "" { w } else { "${theirs[i]}, $w" } }
+    }
+    let of: Map<str, Vec<u32>> = Map.new()
+    for i in 0..rows.len() { of.push_entry(theirs[i].clone(), rows[i]) }
+    let spans: Map<str, Reached> = Map.new()
+    for w in of.keys() { if span_of(ck, rs, of.get_cloned_str(w) ?? []) is .Some(s) { spans.insert(w.clone(), s) } }
+    let all = if tests.len() > 0 { span_of(ck, rs, rows) } else { Option<Reached>.None }
+    let out: Vec<Kin> = []
+    for i in 0..n {
+        let .Some(s) = spans.get_cloned_str(mine[i]) else { out.push(Kin {}); continue }
+        let q = short_of(ck, s, asked.of.get_cloned_str(slots.item[i]) ?? [], asked.has, whole[i])
+        if q.run != "" {
+            let same = if all is .Some(t) { mine[i] == "" || t.hi == s.hi && t.lo == s.lo } else { false }
+            if same { if joined_all(tests) is .Some(t) { q.who = "`${copyable(t)}`"; q.name = test_name(t) } } else { q.who = mine[i].clone(); q.name = mine[i].clone() }
+        }
+        out.push(q)
+    }
+    out
+}
+
+/// "`kind=actual` runs only to Aug 2026", with all that end on the same day in one.
+priv fn kin_told(given: [Kin], short: bool) -> Vec<str> {
+    let l: Vec<Kin> = [with_ends_of(q, given) for q in given]
+    let runs: Vec<str> = []
+    for q in l { if q.run != "" && q.who != "" && !runs.contains(q.run) { runs.push(q.run.clone()) } }
+    let out: Vec<str> = []
+    for r in runs {
+        let who: Vec<str> = []
+        for q in l { let w = if short { q.name.clone() } else { q.who.clone() }; if q.run == r && w != "" && !who.contains(w) { who.push(w) } }
+        out.push("${names_once(who)}${if short { "" } else if who.len() == 1 { " runs" } else { " run" }} only $r")
+    }
+    if out.len() > 4 { let more = out.len() - 3; out = out[0..3].to_vec(); out.push("$more more stop at other times") }
+    out
+}
+
+/// The test that leaves the same time in both periods of a comparison when the rows go only from `lo` to `hi`. Tried here, so it works.
+priv fn kin_like(d: data.Data, set: u64, ck: Clock, filter: Option<Expr>, pairs: [(Expr, Expr)], l: [Kin]) -> Option<Expr> {
+    let (lo, hi): (u64, u64) = (0, ck.at.len())
+    for q in l { if q.run != "" { lo = std.num.max(lo, q.lo); hi = std.num.min(hi, q.hi) } }
+    let less = Clock { has: [ck.has[i] && i >= lo && i <= hi for i in 0..ck.has.len()], d: ck.d.clone(), at: ck.at.clone(), names: ck.names.clone(), ..ck.clone() }
+    let slots = TimeSlots { step: Vec.filled(ck.at.len(), ""), item: [""], told: false }
+    for p in pairs {
+        let worst: Option<Cover> = .None
+        for side in [p.0.clone(), p.1.clone()] { for t in time_tests(ck, side) {
+            let c = reach_of(less, slots, beside_own(d, set, filter, t.1), .Some(t.0.clone()))[0].clone()
+            if c.void || c.none { return .None }
+            if c.part != "" { worst = .Some(if worst is .Some(w) { Cover { late: w.late || c.late, early: w.early || c.early, last: if w.late { w.last } else { c.last }, first: if w.early { w.first } else { c.first }, ..c } } else { c }) }
+        } }
+        let .Some(w) = worst else { continue }
+        let names: Vec<str> = [n.name.clone() for n in ck.d.sets[0].cols if n.kind == .Time]
+        for n in names { for t in like_tests(less, Expr.Name(n.clone()), w) { if alike_with(d, set, less, slots, filter, p, t) { return .Some(own_copy(t)) } } }
+    }
+    .None
+}
+
+/// Where no row exists at all for a month or more, though the data goes on behind it: "no rows from Mar 20 to May 31, 2020".
+priv fn gaps_told(ck: Clock, asked: [Wanted]) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..ck.gaps.len() / 2 {
+        let (a, z) = (ck.gaps[k * 2], ck.gaps[k * 2 + 1])
+        let hit = false
+        for q in asked { for idx in q.of.values_view() { for i in idx { let t = ck.at[i.to_u64()]; if t >= a && t <= z && q.has[i.to_u64()] { hit = true } } } }
+        if !hit { continue }
+        let (p, q) = (civil(a), civil(z))
+        let from = if ck.step == .Month && p.y == q.y { month_name(p.m) } else if p.y == q.y && ck.step == .Day { "${month_name(p.m)} ${p.d}" } else { whole_moment(ck, a) }
+        out.push(if a == z { "no rows in ${whole_moment(ck, a)}" } else { "no rows from $from to ${whole_moment(ck, z)}" })
+    }
+    if out.len() > 3 { let more = out.len() - 2; out = out[0..2].to_vec(); out.push("$more more such gaps") }
+    out
+}

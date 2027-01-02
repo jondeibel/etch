@@ -276,6 +276,17 @@ priv fn facts_of_whole(d: data.Data, r: Ready, mut s: Said) {
     let next: Vec<str> = ["${say_at(v, i)} is set beside ${r.part[i][BESIDE.len()..r.part[i].len()].clone()}, which is only partly in the data." for i in spots if r.part[i].starts_with(BESIDE)]
     for t in next { add(mut s.facts, t.clone()) }
     spots.retain({ i => !r.part[i].starts_with(BESIDE) })
+    // Behind the last of its rows a figure is 0, and nobody can tell whether that is truly so.
+    let bare: Vec<u64> = [i for i in 0..r.n if r.part[i] == NO_ROWS && std.f64.is_finite(v.nums[i])]
+    bare.sort_by({ a, b => order(v.nums[a], v.nums[b]) })
+    if bare.len() > 0 {
+        let names = names_once([say_at(v, i) for i in bare])
+        let one = bare.all({ i => v.nums[i] == v.nums[bare[0]] })
+        add(mut s.facts, "$names ${if one { "has" } else { "have" }} no rows${if r.kin == "" { "" } else { ", since ${r.kin}" }}, so ${if one { "it is" } else { "they are" }} ${drawn_short(r)} and not compared above.")
+        spots = [i for i in 0..r.n if r.part[i] != "" && r.part[i] != NO_ROWS && !r.part[i].starts_with(BESIDE)]
+        spots.sort_by({ a, b => order(v.nums[a], v.nums[b]) })
+        spots.dedup_by({ a, b => v.nums[a] == v.nums[b] })
+    }
     let said = std.text.join(["${say_at(v, i)} (${r.part[i]})" for i in spots], " and ")
     let rest: Vec<f64> = []
     for i in at { if !rest.contains(v.nums[i]) { rest.push(v.nums[i]) } }
@@ -310,13 +321,14 @@ priv fn facts_of_whole(d: data.Data, r: Ready, mut s: Said) {
     }
     facts(d, Ready { whole: .Some(std.f64.max(r.whole ?? full, full)), ..only_these(Ready { full: own, ..r.clone() }, at) }, mut s)
     if s.star is .Some((k, i)) { if k == r.at && i < at.len() { s.star = .Some((k, at[i])) } } else { s.star = was }
-    if spots.len() > 0 { add(mut s.facts, "$said ${if spots.len() == 1 { "is" } else { "are" }} only partly in the data, so ${if spots.len() == 1 { "it is" } else { "they are" }} ${if r.mark == .Bar { "drawn pale" } else { if r.mark == .Line { "drawn dashed" } else { "marked" } }} and not compared above.") }
+    if spots.len() > 0 { add(mut s.facts, "$said ${if spots.len() == 1 { "is" } else { "are" }} only partly in the data, so ${if spots.len() == 1 { "it is" } else { "they are" }} ${drawn_short(r)} and not compared above.") }
 }
+priv fn drawn_short(r: Ready) -> str { if r.mark == .Bar || r.mark == .Cell && r.part.contains(NO_ROWS) { "drawn pale" } else if r.mark == .Line { "drawn dashed" } else { "marked" } }
 
 /// The places next to `here`, and next to those, whose marks are cut short in the same words.
 priv fn same_words_beside(w: Drawn, idx: [u64], here: f64) -> Vec<f64> {
     let all: Vec<(f64, str)> = []
-    for i in idx { if std.f64.is_finite(w.x[i]) && !all.any({ q => q.0 == w.x[i] }) { all.push((w.x[i], w.r.part[i].clone())) } }
+    for i in idx { if std.f64.is_finite(w.x[i]) && w.r.part[i] != "" && !all.any({ q => q.0 == w.x[i] }) { all.push((w.x[i], w.r.part[i].clone())) } }
     all.sort_by({ a, b => order(a.0, b.0) })
     let at: u64 = 0
     for k in 0..all.len() { if all[k].0 == here { at = k } }
@@ -330,11 +342,12 @@ priv fn words_over(w: Drawn, p: Panel, idx: [u64], run: Vec<f64>, said: str, mut
     let (left, right, top) = (std.f64.INFINITY, -std.f64.INFINITY, std.f64.INFINITY)
     let figures = false
     for k in idx {
-        if !run.contains(w.x[k]) { continue }
+        if !run.contains(w.x[k]) || w.r.part[k] == "" { continue }
         let q = o.spots.get_cloned_str(w.r.ids[k]) ?? place.Rect { x: p.x.pos(w.x[k]) - 3.0, y: p.y.pos(w.y[k]), w: 6.0, h: 1.0 }
         if !std.f64.is_finite(q.x + q.y) { continue }
         left = std.f64.min(left, q.x); right = std.f64.max(right, q.x + q.w); top = std.f64.min(top, q.y)
-        if o.tags.any({ t => t.id == w.r.ids[k] }) { figures = true }
+        // A bar below zero has its figure at the other end.
+        if !(w.r.mark == .Bar && w.y[k] < 0.0) && o.tags.any({ t => t.id == w.r.ids[k] }) { figures = true }
     }
     if !(right > left) { return }
     if w.r.mark == .Area {
@@ -379,7 +392,7 @@ priv fn short_words(ws: [Drawn], w: Drawn, p: Panel, idx: [u64], mut o: Out) {
     // A cell's colour is its figure, so nothing is written on it.
     if w.r.mark == .Cell {
         let .Some(v) = (if time_x { w.r.x.clone() } else { w.r.y.clone() }) else { return }
-        for i in idx { if w.r.part[i] == "" { continue }; let t = "${say_at(v, i)} only ${w.r.part[i]}."; if !o.foots.contains(t) { o.foots.push(t) } }
+        for i in idx { if w.r.part[i] == "" || w.r.part[i] == NO_ROWS { continue }; let t = "${say_at(v, i)} only ${w.r.part[i]}."; if !o.foots.contains(t) { o.foots.push(t) } }
         return
     }
     let told: Vec<f64> = []
@@ -388,14 +401,14 @@ priv fn short_words(ws: [Drawn], w: Drawn, p: Panel, idx: [u64], mut o: Out) {
         if w.r.part[i] == "" || !std.f64.is_finite(here) || told.contains(here) { continue }
         told.push(here)
         // Months next to each other that lack the same years say it once, over all of them.
-        if time_x && w.r.part[i].ends_with(" years") {
+        if time_x && (w.r.part[i].ends_with(" years") || w.r.part[i] == NO_ROWS) {
             let run = same_words_beside(w, idx, here)
             if run.len() > 1 { for x in run { if x != here { told.push(x) } }; words_over(w, p, idx, run, w.r.part[i], mut o); continue }
         }
         let far = i
         let reach = -std.f64.INFINITY
         for k in idx {
-            if (if time_x { w.x[k] } else { w.y[k] }) != here { continue }
+            if (if time_x { w.x[k] } else { w.y[k] }) != here || w.r.part[k] == "" { continue }
             let q = if time_x { 0.0 - p.y.pos(w.y[k]) } else { p.x.pos(w.x[k]) }
             if std.f64.is_finite(q) && q > reach { reach = q; far = k }
         }

@@ -43,7 +43,7 @@ if (win) {
   await stays('viewed.png', own, /couldn't write .*Close whatever has it open/, held('Read'))
 }
 let link = true; try { symlinkSync(project + '/photo.png', project + '/link.png'); symlinkSync(project + '/gone.png', project + '/lost.png') } catch { link = false; console.log('Links: not tried, since this account may not make them.') }
-if (link) { ok((await save('link.png')).bad && readFileSync(project + '/photo.png').equals(photo), 'a link to a photo'); ok(/leads nowhere/.test((await save('lost.png')).text), 'a link that leads nowhere') }
+if (link) { ok((await save('link.png')).bad && readFileSync(project + '/photo.png').equals(photo), 'a link to a photo'); ok(/leads nowhere|isn't an ordinary file/.test((await save('lost.png')).text), 'a link that leads nowhere') }
 ok(/^Replaced the earlier picture /m.test((await save('own.png')).text), 'its own file is replaced'); copyFileSync(project + '/own.png', project + '/copy.png'); ok(!(await save('copy.png')).bad, 'a copy of its own file')
 
 // Endings that Etch can't write, over a photo and where nothing is.

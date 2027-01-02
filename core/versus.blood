@@ -141,11 +141,19 @@ priv fn measured_from(d: data.Data, l: Layer, goal: Expr) -> (data.Set, Layer) f
     let ranks = is_ranking(v)
     if r.each.is_none() && !ranks { for one in here {
         let mine: Vec<u64> = [k for k in 0..ids.len() if (if who is .Some(w) { base == 9999 && w.levels.len() == 0 || w.nums[ids[k]] == one } else { true })]
+        let bare = mine.any({ k => cut_short_at(r, ids[k]) && r.part[ids[k]] == NO_ROWS })
         if mine.any({ k => !cut_short_at(r, ids[k]) }) { mine.retain({ k => !cut_short_at(r, ids[k]) }) }
         let most: f64 = 0.0
         for k in mine { most = std.f64.max(most, std.f64.abs(gap[k])) }
         let name = if who is .Some(w) { say_at(w, ids[mine[0]]) } else { measure.clone() }
-        tales.push((most, gap_found(name, named, rows_in(along, [ids[k] for k in mine]), Vals { nums: [gap[k] for k in mine], adds: false, title: title.clone(), ..gauge.clone() })))
+        let tale = gap_found(name, named, rows_in(along, [ids[k] for k in mine]), Vals { nums: [gap[k] for k in mine], adds: false, title: title.clone(), ..gauge.clone() })
+        // Where one of them has no rows any more it is not ahead all the way.
+        if bare && mine.len() > 1 {
+            let (a, z) = (mine[0], mine[0])
+            for k in mine { if along.nums[ids[k]] < along.nums[ids[a]] { a = k }; if along.nums[ids[k]] > along.nums[ids[z]] { z = k } }
+            tale = tale.replace(" throughout", " from ${say_at(along, ids[a])} to ${say_at(along, ids[z])}")
+        }
+        tales.push((most, tale))
     } }
     tales.sort_by({ a, b => order(b.0, a.0) })
     q.found = [t.1.clone() for t in tales if t.1 != ""]
@@ -163,10 +171,11 @@ priv fn two_periods(d: data.Data, l: Layer, r: Ready, key: Key, goal: Expr, up: 
     let keys: Vec<Expr> = [q.vals[0].clone() for q in l.chans if (q.key == (if up { Key.X } else { Key.Y }) || q.key == .Each || q.key == .Color || q.key == .By) && q.vals.len() == 1 && !has_agg(q.vals[0])]
     let sc = Scope { set: r.set, items: Items { row: r.row.clone(), fld: Vec.filled(r.n, 0) }, fields: [], frame: .Some(About { along: keys.clone() }) }
     let h = halves(d, sc, keys, l.filter, e, .Some(Groups { of: Vec.from_fn(r.n, { i => i.to_u32() }), first: Vec.from_fn(r.n, { i => i.to_u32() }) }), r.n)?
-    if h.timed { return .Some(h) }
+    if h.timed { for t in kin_told(h.kin, false) { told.push(t.clone()) }; if h.gaps.len() > 0 { told.push("the data has ${in_list(h.gaps)}") }; return .Some(h) }
     let kept = rows_under(d, r.set, l.filter.clone()) ?? Vec.from_fn(d.sets[r.set].rows, { i => i.to_u32() })
     let q = half_said(d, r.set, kept, l.filter, e)
     if q.look != "" { told.push(q.look.clone()) }
+    for t in kin_told([k.clone() for k in h.kin if !q.kin.any({ o => o.who == k.who })], false) { told.push(t.clone()) }
     .None
 }
 /// `vs=target`, a plain column of another table that is given once there for several rows here: what each of its rows once is worked out with, and what the reply says of it. Nothing for any other goal, nor where the amount itself comes from there, as in `x=sum(price) vs=cost`.

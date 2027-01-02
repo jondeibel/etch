@@ -70,7 +70,7 @@ const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), line = (s, m) => s.ma
 const PLACES = {
   title: ['"It is {W} there"\nBARS', c => c.scene.title?.match(/^It is (.*) there$/)?.[1]],
   sub: ['"Shops" "It is {W} there"\nBARS', c => c.scene.sub?.match(/^It is (.*) there$/)?.[1]],
-  stat: ['"Shops"\nstat "{W}" "Now"\nBARS', c => line(c.check, /^Figures: Now (.*?)\.$/m)?.replace(/ \((?:all rows|(?!old\))\D[^()]*)\)$/, '')],
+  stat: ['"Shops"\nstat "{W}" "Now"\nBARS', c => line(c.check, /^Figures: Now (.*?)\.$/m)?.replace(/ \((?:all rows|[^()]*\bonly (?:to|from) [^()]*|no rows in [^()]*|(?!old\))\D[^()]*)\)$/, '')],
   statword: ['"Shops"\nstat "{count()}" "Now" "It is {W} there"\nBARS', c => line(c.check, /^Figures: Now .*?\(It is (.*) there(?:[;,] [^()]*)?\)\.$/m)],
   named_there: ['"It is {W} there for {town}"\nBARS', c => c.scene.title?.match(/^It is (.*?) there for/)?.[1]],
   stat_for: ['"Shops"\nstat "{W}" "Now for {town} it is"\nBARS', c => line(c.check, /^Figures: Now for .* it is (.*?)\.$/m)?.replace(/ \((?:all rows|(?!old\))\D[^()]*)\)$/, "")],
@@ -189,7 +189,7 @@ function judge(j, c) {
   else if (j.sort === 'side') {
     const l = j.read === 'column' ? line(c.check, /^Column Now(?: \(.*?\))?: (.*)\.$/m) : j.read === 'soft' ? null : '', items = c.scene.items.filter(i => i.k === 'text' && i.id)
     for (const g of want) { const name = shown(g.n[0]); let s
-      if (j.read === 'column') s = after(l, g.n[0] ?? 'missing', whole)
+      if (j.read === 'column') { s = after(l, g.n[0] ?? 'missing', whole); if (typeof s === 'string') s = s.replace(/ ?\((?:no rows in |[^()]*\bonly (?:to|from) )[^()]*\)$/, '') || undefined } // how far its rows go stands behind a figure
       else if (j.read === 'soft') { const t = c.check.match(/^Column Now(?: \((.*)\))?: (.*)\.$/m), one = after(t?.[2], g.n[0] ?? 'missing', want)?.match(/\(is (.*?) so(?:, [^)]*)?\)/)?.[1]; s = one ?? t?.[1]?.match(/^is (.*) so$/)?.[1]; if (s === undefined) { if (want.length > 1 || !t) continue } }
       else if (j.read === 'label') { s = items.find(i => i.id.startsWith(`${set}/${name}`) && (i.id.length === set.length + name.length + 1 || i.id[set.length + name.length + 1] === '/'))?.t; if (s === undefined) continue }
       else { const t = (c.scene.tips ?? []).find(t => t[0] === name || t.some(q => q[1] === name)); s = t?.slice(1).filter(q => q[0] !== 'Rows' && q[0] !== 'Town').at(-1)?.[1]; if (s === undefined || t.filter(q => Array.isArray(q) && q[0] !== 'Rows' && q[0] !== 'Town').length < 2) continue }

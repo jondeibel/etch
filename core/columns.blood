@@ -71,24 +71,34 @@ priv fn read_columns(d: data.Data, given: [Layer], layers: [Layer], rs: [Ready],
             for t in own { if !s.guess.contains(t) { add(mut s.guess, t.clone()) } }
             for t in holes { if !s.look.contains(t) { add(mut s.look, t.clone()) } }
             let (halved, empty, whence): (Vec<str>, Vec<str>, str) = ([], [], "")
+            let (kins, bare, like, least): (Vec<Kin>, Vec<str>, str, u64) = ([], [], "", 999999999)
             for one_of_them in told {
                 if one_of_them.rows.len() == 0 { continue }
                 let t = Told { like: every.clone(), ..one_of_them.clone() }
                 let (part, why) = cut_figure(d, one, t)
                 let gone = false
-                if part == "" { let h = half_figure(d, words, t); part = h.short.clone(); if t.about is .Some(a) { if a.along.len() > 0 { if h.short != "" && h.look == "" { halved.push("${t.of} (${h.short})") } else if h.look != "" && h.short == "" { empty.push(t.of.clone()); gone = true; whence = h.look.clone() } }; if h.look != "" && h.short != "" && !s.look.contains(h.look) { add(mut s.look, h.look) } } }
+                let figure = told_words(d, l.words, t, [], false)?
+                if part == "" { let h = half_figure(d, words, t)
+                    // Where there is no figure at all nothing can mislead.
+                    if figure == "" && h.short != "" { h = Half {} }
+                    part = h.short.clone()
+                    if h.gap != "" && !s.look.contains(h.gap) { add(mut s.look, h.gap) }
+                    for k in h.kin { kins.push(k.clone()); if h.like != "" && k.hi < least { least = k.hi; like = h.like.clone() } }
+                    if t.about is .Some(a) { if a.along.len() > 0 { if h.short == NO_ROWS { bare.push(t.of.clone()) } else if h.short != "" && h.look == "" { halved.push("${t.of} (${h.short})") } else if h.look != "" && h.short == "" { empty.push(t.of.clone()); gone = true; whence = h.look.clone() } }; if h.look != "" && h.short != "" && !h.kin.any({ k => k.who == t.of }) && !s.look.contains(h.look) { add(mut s.look, h.look) } } }
                 if why != "" { add(mut s.look, "line ${l.at}: $why") }
                 let ends: Vec<str> = []
                 let asked: Vec<Expr> = l.words.clone()
                 for m in l.more { for w in m { asked.push(w.clone()) } }
                 for w in asked { ends_told(d, Scope { set, items: Items { row: t.rows.clone(), fld: Vec.filled(t.rows.len(), 0) }, fields: [], frame: t.about.clone() }, Groups { of: Vec.filled(t.rows.len(), 0), first: [0] }, 1, w, mut ends) }
                 for q in ends { if !s.look.any({ o => alike_ends(o, q) }) { add(mut s.look, q.clone()) } }
-                let cell = RowCell { row: t.of.clone(), big: told_words(d, l.words, t, [], false)?, small: with_part(if l.more.len() > 1 { told_words(d, l.more[1], t, [], false)? } else { "" }, part), tint: l.wear.tint.clone(), vs: amounts_said(d, l.words, t)? }
+                let cell = RowCell { row: t.of.clone(), big: figure.clone(), small: with_part(if l.more.len() > 1 { told_words(d, l.more[1], t, [], false)? } else { "" }, part), tint: l.wear.tint.clone(), vs: amounts_said(d, l.words, t)? }
                 if gone && cell.big == "" { cell.big = "–" }
                 if cell.vs.len() > 0 { cell.v = cell.vs[0] }
                 out[at].cells.retain({ c => c.row != cell.row })
                 out[at].cells.push(move cell)
             }
+            if bare.len() > 0 { add(mut s.look, "in the column \"$head\" ${names_once(bare)} ${if bare.len() == 1 { "has" } else { "have" }} no rows") }
+            if kins.len() > 0 && (bare.len() > 0 || halved.len() > 0 || kins.any({ k => told.any({ t => t.of == k.who }) })) { add(mut s.look, "${in_list(kin_told(kins, false))}${if like == "" { "" } else { "; $like" }}") }
             if halved.len() > 0 { add(mut s.look, "in the column \"$head\" ${names_once(halved)} ${if halved.len() == 1 { "is" } else { "are" }} only partly in the data") }
             if empty.len() > 0 { add(mut s.look, "in the column \"$head\" ${names_once(empty)} ${if empty.len() == 1 { "stays" } else { "stay" }} blank, since $whence") }
         } catch { Fault.Say { text: why } => { add(mut s.wrong, "line ${l.at}: $why") } }

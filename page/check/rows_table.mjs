@@ -31,8 +31,8 @@ const PLACES = {
   'stat, in braces': { spec: (b, t) => `stat "{${braced(t)}}" "Now"\n${b}`, read: s => figures(s, 'Now') },
   'title': { spec: (b, t) => `"It is {${braced(t)}} there"\n${b}`, read: s => num(line(s, /It is ([\d,]+) there/)) },
   'note about Hill': { spec: (b, t) => `${b}\nnote "It is {${braced(t)}} there" where town=Hill`, one: 'Hill', read: s => num(line(s, /^Note, "It is ([\d,]+) there/m)) },
-  'column, its own line': { spec: (b, t) => `${b}\ncolumn "{sum(n)}" "Now"${t && ` where ${t}`}`, per: true, alone: true, read: s => listed(s, /^Column Now: (.*)$/m) },
-  'column, in braces': { spec: (b, t) => `${b}\ncolumn "{${braced(t)}}" "Now"`, per: true, read: s => listed(s, /^Column Now: (.*)$/m) },
+  'column, its own line': { spec: (b, t) => `${b}\ncolumn "{sum(n)}" "Now"${t && ` where ${t}`}`, per: true, alone: true, read: s => listed(s, /^Column Now(?: \([^)]*\))?: (.*)$/m) },
+  'column, in braces': { spec: (b, t) => `${b}\ncolumn "{${braced(t)}}" "Now"`, per: true, read: s => listed(s, /^Column Now(?: \([^)]*\))?: (.*)$/m) },
   'axis': { axis: true, spec: (b, t) => b.replace('x=sum(n)', `x=sum(n${t && ` where ${t}`})`), per: true, read: (s, c) => c.tips },
   'label': { spec: (b, t) => b.replace('x=sum(n)', `x=sum(n) label=sum(n${t && ` where ${t}`})`), per: true, read: (s, c) => c.labels },
   'hover': { spec: (b, t) => b.replace('x=sum(n)', `x=sum(n) tip=sum(n${t && ` where ${t}`})`), per: true, read: (s, c) => c.tips },
@@ -79,8 +79,8 @@ const CHANGES = {
   'title': [(f, t) => `"It is {${f(t)}} there"\nBARS`, s => percent(line(s, /It is (-?[\d,.]+%) there/)), {}],
   'title, test behind it': [(f, t) => `"It is {${f('')}${t && ` where ${t}`}} there"\nBARS`, s => percent(line(s, /It is (-?[\d,.]+%) there/)), {}],
   'note about Hill': [(f, t) => `BARS\nnote "It is {${f(t)}} there" where town=Hill`, s => percent(line(s, /^Note, "It is (-?[\d,.]+%) there/m)), { one: 'Hill' }],
-  'column, its own line': [(f, t) => `BARS\ncolumn "{${f('')}}" "Now"${t && ` where ${t}`}`, s => perName(line(s, /^Column Now: (.*)$/m)), { per: true, alone: true }],
-  'column, in braces': [(f, t) => `BARS\ncolumn "{${f(t)}}" "Now"`, s => perName(line(s, /^Column Now: (.*)$/m)), { per: true }],
+  'column, its own line': [(f, t) => `BARS\ncolumn "{${f('')}}" "Now"${t && ` where ${t}`}`, s => perName(line(s, /^Column Now(?: \([^)]*\))?: (.*)$/m)), { per: true, alone: true }],
+  'column, in braces': [(f, t) => `BARS\ncolumn "{${f(t)}}" "Now"`, s => perName(line(s, /^Column Now(?: \([^)]*\))?: (.*)$/m)), { per: true }],
   'axis': [(f, t) => 'BARS'.replace('BARS', `AXIS${f(t)}AXIS`), (s, c) => c.changes, { per: true }] }
 for (const place in CHANGES) for (const by in STEP) for (const pic in PICTURE) for (const own in OWN) {
   const [spec, read, p] = CHANGES[place], f = t => `change(sum(n${t && ` where ${t}`}),${by})`, pw = PICTURE[pic][0], bars = `bar y=town x=sum(n)${pw && ` where ${pw}`}`
