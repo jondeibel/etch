@@ -70,7 +70,8 @@ async function open(name, html, args, { theme = 'light', width = 728 } = {}) {
   t.within = t.inside
   // The host makes the frame as high as the page asks for, a moment later. A click before that would go to where something stood until then.
   const hit = t.hit
-  t.hit = async (...what) => { await t.soon(() => t.inside('[document.body.scrollHeight, innerHeight]'), ([page, frame]) => page <= frame + 1, 'the frame is as high as its page'); return hit(...what) }
+  t.grown = () => t.soon(() => t.inside('[document.body.scrollHeight, innerHeight]'), ([page, frame]) => page <= frame + 1, 'the frame is as high as its page')
+  t.hit = async (...what) => { await t.grown(); return hit(...what) }
   /** Waits until nothing moves any more, since a click on a moving picture does nothing. */
   t.rest = () => t.soon(() => t.inside(`!document.querySelector('.stage[aria-busy]')`), v => v, 'the picture comes to rest')
   // The same in the page that took the place of the first one, once there is one.
@@ -123,7 +124,11 @@ await check('an edited spec is redrawn by the server, a failure is said', async 
   ok(await t.inside(`document.querySelector('.go').disabled`), 'done')
   await t.shot(at('out/shots/host-edit.png'))
   // By hand: a click into the box, typing, Ctrl+Enter, and the caret is still there afterwards.
-  const [x, y] = await t.inside(`(()=>{const r=document.querySelector('textarea').getBoundingClientRect();return [r.right-20,r.bottom-8]})()`)
+  // The new picture is another height, so the box moves for a moment: it has to stand still before a click can land in it.
+  await t.rest(); await t.grown()
+  const corner = () => t.inside(`(()=>{const r=document.querySelector('textarea').getBoundingClientRect();return [r.right-20,r.bottom-8]})()`)
+  let was = ''
+  const [x, y] = await t.soon(async () => { const before = was, now = await corner(); await t.wait(100); was = String(now); return [...now, before === was] }, v => v[2], 'the box stands still')
   await t.click(x, y)
   await t.send('Input.insertText', { text: ' size=n' })
   await t.press('Enter', 'Enter', { modifiers: 2 })
