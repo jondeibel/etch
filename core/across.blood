@@ -1,0 +1,260 @@
+/// Which parts of a page stand side by side when nobody said so: each gets about the width it reads best at, in the order it was written, and the page has as few holes as can be.
+namespace core
+
+/// How wide a part has to be, how wide it reads best, and from where on more width only pulls it apart.
+priv struct Need { priv least: f64, priv good: f64, priv most: f64 }
+/// How high a part is at one width, how many of its names don't fit there, and by how much it could be higher or lower.
+priv struct Size { priv w: f64, priv h: f64, priv cut: f64, priv up: f64 = 0.0, priv down: f64 = 0.0 }
+/// A part that may stand anywhere in its place in the order.
+priv struct Loose { priv id: u64, priv need: Need, priv sizes: Vec<Size>, priv words: bool }
+
+/// Between two rows, with the line that parts them.
+priv const BETWEEN_ROWS: f64 = 44.0
+/// The shares two columns can have. The first picture has the wider one more often than not.
+priv fn shares() -> Vec<f64> { [0.5, 0.58, 0.64, 0.42, 0.36] }
+
+/// The rows of a page `w` wide. Those that ask for a place, a size or steps stay as they were written, and the ones between them are laid side by side where that reads better.
+priv fn rows_across(d: data.Data, c: Cast, run: u64, move rows: Vec<PageRow>, w: f64, o: Out, mut pal: Palette) -> Vec<PageRow> {
+    if w < ONE_COLUMN || rows.len() < 2 || moves(c, o, pal) { return rows }
+    pal.gists.sizes = []
+    pal.gists.hues = []
+    pal.gists.legend = []
+    let out: Vec<PageRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let e = i
+        while e < rows.len() && is_loose(c, rows[e]) { e += 1 }
+        if e - i < 2 { for k in i..std.num.max(e, i + 1) { out.push(rows[k].clone()) }; i = std.num.max(e, i + 1); continue }
+        for r in best_rows(d, c, run, [rows[k].lead for k in i..e], w, o, mut pal) { out.push(r.clone()) }
+        i = e
+    }
+    out
+}
+/// A page that plays, goes in steps or has a drawing of somebody's own is laid out by whoever wrote it.
+priv fn moves(c: Cast, o: Out, pal: Palette) -> bool {
+    o.live || pal.hold.is_some() || !stands_still(c) || !c.more.all({ q => stands_still(q) })
+}
+priv fn stands_still(q: Cast) -> bool { !q.step && q.art.is_none() && q.rows.len() == 0 && !q.layers.any({ l => l.has(.Z) || l.has(.Play) }) }
+priv fn is_loose(c: Cast, r: PageRow) -> bool { !r.steps && !r.asked && r.cols.len() == 1 && r.cols[0].cells.len() == 1 && insets_of(c, r.lead).len() == 0 && !cast_of(c, r.lead).seat.asks() }
+
+/// What the kind of a part asks for, before it is known what is in it.
+priv fn usual_need(c: Cast) -> Need {
+    if only_words(c) { return Need { least: 215.0, good: 370.0, most: 560.0 } }
+    if !pictured(c) { let n = c.stats.len().to_f64(); return Need { least: 215.0, good: std.f64.clamp(n * 135.0, 260.0, 560.0), most: 1200.0 } }
+    // Bars and rows of names go into less than a line does.
+    Need { least: if c.layers.any({ l => l.table || l.mark == .Bar || l.mark == .Dot || l.mark == .Box }) { 240.0 } else { 335.0 }, good: 500.0, most: 820.0 }
+}
+/// What a table needs: all of its words on one line each, or folded where there is less.
+priv fn table_wants(all: [Column], names: [str], o: Out) -> (u64, f64, f64, f64) {
+    let (left, right, tight): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for t in names { left = std.f64.max(left, width_of(row_name(t), "strong")) }
+    for c in all { right += wide_of(c, false, 280.0) + BETWEEN; tight += wide_of(c, true, 280.0) + BETWEEN }
+    let good = std.f64.min(left, 260.0) + 14.0 + right
+    (o.part, std.f64.min(std.f64.max(std.f64.min(left, 200.0) + 14.0 + tight, 215.0), 600.0), std.f64.min(good, 900.0), good * 1.3 + 60.0)
+}
+/// What a chart needs, from the names and columns that stand beside it and the names or cells along it. `left` is the room of its names.
+priv fn chart_wants(ws: [Drawn], f: Frame, all: [Column], listed: bool, count: u64, left: f64, map: bool, o: Out) -> (u64, f64, f64, f64) {
+    if map { return (o.part, 335.0, 540.0, 900.0) }
+    if listed {
+        let (right, tight): (f64, f64) = (0.0, 0.0)
+        for c in all { right += wide_of(c) + BETWEEN; tight += wide_of(c, true) + BETWEEN }
+        return (o.part, std.f64.min(left + tight + 120.0, 640.0), std.f64.min(left + right + 200.0, 940.0), left + right + 480.0)
+    }
+    if count > 1 && f.y.kind != .Band { return (o.part, 335.0, std.f64.min(std.num.min(count, 4).to_f64() * 165.0 + left, 700.0), 1100.0) }
+    if ws.any({ w => w.r.mark == .Cell }) {
+        let n = std.num.max(f.x.levels.len(), 1).to_f64()
+        let good = std.f64.clamp(left + n * (if n > 10.0 { 38.0 } else { 44.0 }), 330.0, 860.0)
+        return (o.part, std.f64.min(good * 0.62 + 40.0, 520.0), good, good * 1.35 + 60.0)
+    }
+    if f.y.kind == .Band && f.x.kind != .Band { return (o.part, std.f64.clamp(left + 150.0, 235.0, 420.0), std.f64.clamp(left + 290.0, 340.0, 620.0), left + 520.0) }
+    if f.x.kind == .Band && f.x.levels.len() > 0 {
+        let long: f64 = 0.0
+        for t in f.x.levels { long += std.f64.min(width_of(t, "tick"), 90.0) + 12.0 }
+        let n = f.x.levels.len().to_f64()
+        let good = std.f64.clamp(left + std.f64.max(long, n * 26.0), 330.0, 760.0)
+        return (o.part, std.f64.clamp(good * 0.7, 235.0, 420.0), good, std.f64.clamp(left + n * 90.0, good + 80.0, 900.0))
+    }
+    (o.part, 335.0, 500.0, 820.0)
+}
+
+/// Draws a part once without keeping it. `minor` is one below the first picture, which is lower than one beside that.
+priv fn sized(d: data.Data, c: Cast, run: u64, id: u64, minor: bool, w: f64, o: Out, mut pal: Palette) -> (Size, Option<Need>) {
+    let own = cast_of(c, id)
+    if only_words(own) { let (_, _, h) = heading(own, w); return (Size { w, h: h + 2.0, cut: 0.0 }, .None) }
+    // Those on one axis were measured when it was looked for.
+    if id == 0 && run > 0 { for q in pal.gists.shared { if q.w == w && std.f64.abs(w - o.w) < 1.0 && q.run == run && q.layers == c.layers && q.title.starts_with("${c.title}|") { return (q.size.clone(), q.need.clone()) } } }
+    let (one, quiet, trial) = (o.clone(), Said.new(), pal.for_trial())
+    one.dry = true
+    one.part = id
+    one.rims = []
+    one.row_keys = []
+    one.minor = minor
+    one.tall = 1.0
+    one.grew = 0.0
+    one.up = 0.0
+    one.down = 0.0
+    if id > 0 { one.joined = .None }
+    // A table wears the colours that the pictures before it gave to names.
+    for q in trial.gists.hues { if q.0 < id && !one.hues.contains(q.1) { one.hues.push(q.1.clone()) } }
+    let worn = one.hues.len()
+    // Nor is a key said again that the first picture has.
+    if id > 0 { for l in trial.gists.legend { if !one.legend.contains(l) { one.legend.push(l.clone()) } } }
+    let was = one.clipped
+    let main = Drawing { h: 0.0, title: "", top: "", over: "", shown: [], clocked: false }
+    let at = place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }
+    let h = if id == 0 { first_with_low(d, c, run, at, [], w, mut main, mut one, mut quiet, mut trial) } else { part_of(d, own, id, at, 0.0, mut one, mut quiet, mut trial) }
+    pal.after_trial(mut trial)
+    let need = need_of(one, id)
+    if id == 0 { pal.gists.legend = one.legend.clone() }
+    for q in one.hues.slice(std.num.min(worn, one.hues.len()), one.hues.len()) { if !pal.gists.hues.any({ t => t.0 == id && t.1 == q }) { pal.gists.hues.push((id, q.clone())) } }
+    pal.gists.sizes.push((w, minor, Took { id, h, grew: one.grew, up: one.up, down: one.down }))
+    (Size { w, h, cut: (one.clipped - was + quiet.wrong.len() * 10).to_f64(), up: one.up, down: one.down }, need)
+}
+priv fn need_of(o: Out, id: u64) -> Option<Need> { for q in o.wants { if q.0 == id { return .Some(Need { least: q.1, good: q.2, most: q.3 }) } }; .None }
+/// What all parts of such a row take. Only those are drawn for it that weren't measured at this width before. Not for pictures one under the other, which may share an axis.
+priv fn took_apart(d: data.Data, c: Cast, r: PageRow, least: f64, o: Out, mut pal: Palette) -> Option<Vec<Took>> {
+    let out: Vec<Took> = []
+    let minor = r.lead > 0 && pictured(c)
+    for q in r.cols {
+        if [id for id in q.cells if pictured(cast_of(c, id))].len() > 1 { return .None }
+        for k in 0..q.cells.len() {
+            let (id, own) = (q.cells[k], cast_of(c, q.cells[k]))
+            let (a, _, high) = heading(own, q.w)
+            // The first of each column starts level with the others.
+            let over = if k == 0 && id > 0 && (r.lead > 0 || own.title != "") { least } else { 0.0 }
+            if only_words(own) { out.push(Took { id, h: high + 2.0 + (if a.len() == 0 { over } else { 0.0 }), grew: 0.0 }); continue }
+            let known = pal.gists.sizes.any({ t => t.2.id == id && t.1 == minor && std.f64.abs(t.0 - q.w) < 0.01 })
+            if !known { let _ = sized(d, c, r.run, id, minor, q.w, o, mut pal) }
+            for t in pal.gists.sizes { if t.2.id == id && t.1 == minor && std.f64.abs(t.0 - q.w) < 0.01 { out.push(Took { h: t.2.h + std.f64.max(over - high, 0.0), ..t.2.clone() }); break } }
+        }
+    }
+    .Some(out)
+}
+/// The first picture, with those that stand under it on its axis.
+priv fn first_with_low(d: data.Data, c: Cast, run: u64, at: place.Rect, figures: [Figure], w: f64, mut main: Drawing, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
+    if run == 0 { return draw_first(d, c, at, figures, w, mut main, mut o, mut s, mut pal) }
+    // In a narrower column the edges they share are others.
+    if at.w < o.w - 1.0 { o.joined = .None; if joins(d, c, at.w, mut pal, mut o) != run { add(mut s.wrong, "no shared axis") } }
+    let low = draw_first(d, c, at, figures, w, mut main, mut o, mut s, mut pal)
+    lay_joined(d, c.more.slice(0, run), at.w, low, mut o, mut s, mut pal)
+}
+
+/// How high it is at `w`, between the widths it was drawn at.
+priv fn size_at(q: Loose, w: f64, c: Cast) -> Size {
+    if q.words { let (_, _, h) = heading(cast_of(c, q.id), w); return Size { w, h: h + 2.0, cut: 0.0 } }
+    let (a, b) = (q.sizes[0].clone(), q.sizes[q.sizes.len() - 1].clone())
+    if std.f64.abs(a.w - b.w) < 1.0 || w >= a.w { return Size { w, ..a } }
+    let k = std.f64.clamp((a.w - w) / (a.w - b.w), 0.0, 1.4)
+    Size { w, h: a.h + (b.h - a.h) * std.f64.min(k, 1.2), cut: a.cut + std.f64.max(b.cut - a.cut, 0.0) * k, up: a.up + (b.up - a.up) * std.f64.min(k, 1.0), down: a.down + (b.down - a.down) * std.f64.min(k, 1.0) }
+}
+
+/// What it costs to read a part at this width: squeezed, pulled apart, or with names cut short.
+priv fn misfit(q: Loose, at: Size, w: f64) -> f64 {
+    let n = q.need
+    if at.w < n.least { return 100000.0 }
+    let tight = if at.w < n.good { (n.good - at.w) / n.good } else { 0.0 }
+    let first = q.id == 0 && (at.w < w * 0.5 - GUTTER || at.w < n.good * 0.85)
+    // Where the first picture is one of several, the widest of its places is the best.
+    let ahead = if q.id == 0 { (1.0 - at.w / w) * 80.0 } else { 0.0 }
+    ahead + tight * tight * 900.0 + std.f64.max(at.w - n.most, 0.0) * 0.45 + std.f64.max(at.cut - q.sizes[0].cut, 0.0) * 120.0 + (if first { 400.0 } else { 0.0 })
+}
+
+/// Parts one under the other at one width: what they cost, how high they are, and by how much they could be higher or lower.
+priv struct Pillar { priv cost: f64, priv h: f64, priv up: f64, priv down: f64 }
+priv fn column_cost(c: Cast, all: [Loose], share: f64, w: f64) -> Pillar {
+    let own = share * (w + GUTTER) - GUTTER
+    let out = Pillar { cost: 0.0, h: 0.0, up: 0.0, down: 0.0 }
+    for k in 0..all.len() {
+        let at = size_at(all[k], own, c)
+        out.cost += misfit(all[k], at, w)
+        out.h += at.h + (if k > 0 { seam_over(c, all[k].id) } else { 0.0 })
+        out.up += at.up
+        out.down += at.down
+    }
+    out
+}
+/// How high a row of columns becomes. Whatever can grow does until it ends with the longest column; where that isn't enough the longest gives way a little, but only if that closes the hole.
+priv fn row_level(all: [Pillar]) -> f64 {
+    let (most, low, far): (f64, f64, f64) = (0.0, 0.0, std.f64.INFINITY)
+    for q in all { most = std.f64.max(most, q.h); low = std.f64.max(low, q.h - q.down); far = std.f64.min(far, q.h + q.up) }
+    if far >= most - 1.0 { return most }
+    let to = std.f64.max(far, low)
+    if to - far > to * 0.12 { most } else { to }
+}
+/// A row of columns: its height, and what is wrong with it. A hole costs as much as it is wide, and one that is a large part of its column costs more.
+priv fn row_cost(c: Cast, cols: [[Loose]], shares: [f64], w: f64) -> f64 {
+    let level = shares.len() == 3 && cols[0][0].id == 0
+    let each: Vec<Pillar> = [column_cost(c, cols[k], shares[k], w) for k in 0..cols.len()]
+    let most = row_level(each)
+    let cost = most + BETWEEN_ROWS - (if level { 400.0 } else { 0.0 })
+    for k in 0..each.len() {
+        let hole = std.f64.max(most - each[k].h - each[k].up, 0.0)
+        cost += each[k].cost + hole * shares[k] * (0.6 + hole / std.f64.max(most, 1.0)) + std.f64.abs(std.f64.clamp(most, each[k].h - each[k].down, each[k].h + each[k].up) - each[k].h) * shares[k] * 0.12
+    }
+    cost
+}
+
+priv struct Spread { priv cost: f64, priv rows: Vec<PageRow> }
+priv fn better(mut best: Option<Spread>, cost: f64, r: PageRow, rest: Spread) {
+    if best is .Some(b) { if b.cost <= cost + rest.cost { return } }
+    let rows: Vec<PageRow> = [r.clone()]
+    for q in rest.rows { rows.push(q.clone()) }
+    best = .Some(Spread { cost: cost + rest.cost, rows })
+}
+priv fn set_beside(all: [Loose], cuts: [u64], shares: [f64]) -> PageRow {
+    let cols: Vec<PageCol> = []
+    for k in 0..shares.len() { cols.push(PageCol { cells: [q.id for q in all[cuts[k]..cuts[k + 1]]], wide: shares[k] }) }
+    PageRow { last: cols.len() - 1, cols, lead: all[cuts[0]].id, asked: true, auto: true }
+}
+
+/// The best rows for these parts, found from the last one back to the first.
+priv fn best_rows(d: data.Data, c: Cast, run: u64, ids: Vec<u64>, w: f64, o: Out, mut pal: Palette) -> Vec<PageRow> {
+    let all: Vec<Loose> = []
+    for id in ids { let own = cast_of(c, id); all.push(Loose { id, need: usual_need(own), sizes: [], words: only_words(own) }) }
+    // Where nothing can stand beside anything else there is nothing to measure.
+    let any = false
+    for k in 0..all.len() { if fits_at(all, k, w) { any = true } }
+    if !any { return [new_row(id, 0.0) for id in ids] }
+    for k in 0..all.len() {
+        if all[k].words { all[k].sizes = [Size { w, h: 0.0, cut: 0.0 }]; continue }
+        // One that wasn't measured stays by itself.
+        if !fits_at(all, k, w) { all[k].sizes = [Size { w, h: 300.0, cut: 0.0 }]; all[k].need.least = w; continue }
+        let low = all[k].id > 0 && pictured(c)
+        let (whole, need) = sized(d, c, run, all[k].id, low, w, o, mut pal)
+        if need is .Some(n) { all[k].need = n }
+        // Words that point at something in it need a place beside that.
+        if cast_of(c, all[k].id).notes.len() > 0 { all[k].need.least = std.f64.max(all[k].need.least, 440.0); all[k].need.good = std.f64.max(all[k].need.good, 540.0) }
+        // Measured at the widths it is most likely to get, so that it needn't be drawn again to see how high it is there.
+        let led = all[0].id == 0 && k < 4
+        let half = (if all[k].id == 0 { 0.58 } else if led { 0.42 } else { 0.5 }) * (w + GUTTER) - GUTTER
+        let (part, _) = sized(d, c, run, all[k].id, low && !led, std.f64.max(half, all[k].need.least), o, mut pal)
+        all[k].sizes = [whole, part]
+    }
+    let n = all.len()
+    let best: Vec<Spread> = Vec.from_fn(n + 1, { _ => Spread { cost: 0.0, rows: [] } })
+    for back in 0..n {
+        let i = n - 1 - back
+        let top: Option<Spread> = .None
+        better(mut top, row_cost(c, [all[i..i + 1]], [1.0], w), new_row(all[i].id, 0.0), best[i + 1])
+        for e in i + 2..std.num.min(n, i + 5) + 1 {
+            for m in i + 1..e {
+                // People read across, so what stands under something else is the last of its row: with two in the first column the third part would be read before the second.
+                if m - i > 1 || e - m > 3 { continue }
+                for s in shares() { better(mut top, row_cost(c, [all[i..m], all[m..e]], [s, 1.0 - s], w), set_beside(all, [i, m, e], [s, 1.0 - s]), best[e]) }
+            }
+            if e - i == 3 && (all[i].id != 0 || run == 0 && equals(c, all[i..e])) { let t = 1.0 / 3.0; better(mut top, row_cost(c, [all[i..i + 1], all[i + 1..i + 2], all[i + 2..e]], [t, t, t], w), set_beside(all, [i, i + 1, i + 2, e], [t, t, t]), best[e]) }
+        }
+        if top is .Some(t) { best[i] = Spread { cost: t.cost, rows: t.rows.clone() } }
+    }
+    best[0].rows.clone()
+}
+/// Whether pictures show the same names one after the other, so that none of them leads.
+priv fn equals(c: Cast, all: [Loose]) -> bool { all.all({ q => !q.words && same_along(cast_of(c, all[0].id), cast_of(c, q.id), false) && !tallies_only(cast_of(c, q.id), false) && cast_of(c, q.id).layers.all({ l => l.mark == .Bar || l.mark == .Dot || l.mark == .Rule || l.mark == .Text }) }) }
+/// Whether two parts can stand beside each other at all.
+priv fn fit_beside(a: Loose, b: Loose, w: f64) -> bool { shares().any({ s => s * (w + GUTTER) - GUTTER >= a.need.least && (1.0 - s) * (w + GUTTER) - GUTTER >= b.need.least }) }
+/// Whether it can stand in a column with a neighbour, beside what comes before or after that.
+priv fn fits_at(all: [Loose], k: u64, w: f64) -> bool {
+    let lo = if k > 3 { k - 3 } else { 0 }
+    for i in lo..std.num.min(all.len(), k + 4) { if i != k && (if i < k { fit_beside(all[i], all[k], w) } else { fit_beside(all[k], all[i], w) }) { return true } }
+    false
+}

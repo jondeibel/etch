@@ -1,0 +1,95 @@
+/// Whether of two names one came before the other. Only where the names say so beyond doubt: what is left of both is the same, or they are periods.
+/// "Old Town" and "New Town" are two places, "before" and "cost" are two things, and neither pair is a change.
+namespace core
+
+/// Words that are about time whatever they stand beside.
+priv const TIMED_PAIRS: str = " before>after before>since before>now then>now earlier>later earlier>now previously>now formerly>now yesterday>today past>present pre>post baseline>after baseline>now baseline>today baseline>latest baseline>current baseline>endline "
+/// Words that are as often about a kind of thing: the old town, new customers, the last stop. Beside what is measured, or a period, they are about time.
+priv const AGED_PAIRS: str = " old>new old>current old>now previous>current previous>new previous>now previous>latest previous>this prior>current prior>new prior>latest last>this last>current original>current original>new original>revised original>now initial>final initial>current past>current "
+/// What was meant and what came of it. That is a difference and not a change.
+priv const PLAN_PAIRS: str = " budget>actual budgeted>actual budget>spent plan>actual planned>actual target>actual expected>actual forecast>actual estimate>actual estimated>actual "
+/// What can stand beside "old" and "new" and still be the same thing at two times.
+priv const MEASURES: str = " price prices cost costs rent rents fee fees fare fares wage wages salary salaries pay income revenue turnover profit margin sales value values amount amounts total totals sum count counts number numbers average avg mean median share rate rates percent percentage pct score scores rating ratings grade grades mark marks points level levels size sizes weight weights height width length depth distance area volume speed time times duration wait delay age temperature temp load usage use balance stock debt tax budget rank ranking position result results reading readings visits users orders views clicks minutes minute min mins hours hour hr hrs seconds second sec secs ms days kg g lb lbs oz t km m cm mm mi ft l ml kwh mwh kw w mb gb tb usd eur gbp jpy € $ £ % of the per a an in for "
+/// Units that a column is named with.
+priv const UNITS: str = " kg g mg t lb lbs oz st km m cm mm mi miles ft in yd l ml cl gal pt c f celsius fahrenheit kwh mwh wh kj kcal mb gb tb kb usd eur gbp jpy chf sek dkk nok inr dollars euros pounds hours minutes seconds days weeks hrs mins secs ms h s kmh mph "
+priv const SPANS: str = " year years month months week weeks quarter season day term decade century summer winter spring autumn fall night semester period time census survey visit round "
+/// A column with such a name holds moments, so that "old" and "new" in it are two of them.
+priv const MOMENTS: str = " when year month week quarter period phase date day time season term semester wave round survey census epoch era version release build edition snapshot visit moment stage "
+priv const TWELVE: [str; 12] = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"]
+
+priv fn bits_named(t: str) -> Vec<str> { [w.clone() for w in lower(t).replace("_", " ").replace("(", " ").replace(")", " ").replace(",", " ").split(" ") if w != ""] }
+priv fn all_of(list: [str], known: str) -> bool { list.all({ w => known.contains(" $w ") }) }
+priv fn moments_named(by: str) -> bool { bits_named(by).any({ w => MOMENTS.contains(" $w ") }) }
+
+priv fn whole_in(t: str) -> f64 { if t.len() > 0 && t.len() < 5 && std.bytes.of_str(t).all({ b => b >= 48 && b <= 57 }) { std.num.parse_f64(t) ?? -1.0 } else { -1.0 } }
+priv fn year_in(t: str) -> f64 { let v = if t.len() == 4 { whole_in(t) } else { 0.0 }; if v >= 1900.0 && v <= 2100.0 { v } else { 0.0 } }
+priv fn pair_in(list: str, p: str, q: str) -> u64 { if list.contains(" $p>$q ") { 0 } else if list.contains(" $q>$p ") { 1 } else { 9 } }
+/// A period: its kind, and where it lies among others of that kind.
+priv fn period_of(list: [str], sure: bool) -> Option<(u64, f64)> {
+    let split: Vec<str> = []
+    // `2024-05` and `2024-Q1` are a year and a part of it.
+    for t in list { if t.len() > 5 && t.len() < 9 && (t.byte(4) == 45 || t.byte(4) == 47) && year_in(t[0..4]) > 0.0 { split.push(t[0..4].clone()); split.push(t[5..t.len()].clone()) } else { split.push(t.replace("'", "")) } }
+    if split.len() == 0 || split.len() > 2 { return .None }
+    if split.len() == 1 {
+        let t = split[0].clone()
+        if year_in(t) > 0.0 { return .Some((1, year_in(t))) }
+        if t.len() == 5 && t.starts_with("y") && year_in(t[1..5]) > 0.0 { return .Some((1, year_in(t[1..5]))) }
+        if t.starts_with("fy") && t.len() > 3 { let v = whole_in(t[2..t.len()]); if v >= 0.0 { return .Some((2, if v < 100.0 { v + 2000.0 } else { v })) } }
+        if part_of_year_in(t) is .Some(p) { if p.0 != 5 || sure || !one_of(t, ["april", "may", "june", "august"]) { return .Some((10 + p.0, p.1)) } }
+        return .None
+    }
+    let (a, b) = (split[0].clone(), split[1].clone())
+    for two in [(a.clone(), b.clone()), (b.clone(), a.clone())] {
+        let y = year_in(two.1)
+        if y == 0.0 { continue }
+        if part_of_year_in(two.0) is .Some(p) { return .Some((20 + p.0, y * 100.0 + p.1)) }
+        let m = whole_in(two.0)
+        if two.0.len() == 2 && m >= 1.0 && m <= 12.0 { return .Some((25, y * 100.0 + m)) }
+        if two.0 == "fy" || two.0 == "year" { return .Some((2, y)) }
+    }
+    let n = whole_in(b)
+    if n < 0.0 { return .None }
+    let names = ["week", "day", "month", "year", "wave", "round", "version", "release", "build", "quarter", "season", "term", "semester", "visit", "census", "survey"]
+    for k in 0..names.len() { if a == names[k] { return .Some((40 + k, n)) } }
+    .None
+}
+/// Which quarter, half or month: its kind and its number.
+priv fn part_of_year_in(t: str) -> Option<(u64, f64)> {
+    if t.len() == 2 && (t.starts_with("q") || t.starts_with("h")) { let n = t.byte(1); if n >= 49 && n <= (if t.starts_with("q") { 52 } else { 50 }) { return .Some((if t.starts_with("q") { 3 } else { 4 }, (n - 48).to_f64())) } }
+    let own = if t.ends_with(".") { t[0..t.len() - 1].clone() } else { t.clone() }
+    for k in 0..12 { if own == TWELVE[k] || own.len() == 3 && TWELVE[k].starts_with(own) || own == "sept" && k == 8 { return .Some((5, k.to_f64() + 1.0)) } }
+    .None
+}
+
+/// Which of the two came first, 0 or 1, and whether it is a plan. `by` names the column whose values they are; `own` when they are columns themselves.
+priv fn came_first(one: str, two: str, by: str, own: bool) -> Option<(u64, bool)> {
+    let (a, b) = (bits_named(one), bits_named(two))
+    if a.len() == 0 || b.len() == 0 || lower(one) == lower(two) { return .None }
+    let sure = own || moments_named(by)
+    // What both begin and end with.
+    let (head, tail): (u64, u64) = (0, 0)
+    while head < std.num.min(a.len(), b.len()) && a[head] == b[head] { head += 1 }
+    while tail < std.num.min(a.len(), b.len()) - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let (p, q) = (a.slice(head, a.len() - tail), b.slice(head, b.len() - tail))
+    let rest: Vec<str> = [w.clone() for w in a.slice(0, head)]
+    for w in a.slice(a.len() - tail, a.len()) { rest.push(w.clone()) }
+    // Periods: the whole of both names, or what differs where the rest is the same measure.
+    if period_of(a, sure) is .Some(x) { if period_of(b, sure) is .Some(y) { if x.0 == y.0 && x.1 != y.1 { return .Some((if x.1 < y.1 { 0 } else { 1 }, false)) } } }
+    if rest.len() > 0 && (own || all_of(rest, MEASURES)) { if period_of(p, sure) is .Some(x) { if period_of(q, sure) is .Some(y) { if x.0 == y.0 && x.1 != y.1 { return .Some((if x.1 < y.1 { 0 } else { 1 }, false)) } } } }
+    // "Before" beside "After the move".
+    for k in 0u64..2 { let (l, m) = if k == 0 { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) }; if l.len() == 1 && l[0] == "before" && m.len() > 1 && (m[0] == "after" || m[0] == "since") { return .Some((k, false)) } }
+    if p.len() != 1 || q.len() != 1 { return versions(one, two, by) }
+    let t = pair_in(TIMED_PAIRS, p[0], q[0])
+    if t < 9 { return .Some((t, false)) }
+    let l = pair_in(PLAN_PAIRS, p[0], q[0])
+    if l < 9 && (rest.len() == 0 || own || all_of(rest, MEASURES)) { return .Some((l, true)) }
+    let g = pair_in(AGED_PAIRS, p[0], q[0])
+    if g < 9 && (if rest.len() == 0 { sure } else { all_of(rest, MEASURES) || rest.all({ w => MEASURES.contains(" $w ") || SPANS.contains(" $w ") }) }) { return .Some((g, false)) }
+    versions(one, two, by)
+}
+/// v1.4 and v1.5 follow each other. V1 and V2 may be two rockets, so those need a column that says what they are.
+priv fn versions(one: str, two: str, by: str) -> Option<(u64, bool)> {
+    let (.Some(x), .Some(y)) = (numbered_name(one), numbered_name(two)) else { return .None }
+    if x.0 != y.0 || x.1 == y.1 || !(x.0.starts_with("v") && x.0.contains(".") || x.0 == "v" && bits_named(by).any({ w => one_of(w, ["version", "release", "build"]) })) { return .None }
+    .Some((if x.1 < y.1 { 0 } else { 1 }, false))
+}

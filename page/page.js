@@ -1165,7 +1165,7 @@ function fit(h) {
   if (!now) return
   const room = roomOf()
   // Small screens may draw a little larger than life; a wide scene is only ever made smaller.
-  scale = room && picture.still ? room / now.w : room ? Math.min(room / now.w, views() === picture.narrow ? 1.31 : views() === picture.middle ? 1.25 : Math.max(1, 720 / now.w)) : 1
+  scale = room && picture.still ? room / now.w : room ? Math.min(room / now.w, views() === picture.narrow ? 1.31 : views() === picture.middle ? 1.25 : now.w > 900 ? 1.09 : Math.max(1, 720 / now.w)) : 1
   // Past the point where words can be read, a picture slides sideways instead of shrinking.
   const slides = room > 0 && scale < 0.7
   if (slides) scale = 0.85
@@ -1177,7 +1177,8 @@ function fit(h) {
     l.setAttribute('width', w); l.setAttribute('height', shownHeight * scale)
   }
   top.stage.style.width = w + 'px'
-
+  // What the picture can do is said at its own edge, not at that of a wider window.
+  top.more.style.setProperty('--past', Math.max(room - w, 0) + 'px')
   top.stage.style.height = shownHeight * scale + 'px'
   if (slides) follow()
   fades()
@@ -1523,8 +1524,10 @@ function placeWords(w, h, about, far, taken, inner, lit, zones, under, wires) {
     if (y1 - y0 > h * 3) for (const x of [x1 + gap, x0 - gap - w]) for (let y = y0 + h; y < y1 - h; y += Math.max(16, (y1 - y0) / 10)) add(x, y, cost + 0.02 + (y - y0) / (y1 - y0) * 0.1)
     // Where a row made room below it, that is where they go.
     for (const y of [y0 - gap - h, y1 + gap]) for (const [x, more] of [[(x0 + x1 - w) / 2, 0], [x0, 0.01], [x1 - w, 0.01], [x0 - w - gap * 0.6, 0.05], [x1 + gap * 0.6, 0.05], [clamp((x0 + x1 - w) / 2, 2, W - w - 2), 0.04]]) add(x, y, cost + more + (under && y < y0 ? 0.3 : 0))
-    for (const x of [x1 + gap, x0 - gap - w]) for (const [y, more] of [[(y0 + y1 - h) / 2, 0.02], [y0, 0.03], [y1 - h, 0.03]]) add(x, y, cost + more)
+    for (const x of [x1 + gap, x0 - gap - w]) for (const [y, more] of [[(y0 + y1 - h) / 2, 0.02], [y0, 0.03], [y1 - h, 0.03], [y1 - h - 9, 0.04]]) add(x, y, cost + more)
   }
+  // A little closer than usual where that is all the room there is.
+  if (!far) for (const y of [y0 - 3 - h, y1 + 3]) add((x0 + x1 - w) / 2, y, 0.1 + (under && y < y0 ? 0.3 : 0))
   let best = null, least = Infinity
   const parts = now.parts.filter(p => (p.layer !== 'back' || p.g === 'text') && !p.off)
   const small = parts.length > 1500 ? [] : parts.filter(p => p.g !== 'text' && p.g !== 'path' && p.b[2] - p.b[0] <= 14 && p.b[3] - p.b[1] <= 14).map(p => p.b)
@@ -1553,7 +1556,8 @@ function placeWords(w, h, about, far, taken, inner, lit, zones, under, wires) {
       if (p.g === 'text' && /^F(1[7-9]|[2-9]\d)$/.test(p.it.s)) sum += 8
       else if (p.g === 'text') sum += (mine ? 3 : 1.6) * overlap(b, o) / all + (mine ? 2.4 : 2)
       else if (under && p.it.c === 'grid') continue
-      else if (p.g === 'path') { let hits = 0; for (const l of p.f) for (let k = 2; k < l.length && hits < 6; k += 2) if (enters(l[k - 2], l[k - 1], l[k], l[k + 1], b)) hits++; sum += (mine ? 0.7 : 0.16) * Math.min(hits, 6) }
+      else if (p.g === 'path') { let hits = 0; for (const l of p.f) for (let k = 2; k < l.length && hits < 6; k += 2) if (enters(l[k - 2], l[k - 1], l[k], l[k + 1], b)) hits++; // A goal or an average is a line to be read, which these words would cut in two while it struck them through.
+        sum += (mine ? 0.7 : boxes.length > 1 ? 0.3 : 0.16) * Math.min(hits, 6) + (hits && p.it.dash ? 1 : 0) }
       // A bar under the words can't be compared any more, and a dot under them is gone.
       else if (o[2] - o[0] > 12 && o[3] - o[1] > 8) { const on = lainOn(p, b) / all; if (on) sum += (mine ? 1.8 : 1.5) * on + (mine ? 0.35 : 0.3) }
       else sum += (mine ? 1.6 : 0.6) * overlap(b, o) / all + (mine ? 0.3 : 0.22)
@@ -2524,10 +2528,10 @@ function drawLegend(scene) {
   legendTones = new Map()
   const list = scene.legend || []
   top.legend.hidden = !list.length && !scene.sizes
-  top.legend.replaceChildren(...list.map(({ c, t }) => {
+  top.legend.replaceChildren(...list.map(({ c, t, ring }) => {
     // Dots and boxes stand for themselves; a link only borrows their colour.
-    const b = el('button', '', t), same = (scene.items || []).filter(it => it.c === c && it.k !== 'text'), first = same.find(it => it.k !== 'path' || !it.ends) || same[0] || (scene.items || []).find(it => it.k !== 'text' && !it.ends && it.id !== undefined)
-    const i = el('i', first && first.k === 'path' ? 'line' : first && first.k === 'dot' ? 'dot' : '')
+    const b = el('button', '', t), same = (scene.items || []).filter(it => it.c === c && it.k !== 'text' && !(it.o <= .1)), first = same.find(it => it.k !== 'path' || !it.ends) || same[0] || (scene.items || []).find(it => it.k !== 'text' && !it.ends && it.id !== undefined)
+    const i = el('i', first && first.k === 'path' ? 'line' : first && first.k === 'dot' ? ring ? 'dot ring' : 'dot' : '')
     i.style.color = css(tone(c))
     b.prepend(i)
     b.addEventListener('pointerenter', e => { if (e.pointerType !== 'touch' && !pinned) hover({ tone: c }) })
@@ -2852,12 +2856,18 @@ function redrawn(shots, paths) {
     delete it.set
   }
 }
+const EVERY = ['wide', 'narrow', 'middle', 'roomy']
 function whole(p) {
-  redrawn([...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])].flatMap(v => v.steps || [v]), p.paths)
+  // A wide window's page is the same picture laid out again, so it comes without its name and its lines.
+  const own = (p.roomy || []).map((scene, i) => scene ? { ...p.wide[i], scene } : null)
+  if (p.roomy) p.roomy = own.filter(Boolean)
+  const all = EVERY.flatMap(k => p[k] || [])
+  redrawn(all.flatMap(v => v.steps || [v]), p.paths)
   // A step that only says something else about the same picture names the one it looks like.
-  for (const v of [...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])]) for (const s of v.steps || []) if (s.scene && s.scene.like !== undefined) { const { like, ...own } = s.scene; s.scene = { ...v.steps[like].scene, notes: undefined, ...own }; s.same = true }
-  if (p.paths) for (const v of [...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])]) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (it.art) traced(it.art, p.paths); else if (typeof it.d === 'number') it.d = p.paths[it.d]
-  for (const v of [...(p.wide || []), ...(p.narrow || []), ...(p.middle || [])]) if (v.steps) { railed(v.steps); quieten(v.steps) }
+  for (const v of all) for (const s of v.steps || []) if (s.scene && s.scene.like !== undefined) { const { like, ...own } = s.scene; s.scene = { ...v.steps[like].scene, notes: undefined, ...own }; s.same = true }
+  if (p.paths) for (const v of all) for (const s of v.steps || [v]) for (const it of (s.scene && s.scene.items) || []) if (it.art) traced(it.art, p.paths); else if (typeof it.d === 'number') it.d = p.paths[it.d]
+  for (const v of all) if (v.steps) { railed(v.steps); quieten(v.steps) }
+  if (p.roomy) p.roomy = p.wide.map((v, i) => own[i] || v)
   return p
 }
 function load(p, how) {
@@ -2874,8 +2884,13 @@ function load(p, how) {
 }
 
 let settling = 0, room0 = 0
-/** Which layout suits the width of the page: one for a phone, one for a pane beside a chat, and the wide one. */
-const layout = () => { const w = page.clientWidth, full = Math.max(0, ...picture.wide.slice(0, 1).map(v => ((v.steps ? v.steps[0].scene : v.scene) || {}).w || 0)); return !w || w >= 520 && roomOf() >= full * 0.94 ? '' : w >= 520 ? 'middle' : 'narrow' }
+/** Which layout suits the width of the page: one for a phone, one for a pane beside a chat, the wide one, and for a page of several parts one with room for them side by side. */
+function layout() {
+  const w = page.clientWidth, room = roomOf(), wideOf = l => Math.max(0, ...(l || []).map(v => ((v.steps ? v.steps[0].scene : v.scene) || {}).w || 0))
+  if (!w) return ''
+  if (picture.roomy && room >= wideOf(picture.roomy) * 0.94) return 'roomy'
+  return w >= 520 && room >= wideOf(picture.wide.slice(0, 1)) * 0.94 ? '' : w >= 520 ? 'middle' : 'narrow'
+}
 function resized() {
   const room = roomOf(), was = views()
   if (!room || !now || room === room0) return

@@ -162,6 +162,10 @@ priv const STACKED: f64 = 14.0
 priv struct PageCol { priv cells: Vec<u64>, priv edge: bool = false, priv counts: bool = false, priv wide: f64 = 0.0, priv x: f64 = 0.0, priv w: f64 = 0.0 }
 /// `main` is the column of the picture that began the row, and `last` that of the part that was written last.
 priv struct PageRow { priv cols: Vec<PageCol>, priv main: u64 = 0, priv last: u64 = 0, priv lead: u64 = 0, priv steps: bool = false, priv asked: bool = false,
+    /// Nobody asked for these columns: they were found to read best.
+    priv auto: bool = false,
+    /// How many parts stand under the first picture on its axis.
+    priv run: u64 = 0,
     /// The picture it stood beside before there was no room, whose names it keeps in their order.
     priv after: Option<u64> = .None }
 priv fn new_row(id: u64, wide: f64) -> PageRow { PageRow { cols: [PageCol { cells: [id], wide }], lead: id } }
@@ -332,7 +336,7 @@ priv fn called_part(c: Cast, id: u64) -> str { let q = cast_of(c, id); if q.titl
 /// What one part took: how high it is, and how much of that grows with its picture.
 priv fn cell_at(ids: [u64], id: u64) -> u64 { for k in 0..ids.len() { if ids[k] == id { return k } }; 0 }
 
-priv struct Took { priv id: u64, priv h: f64, priv grew: f64 }
+priv struct Took { priv id: u64, priv h: f64, priv grew: f64, priv up: f64 = 0.0, priv down: f64 = 0.0 }
 
 /// Draws all parts of a row in the order they were written, so that the first of them picks the colours, each at its own place.
 /// `tops` are the places down the page and `tall` how much higher than usual each is; without them every part starts at `y`.
@@ -349,10 +353,12 @@ priv fn draw_row(d: data.Data, c: Cast, r: PageRow, y: f64, tops: [(u64, f64, f6
         let (top, tall): (f64, f64) = (y, 1.0)
         for t in tops { if t.0 == q.0 { top = t.1; tall = t.2 } }
         let at = place.Rect { x: q.1, y: top, w: q.2, h: 0.0 }
-        let was = (o.tall, o.grew)
+        let was = (o.tall, o.grew, o.up, o.down)
         let cut_so_far = o.clipped
         o.tall = tall
         o.grew = 0.0
+        o.up = 0.0
+        o.down = 0.0
         o.part = q.0
         o.part_asked = r.asked
         o.bond = bonds.get_cloned(q.0)
@@ -360,18 +366,20 @@ priv fn draw_row(d: data.Data, c: Cast, r: PageRow, y: f64, tops: [(u64, f64, f6
         let lain_on = !o.dry && insets_of(c, q.0).len() > 0
         if lain_on { o.traces = []; o.tracing = true }
         let level = if o.bond is .Some(b) { b.level.is_some() } else { false }
-        let end = if q.0 == 0 { draw_first(d, c, at, figures, w, mut main, mut o, mut s, mut pal) } else {
+        let end = if q.0 == 0 { first_with_low(d, c, r.run, at, figures, w, mut main, mut o, mut s, mut pal) } else {
             let own = if edge_in(c, r, q.0) || r.cols.any({ k => k.counts && k.cells[0] == q.0 }) { as_edge(c.more[q.0 - 1]) } else { c.more[q.0 - 1].clone() }
             let stands_first = r.cols.any({ k => k.cells[0] == q.0 })
             part_of(d, own, q.0, at, if stands_first && !level && (r.lead > 0 || own.title != "") { least } else { 0.0 }, mut o, mut s, mut pal)
         }
         if lain_on { o.tracing = false; insets_on(d, c, q.0, place.Rect { h: end - top, ..at.clone() }, mut o, mut s, mut pal) }
-        if r.asked && r.cols.len() > 1 && o.clipped > cut_so_far { add(mut s.look, "${called_part(c, q.0)} is ${q.2.to_u64()} wide, too narrow for ${o.clipped - cut_so_far} of its names; a larger `wide=` shows them whole"); o.clipped = cut_so_far }
-        out.push(Took { id: q.0, h: end - top, grew: o.grew })
+        if r.asked && !r.auto && r.cols.len() > 1 && o.clipped > cut_so_far { add(mut s.look, "${called_part(c, q.0)} is ${q.2.to_u64()} wide, too narrow for ${o.clipped - cut_so_far} of its names; a larger `wide=` shows them whole"); o.clipped = cut_so_far }
+        out.push(Took { id: q.0, h: end - top, grew: o.grew, up: o.up, down: o.down })
         o.tall = was.0
         o.bond = .None
         o.after = .None
         o.grew = was.1
+        o.up = was.2
+        o.down = was.3
     }
     out
 }
@@ -387,33 +395,36 @@ priv fn lay_row(d: data.Data, c: Cast, r: PageRow, y: f64, figures: [Figure], w:
     let alone: Map<u64, Bond> = Map.new()
     let least: f64 = 0.0
     if r.lead > 0 || r.asked { for q in r.cols { if q.cells[0] > 0 { let own = c.more[q.cells[0] - 1]; let (a, _, h) = heading(own, q.w); least = std.f64.max(least, if only_words(own) { a.len().to_f64() * 20.0 } else { h }) } } }
-    if !r.asked {
+    if !r.asked && r.cols.len() == 1 {
         let end = y
         for t in draw_row(d, c, r, y, [], alone, least, figures, w, mut main, mut o, mut s, mut pal) { end = std.f64.max(end, y + t.h) }
         return end
     }
     // Once without keeping it, to learn how high everything is and who can share an axis.
-    let (took, rims) = tried_row(d, c, r, y, alone, least, figures, w, main, o, s, pal)
-    let bonds = bonds_in(c, r, rims)
+    let known: Option<Vec<Took>> = if r.auto { took_apart(d, c, r, least, o, mut pal) } else { .None }
+    let (took, rims): (Vec<Took>, Vec<Rim>) = if known is .Some(all) { (all.clone(), []) } else { tried_row(d, c, r, y, alone, least, figures, w, main, o, s, mut pal) }
+    let bonds = if r.asked { bonds_in(c, r, rims) } else { Map.new() }
     if bonds.len() > 0 { return lay_bonded(d, c, r, y, bonds, rims, least, figures, w, mut main, mut o, mut s, mut pal) }
     let tops: Vec<(u64, f64, f64)> = []
-    let most: f64 = 0.0
-    for q in r.cols { most = std.f64.max(most, column_high(c, q, took, alone)) }
-    for q in r.cols { set_column(c, q, y, most, took, alone, mut tops, mut o) }
+    // Of three alike none leads, so the first starts level with the others although it has no words of its own over it.
+    let lift = if r.auto && r.cols.len() == 3 && r.lead == 0 && figures.len() == 0 { least } else { 0.0 }
+    let most = row_level([{ let all = Pillar { cost: 0.0, h: column_high(c, q, took, alone) + (if q.cells[0] == 0 { lift } else { 0.0 }), up: 0.0, down: 0.0 }; for t in took { if q.cells.contains(t.id) { all.up += t.up; all.down += t.down } }; all } for q in r.cols])
+    for q in r.cols { let down = if q.cells[0] == 0 { lift } else { 0.0 }; set_column(c, true, q, y + down, most - down, took, alone, mut tops, mut o) }
     let end = y
     for t in draw_row(d, c, r, y, tops, alone, least, figures, w, mut main, mut o, mut s, mut pal) { for q in tops { if q.0 == t.id { end = std.f64.max(end, q.1 + t.h) } } }
     end
 }
 /// A row drawn without keeping any of it.
-priv fn tried_row(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bond>, least: f64, figures: [Figure], w: f64, main: Drawing, o: Out, s: Said, pal: Palette) -> (Vec<Took>, Vec<Rim>) {
-    let (one, quiet, trial, hush) = (o.clone(), Said.new(), pal.clone(), main.clone())
+priv fn tried_row(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bond>, least: f64, figures: [Figure], w: f64, main: Drawing, o: Out, s: Said, mut pal: Palette) -> (Vec<Took>, Vec<Rim>) {
+    let (one, quiet, trial, hush) = (o.clone(), Said.new(), pal.for_trial(), main.clone())
     quiet.keeps_rows = s.keeps_rows
     one.dry = true
     let took = draw_row(d, c, r, y, [], bonds, least, figures, w, mut hush, mut one, mut quiet, mut trial)
+    pal.after_trial(mut trial)
     (took, one.rims.clone())
 }
 /// Finds the place of each part of a column that ends at `most` below `y` where a little more height does it.
-priv fn set_column(c: Cast, q: PageCol, y: f64, most: f64, took: [Took], bonds: Map<u64, Bond>, mut tops: Vec<(u64, f64, f64)>, mut o: Out) {
+priv fn set_column(c: Cast, free: bool, q: PageCol, y: f64, most: f64, took: [Took], bonds: Map<u64, Bond>, mut tops: Vec<(u64, f64, f64)>, mut o: Out) {
     let short = most - column_high(c, q, took, bonds)
     let grows: Option<u64> = .None
     for id in q.cells { for t in took { if t.id == id && t.grew > 0.0 && short > 1.0 && short <= t.grew * 0.25 && !(if bonds.get_cloned(id) is .Some(b) { b.y.is_some() } else { false }) { grows = .Some(id) } } }
@@ -421,13 +432,22 @@ priv fn set_column(c: Cast, q: PageCol, y: f64, most: f64, took: [Took], bonds: 
     let all: f64 = 0.0
     if bonds.len() > 0 && !q.cells.any({ id => if bonds.get_cloned(id) is .Some(b) { b.y.is_some() } else { false } }) { for id in q.cells { for t in took { if t.id == id { all += t.grew } } } }
     let each = if short > 1.0 && short <= all * 0.4 { short / all } else { 0.0 }
+    // Where nothing stands on another's axis, each picture of a column gives as much as it can, so that the hole under the shorter one is small.
+    let part: f64 = 0.0
+    if free {
+        grows = .None
+        each = 0.0
+        all = 0.0
+        for id in q.cells { for t in took { if t.id == id { all += if short > 0.0 { t.up } else { t.down } } } }
+        if all > 0.0 && std.f64.abs(short) > 1.0 { part = std.f64.clamp(short / all, -1.0, 1.0) }
+    }
     let at = y
     for k in 0..q.cells.len() {
         let id = q.cells[k]
         for t in took { if t.id == id {
             let gap = if k == 0 { 0.0 } else { gap_over(c, q.cells[k - 1], id, bonds) }
             at += gap
-            let more = if each > 0.0 { t.grew * each } else if grows == .Some(id) { short } else { 0.0 }
+            let more = if part != 0.0 { part * (if part > 0.0 { t.up } else { t.down }) } else if each > 0.0 { t.grew * each } else if grows == .Some(id) { short } else { 0.0 }
             tops.push((id, at, 1.0 + (if t.grew > 0.0 { more / t.grew } else { 0.0 })))
             if gap > STACKED { o.rect(place.Rect { x: q.x, y: at - STACKED, w: q.w, h: 1.0 }, Look { c: "grid" }) }
             at += t.h + more
@@ -441,11 +461,11 @@ priv fn gap_over(c: Cast, before: u64, id: u64, bonds: Map<u64, Bond>) -> f64 {
 }
 /// Draws a row whose parts share axes: their plots stand level with the picture that leads it, whatever each has written over its own.
 priv fn lay_bonded(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bond>, free: [Rim], least: f64, figures: [Figure], w: f64, mut main: Drawing, mut o: Out, mut s: Said, mut pal: Palette) -> f64 {
-    let (took, rims) = tried_row(d, c, r, y, bonds, least, figures, w, main, o, s, pal)
+    let (took, rims) = tried_row(d, c, r, y, bonds, least, figures, w, main, o, s, mut pal)
     let tops: Vec<(u64, f64, f64)> = []
     let lead = if rim_of(rims, r.lead) is .Some(m) { m.box.y - y } else { 0.0 }
     let dry = Out.new(w)
-    set_column(c, r.cols[r.main], y, 0.0, took, bonds, mut tops, mut dry)
+    set_column(c, false, r.cols[r.main], y, 0.0, took, bonds, mut tops, mut dry)
     let plot = y
     for t in tops { if t.0 == r.lead { plot = t.1 + lead } }
     // What stands over a neighbour's plot may need more room than there is over the picture.
@@ -460,7 +480,7 @@ priv fn lay_bonded(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bo
     // Where nothing has to stand level with it, the picture's column ends with the longest of the others.
     let far: f64 = 0.0
     if over.len() == 0 { for k in 0..r.cols.len() { if k != r.main { far = std.f64.max(far, column_high(c, r.cols[k], took, bonds)) } } }
-    set_column(c, r.cols[r.main], y + down, far, took, bonds, mut tops, mut o)
+    set_column(c, false, r.cols[r.main], y + down, far, took, bonds, mut tops, mut o)
     plot += down
     let most: f64 = std.f64.max(column_high(c, r.cols[r.main], took, bonds) + down, far)
     for k in 0..r.cols.len() {
@@ -468,11 +488,11 @@ priv fn lay_bonded(d: data.Data, c: Cast, r: PageRow, y: f64, bonds: Map<u64, Bo
         let q = r.cols[k]
         let from: Option<f64> = .None
         for v in over { if v.0 == q.cells[0] { from = .Some(v.1) } }
-        let .Some(need) = from else { set_column(c, q, y, most, took, bonds, mut tops, mut o); continue }
+        let .Some(need) = from else { set_column(c, false, q, y, most, took, bonds, mut tops, mut o); continue }
         // In the trial its plot stood level with the picture's, so what it took under that is known.
         let own = took.clone()
         for t in mut own { if t.id == q.cells[0] { t.h += need - lead } }
-        set_column(c, q, plot - need, 0.0, own, bonds, mut tops, mut o)
+        set_column(c, false, q, plot - need, 0.0, own, bonds, mut tops, mut o)
     }
     let end = y
     for t in draw_row(d, c, r, y, tops, bonds, least, figures, w, mut main, mut o, mut s, mut pal) { for q in tops { if q.0 == t.id { end = std.f64.max(end, q.1 + t.h) } } }

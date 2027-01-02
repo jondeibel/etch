@@ -1,0 +1,50 @@
+/// The words of a page: paragraphs, and lines that are items of a list.
+namespace core
+
+/// One line as it is written: the mark that stands before it, how far in it begins, and the room after it.
+priv struct WordLine { priv mark: str = "", priv x: f64 = 0.0, priv t: str, priv after: f64 = 0.0 }
+
+/// Text on lines of its own makes a list: with the marks it has already, or else with numbers, so that one can say which is meant.
+/// Short lines, such as those of an address, stay as they are.
+priv fn word_lines(p: str, w: f64) -> Vec<WordLine> {
+    let out: Vec<WordLine> = []
+    let ls: Vec<str> = [l.trim().clone() for l in p.split("\n") if l.trim() != ""]
+    // A line that announces the list isn't one of its items.
+    let from: u64 = if ls.len() > 2 && ls[0].replace("**", "").trim().ends_with(":") { 1 } else { 0 }
+    let own: Vec<(str, str)> = [own_mark(l) for l in ls.slice(from, ls.len())]
+    let marked = own.count({ q => q.0 != "" })
+    let long = own.fold(0u64, { n, q => n + q.1.len() })
+    if own.len() < 2 || marked > 0 && marked < own.len() || marked == 0 && long < own.len() * 26 {
+        for t in place.wrap_full(p, w, 13.0, false, 40) { out.push(WordLine { t: t.clone() }) }
+        if out.len() > 0 { out[out.len() - 1].after = 7.0 }
+        return out
+    }
+    if from == 1 { for t in place.wrap_full(ls[0], w, 13.0, false, 40) { out.push(WordLine { t: t.clone() }) }; out[out.len() - 1].after = 4.0 }
+    // Lines that each begin with what they are about, such as a day, need no number as well.
+    let named = marked == 0 && own.all({ q => names_itself(q.1) })
+    let marks: Vec<str> = [if named { "" } else if marked == 0 { "${k + 1}." } else { own[k].0.clone() } for k in 0..own.len()]
+    let in_by: f64 = 0.0
+    for m in marks { if m != "" { in_by = std.f64.max(in_by, place.text_w(m, 13.0, false) + 7.0) } }
+    for k in 0..own.len() {
+        let first = true
+        for t in place.wrap_full(own[k].1, w - in_by, 13.0, false, 40) { out.push(WordLine { mark: if first { marks[k].clone() } else { "" }, x: in_by, t: t.clone() }); first = false }
+        out[out.len() - 1].after = 5.0
+    }
+    out[out.len() - 1].after = 7.0
+    out
+}
+/// `Monday: meet the team` says first what it is about.
+priv fn names_itself(t: str) -> bool { let k = std.text.find(t, ":") ?? 0; k > 0 && k < 24 && k + 1 < t.len() && (t.byte(k + 1) == 32 || t.byte(k + 1) == 42) && t[0..k].trim().split(" ").count({ _ => true }) <= 3 }
+/// The mark a line begins with, and the line without it.
+priv fn own_mark(l: str) -> (str, str) {
+    for m in ["- ", "• ", "* ", "– ", "· "] { if l.starts_with(m) { return ("•", l[m.len()..l.len()].trim().clone()) } }
+    let i: u64 = 0
+    while i < l.len() && i < 2 && l.byte(i) >= 48 && l.byte(i) <= 57 { i += 1 }
+    if i > 0 && i + 1 < l.len() && (l.byte(i) == 46 || l.byte(i) == 41) && l.byte(i + 1) == 32 { return (l[0..i + 1].clone(), l[i + 2..l.len()].trim().clone()) }
+    ("", l.clone())
+}
+priv fn words_high(p: str, w: f64, line: f64) -> f64 { let h: f64 = 0.0; for l in word_lines(p, w) { h += line + l.after }; h }
+/// Lines longer than this are hard to follow back to the next one.
+priv const LONG_LINES: f64 = 620.0
+/// How wide the words of a part are set on a page where it has this much room.
+priv fn line_room(w: f64) -> f64 { if w > 730.0 { LONG_LINES } else { w } }

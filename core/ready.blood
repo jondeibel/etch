@@ -97,6 +97,8 @@ pub struct Ready {
     pub ahead: Option<(str, str)> = .None
     pub sort_down: bool = false
     pub sorted: bool = false
+    /// Of two dots in each row, whether an item is the earlier one, which is drawn hollow.
+    pub old: Vec<bool> = []
     /// The order a running total was added up in, per item, which the names on the axis then follow.
     pub turn: Vec<f64> = []
     /// First source row of each item, and how many rows it stands for.
@@ -356,11 +358,40 @@ priv fn window_chan(c: Chan) -> bool { c.vals.any({ e => has_window(e) }) || (if
 priv fn field_names(c: Chan) -> Vec<str> {
     let plain: Vec<str> = [summed_name(e) for e in c.vals]
     // `first(v),last(v)` are two things, and two of one name can't be told apart.
-    [if [1u64 for q in plain if q == plain[i]].len() > 1 { worked_name(c.vals[i], plain[i]) } else { plain[i].clone() } for i in 0..plain.len()]
+    [if [1u64 for q in plain if q == plain[i]].len() > 1 { tested_name(c.vals, plain, i) } else { plain[i].clone() } for i in 0..plain.len()]
+}
+/// "Before" for `sum(v where when=Before)` beside `sum(v where when=After)`: what its own test asks for that the others don't. "Average v" and "Highest v" for two workings of one column.
+priv fn tested_name(vals: [Expr], named: [str], i: u64) -> str {
+    let tests: Vec<Vec<Expr>> = []
+    let alike: u64 = 0
+    for k in 0..vals.len() {
+        if named[k] != named[i] { continue }
+        alike += 1
+        let (own, each): (Vec<Expr>, Vec<Expr>) = ([], [])
+        own_wheres(vals[k], mut own)
+        for e in own { each_test(e, mut each) }
+        tests.push(move each)
+    }
+    let mine: Vec<Expr> = []
+    own_wheres(vals[i], mut mine)
+    let each: Vec<Expr> = []
+    for e in mine { each_test(e, mut each) }
+    let said: Vec<str> = []
+    for e in each {
+        let t = copyable(e)
+        if tests.all({ l => l.any({ q => copyable(q) == t }) }) { continue }
+        let word = if e is .Two { op, a: _, b } { if op == .Eq { match b.view() { .Name(s) => s.clone(), .Words(s) | .Quote(s) => s.clone(), .Num(_) => copyable(b.view()), _ => t.clone() } } else { t.clone() } } else { t.clone() }
+        if !said.contains(word) { said.push(word) }
+    }
+    let own = worked_name(vals[i], named[i])
+    let one_way = [k for k in 0..vals.len() if named[k] == named[i]].all({ k => worked_name(vals[k], named[i]) == own })
+    if said.len() == 0 { return own }
+    if alike == vals.len() && one_way { std.text.join(said, ", ") } else { "${pretty(if one_way { named[i].clone() } else { own })}, ${std.text.join(said, ", ")}" }
 }
 /// "First sales" for `first(sales)`, in the words that a title has for it.
 priv fn worked_name(e: Expr, name: str) -> str {
     let .Call { f, args } = e else { return name.clone() }
+    if f == "among" && args.len() == 2 { return worked_name(args[0], name) }
     if args.len() != 1 { return name.clone() }
     let word = match f { "sum" => "Total", "avg" => "Average", "median" => "Median", "min" => "Lowest", "max" => "Highest", "first" => "First", "last" => "Last", _ => "" }
     if word == "" { name.clone() } else { "$word ${soft(pretty(name))}" }
@@ -826,6 +857,8 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
                     add(mut say_to.look, "$k ${if k == 1 { "row ends" } else { "rows end" }} before it starts, read as past midnight: 25:00 is 1:00 the next day")
                 }
             } }
+            // Two colours called 2024 and 2025 are years, in every mark that wears them.
+            if c.key == .Color && pair_of_years(v) && is_code(v) { v.unit = .Year }
             match c.key {
                 .X => { r.x = .Some(v); r.x2 = far }
                 .Y => { r.y = .Some(v); r.y2 = far }
@@ -965,6 +998,7 @@ pub fn ready(d: data.Data, src: Layer, near: Option<u64>, within: Option<view [u
     r.ids = if r.plain { [""] } else { ids_of(d, r) }
     if from_all(l, r, mut say_to) is .Some(q) { r = q }
     if stays_up(r, mut say_to) is .Some(q) { r = q }
+    if l.by_change { order_by_change(mut r, mut say_to) }
     if r.mark == .Line && !r.live && !r.polar && n > 1 {
         let runs = series_of(r, true)
         let seen: Set<u32> = Set.new()

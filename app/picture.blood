@@ -15,6 +15,8 @@ priv const BROAD: f64 = 720.0
 priv const SLIM: f64 = 330.0
 /// For a pane beside a chat, where the wide layout would shrink until its small words are hard to read.
 priv const MIDDLE: f64 = 520.0
+/// For a page of several parts where there is room for them side by side. It is shown 1080 wide, with letters as large as on the others.
+priv const ROOMY_PAGE: f64 = 990.0
 
 /// Draws `spec` for a wide and a narrow page, or gives back the same drawing from before if the data hasn't changed.
 /// A column asked for by half its name is found, and the spec that is kept has its whole name.
@@ -36,6 +38,7 @@ pub fn Desk.draw(mut d: Desk, given: str, asked: str, only: str = "", fresh: boo
     let read = core.draw_meant(d.sources[at].data, spec, across, only, quiet)
     spec = read.spec.clone()
     let (took, gone) = (read.took.clone(), read.gone.clone())
+    let as_it_is = read.as_it_is
     let wide = move read.answer
     let left: Vec<str> = []
     if fresh && !wide.ok {
@@ -51,8 +54,13 @@ pub fn Desk.draw(mut d: Desk, given: str, asked: str, only: str = "", fresh: boo
         }
         if !wide.ok { left = [] }
     }
-    let narrow = core.draw(d.sources[at].data, spec, SLIM, only)
-    let middle = if quiet || !wide.ok { narrow.clone() } else { core.draw(d.sources[at].data, spec, MIDDLE, only) }
+    // What was read for one width holds for the others, unless the wide one read the data in another way.
+    let gists = wide.hand_on()
+    if !as_it_is { gists = core.nothing_read() }
+    let narrow = core.draw(d.sources[at].data, spec, SLIM, only, 1.0, 0.0, move gists)
+    let known = narrow.hand_on()
+    let middle = if quiet || !wide.ok { narrow.clone() } else { core.draw(d.sources[at].data, spec, MIDDLE, only, 1.0, 0.0, move known) }
+    let roomy = if quiet || !wide.ok { [] } else { roomy_views(d.sources[at].data, spec, only, wide.views, middle.hand_on()) }
     let check = wide.check.clone()
     if took.len() > 0 { check.push("Guessed: ${std.text.join(took, ", ")}.\n") }
     for l in gone { check.push("Look: $l\n") }
@@ -64,24 +72,41 @@ pub fn Desk.draw(mut d: Desk, given: str, asked: str, only: str = "", fresh: boo
     // What is WRONG throughout has no picture, only words for the agent.
     let blank = quiet || !wide.ok && wide.views.all({ v => v.scene.contains("\"items\":[]") })
     let none: Vec<core.View> = []
-    let (payload, fits) = pack(if blank { none } else { wide.views }, if blank { none } else { narrow.views }, name, spec, ROOM, if live { ",\"live\":{\"since\":\"$since\",\"at\":${d.sources[at].newest / 1_000_000}}" } else { "" }, if blank || quiet || !wide.ok { none } else { middle.views })
+    let (payload, fits) = pack(if blank { none } else { wide.views }, if blank { none } else { narrow.views }, name, spec, ROOM, if live { ",\"live\":{\"since\":\"$since\",\"at\":${d.sources[at].newest / 1_000_000}}" } else { "" }, if blank || quiet || !wide.ok { none } else { middle.views }, roomy)
     if !fits { check.push("\nLook: the picture is too large to show. Draw fewer marks: filter, take the top ones, or group them.") }
     if d.drawn.len() >= KEEP_DRAWN { let _ = try d.drawn.remove(0) }
     d.drawn.push(Drawn { quiet, since, newest: d.sources[at].newest, data: name, spec: spec.clone(), asked: asked.clone(), less: left.len() > 0, only: only.clone(), size, modified, check, payload })
     d.drawn.len() - 1
 }
 
-/// The page's JSON. Over `room` bytes it leaves out Etch's own suggestions, then the narrow pictures, and those for a middle width before either; false means even that was too much.
-pub fn pack(wide: [core.View], narrow: [core.View], data: str, spec: str, room: u64, more: str = "", middle: [core.View] = no_views()) -> (str, bool) {
-    for step in 0u64..3 {
+/// The pages of several parts laid out for a wide page, in the order of `wide`. Nothing where more room changes nothing.
+priv fn roomy_views(d: data.Data, spec: str, only: str, wide: [core.View], move gists: core.Gists) -> Vec<core.View> {
+    if !wide.any({ v => v.parts }) { return [] }
+    let a = core.draw(d, spec, ROOMY_PAGE, only, 1.0, 0.0, move gists)
+    if !a.ok || a.views.len() != wide.len() || !a.views.any({ v => v.parts && v.beside }) { return [] }
+    a.views
+}
+
+/// The page's JSON. Over `room` bytes it leaves out the pages for a wide window first, then Etch's own suggestions and those for a middle width, then the narrow pictures; false means even that was too much.
+pub fn pack(wide: [core.View], narrow: [core.View], data: str, spec: str, room: u64, more: str = "", middle: [core.View] = no_views(), roomy: [core.View] = no_views()) -> (str, bool) {
+    for step in 0u64..4 {
         let out = std.bytes.Bytes.new()
         out.push_str("{\"wide\":")
         let lines = Outlines.new()
         let once = core.Once.new()
-        push_views(mut out, mut lines, mut once, wide, step == 0)
+        push_views(mut out, mut lines, mut once, wide, step < 2)
         out.push_str(",\"narrow\":")
-        if step < 2 { push_views(mut out, mut lines, mut once, narrow, step == 0) } else { out.push_str("[]") }
-        if step == 0 && middle.len() > 0 { out.push_str(",\"middle\":"); push_views(mut out, mut lines, mut once, middle, true) }
+        if step < 3 { push_views(mut out, mut lines, mut once, narrow, step < 2) } else { out.push_str("[]") }
+        if step < 2 && middle.len() > 0 { out.push_str(",\"middle\":"); push_views(mut out, mut lines, mut once, middle, true) }
+        // Only the scenes: all else is as in the wide ones, and 0 stands for a picture that is the same there.
+        if step == 0 && roomy.len() > 0 {
+            out.push_str(",\"roomy\":[")
+            for i in 0..roomy.len() {
+                if i > 0 { out.push_str(",") }
+                if roomy[i].parts && roomy[i].beside { out.push_str(lines.share(once.pass(roomy[i].scene.replace("\n", " ")))) } else { out.push_str("0") }
+            }
+            out.push_str("]")
+        }
         if lines.list.len() > 0 {
             out.push_str(",\"paths\":[")
             for i in 0..lines.list.len() { out.push_str(if i > 0 { ",\"${lines.list[i]}\"" } else { "\"${lines.list[i]}\"" }) }
@@ -162,8 +187,9 @@ pub fn Desk.kept(mut d: Desk, at: u64) -> Kept needs { std.sys.Fs } fails { NoDa
     let k = d.find(p.data)?
     let whole = core.to_send(d.sources[k].data)
     let wide = core.draw(whole, p.spec, across_for(p.spec), p.only)
-    let narrow = core.draw(whole, p.spec, SLIM, p.only)
-    let middle = core.draw(whole, p.spec, MIDDLE, p.only)
+    let narrow = core.draw(whole, p.spec, SLIM, p.only, 1.0, 0.0, wide.hand_on())
+    let middle = core.draw(whole, p.spec, MIDDLE, p.only, 1.0, 0.0, narrow.hand_on())
+    let roomy = roomy_views(whole, p.spec, p.only, wide.views, middle.hand_on())
     let given: Vec<str> = [p.spec.clone()]
     for v in wide.views { given.push(v.spec.clone()) }
     for v in narrow.views { given.push(v.spec.clone()) }
@@ -173,7 +199,7 @@ pub fn Desk.kept(mut d: Desk, at: u64) -> Kept needs { std.sys.Fs } fails { NoDa
     for i in 0..narrow.views.len() { narrow.views[i].spec = specs[1 + wide.views.len() + i].clone() }
     for i in 0..middle.views.len() { middle.views[i].spec = specs[1 + wide.views.len() + narrow.views.len() + i].clone() }
     let live = if d.live && p.modified != 0 { ",\"live\":{\"since\":\"${p.since}\",\"at\":${p.newest / 1_000_000}}" } else { "" }
-    let (payload, _) = pack(wide.views, narrow.views, source_named(p.data), specs[0], ROOM, live, middle.views)
+    let (payload, _) = pack(wide.views, narrow.views, source_named(p.data), specs[0], ROOM, live, middle.views, roomy)
     let page = page_of(payload)
     let from_here = "<meta charset=\"utf-8\">"
     let cut = std.text.find(page, from_here) ?? 0

@@ -22,6 +22,8 @@ priv fn dots_in_rows(w: Drawn, p: Panel, idx: [u64], xs: [f64], ys: [f64]) -> Ve
     if many * 2 < out.len() || many == 0 { [] } else { out }
 }
 
+/// Dots closer to each other than this many times half their width cover too much of each other to be told apart.
+priv const HIDES_AT: f64 = 1.1
 /// Joins the dots of each row and spreads the ones that would hide each other across it.
 priv fn join_rows(w: Drawn, p: Panel, idx: [u64], mut xs: Vec<f64>, mut ys: Vec<f64>, r: f64, mut o: Out) -> bool {
     let rows = dots_in_rows(w, p, idx, xs, ys)
@@ -30,14 +32,19 @@ priv fn join_rows(w: Drawn, p: Panel, idx: [u64], mut xs: Vec<f64>, mut ys: Vec<
     let room = std.f64.max((if flat { p.y.slot() } else { p.x.slot() }) / 2.0 - r - 1.0, 0.0)
     for l in rows {
         let (a, b) = (l[0], l[l.len() - 1])
-        if a != b { o.path("M${px(xs[a])} ${px(ys[a])}L${px(xs[b])} ${px(ys[b])}", Look { c: "axis", sw: 2.5 }); if line_box(xs[a], ys[a], xs[b], ys[b]) is .Some(q) { o.solid.push(q) } }
+        // The line ends at the rim of a hollow dot, and has the colour of a row that is about something.
+        let (from, to) = (if a < w.r.old.len() { r } else { 0.0 }, if b < w.r.old.len() { r } else { 0.0 })
+        let far = std.f64.hypot(xs[b] - xs[a], ys[b] - ys[a])
+        let tone = if a < w.r.old.len() && hue(w, a) == hue(w, b) && !greyish(hue(w, a)) { hue(w, a) } else { "" }
+        if a != b && far > from + to { let (ux, uy) = ((xs[b] - xs[a]) / far, (ys[b] - ys[a]) / far); o.path("M${px(xs[a] + ux * from)} ${px(ys[a] + uy * from)}L${px(xs[b] - ux * to)} ${px(ys[b] - uy * to)}", Look { c: if tone == "" { "axis" } else { tone.clone() }, sw: 2.5, o: if tone == "" { 1.0 } else { 0.5 } }); if line_box(xs[a], ys[a], xs[b], ys[b]) is .Some(q) { o.solid.push(q) } }
         let at: Vec<f64> = [if flat { xs[i] } else { ys[i] } for i in l]
         let k: u64 = 0
         while k < l.len() {
             let e = k
-            while e + 1 < l.len() && at[e + 1] - at[e] < r * 1.1 { e += 1 }
+            while e + 1 < l.len() && at[e + 1] - at[e] < r * HIDES_AT { e += 1 }
             let n = (e - k + 1).to_f64()
-            if e > k {
+            // Two dots of which one came first show both even at the same spot, a ring around a full one.
+            if e > k && w.r.old.len() == 0 {
                 let step = std.f64.min(r * 1.7, room * 2.0 / (n - 1.0))
                 for q in k..e + 1 { let off = ((q - k).to_f64() - (n - 1.0) / 2.0) * step; if flat { ys[l[q]] += off } else { xs[l[q]] += off } }
             }

@@ -71,6 +71,8 @@ priv fn is_count_edge(c: Cast, main: Cast, side_x: bool) -> bool { tallies_only(
 priv fn level_with(c: Cast, r: PageRow) -> (u64, u64) {
     let main = cast_of(c, r.lead)
     let (a, z) = (r.main, r.main + 1)
+    // Those that nobody set beside each other keep their own axes.
+    if r.auto { return (a, z) }
     while a > 0 && same_along(main, cast_of(c, r.cols[a - 1].cells[0]), false) { a -= 1 }
     while z < r.cols.len() && same_along(main, cast_of(c, r.cols[z].cells[0]), false) { z += 1 }
     (a, z)
@@ -165,7 +167,7 @@ priv fn bonds_in(c: Cast, r: PageRow, rims: [Rim]) -> Map<u64, Bond> {
                 let one = b.clone()
                 one.bare_x = n + 1 < z
                 let part = cast_of(c, q.cells[n])
-                if q.cells[n] == lead {} else if is_count_edge(part, cast_of(c, lead), false) { one.edge = true; one.low = std.f64.max(own[0].box.h * EDGE_HIGH, 40.0) } else if value_each(part) {
+                if q.cells[n] == lead || r.auto {} else if is_count_edge(part, cast_of(c, lead), false) { one.edge = true; one.low = std.f64.max(own[0].box.h * EDGE_HIGH, 40.0) } else if value_each(part) {
                     // What goes with a picture is lower than that.
                     for m in own { if m.id == q.cells[n] { one.low = std.f64.min(m.box.h, std.f64.max(own[0].box.h * COMPANION, 60.0)) } }
                 }
@@ -245,6 +247,7 @@ priv fn edge_scale(p: Panel, low: bool, mut o: Out) {
 }
 /// Whether a part of a row is an edge of the picture that leads it, or of the first in its own column.
 priv fn edge_in(c: Cast, r: PageRow, id: u64) -> bool {
+    if r.auto { return false }
     for k in 0..r.cols.len() {
         let q = r.cols[k]
         for i in 0..q.cells.len() { if q.cells[i] == id && id != r.lead {

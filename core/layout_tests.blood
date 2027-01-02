@@ -72,17 +72,22 @@ test "a share within each year is no year" {
     assert !counts_years(Vals { unit: .Percent, ..numbers([87.0], "Share within each year") }) && counts_years(numbers([2001.0], "Year"))
 }
 
-test "what a note says about one row stands under that row, and the row gets the room" {
+test "what a note says about one row stands beside its mark, or under that row when it is long" {
     let plain = reply(JOBS_LEFT, "bar y=job x=days\ncolumn \"{sum(people)}\" \"People\"").views[0].scene
     let a = reply(JOBS_LEFT, "bar y=job x=days\ncolumn \"{sum(people)}\" \"People\"\nnote \"Waits for the wood\" \"two weeks at least\" where job=Garden")
     assert a.ok
     let s = a.views[0].scene
     // Most days first: Paint, Garden, Roof, Pipes.
     let (garden, roof, words) = (text_at(s, "Garden"), text_at(s, "Roof"), text_at(s, "Waits for the wood"))
-    assert garden.1 < words.1 && words.1 < roof.1
-    assert roof.1 - garden.1 > text_at(plain, "Roof").1 - text_at(plain, "Garden").1 + 10.0
+    assert garden.1 == words.1 && garden.0 < words.0
+    assert roof.1 - garden.1 == text_at(plain, "Roof").1 - text_at(plain, "Garden").1
     // The words are said once.
     assert !s.contains("\"notes\":[{\"t\":\"Waits")
+    let long = "The planks come from the mill on the other side of the valley"
+    let far = reply(JOBS_LEFT, "bar y=job x=days\ncolumn \"{sum(people)}\" \"People\"\nnote \"$long\" \"and nobody can say on which day of next week that will be\" where job=Paint").views[0].scene
+    let (paint, garden, words) = (text_at(far, "Paint"), text_at(far, "Garden"), text_at(far, long))
+    assert paint.1 < words.1 && words.1 < garden.1
+    assert garden.1 - paint.1 > text_at(plain, "Garden").1 - text_at(plain, "Paint").1 + 10.0
 }
 
 test "a week that the data entered on a Wednesday starts on Monday" {
@@ -288,10 +293,13 @@ test "the longest bar keeps room for its number, as it is written" {
     let a = reply(t, "bar y=kind x=sum(amount)")
     assert !a.check.contains("hidden for lack of room") && a.views[0].scene.contains("\"25,800\"")
 }
-test "what folds under a row on a phone stands below its bars" {
+test "on a phone the figures stand over the bars of a row, and what has no room stands below them" {
     let t = "firm,place,ok,cost\nA,Near,96,9.19\nA,Far,100,9.19\nB,Near,83,6.15\nB,Far,78,6.15\nC,Near,71,5.38\nC,Far,67,5.38\n"
-    let s = on_phone(t, "bar y=firm x=avg(ok) color=place group\ncolumn \"{avg(cost)}\" \"Cost of a parcel\"\ncolumn \"{count()}\" \"Parcels sent this year\"\ncolumn \"{min(ok)}\" \"Worst of the two\"").views[0].scene
-    // Name, two bars, then the line of words, and only then the next name.
+    let three = "bar y=firm x=avg(ok) color=place group\ncolumn \"{avg(cost)}\" \"Cost of a parcel\"\ncolumn \"{count()}\" \"Parcels sent this year\"\ncolumn \"{min(ok)}\" \"Worst of the two\""
+    let s = on_phone(t, three).views[0].scene
+    assert text_at(s, "A").1 == text_at(s, "$$9.19").1 && text_at(s, "B").1 == text_at(s, "$$6.15").1 && text_at(s, "A").0 < text_at(s, "$$9.19").0
+    // Name, two bars, then the lines of words, and only then the next name.
+    let s = on_phone(t, "$three\ncolumn \"{max(ok)}\" \"Better of the two\"\ncolumn \"{sum(cost)}\" \"Paid for both parcels\"\ncolumn \"{median(ok)}\" \"Middle of the two\"").views[0].scene
     let (a, words, b) = (text_at(s, "A"), text_at(s, "Cost of a parcel $$9.19  ·  Parcels sent this year 2"), text_at(s, "B"))
     assert a.1 + 18.0 < words.1 && words.1 + 18.0 < b.1
 }

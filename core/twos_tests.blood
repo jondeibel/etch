@@ -1,0 +1,154 @@
+/// Rows with two values each: their figures and change, their order, what a phone shows, and that what somebody asks for wins.
+namespace core
+
+priv const CHOIRS: str = "choir,town,before,now\nAlder,North,40,62\nBirch,South,55,51\nCedar,North,30,33\nDogwood,South,70,70\nElder,South,20,\n"
+priv const PLAIN_DOTS: str = "dot x=before,now y=choir"
+/// The names in the order they are drawn from top to bottom.
+priv fn drawn_down(s: str, names: [str]) -> Vec<str> {
+    let l: Vec<str> = [n.clone() for n in names]
+    l.sort_by({ a, b => order(text_at(s, a).1, text_at(s, b).1) })
+    l
+}
+priv fn choirs(s: str) -> str { std.text.join(drawn_down(s, ["Alder", "Birch", "Cedar", "Dogwood", "Elder"]), " ") }
+
+test "two values in a row are written beside it with the change between them" {
+    let a = reply(CHOIRS, "\"Five choirs\" \"Singers\"\n$PLAIN_DOTS")
+    assert a.ok
+    let s = a.views[0].scene
+    for t in ["40 → 62", "+22", "55 → 51", "−4", "30 → 33", "+3", "70 → 70", "20 → n/a", "Before → Now", "Change"] { assert s.contains("\"t\":\"$t\"") }
+    // Each figure stands on the line of its own row, and none is made up where a value is missing.
+    assert text_at(s, "+22").1 == text_at(s, "Alder").1 && text_at(s, "−4").1 == text_at(s, "Birch").1
+    assert !s.contains("\"+20\"") && !s.contains("\"−20\"")
+}
+
+test "rows go by their change only when the title is about that, and an order that was asked for stays" {
+    let about = "\"Alder grew most\" \"Singers\"\n"
+    let plain = choirs(reply(CHOIRS, "\"Five choirs\" \"Singers\"\n$PLAIN_DOTS").views[0].scene)
+    let a = reply(CHOIRS, "$about$PLAIN_DOTS")
+    assert choirs(a.views[0].scene) == "Alder Cedar Dogwood Birch Elder" && a.check.contains("in the order of their change")
+    assert plain != "Alder Cedar Dogwood Birch Elder"
+    assert choirs(reply(CHOIRS, "$about$PLAIN_DOTS sort=choir").views[0].scene) == "Alder Birch Cedar Dogwood Elder"
+    // The first name of the rows is the one that is drawn first.
+    assert reply(CHOIRS, "$about$PLAIN_DOTS\nfoot \"{first(choir)} leads and {last(choir)} is last\"").views[0].scene.contains("Alder leads and Elder is last")
+}
+
+test "a column or a label that was asked for takes the place of the figures" {
+    let own = reply(CHOIRS, "$PLAIN_DOTS\ncolumn \"{first(town)}\" \"Town\"").views[0].scene
+    assert own.contains("\"Town\"") && !own.contains("40 → 62") && !own.contains("\"Change\"")
+    let none = reply(CHOIRS, "$PLAIN_DOTS label=none").views[0].scene
+    assert !none.contains("40 → 62") && !none.contains("\"Change\"")
+    let now = reply(CHOIRS, "$PLAIN_DOTS label=now").views[0].scene
+    assert now.contains("\"62\"") && !now.contains("40 → 62") && !now.contains("\"t\":\"55\"")
+}
+
+test "two values of which neither came first stand in two columns without a change" {
+    let t = "pass,low,high\nNorth pass,3,11\nMill pass,5,8\nHigh pass,-2,6\n"
+    let s = reply(t, "bar x=low..high y=pass").views[0].scene
+    assert s.contains("\"Low\"") && s.contains("\"High\"") && s.contains("\"11\"") && !s.contains("→") && !s.contains("\"Change\"")
+}
+
+test "a group says how many of its rows went up and down" {
+    let s = reply(CHOIRS, "$PLAIN_DOTS each=town").views[0].scene
+    assert s.contains("\"2 up\"") && s.contains("\"1 down, 1 the same, 1 missing a value\"")
+}
+
+test "on a phone the name and its figures share a line over a mark as wide as the page" {
+    let s = on_phone(CHOIRS, "\"Five choirs\" \"Singers\"\n$PLAIN_DOTS", 320.0).views[0].scene
+    let (name, both, by) = (text_at(s, "Alder"), text_at(s, "40 → 62"), text_at(s, "+22"))
+    assert name.1 == both.1 && both.1 == by.1 && name.0 < both.0 && both.0 < by.0
+    assert text_at(s, "Birch").1 - text_at(s, "Alder").1 >= 36.0 || text_at(s, "Alder").1 - text_at(s, "Birch").1 >= 36.0
+}
+
+test "where there is room for the marks beside them, rows on a phone stay one line high and keep their scale" {
+    let s = on_phone(CHOIRS, "\"Five choirs\" \"Singers\"\n$PLAIN_DOTS").views[0].scene
+    assert std.f64.abs(text_at(s, "Birch").1 - text_at(s, "Alder").1) < 36.0 && s.contains("\"s\":\"tick\"")
+}
+
+test "steps of one sum are no rows of two values" {
+    let t = "part,start,end\nOpening,0,40\nSales,40,95\nRefunds,95,80\nCosts,80,52\n"
+    assert !reply(t, "bar x=start..end y=part").views[0].scene.contains("\"t\":\"Start\"")
+}
+
+test "names in groups are asked for in the order they are drawn, arrows keep their names, and 2024 is a year" {
+    let foot = "\nfoot \"{first(choir)} leads and {last(choir)} is last\""
+    for spec in ["$PLAIN_DOTS each=town sort=choir", "arrow x=before..now y=choir each=town sort=choir"] {
+        let s = reply(CHOIRS, "$spec$foot").views[0].scene
+        assert s.contains("\"t\":\"Alder leads and Elder is last\"") && text_at(s, "Cedar").1 < text_at(s, "Birch").1 && text_at(s, "40 → 62").1 == text_at(s, "Alder").1
+    }
+    let s = reply("choir,when,n\nAlder,2024,4\nAlder,2025,6\nBirch,2024,5\nBirch,2025,3\n", "dot x=n y=choir color=when").views[0].scene
+    assert s.contains("2024 → 2025") && !s.contains("2,024")
+}
+
+test "on a phone long names stand over their figures" {
+    let long = "The singers of the lower valley and the hills"
+    let t = "choir,before,now\n$long,-12400000,62100000\nBirch,55210000,-51230000\nCedar,30000000,33120000\n"
+    let s = on_phone(t, "\"Three choirs\" \"Coins\"\ndot x=before,now y=choir").views[0].scene
+    assert text_at(s, long).1 + 14.0 < text_at(s, "-12,400,000 → 62,100,000").1 && text_at(s, "-12,400,000 → 62,100,000").1 < text_at(s, "Birch").1
+}
+
+test "the key under a part shows the earlier dot as a ring, as the rows do" {
+    let s = reply(CHOIRS, "\"T\" \"S\"\nbar y=choir x=now\npart \"Before and now\"\n$PLAIN_DOTS").views[0].scene
+    let at = text_at(s, "Before")
+    assert at.1 > text_at(s, "Before and now").1
+    let ring = [t.clone() for t in s.split("{") if t.contains("\"k\":\"dot\"") && std.f64.abs(number_after(t, "\"y\":") - at.1) < 6.0 && t.contains("\"r\":4.5")]
+    assert ring.len() == 2 && ring[0].contains("\"wr\":") && !ring[1].contains("\"wr\":")
+}
+
+test "from the first to the last of a run is before and after" {
+    let t = "town,date,sales\nHill,2024-01,10\nHill,2025-01,14\nVale,2024-01,20\nVale,2025-01,13\nLake,2024-01,8\nLake,2025-01,9\n"
+    for spec in ["bar y=town x=first(sales)..last(sales)", "dot y=town x=first(sales),last(sales)", "arrow y=town x=first(sales)..last(sales)"] {
+        let s = reply(t, spec).views[0].scene
+        assert s.contains("\"First → Last\"") && s.contains("\"20 → 13\"") && s.contains("\"−7\"") && !s.contains("\"First sales\",\"s\":\"axis\"")
+    }
+    // The lowest and the highest have no before and after.
+    let s = reply(t, "bar y=town x=min(sales)..max(sales)").views[0].scene
+    assert s.contains("\"Lowest sales\"") && s.contains("\"Highest sales\"") && !s.contains("→")
+}
+
+test "two sums of one column are called after what their own tests ask for, and have their change beside them" {
+    let t = "town,when,open,n\nHill,Before,yes,4\nHill,After,yes,9\nVale,Before,yes,7\nVale,After,no,3\nLake,Before,yes,5\nLake,After,yes,2\n"
+    let r = reply(t, "dot x=sum(n where when=Before and open=yes),sum(n where when=After and open=yes) y=town")
+    let s = r.views[0].scene
+    assert s.contains("4 → 9") && s.contains("7 → 0") && s.contains("5 → 2") && s.contains("\"Before → After\"")
+    let b = reply(t, "bar x=town y=sum(n where when=Before),sum(n where when=After),sum(n)").views[0].scene
+    assert b.contains("\"t\":\"Before\"") && b.contains("\"t\":\"After\"") && b.contains("Total N")
+}
+
+test "two names are a change only when they say so beyond doubt" {
+    for two in [("Old Town", "New Town"), ("Old Bridge", "New York"), ("Control", "Heating"), ("New Mexico", "Old Mexico"), ("May", "August"), ("V1", "V2"), ("First Avenue", "Last Chance")] {
+        let (a, b) = two
+        let t = "item,place,price\nCake,$a,5\nCake,$b,4.2\nBread,$a,4.1\nBread,$b,4.6\nTea,$a,2.5\nTea,$b,2.9\n"
+        let s = reply(t, "dot y=item x=price color=place").views[0].scene
+        assert !s.contains("→") && !s.contains("\"Change\"") && s.contains("\"t\":\"$a\"") && s.contains("\"t\":\"$b\"")
+    }
+    let s = reply("item,before,cost\nCake,5,4.2\nBread,4.1,4.6\nTea,2.5,2.9\n", "dot y=item x=before,cost").views[0].scene
+    assert !s.contains("→") && !s.contains("\"Change\"")
+}
+
+test "names of two times of one thing are a change, and a plan has a difference" {
+    for two in [("old price", "new price"), ("price 2024", "price 2025"), ("q1", "q2"), ("before", "after")] {
+        let (a, b) = two
+        let s = reply("item,$a,$b\nCake,5,4.2\nBread,4.1,4.6\nTea,2.5,2.9\n", "dot y=item x=`$a`,`$b`").views[0].scene
+        assert s.contains("→") && s.contains("\"Change\"")
+    }
+    let s = reply("item,budget,actual\nRoads,410,452\nParks,120,118\nCulture,90,93\n", "dot y=item x=budget,actual").views[0].scene
+    assert s.contains("\"Budget → Actual\"") && s.contains("\"Difference\"") && !s.contains("\"Change\"")
+}
+
+test "two units on one scale have no change, and the reply says so" {
+    let r = reply("item,before_kg,after_lb\nAda,10,30\nBo,12,20\nCy,8,21\n", "dot y=item x=before_kg,after_lb")
+    assert !r.views[0].scene.contains("→") && r.check.contains("different units on one scale")
+    // Not once one of them was turned into the other.
+    assert !reply("item,before_kg,after_lb\nAda,10,30\nBo,12,20\nCy,8,21\n", "dot y=item x=before_kg,after_lb*0.4536").check.contains("different units")
+}
+
+test "the figures of a row and its change add up as they are written" {
+    let s = reply("item,before,after\nA,1234.4,1235.6\nB,5000.6,5001.4\nC,20,22.3\n", "dot y=item x=before,after").views[0].scene
+    assert s.contains("5,000.6 → 5,001.4") && s.contains("\"+0.8\"") && !s.contains("5,001 → 5,001")
+}
+
+test "a grid that was turned for a phone has its names where the eye begins" {
+    let t = "day,hour,visits\n${std.text.join([std.text.join(["$d,$h,${10 + h * 13 % 40}" for h in 0..24], "\n") for d in ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]], "\n")}\n"
+    let s = on_phone(t, "\"Visits\" \"By hour\"\ncell x=hour y=day color=visits").views[0].scene
+    assert text_at(s, "Mon").1 == text_at(s, "Sun").1 && text_at(s, "Mon").1 < text_at(s, "midnight").1
+}

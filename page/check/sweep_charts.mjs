@@ -86,9 +86,12 @@ function check(c, said, p) {
       if (mark === 'dot' && !c.nopos) { // along both axes
         const vs = marks.map(m => [want.get(m[0]), side ? m[1].x : m[1].y]), f = fit(vs); for (let j = 0; j < vs.length; j++) if (Math.abs(f(vs[j][0]) - vs[j][1]) > 1.6) { say(`${where}: dot ${marks[j][0]} stands ${(f(vs[j][0]) - vs[j][1]).toFixed(1)} px off its amount`); break }
       }
+      // On a phone a map with many columns stands on its side: then one series is one column, and the places run down.
+      const lane = mark === 'cell' && !c.down && series.length > 1 && marks.filter(m => m[0].endsWith('|' + series[0])).map(m => m[1]), turned = !!lane && lane.length > 1 && lane.every(i => Math.abs(i.x - lane[0].x) < 1), falls = c.down || turned
+      if (turned && where !== 'narrow') say(`${where}: the map stands on its side`)
       // Each place, and the labels of the axis
-      const mid = new Map(); for (const [k, i] of marks) { const q = k.split('|')[0], a = side || mark === 'cell' && c.down ? (i.k === 'dot' ? [i.y, i.y] : [i.y, i.y + i.h]) : i.k === 'dot' ? [i.x, i.x] : [i.x, i.x + i.w], o = mid.get(q); mid.set(q, o ? [Math.min(o[0], a[0]), Math.max(o[1], a[1])] : a) }
-      const pts = [...mid].map(([k, a]) => [k, (a[0] + a[1]) / 2]), down = side || c.down
+      const mid = new Map(); for (const [k, i] of marks) { const q = k.split('|')[0], a = side || mark === 'cell' && falls ? (i.k === 'dot' ? [i.y, i.y] : [i.y, i.y + i.h]) : i.k === 'dot' ? [i.x, i.x] : [i.x, i.x + i.w], o = mid.get(q); mid.set(q, o ? [Math.min(o[0], a[0]), Math.max(o[1], a[1])] : a) }
+      const pts = [...mid].map(([k, a]) => [k, (a[0] + a[1]) / 2]), down = side || falls
       if (kind !== 'name' && !c.sorted) { const f = fit(pts.map(q => [at(q[0], kind), q[1]])); const even = pts.every(q => Math.abs(f(at(q[0], kind)) - q[1]) < 3.2); if (!even && !c.band) { const ord = [...pts].sort((a, b) => at(a[0], kind) - at(b[0], kind)); if (ord.some((q, i) => i && (q[1] - ord[i - 1][1]) * (ord[1][1] - ord[0][1]) <= 0)) say(`${where}: places are out of order`) } }
       const ticks = s.items.filter(i => i.k === 'text' && (i.s === 'tick' || i.s === 'label' && (!num(i.t) || down && i.a === 'end' || !down && i.y > s.h - 30) || i.s === 'strong' && !num(i.t)) && !(i.id && by.size && marks.some(m => m[1].id === i.id && (m[1].k === 'dot' || i.s === 'label' && num(i.t) && near(i.t, want.get(m[0]))))))
       let named = 0
@@ -103,6 +106,7 @@ function check(c, said, p) {
         if (!down && i.s === 'tick' && Math.abs(pos - (a + b) / 2) <= i.t.length * 3.1 + 3 && (pos > s.w - i.t.length * 3.1 - 9 || pos < i.t.length * 3.1 + 9)) continue
         if (pos < a - (b - a > 8 ? 1 : 7) || pos > b + (b - a > 8 ? 1 : 7)) { if (!(i.r || i.turn)) say(`${where}: label ${i.t} at ${pos} is not beside ${k} (${a.toFixed(0)}..${b.toFixed(0)})`) }
       }
+      if (turned && named !== mid.size) say(`${where}: ${named} of ${mid.size} places have their name beside them`)
       if (!named && !c.nolabels) say(`${where}: no place has its name on the axis`)
       if (kind !== 'name' && kind !== 'num' && kind !== 'dec') for (const i of ticks) { if (down ? i.a !== 'end' : i.a === 'end') continue; if (kind !== 'year' && /^20\d\d$/.test(i.t) && keys.some(q => String(q).startsWith(i.t + '-'))) continue; /* the year under a date */ let k = canon(i.t, kind === 'week' ? 'day' : kind); if (kind === 'month' && MON.includes(i.t)) { const l = mid.get(keys.at(-1)), y = down ? i.y - 4 : i.x; if (l && MON.indexOf(i.t) + 1 !== +keys.at(-1).slice(5, 7) && y >= l[0] && y <= l[1] + 9) say(`${where}: ${i.t} stands at the last bar, ${keys.at(-1)}`) } if (k && mark === 'bar' && !keys.includes(k) && (kind === 'day' && keys.length < 30 || (kind === 'month' || kind === 'week' || kind === 'year') && (at(k, kind) > at(keys.at(-1), kind) || at(k, kind) < at(keys[0], kind))) && !c.gaps && monthly(i.t, keys) === null) say(`${where}: the axis names ${i.t}, which isn't in the data`) }
       // Every figure in the picture
@@ -160,7 +164,7 @@ function claims(t, where, c, say) {
     if (!near(m[1], c.all) && ![...sums.values()].some(v => near(m[1], v))) say(`${where}: "${m[0]}", is ${c.all}`); break }
   m = t.match(/(?:[Pp]eaks?|peak) (?:at )?(-?[\d,.]*\d[KMB]?) (?:in|at|on) ((?:[^,;.]|\.(?=\d))+(?:, \d{4})?)/); if (m) { const v = name(m[2]), top = Math.max(...want.values()); if (!series.length && (!near(m[1], top) || v !== undefined && !near(m[1], v))) say(`${where}: "${m[0]}", the peak is ${top}`) }
   if (/^Every value|^Together|^In all/.test(t)) { const from = t.startsWith('In all') ? sums : t.startsWith('Together') ? tot : null; const body = t.replace(/^[^:]*: /, '').replace(/\.$/, '')
-    for (const part of body.split('; ')) { let g = '', q = part; const h = part.match(/^([^:]+): (.*)$/); let turned = null; if (h && series.includes(h[1])) { g = h[1]; q = h[2] } else if (h && canon(h[1], kind) !== null) { turned = canon(h[1], kind); q = h[2] } for (const one of q.split(/, (?!\d{4}\b)/)) { const z = one.match(/^(.*) (-?[\d,.]*\d[KMB]?)$/); if (!z) continue; const k = turned ?? canon(z[1], kind), v = turned !== null ? want.get(k + '|' + z[1]) : from ? sums.get(z[1]) ?? tot.get(k) : want.get(k + '|' + g); if (v === undefined) { if (!/none|–/.test(z[2])) say(`${where}: "${one}" in "${t.slice(0, 30)}": not found`) } else if (!near(z[2], v)) say(`${where}: "${g} ${one}", is ${v}`) } } }
+    for (const part of body.split('; ')) { let g = '', q = part; const h = part.match(/^([^:]+): (.*)$/); let turned = null; if (h && series.includes(h[1])) { g = h[1]; q = h[2] } else if (h && canon(h[1], kind) !== null) { turned = canon(h[1], kind); q = h[2] } for (const one of q.split(kind === 'year' ? ', ' : /, (?!\d{4}\b)/)) { const z = one.match(/^(.*) (-?[\d,.]*\d[KMB]?)$/); if (!z) continue; const k = turned ?? canon(z[1], kind), v = turned !== null ? want.get(k + '|' + z[1]) : from ? sums.get(z[1]) ?? tot.get(k) : want.get(k + '|' + g); if (v === undefined) { if (!/none|–/.test(z[2])) say(`${where}: "${one}" in "${t.slice(0, 30)}": not found`) } else if (!near(z[2], v)) say(`${where}: "${g} ${one}", is ${v}`) } } }
 }
 const round = v => +v.toFixed(6)
 function make(kind, n, { series = [], rows = 1, neg = false, dec = false, holes = false, agg = 'sum' } = {}) {

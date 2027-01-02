@@ -11,18 +11,20 @@ priv const NARROW: f64 = 230.0
 /// Draws everything on the page and gives back what the main picture had to say, with the height of all of it.
 priv fn lay_page(d: data.Data, c: Cast, w: f64, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
     let alone = c.more.len() == 0 && c.stats.len() == 0 && c.foot == ""
+    o.single = c.more.len() == 0
     o.foot_side = pal.style.foot.clone()
     if alone && pictured(c) { let one = laid(d, c, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, true, mut o, mut s, mut pal); one.h = small_print(with_foots(c, o.foots), 0.0, w, one.h, mut o); return one }
     let figures = read_figures(d, c.stats, c.layers, mut s, c.rows, c.clocked)
     let y = write_figures(figures, place.Rect { x: 0.0, y: 0.0, w, h: 0.0 }, false, mut o)
     o.asked = [(f.name.clone(), f.tint.clone()) for f in figures if f.name != ""]
     // Charts of other things along the same stretch stand under the first picture on its axis, before anything else.
-    let run = if pictured(c) && c.more.len() > 0 { joins(d, c, w, pal, mut o) } else { 0 }
+    let run = if pictured(c) && c.more.len() > 0 { joins(d, c, w, mut pal, mut o) } else { 0 }
     if insets_settled(d, c, run, w, o, pal, mut s) is .Some(q) { return lay_parts(d, q, run, y, figures, w, mut o, mut s, mut pal) }
     lay_parts(d, c, run, y, figures, w, mut o, mut s, mut pal)
 }
 priv fn lay_parts(d: data.Data, c: Cast, run: u64, y: f64, figures: [Figure], w: f64, mut o: Out, mut s: Said, mut pal: Palette) -> Drawing {
-    let rows = rows_set(c, rows_written(c, run), w, mut s)
+    let rows = rows_set(c, rows_across(d, c, run, rows_written(c, run), w, o, mut pal), w, mut s)
+    for r in mut rows { if r.auto && r.lead == 0 { r.run = run } }
     let main = Drawing { h: 0.0, title: c.title.clone(), top: "", over: "", shown: [], clocked: false }
     if !pictured(c) { ink_figures(figures, w, mut o) }
     let low = y
@@ -34,11 +36,12 @@ priv fn lay_parts(d: data.Data, c: Cast, run: u64, y: f64, figures: [Figure], w:
             o.minor = pictured(c)
             if low > 0.0 { low += BREAK; o.rect(place.Rect { x: 0.0, y: low, w, h: 1.0 }, Look { c: "grid" }); low += BREAK - 2.0 }
         }
+        if r.cols.len() > 1 && !o.dry { pal.beside += 1 }
         if r.steps {
             let ids = r.cols[0].cells.clone()
             low = lay_steps(d, [disc_apart(c.more[ids[k] - 1], no + k) for k in 0..ids.len()], no, ids[0], w, low, mut o, mut s, mut pal)
             no += ids.len()
-        } else if r.lead == 0 && run > 0 {
+        } else if r.lead == 0 && run > 0 && !r.auto {
             let (top, lain_on) = (low, insets_of(c, 0).len() > 0)
             o.rims = []
             o.part = 0
@@ -67,7 +70,7 @@ priv fn heading(c: Cast, w: f64) -> (Vec<str>, Vec<str>, f64) {
     // Where there is no picture the words are what there is to read, each text a paragraph of its own.
     if only_words(c) {
         let h = a.len().to_f64() * 20.0
-        for t in paragraphs(c) { h += place.wrap_full(t, w, 13.0, false, 40).len().to_f64() * 18.0 + 7.0 }
+        for t in paragraphs(c) { h += words_high(t, line_room(w), 18.0) }
         return (a, b, h)
     }
     for t in paragraphs(c) { for l in place.wrap_even(t, w, 12.0, false, 3) { b.push(l.clone()) } }
@@ -92,7 +95,7 @@ priv fn part_of(d: data.Data, c: Cast, k: u64, at: place.Rect, least: f64, mut o
     if words {
         if a.len() == 0 { y = at.y + least }
         y += 2.0
-        for p in paragraphs(c) { for t in place.wrap_full(p, at.w, 13.0, false, 40) { o.text(at.x, y + 9.0, t, "start", "words", "", ""); y += if o.less { 16.0 } else { 18.0 } }; y += 7.0 }
+        for p in paragraphs(c) { for l in word_lines(p, line_room(at.w)) { if l.mark != "" { o.text(at.x, y + 9.0, l.mark, "start", "words", "", "") }; o.text(at.x + l.x, y + 9.0, l.t, "start", "words", "", ""); y += (if o.less { 16.0 } else { 18.0 }) + l.after } }
     } else { y = at.y + std.f64.max(high, least) }
     let own = Said.new()
     for t in c.seat.told { add(mut own.guess, t.clone()) }
@@ -142,10 +145,15 @@ priv fn part_of(d: data.Data, c: Cast, k: u64, at: place.Rect, least: f64, mut o
 priv fn key_line(names: [(str, str)], at: place.Rect, mut o: Out) -> f64 {
     let (x, y) = (at.x, at.y + 8.0)
     for l in names {
-        let wide = 14.0 + width_of(l.1, "label") + 16.0
+        let name = cut(l.1, at.w - 14.0, "label")
+        let wide = 14.0 + width_of(name, "label") + 16.0
         if x > at.x && x + wide - 16.0 > at.x + at.w { x = at.x; y += 17.0 }
+        // The earlier of two dots in a row is a ring here too.
+        let ring = o.rings.contains(l.1)
+        if ring { o.put_on(Wear { words: ["outline"] }) }
         o.dot(x + 4.5, y, 4.5, Look { c: l.0.clone() })
-        o.text(x + 14.0, y, l.1, "start", "label", "", "")
+        if ring { o.put_on(Wear {}) }
+        o.text(x + 14.0, y, name, "start", "label", "", "")
         x += wide
     }
     y + 10.0
@@ -391,10 +399,17 @@ pub fn says_its_key(c: Cast, key: [(str, str)]) -> bool { key.len() == 1 && c.la
 
 priv fn same_name(figure: str, name: str) -> bool { lower(figure) == lower(name) || name.len() > 3 && speaks_of(figure, name) }
 
+/// The layer that words over a picture are about: the first with marks of its own, or arrows that each stand on a row, such as `arrow x=before..now y=town`.
+priv fn under_words(layers: [Layer]) -> Option<Layer> {
+    for l in layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { return .Some(l.clone()) } }
+    for l in layers { if l.mark == .Arrow && !l.has(.From) && !l.has(.To) && l.has(.X) && l.has(.Y) && l.chans.any({ c => c.to.is_some() && (c.key == .X || c.key == .Y) }) { return .Some(l.clone()) } }
+    .None
+}
 /// What the words over a page go by when its first picture stands further down: all rows of the table there, or the same ones where all pictures leave out the same.
 priv fn first_shown(sheets: [Sheet]) -> Option<Layer> {
     let all: Vec<Layer> = []
     for q in sheets { for l in q.layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { all.push(l.clone()); break } } }
+    if all.len() == 0 { for q in sheets { if under_words(q.layers) is .Some(l) { all.push(l) } } }
     if all.len() == 0 { for q in sheets { for l in q.stats { all.push(l.clone()) } } }
     if all.len() == 0 { return .None }
     let first = Layer { tops: [], ..all[0].clone() }
@@ -434,7 +449,7 @@ priv fn say_titles(mut d: data.Data, mut sheets: Vec<Sheet>, mut wrong: Vec<str>
     let told: Vec<str> = []
     let base: Option<Layer> = first_shown(sheets)
     for i in 0..sheets.len() {
-        for l in sheets[i].layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { base = .Some(l.clone()); break } }
+        if under_words(sheets[i].layers) is .Some(l) { base = .Some(l) }
         if sheets[i].layers.len() == 0 { if sheets[i].base is .Some(l) { base = .Some(l.clone()) } }
         go_by(mut d, sheets[i].layers)
         // What a chart is called is about the rows of that chart.

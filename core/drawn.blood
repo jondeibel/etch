@@ -3,9 +3,9 @@ namespace core
 
 /// The column whose names a chart stands on, and those names in the order they are drawn in.
 priv fn names_on(d: data.Data, l: Layer) -> Option<(str, Vec<str>)> {
-    if l.has(.Each) { return .None }
     let set = set_for(d, l, .None)
     for key in [Key.Y, Key.X] {
+        if key == .X && l.has(.Each) { continue }
         let .Some(c) = l.chan(key) else { continue }
         if c.vals.len() != 1 || c.to.is_some() { continue }
         let .Name(s) = c.vals[0] else { continue }
@@ -15,7 +15,17 @@ priv fn names_on(d: data.Data, l: Layer) -> Option<(str, Vec<str>)> {
         let q = try { ready(d, l, .None, .None, mut quiet)? } catch { Fault.Say { .. } => return .None }
         // A name without a single value has no mark, so nobody sees it.
         let seen = names_seen(q, key == .X)
-        let names: Vec<str> = [t.clone() for t in names_along([q], key == .X) if t != "" && t != "Not given" && (seen.is_none() || (seen ?? []).contains(t))]
+        let names: Vec<str> = [t.clone() for t in names_along([q.clone()], key == .X) if t != "" && t != "Not given" && (seen.is_none() || (seen ?? []).contains(t))]
+        // Names in groups go group by group. Where every small picture has all of them, no name is the first.
+        if q.each is .Some(e) {
+            if !names_in_groups(q) { return .None }
+            let .Some(y) = q.y.clone() else { return .None }
+            let own: Vec<str> = []
+            let of: Map<str, str> = Map.new()
+            for i in 0..q.n { if !std.f64.is_nan(y.nums[i]) && !std.f64.is_nan(e.nums[i]) { of.insert(say_at(y, i), say_at(e, i)) } }
+            for g in e.levels { for t in names { if (of.get_cloned_str(t) ?? "") == g { own.push(t.clone()) } } }
+            names = own
+        }
         return if names.len() > 0 { .Some((s.clone(), names)) } else { .None }
     }
     .None
@@ -25,7 +35,9 @@ priv fn names_seen(q: Ready, side_x: bool) -> Option<Vec<str>> {
     let .Some(names) = if side_x { q.x.clone() } else { q.y.clone() } else { return .None }
     let .Some(v) = if side_x { q.y.clone() } else { q.x.clone() } else { return .None }
     if names.kind != .Text || v.nums.len() == 0 || v.nums.len() != names.nums.len() || v.kind == .Text { return .None }
-    .Some([names.levels[names.nums[i].to_u64()].clone() for i in 0..v.nums.len() if !std.f64.is_nan(v.nums[i]) && names.nums[i] >= 0.0 && names.nums[i] < names.levels.len().to_f64()])
+    // A row of two values stands there with either of them.
+    let far: Vec<f64> = if q.far(!side_x) is .Some(z) && z.nums.len() == v.nums.len() { z.nums.clone() } else { v.nums.clone() }
+    .Some([names.levels[names.nums[i].to_u64()].clone() for i in 0..v.nums.len() if (!std.f64.is_nan(v.nums[i]) || !std.f64.is_nan(far[i])) && names.nums[i] >= 0.0 && names.nums[i] < names.levels.len().to_f64()])
 }
 /// The end of the picture that `first(town)` or `last(town)` asks for; one with a test of its own is about rows and stays.
 priv fn end_drawn(e: Expr, on: (str, Vec<str>)) -> Option<str> {
@@ -98,7 +110,7 @@ priv fn ends_as_drawn(mut d: data.Data, mut sheets: Vec<Sheet>, mut says: Vec<st
     let odd = odd_names([q.name.clone() for q in d.sets], all_names(d))
     let base: Option<Layer> = first_shown(sheets)
     for i in 0..sheets.len() {
-        for l in sheets[i].layers { if l.mark != .Rule && l.mark != .Text && l.mark != .Arrow { base = .Some(l.clone()); break } }
+        if under_words(sheets[i].layers) is .Some(l) { base = .Some(l) }
         go_by(mut d, sheets[i].layers)
         for k in 0..sheets[i].layers.len() {
             let l = sheets[i].layers[k].clone()

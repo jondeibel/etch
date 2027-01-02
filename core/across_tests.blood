@@ -1,0 +1,93 @@
+/// Parts that find their own places on a wide page, the words among them, and what is kept from one width to the next.
+namespace core
+
+priv const WARPS: str = "week,loom,cloth,yards,faults\n1,Ash,Linen,40,3\n1,Birch,Linen,55,1\n1,Cedar,Wool,30,6\n2,Ash,Linen,44,2\n2,Birch,Wool,51,2\n2,Cedar,Wool,33,5\n3,Ash,Wool,47,2\n3,Birch,Linen,58,1\n3,Cedar,Wool,29,7\n4,Ash,Linen,52,1\n4,Birch,Linen,60,0\n4,Cedar,Linen,35,4\n"
+priv const WARP_MAIN: str = "\"The looms\"\nline x=week y=sum(yards) color=loom"
+priv const WARP_PARTS: str = "part \"Faults\"\nbar y=loom x=sum(faults)\npart \"Cloth\"\nbar y=cloth x=sum(yards)\npart \"To do\" \"Cedar needs a new reed before the wool order in spring.\""
+priv fn warps_data() -> data.Data { try { data.read(WARPS, "warps")? } catch { _ => data.Data { sets: [], notes: [] } } }
+priv fn warps(spec: str, w: f64) -> Answer { draw(warps_data(), spec, w, "") }
+priv fn warps_page(spec: str, w: f64) -> str { let a = warps(spec, w); if a.ok { a.views[0].scene.clone() } else { "refused: ${a.check}" } }
+
+test "parts stand beside each other where the page is wide, in the order they are written" {
+    let a = warps("$WARP_MAIN\n$WARP_PARTS", 990.0)
+    assert a.ok && a.views[0].parts && a.views[0].beside
+    let at = [text_at(a.views[0].scene, t) for t in ["Faults", "Cloth", "To do"]]
+    assert at.any({ p => p.0 > 100.0 })
+    // Down a column and then the next one, row by row.
+    for k in 1u64..3 { assert at[k].1 > at[k - 1].1 || at[k].0 > at[k - 1].0 + 100.0 }
+}
+test "a phone has one part under the other" {
+    let a = warps("$WARP_MAIN\n$WARP_PARTS", 330.0)
+    assert a.ok && !a.views[0].beside
+    let at = [text_at(a.views[0].scene, t) for t in ["Faults", "Cloth", "To do"]]
+    for k in 0u64..3 { assert at[k].0 == 0.0 && (k == 0 || at[k].1 > at[k - 1].1) }
+}
+test "a page with one chart has nothing to choose" {
+    for w in [330.0f64, 660.0, 990.0] { let a = warps(WARP_MAIN, w); assert a.ok && !a.views[0].parts && !a.views[0].beside }
+}
+test "a place that was asked for is kept" {
+    let s = warps_page("$WARP_MAIN\npart beside \"Faults\" wide=1/4\nbar y=loom x=sum(faults)\npart \"Cloth\"\nbar y=cloth x=sum(yards)", 990.0)
+    assert std.f64.abs(text_at(s, "Faults").0 - 765.0) < 0.6 && text_at(s, "Cloth").1 > text_at(s, "Faults").1 + 100.0
+}
+test "pages that play, go in steps or are drawn by hand are laid out by who wrote them" {
+    for spec in ["\"T\"\nstep \"One\" \"first\"\nbar y=loom x=sum(yards)\nstep \"Two\" \"then\"\nbar y=loom x=sum(faults)", "\"T\"\nbar y=loom x=sum(yards) play=week\npart \"P\"\nbar y=cloth x=sum(yards)"] {
+        let a = warps(spec, 990.0)
+        assert a.ok && !a.views[0].parts
+    }
+}
+
+test "what was measured before it was drawn leaves no part over another" {
+    // Each part begins under the end of the one before it in its column, at every width.
+    for w in [520.0f64, 660.0, 990.0] {
+        let s = warps_page("$WARP_MAIN\npart \"By loom\"\nwarps table y=loom\ncolumn \"{sum(yards)}\" \"Yards\"\ncolumn highest \"{sum(faults)}\" \"Faults\"\n$WARP_PARTS", w)
+        let all = [q.clone() for q in seen_in(s) if q.kind == "text"]
+        assert all.len() > 20
+        for t in ["By loom", "Cloth", "To do"] {
+            let (x, y) = text_at(s, t)
+            assert !std.f64.is_nan(x)
+            for q in all { let p = text_at(s, q.t); if q.t != t && std.f64.abs(p.0 - x) < 1.0 { assert std.f64.abs(p.1 - y) > 8.0 } }
+        }
+    }
+}
+test "what is handed on gives the same picture and says the same as reading it all again" {
+    let spec = "$WARP_MAIN\nnote \"Cedar slows\" where loom=Cedar and week=3\npart \"By loom\"\nwarps table y=loom\ncolumn \"{sum(yards)}\" \"Yards\"\ncolumn highest \"{sum(faults)}\" \"Faults\"\n$WARP_PARTS"
+    let gists = nothing_read()
+    for w in [660.0f64, 330.0, 520.0, 990.0] {
+        let fresh = warps(spec, w)
+        let kept = draw(warps_data(), spec, w, "", 1.0, 0.0, move gists)
+        assert fresh.ok && kept.ok && kept.views[0].scene == fresh.views[0].scene && kept.check == fresh.check
+        gists = kept.hand_on()
+    }
+}
+test "a filter is read again, whatever was kept" {
+    let first = draw(warps_data(), WARP_MAIN, 660.0, "", 1.0, 0.0, nothing_read())
+    let gists = first.hand_on()
+    let less = draw(warps_data(), "$WARP_MAIN where loom=Ash", 660.0, "", 1.0, 0.0, move gists)
+    assert less.ok && less.views[0].scene == warps_page("$WARP_MAIN where loom=Ash", 660.0)
+}
+
+priv fn list_marks(p: str) -> Vec<str> { [l.mark.clone() for l in word_lines(p, 600.0) if l.mark != ""] }
+test "lines of text are a list, with their own marks or with numbers" {
+    assert list_marks("Clean the reed and oil the treadles\nOrder two cones of undyed wool") == ["1.", "2."]
+    assert list_marks("- Clean the reed\n- Order wool") == ["•", "•"]
+    assert list_marks("1. Clean the reed\n2. Order wool") == ["1.", "2."]
+    // The line that announces them is no item.
+    assert list_marks("Before the spring order:\nClean the reed and oil the treadles\nOrder two cones of undyed wool") == ["1.", "2."]
+    // Short lines are an address or a verse, and what names itself needs no number.
+    assert list_marks("Mill Lane 4\nDyeford") == []
+    assert list_marks("Monday: warp the big loom for the linen\nTuesday: weave until the first border") == []
+    assert list_marks("One paragraph that goes on for a while and has no second line at all.") == []
+}
+test "no line of a list is wider than its room" {
+    for w in [200.0f64, 330.0, 480.0] { for l in word_lines("Clean the reed and oil the treadles before anyone starts on the wide linen\nOrder two cones of undyed wool from the mill down the valley", w) { assert l.x + place.text_w(l.t, 13.0, false) <= w + 0.5 } }
+}
+test "the last name under a row of cells stays on the page" {
+    let at = place.Rect { x: 0.0, y: 0.0, w: 300.0, h: 100.0 }
+    assert within_edge(150.0, "Jul 2024", at, 0.0) == 150.0
+    let x = within_edge(282.0, "Jul 2024", at, 0.0)
+    assert x < 282.0 && x >= 276.0
+    // The name before it keeps its distance, even if the last one then hangs over a little.
+    let half = width_of("Jul 2024", "tick") / 2.0
+    assert within_edge(282.0, "Jul 2024", at, 277.0 - half) == 281.0
+    assert within_edge(282.0, "Jul 2024", at, 281.0 - half) == 282.0
+}

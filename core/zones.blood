@@ -11,7 +11,7 @@ priv fn zone_in(wide: f64) -> f64 { if wide < 110.0 { 5.0 } else { ZONE_IN } }
 priv const ZONE_LEAST: f64 = 74.0
 
 /// The stretches of `x` that two or more notes mark without marking anything else, from left to right. None where they lie over each other or are too narrow to write over.
-priv fn zones_in(ws: [Drawn], ax: Axis, half: f64, from: f64, to: f64, o: Out, pan: f64) -> Vec<Zone> {
+priv fn zones_in(ws: [Drawn], ax: Axis, half: f64, from: f64, to: f64, o: Out, pan: f64, beside: bool = false) -> Vec<Zone> {
     if !o.zoned { return [] }
     let out: Vec<Zone> = []
     for w in ws {
@@ -26,7 +26,9 @@ priv fn zones_in(ws: [Drawn], ax: Axis, half: f64, from: f64, to: f64, o: Out, p
             out.push(Zone { line: k, x0: std.f64.max(std.f64.min(a, b) - half, from), x1: std.f64.min(std.f64.max(a, b) + half, to), head: [n.t.clone()], say: if n.say == "" { [] } else { [n.say.clone()] }, lit: lit_of(w, tint), tint })
         }
     }
-    if out.len() < (if pan < 0.0 { 2 } else { 1 }) { return [] }
+    // One stretch alone is a note like any other, but beside other parts its words may find no room near it that isn't the data's.
+    if out.len() == 1 && pan < 0.0 && (!beside || std.f64.max(width_of(out[0].head[0], "strong"), std.f64.min(if out[0].say.len() > 0 { width_of(out[0].say[0], "quiet") } else { 0.0 }, 150.0)) + 14.0 <= out[0].x1 - out[0].x0) { return [] }
+    if out.len() == 0 { return [] }
     out.sort_by({ a, b => order(a.x0, b.x0) })
     // The last bar of one and the first of the next share the edge between them, and the outermost reach the edge of the picture.
     for i in 1..out.len() {
@@ -34,9 +36,9 @@ priv fn zones_in(ws: [Drawn], ax: Axis, half: f64, from: f64, to: f64, o: Out, p
         if over > half * 2.0 + 2.0 { return [] }
         if over > -12.0 { let mid = (out[i - 1].x1 + out[i].x0) / 2.0; out[i - 1].x1 = mid; out[i].x0 = mid }
     }
-    if out[0].x0 - from < 24.0 { out[0].x0 = from }
+    if out.len() > 1 && out[0].x0 - from < 24.0 { out[0].x0 = from }
     let last = out.len() - 1
-    if to - out[last].x1 < 24.0 { out[last].x1 = to }
+    if out.len() > 1 && to - out[last].x1 < 24.0 { out[last].x1 = to }
     let size: f64 = 15.0
     let bare = false
     for i in 0..out.len() {

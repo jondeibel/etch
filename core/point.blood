@@ -75,24 +75,18 @@ priv fn numbered_name(t: str) -> Option<(str, f64)> {
     if from == b.len() || b.len() - from > 9 { return .None }
     .Some((lower(t[0..from]), std.num.parse_f64(t[from..b.len()]) ?? return .None))
 }
-/// Of two names, which one came first: last year before this one, the control before its variant, v411 before v412.
-pub fn older(names: [str]) -> Option<(u64, u64)> {
+/// Of two names, which one came first: last year before this one, the control before its variant, v411 before v412. Only where the names leave no doubt: "Old Town" is a place.
+pub fn older(names: [str], by: str = "when") -> Option<(u64, u64)> {
     if names.len() != 2 { return .None }
+    if came_first(names[0], names[1], by, false) is .Some(q) { return .Some((q.0, 1 - q.0)) }
     let (a, b) = (lower(names[0]), lower(names[1]))
-    // Whatever is set against "before" came after it.
-    if (a == "before") != (b == "before") { return .Some(if a == "before" { (0, 1) } else { (1, 0) }) }
-    let was = ["before", "until", "old", "previous", "last", "prior", "baseline", "control", "original", "earlier", "then", "past", "budget", "target", "plan", "planned", "expected"]
-    let now = ["after", "since", "new", "current", "this", "latest", "now", "variant", "treatment", "test", "redesign", "later", "actual", "today"]
-    let (ha, hb) = (a.split(" "), b.split(" "))
-    let (p, q) = (ha[0].clone(), hb[0].clone())
-    if one_of(p, was) && !one_of(q, was) && (one_of(q, now) || one_of(p, ["control", "baseline"])) { return .Some((0, 1)) }
-    if one_of(q, was) && !one_of(p, was) && (one_of(p, now) || one_of(q, ["control", "baseline"])) { return .Some((1, 0)) }
-    if numbered_name(names[0]) is .Some(x) { if numbered_name(names[1]) is .Some(y) {
-        // "Team 1" and "Team 2" are two teams; versions and years follow each other.
-        let years = x.0 == "" && x.1 >= 1900.0 && x.1 <= 2100.0 && y.1 >= 1900.0 && y.1 <= 2100.0
-        if x.0 == y.0 && x.1 != y.1 && (years || one_of(x.0.trim(), ["v", "ver", "version", "release", "build", "fy", "year"]) || x.0.starts_with("v") && x.0.contains(".")) { return .Some(if x.1 < y.1 { (0, 1) } else { (1, 0) }) }
-    } }
-    .None
+    // Whatever is set against "before" came after it, and a trial is measured from what it is tried against.
+    let tried = ["variant", "treatment", "test", "redesign"]
+    for k in 0u64..2 { let (p, q) = if k == 0 { (a.clone(), b.clone()) } else { (b.clone(), a.clone()) }; if p == "before" || one_of(p, ["control", "baseline"]) && one_of(q.split(" ")[0], tried) { return .Some((k, 1 - k)) } }
+    let (.Some(x), .Some(y)) = (numbered_name(names[0]), numbered_name(names[1])) else { return .None }
+    // "Team 1" and "Team 2" are two teams; versions follow each other.
+    if x.0 != y.0 || x.1 == y.1 || !(one_of(x.0.trim(), ["v", "ver"]) || x.0.starts_with("v") && x.0.contains(".")) { return .None }
+    .Some(if x.1 < y.1 { (0, 1) } else { (1, 0) })
 }
 
 /// One colour's stretch of a time or number axis, and the average of what it shows there.
@@ -363,7 +357,8 @@ priv fn two_lines(mut r: Ready) -> bool {
     let v = as_levels(c)
     let here: Vec<str> = []
     for i in 0..r.n { if !std.f64.is_nan(v.nums[i]) { let t = say_at(v, i); if !here.contains(t) { here.push(t); if here.len() > 2 { return false } } } }
-    let .Some((a, b)) = older(here) else { return false }
+    if r.fields > 1 && here.len() == 2 && came_first(here[0], here[1], "", true).is_none() && !both_ends_of(here[0], here[1]) && !both_ends_of(here[1], here[0]) { return false }
+    let .Some((a, b)) = older(here, if r.fields > 1 { "when" } else { c.title }) else { return false }
     r.tones = [(here[a].clone(), "past"), (here[b].clone(), "s1")]
     if r.mark == .Line && !r.polar && r.by.is_none() { r.ahead = .Some((here[a].clone(), here[b].clone())) }
     true

@@ -3,21 +3,37 @@ namespace core
 
 /// Writes the names, the headings and the columns, and gives back how tall they are.
 priv fn write_table(all: Vec<Column>, lit: Vec<(str, str)>, names: [str], at: place.Rect, mut o: Out) -> f64 {
-    let q = side_of(all, lit, names, at.w, true, o.hues.clone())
+    let q = side_of(all, lit, names, at.w, true, o.hues.clone(), o.single)
     let w = if q.folded { at.w } else { std.f64.min(q.left + q.right, at.w) }
     let top = at.y + q.head + (if q.head > 0.0 { 4.0 } else { 0.0 })
-    let high = std.f64.max(q.high, 31.0)
-    let rows: Vec<(str, f64, f64)> = [(names[k].clone(), top + high * k.to_f64(), high) for k in 0..names.len()]
+    q.uneven = q.folded
+    // Beside something taller the rows have a little more air, and beside something lower a little less.
+    let air = if o.tall != 1.0 { std.f64.clamp((o.tall - 1.0) * 31.0, -4.0, 9.0) } else { 0.0 }
+    let rows: Vec<(str, f64, f64)> = []
+    let end = top
+    for t in names { let h = row_high(q, t, w) + air; rows.push((t.clone(), end, h)); end += h }
+    o.grew += 31.0 * names.len().to_f64()
+    o.up += 9.0 * names.len().to_f64()
+    o.down += 4.0 * names.len().to_f64()
     row_bands(q, rows, at.x, w, mut o)
     if q.head > 0.0 { o.rect(place.Rect { x: at.x, y: top - 0.5, w, h: 1.0 }, Look { c: "axis" }) }
     write_rows(q, rows, at.x, w, top, "", at.x, mut o)
     let shaded = if o.shade_told { "" } else { shaded_says(q) }
-    let low = top + high * names.len().to_f64() - at.y + 4.0
+    let low = end - at.y + 4.0
     if shaded == "" { return low }
     // What the shading means stands in the empty corner over the names, or else under the table.
     if q.head > 0.0 && width_of(shaded, "quiet") < q.left - 8.0 { o.text(at.x, top - 11.0, shaded, "start", "quiet", "", ""); return low }
     o.text(at.x, at.y + low + 9.0, shaded, "start", "quiet", "", "")
     low + 20.0
+}
+
+/// How high one row is: as all of them, or where words fold under the rows as high as its own words need.
+priv fn row_high(q: Side, name: str, w: f64) -> f64 {
+    if !q.uneven { return std.f64.max(q.high, 31.0) }
+    let lines: u64 = fold_two(row_name(name), q.left - 12.0 - q.shift, "strong").len()
+    let small = false
+    for c in q.all { if c.under || in_column(q, c) { for t in c.cells { if t.row == name { if c.under || t.small != "" { small = true }; if !c.under { lines = std.num.max(lines, big_lines(q, c, t).len() + place.wrap(t.small, wide_of(c, q.tight, q.most) + 2.0, 12.0, false, 2).len()) } } } } }
+    (if lines > 2 { 54.0 } else if lines == 2 || small { 40.0 } else { 31.0 }) + folded_words(q, name, w).len().to_f64() * ROW_LINE
 }
 
 /// A table without `column` lines has a column for each of the first few other columns of the data.

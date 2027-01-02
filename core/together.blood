@@ -40,7 +40,7 @@ priv fn runs_along(c: Cast) -> Option<(str, Vec<str>)> {
 }
 
 /// How many of the pictures after the first can stand under it on its axis: they show something else along the same stretch.
-priv fn joins(d: data.Data, c: Cast, w: f64, pal: Palette, mut o: Out) -> u64 {
+priv fn joins(d: data.Data, c: Cast, w: f64, mut pal: Palette, mut o: Out) -> u64 {
     let .Some(first) = runs_along(c) else { return 0 }
     if c.columns.len() > 0 { return 0 }
     // Places that were asked for are kept, and there each finds its axis by itself.
@@ -56,26 +56,42 @@ priv fn joins(d: data.Data, c: Cast, w: f64, pal: Palette, mut o: Out) -> u64 {
         n += 1
     }
     if n == 0 { return 0 }
-    let trial = pal.clone()
+    let name = "${c.title}|${std.text.join(["${q.title}/${q.sub}" for q in c.more.slice(0, n)], "|")}"
+    for q in pal.gists.shared { if q.w == w && q.title == name && q.layers == c.layers { o.joined = q.joined.clone(); return q.run } }
+    let (fit, size, need) = joined_at(d, c, n, w, mut pal, mut o)
+    pal.gists.shared.push(Shared { title: name, layers: c.layers.clone(), w, run: fit, joined: if fit > 0 { o.joined.clone() } else { .None }, size, need })
+    fit
+}
+/// Draws them once at this width to see whether they can share their edges.
+priv fn joined_at(d: data.Data, c: Cast, n: u64, w: f64, mut pal: Palette, mut o: Out) -> (u64, Size, Option<Need>) {
+    let trial = pal.for_trial()
     let one = Out.new(w)
+    one.dry = true
     one.joined = .Some(Joined {})
     let fit: u64 = 0
+    let size = Size { w, h: 0.0, cut: 0.0 }
     for k in 0..n + 1 {
         let quiet = Said.new()
         if one.joined is .Some(j) { let q = j.clone(); q.low = k > 0; one.joined = .Some(move q) }
         one.pre = if k == 0 { "" } else { "$k:" }
-        let _ = laid(d, if k == 0 { c } else { c.more[k - 1] }, place.Rect { x: 0.0, y: 1.0, w, h: 0.0 }, false, mut one, mut quiet, mut trial)
+        let one_of_them = laid(d, if k == 0 { c } else { c.more[k - 1] }, place.Rect { x: 0.0, y: 1.0, w, h: 0.0 }, false, mut one, mut quiet, mut trial)
         let .Some(j) = one.joined else { break }
         if j.edges.len() != k + 1 || !j.edges[k].fits || quiet.wrong.len() > 0 { break }
         if k > 0 && !alike_edges(j.edges[0], j.edges[k]) { break }
         fit = k + 1
+        size.h += one_of_them.h + (if k > 0 { seam(c.more[k - 1], w, 0.0, mut one) } else { 0.0 })
+        size.cut = one.clipped.to_f64()
+        size.up = one.up
+        size.down = one.down
     }
-    if fit < 2 { return 0 }
-    let .Some(j) = one.joined else { return 0 }
+    pal.after_trial(mut trial)
+    let need = need_of(one, 0)
+    if fit < 2 { return (0, size, need) }
+    let .Some(j) = one.joined else { return (0, size, need) }
     let all = j.edges[0].clone()
     for e in j.edges.slice(1, fit) { all.lo = std.f64.min(all.lo, e.lo); all.hi = std.f64.max(all.hi, e.hi); all.left = std.f64.max(all.left, e.left); all.right = std.f64.max(all.right, e.right); all.in_l = std.f64.max(all.in_l, e.in_l); all.in_r = std.f64.max(all.in_r, e.in_r) }
     o.joined = .Some(Joined { looking: false, all: .Some(all) })
-    fit - 1
+    (fit - 1, size, need)
 }
 /// Two that run along the same names, or along stretches that mostly are the same.
 priv fn alike_edges(a: Edge, b: Edge) -> bool {

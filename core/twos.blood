@@ -1,0 +1,322 @@
+/// Rows of names with two values each, such as last year's and this year's, or the lowest and the highest.
+/// Their figures stand beside them, with the change between the two where one came before the other.
+/// For whoever changes how pictures are read or kept (core/gist.blood): what is worked out here comes from the marks as they are drawn, after a picture is taken from the store, so nothing of it is kept there.
+/// Only `Layer.by_change` is set before that. It is part of the layer, and so of what a picture is found by.
+namespace core
+
+/// One row: the place of its name on the axis, and its two values, of which one may be missing.
+priv struct Two { priv at: u64, priv a: f64 = std.f64.NAN, priv b: f64 = std.f64.NAN }
+/// `timed` when the first came before the second, `planned` when it is what was meant and the second what came of it. `old` says of every mark whether it is the earlier one.
+priv struct Twos { priv k: u64, priv m: Vals, priv was: str, priv now: str, priv timed: bool, priv planned: bool = false, priv rows: Vec<Two>, priv old: Vec<bool> }
+
+/// With more rows than this the figures would make the picture longer than anybody reads.
+priv const MOST_TWOS: u64 = 40
+
+/// The two values of each row, where the picture is of nothing else.
+priv fn twos_of(rs: [Ready]) -> Option<Twos> {
+    let out: Option<Twos> = .None
+    for k in 0..rs.len() {
+        if rs[k].about.is_some() { continue }
+        if out.is_some() { return .None }
+        let q = twos_in(rs[k])?
+        out = .Some(Twos { k, ..q })
+    }
+    out
+}
+priv fn twos_in(r: Ready) -> Option<Twos> {
+    if r.canvas || r.polar || r.rail || r.live || r.echo || r.steps || r.free || r.place != .Free || r.size.is_some() || r.z.is_some() || r.y2.is_some() || r.shape.is_some() || r.n < 2 { return .None }
+    let (y, x) = (r.y.clone()?, r.x.clone()?)
+    if y.kind != .Text || y.nums.len() != r.n || x.kind != .Num || x.nums.len() != r.n || x.step > 0.0 || x.unit == .Year || parts_of(x.unit) > 0 || x.log { return .None }
+    if r.each.is_some() && !names_in_groups(r) { return .None }
+    let rows: Vec<Two> = Vec.from_fn(y.levels.len(), { k => Two { at: k } })
+    let old: Vec<bool> = []
+    let (was, now, timed, planned) = ("", "", false, false)
+    let own = r.fields > 1
+    if r.mark == .Dot {
+        if r.x2.is_some() { return .None }
+        let c = as_levels(r.color.clone()?)
+        if c.kind != .Text || c.nums.len() != r.n { return .None }
+        let here: Vec<u64> = []
+        for v in c.nums { if !std.f64.is_nan(v) && !here.contains(v.to_u64()) { here.push(v.to_u64()) } }
+        if here.len() != 2 { return .None }
+        here.sort_by({ a, b => a.cmp(b) })
+        let first = here[0]
+        let ends = own && both_ends_of(c.levels[here[0]], c.levels[here[1]])
+        let days = if r.color is .Some(v) { v.kind == .Time } else { false }
+        if ends || own && both_ends_of(c.levels[here[1]], c.levels[here[0]]) { timed = true; first = if ends { here[0] } else { here[1] } } else if days { timed = true } else if came_first(c.levels[here[0]], c.levels[here[1]], c.title, own) is .Some(q) { timed = true; planned = q.1; first = here[q.0] }
+        let then = if first == here[0] { here[1] } else { here[0] }
+        was = c.levels[first].clone()
+        now = c.levels[then].clone()
+        if own && both_ends_of(was, now) { was = "First"; now = "Last" }
+        for i in 0..r.n {
+            let one = !std.f64.is_nan(c.nums[i]) && c.nums[i].to_u64() == first
+            old.push(one)
+            if std.f64.is_nan(c.nums[i]) || !(y.nums[i] >= 0.0) || !std.f64.is_finite(x.nums[i]) { continue }
+            let k = y.nums[i].to_u64()
+            // Several of one kind in a row are no pair.
+            if one { if std.f64.is_finite(rows[k].a) { return .None }; rows[k].a = x.nums[i] } else { if std.f64.is_finite(rows[k].b) { return .None }; rows[k].b = x.nums[i] }
+        }
+    } else if r.mark == .Bar || r.mark == .Arrow {
+        let z = r.x2.clone()?
+        if z.kind != .Num || z.nums.len() != r.n || !plain_end(x) || !plain_end(z) || x.title == z.title { return .None }
+        let turned = false
+        if came_first(x.title, z.title, "", true) is .Some(q) { timed = true; planned = q.1; turned = q.0 == 1 }
+        if both_ends_of(z.title, x.title) { turned = true }
+        if turned && both_ends_of(z.title, x.title) || both_ends_of(x.title, z.title) { timed = true; was = "First"; now = "Last" } else { was = if turned { z.title.clone() } else { x.title.clone() }; now = if turned { x.title.clone() } else { z.title.clone() } }
+        for i in 0..r.n {
+            if !(y.nums[i] >= 0.0) { continue }
+            let k = y.nums[i].to_u64()
+            if std.f64.is_finite(rows[k].a) || std.f64.is_finite(rows[k].b) { return .None }
+            let (a, b) = if turned { (z.nums[i], x.nums[i]) } else { (x.nums[i], z.nums[i]) }
+            if std.f64.is_finite(a) { rows[k].a = a }
+            if std.f64.is_finite(b) { rows[k].b = b }
+        }
+    } else { return .None }
+    rows.retain({ q => std.f64.is_finite(q.a) || std.f64.is_finite(q.b) })
+    if r.mark == .Bar && !timed && hands_on(rows) { return .None }
+    // A few without a second value are gaps; when it is most of them, two is not what the rows have.
+    let whole = rows.count({ q => std.f64.is_finite(q.a) && std.f64.is_finite(q.b) })
+    if whole == 0 || whole * 2 < rows.len() { return .None }
+    .Some(Twos { k: 0, m: x.clone(), was: year_alone(was), now: year_alone(now), timed, planned, rows: move rows, old: move old })
+}
+/// Each bar begins where the one before it ended: these are the steps of one sum, and not two values of each name.
+priv fn hands_on(rows: [Two]) -> bool {
+    if rows.len() < 3 || [1u64 for q in rows if q.a != q.b].len() < 2 { return false }
+    let met: u64 = 0
+    for k in 1..rows.len() { if std.f64.abs(rows[k - 1].b - rows[k].a) <= std.f64.max(std.f64.abs(rows[k].a), 1.0) * 1e-6 { met += 1 } }
+    met * 10 >= (rows.len() - 1) * 9
+}
+/// `first(sales)` and `last(sales)`, the two ends of one run. The last of the sales is called just that, Sales.
+priv fn both_ends_of(a: str, b: str) -> bool { a.starts_with("First ") && (b == "Last ${a[6..a.len()]}" || lower(b) == lower(a[6..a.len()])) }
+/// An end of a range that is a column or a plain total, and not a step of some sum.
+priv fn plain_end(v: Vals) -> bool { v.title != "" && !v.title.starts_with("Trend") && v.title.len() <= 24 && !v.title.contains(" minus ") && !v.title.contains(" plus ") && !v.title.contains(" times ") && !v.title.contains("(") && !v.title.starts_with("Running total") && !is_number(v.title) }
+/// A column can't be called 2025, so many are called y2025.
+priv fn year_alone(t: str) -> str { if t.len() == 5 && lower(t).starts_with("y") { let v = std.num.parse_f64(t[1..5]) ?? 0.0; if v >= 1900.0 && v <= 2100.0 { return t[1..5].clone() } }; t.clone() }
+
+/// How many decimals all of them are written with, so that they line up and two that differ don't look the same.
+priv fn twos_depth(t: Twos) -> u64 {
+    let (most, far): (u64, f64) = (0, 0.0)
+    for q in t.rows { for v in [q.a, q.b] { if std.f64.is_finite(v) { most = std.num.max(most, decimals_of(say(t.m, v))); far = std.f64.max(far, std.f64.abs(v)) } } }
+    let deep = std.num.min(most, if far >= 1000.0 { 0 } else if far >= 10.0 { 1 } else { 2 })
+    while deep < std.num.min(most, 3) && t.rows.any({ q => q.a != q.b && fixed(q.a, deep) == fixed(q.b, deep) }) { deep += 1 }
+    if !t.timed { return deep }
+    // One more for all of them where that is all it takes, so that they still line up.
+    for more in 0u64..3 { if deep + more <= std.num.max(most, deep) && t.rows.all({ q => deep_enough(q, deep + more) == deep + more }) { return deep + more } }
+    deep
+}
+/// So many decimals that the two figures of a row and the change between them add up as they are written. A row that needs more than the others has more; no figure is bent.
+priv fn deep_enough(q: Two, deep: u64) -> u64 {
+    if !std.f64.is_finite(q.a) || !std.f64.is_finite(q.b) { return deep }
+    for more in 0u64..7 { if adds_up(q, deep + more) { return deep + more } }
+    deep
+}
+priv fn adds_up(q: Two, deep: u64) -> bool {
+    let by = read_back(std.f64.abs(q.b - q.a), deep)
+    read_back(q.b, deep) - read_back(q.a, deep) == (if q.b < q.a { 0.0 - by } else { by })
+}
+/// A number as its written digits say it, in whole units of the last of them.
+priv fn read_back(v: f64, deep: u64) -> f64 { std.f64.round((std.num.parse_f64(fixed(v, deep)) ?? v) * std.f64.pow(10.0, deep.to_f64())) }
+/// A value with so many decimals, in its unit; `bare` leaves out a percent sign.
+priv fn twos_say(m: Vals, v: f64, deep: u64, bare: bool = false) -> str {
+    let t = say(m, v)
+    let spots = number_spans(t)
+    if spots.len() != 1 { return t }
+    let (from, to) = spots[0]
+    let end = t[to..t.len()].clone()
+    let front = t[0..from].clone()
+    let own = commas(fixed(std.f64.abs(v), deep))
+    // What rounds to nothing has no sign.
+    if !own.contains("1") && fixed(std.f64.abs(v), deep) == fixed(0.0, deep) { front = front.replace("-", "") }
+    "$front$own${if bare { end.replace("%", "") } else { end }}"
+}
+/// How far it went, with a plus or a minus in front of it.
+priv fn twos_change(m: Vals, by: f64, deep: u64) -> str {
+    if fixed(std.f64.abs(by), deep) == fixed(0.0, deep) { return twos_say(m, 0.0, 0, true) }
+    "${if by > 0.0 { "+" } else { "−" }}${twos_say(m, std.f64.abs(by), deep, true)}"
+}
+priv fn twos_head(t: Twos) -> str { "${t.was} → ${t.now}" }
+
+/// Two amounts in different units on one scale can't be compared by how far apart they lie.
+priv fn other_units(t: Twos) -> str {
+    let (a, b) = (bits_named(t.was), bits_named(t.now))
+    if a.len() < 2 || b.len() < 2 { return "" }
+    let (p, q) = (a[a.len() - 1].clone(), b[b.len() - 1].clone())
+    if p != q && UNITS.contains(" $p ") && UNITS.contains(" $q ") { "\"${t.was}\" and \"${t.now}\" are in different units on one scale, so the space between them says nothing; turn one into the other first, with a formula in place of its column, such as the pounds times 0.4536" } else { "" }
+}
+
+/// Whether an end of the rows was worked out with a number of its own, as where one unit was turned into the other.
+priv fn turned_over(layers: [Layer]) -> bool { layers.any({ l => [Key.X, Key.Y].any({ k => if l.chan(k) is .Some(c) { c.vals.any({ e => scaled(e) }) } else { false } }) }) }
+priv fn scaled(e: Expr) -> bool { match e { .Two { op, a, b } => (op == .Mul || op == .Div) && (a.view() is .Num(_) || b.view() is .Num(_)) || scaled(a.view()) || scaled(b.view()), .Call { f: _, args } => args.any({ q => scaled(q) }), _ => false } }
+
+/// The figures beside the rows: both values and the change between them, or two columns where neither came first.
+priv fn columns_of_twos(t: Twos, names: [str]) -> Vec<Column> {
+    let deep = twos_depth(t)
+    let ends: Vec<RowCell> = []
+    if !t.timed {
+        let (a, b): (Vec<RowCell>, Vec<RowCell>) = ([], [])
+        for q in t.rows {
+            if std.f64.is_finite(q.a) { a.push(RowCell { row: names[q.at].clone(), big: twos_say(t.m, q.a, deep), small: "", tint: "", v: q.a, vs: [q.a] }) }
+            if std.f64.is_finite(q.b) { b.push(RowCell { row: names[q.at].clone(), big: twos_say(t.m, q.b, deep), small: "", tint: "", v: q.b, vs: [q.b] }) }
+        }
+        return [Column { head: t.was.clone(), under: false, cells: move a, quiet: true }, Column { head: t.now.clone(), under: false, cells: move b, quiet: true }]
+    }
+    let by: Vec<RowCell> = []
+    for q in t.rows {
+        let own = deep_enough(q, deep)
+        let said: Vec<str> = [if std.f64.is_finite(v) { twos_say(t.m, v, own) } else { "n/a" } for v in [q.a, q.b]]
+        ends.push(RowCell { row: names[q.at].clone(), big: "${said[0]} → ${said[1]}", small: "", tint: "", v: q.b, vs: [q.a, q.b] })
+        if std.f64.is_finite(q.a) && std.f64.is_finite(q.b) { by.push(RowCell { row: names[q.at].clone(), big: twos_change(t.m, q.b - q.a, own), small: "", tint: "", v: q.b - q.a, vs: [q.b - q.a] }) }
+    }
+    [Column { head: twos_head(t), under: false, cells: move ends, quiet: true }, Column { head: if t.m.unit == .Percent { "Points" } else if t.planned { "Difference" } else { "Change" }, under: false, cells: move by, firm: true }]
+}
+/// How many of each group went up and how many down, and the colour of its name.
+priv fn group_facts(t: Twos, r: Ready, title: str) -> Vec<(str, str, str)> {
+    let (.Some(e), .Some(y)) = (r.each.clone(), r.y.clone()) else { return [] }
+    if !t.timed { return [] }
+    let deep = twos_depth(t)
+    let out: Vec<(str, str, str)> = []
+    let named = groups_named(e, title)
+    for g in 0..e.levels.len() {
+        let (up, down, same, open): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        for q in t.rows {
+            let mine = false
+            for i in 0..r.n { if y.nums[i] == q.at.to_f64() { mine = e.nums[i] == g.to_f64(); break } }
+            if !mine { continue }
+            let by = q.b - q.a
+            let deep = deep_enough(q, deep)
+            if !std.f64.is_finite(by) { open += 1 } else if fixed(std.f64.abs(by), deep) == fixed(0.0, deep) { same += 1 } else if by > 0.0 { up += 1 } else { down += 1 }
+        }
+        let l: Vec<str> = []
+        if up > 0 { l.push("$up ${if t.planned { "over" } else { "up" }}") }
+        if down > 0 { l.push("$down ${if t.planned { "under" } else { "down" }}") }
+        if same > 0 { l.push("$same the same") }
+        if open > 0 { l.push("$open missing a value") }
+        out.push((e.levels[g].clone(), std.text.join(l, ", "), if r.mark == .Dot && named.contains(e.levels[g]) { "s1" } else { "" }))
+    }
+    out
+}
+
+/// Words that say a picture is about what changed.
+priv const CHANGING: str = " gain gains gained grew grow grows grown growing growth rose rise rises risen rising climbed climbs climbing fell fall falls fallen falling lost lose loses losing loss losses dropped drop drops dropping declined decline declines shrank shrink shrinks shrunk increased increase increases decreased decrease decreases sank sinks jumped jumps slipped slips soared plunged doubled halved tripled filled emptied improved improves improvement worsened recovered change changed changes changing moved warmed cooled swelled dwindled "
+/// The words of a title that say so. One that is part of a name in the data, such as the Rose, says who and not what.
+priv fn about_change(d: data.Data, layers: [Layer], t: str) -> bool {
+    let said: Vec<str> = [w.clone() for w in plain_words(t) if CHANGING.contains(" $w ")]
+    if said.len() == 0 { return false }
+    for l in layers { for c in d.sets[set_for(d, l, .None)].cols {
+        if c.kind != .Text { continue }
+        for v in c.texts {
+            if v.len() > 60 || !said.any({ w => lower(v).contains(w) }) { continue }
+            let own = plain_words(v)
+            if own.len() < 6 { said.retain({ w => !own.contains(w) }); if said.len() == 0 { return false } }
+        }
+    } }
+    true
+}
+
+/// Marks the lines whose rows go by how far each of them went, since their title is about that. Who asked for an order gets that one.
+priv fn change_leads(d: data.Data, mut sheets: Vec<Sheet>) {
+    for q in mut sheets {
+        if q.shots.len() > 0 || q.name != "" && q.title == "" || !about_change(d, q.layers, "${q.title} ${q.sub}") { continue }
+        for l in mut q.layers { if (l.mark == .Dot || l.mark == .Bar || l.mark == .Arrow) && !l.has(.Sort) && l.tops.len() == 0 && l.has(.Y) && l.has(.X) { l.by_change = true } }
+    }
+}
+/// Puts the rows in the order of their change, the one that gained most first, and the groups in that of their average.
+priv fn order_by_change(mut r: Ready, mut s: Said) {
+    if r.sorted { return }
+    let .Some(t) = twos_in(r) else { return }
+    let .Some(y) = r.y.clone() else { return }
+    if !t.timed || y.ordered || t.rows.len() < 3 { return }
+    let by: Vec<f64> = Vec.filled(y.levels.len(), std.f64.NAN)
+    for q in t.rows { by[q.at] = q.b - q.a }
+    // Who has only one value comes after everybody who has a change.
+    let least = range_of([v for v in by if std.f64.is_finite(v)]).0
+    r.sort = .Some(numbers([if v >= 0.0 && std.f64.is_finite(by[v.to_u64()]) { by[v.to_u64()] } else { least - 1.0 } for v in y.nums], ""))
+    r.sort_down = true
+    r.sorted = true
+    if r.each is .Some(e) { if !e.ordered && e.kind == .Text {
+        let (sum, n): (Vec<f64>, Vec<f64>) = (Vec.filled(e.levels.len(), 0.0), Vec.filled(e.levels.len(), 0.0))
+        let met: Set<u64> = Set.new()
+        for i in 0..r.n { if y.nums[i] >= 0.0 && e.nums[i] >= 0.0 { let k = y.nums[i].to_u64(); if met.insert(k) && std.f64.is_finite(by[k]) { sum[e.nums[i].to_u64()] += by[k]; n[e.nums[i].to_u64()] += 1.0 } } }
+        let mean: Vec<f64> = [if n[k] > 0.0 { sum[k] / n[k] } else { std.f64.NEG_INFINITY } for k in 0..sum.len()]
+        let turn: Vec<u64> = [k for k in 0..mean.len()]
+        turn.sort_by({ a, b => order(mean[b], mean[a]) })
+        let to: Vec<f64> = Vec.filled(turn.len(), 0.0)
+        for k in 0..turn.len() { to[turn[k]] = k.to_f64() }
+        r.each = .Some(Vals { levels: [e.levels[k].clone() for k in turn], nums: [if v >= 0.0 { to[v.to_u64()] } else { v } for v in e.nums], ..e.clone() })
+    } }
+    add(mut s.guess, "rows in the order of their change, since the title is about that (`sort=` changes it)")
+}
+
+/// The earlier of two dots is hollow and the later one full. What the page is about has one colour along its whole row, and the rest is grey.
+priv fn wear_twos(mut r: Ready, t: Twos, title: str, meant: [(str, str)], given: [(str, str)]) {
+    if r.mark != .Dot || !t.timed { return }
+    if r.wear.words.len() == 0 { r.old = t.old.clone() }
+    // Colours that somebody chose stay as they are.
+    if r.wear.tint != "" || r.focus.len() > 0 || given.any({ g => alike_named(year_alone(g.0), t.was) || alike_named(year_alone(g.0), t.now) }) { return }
+    let .Some(y) = r.y.clone() else { return }
+    let tone: Vec<str> = Vec.filled(r.n, "")
+    if r.each is .Some(e) {
+        let named: Vec<str> = groups_named(e, title)
+        for i in 0..r.n { if e.nums[i] >= 0.0 && named.contains(say_at(e, i)) { tone[i] = "s1" } }
+    }
+    for i in 0..r.n { if y.nums[i] >= 0.0 { for q in meant { if q.0 == say_at(y, i) { tone[i] = q.1.clone() } } } }
+    let some = tone.any({ q => q != "" })
+    r.glow = [if tone[i] != "" { tone[i].clone() } else if t.old[i] { if some { "other" } else { "past" } } else if some { "past" } else { "s1" } for i in 0..r.n]
+}
+/// The groups that the title names, unless those are most of them.
+priv fn groups_named(e: Vals, title: str) -> Vec<str> { let l: Vec<str> = [q.clone() for q in e.levels if speaks_of(title, q)]; if l.len() * 2 < e.levels.len() + 1 { l } else { [] } }
+
+/// `dot x=before,now label=now` writes the figure at the dot it is about, and not at the other one of the row.
+priv fn labels_apart(mut rs: Vec<Ready>) {
+    for r in mut rs {
+        if r.mark != .Dot || r.fields < 2 { continue }
+        let (.Some(l), .Some(c)) = (r.label.clone(), r.color.clone()) else { continue }
+        if l.kind != .Num || c.kind != .Text || l.nums.len() != r.n || c.nums.len() != r.n || l.title == "" || !c.levels.contains(l.title) { continue }
+        r.label = .Some(Vals { nums: [if !std.f64.is_nan(c.nums[i]) && say_at(c, i) == l.title { l.nums[i] } else { std.f64.NAN } for i in 0..r.n], ..l.clone() })
+    }
+}
+
+/// What the two kinds of dots mean, for the key: a ring for the earlier and a full dot for the later one, in the colours most rows have.
+priv fn key_of_twos(w: Drawn, mut o: Out) {
+    let .Some(c) = w.r.color.clone() else { return }
+    let v = as_levels(c)
+    for old in [true, false] {
+        let count: Map<str, u64> = Map.new()
+        let name = ""
+        for i in 0..w.r.n { if w.r.old[i] == old && !std.f64.is_nan(v.nums[i]) { name = year_alone(say_at(v, i)); let t = hue(w, i); count.insert(t.clone(), (count.get_cloned_str(t) ?? 0) + 1) } }
+        let (best, most) = ("", 0u64)
+        for t in count.keys() { let n = count.get_cloned_str(t) ?? 0; if n > most || n == most && t < best { most = n; best = t.clone() } }
+        if name == "" || o.legend.any({ l => l.0 == best && l.1 == name }) { continue }
+        o.legend.push((best, name.clone()))
+        if old && !o.rings.contains(name) { o.rings.push(name) }
+    }
+}
+
+/// Lets a note about one row stand beside its mark, on the side where the row has room for it.
+priv fn stand_beside(mut all: Vec<Aside>, ws: [Drawn], x: Axis, wide: f64, pads: (f64, f64), figures: bool) {
+    let ax = x.clone()
+    if ax.kind != .Amount && ax.kind != .Time { return }
+    ax.set(pads.0, wide - pads.1)
+    let rows: Vec<u64> = [a.at for a in all]
+    for a in mut all {
+        if a.spot.is_some() || a.also.len() > 0 || !a.one || rows.count({ q => q == a.at }) != 1 { continue }
+        let (lo, hi) = (std.f64.INFINITY, -std.f64.INFINITY)
+        for w in ws {
+            if w.r.about.is_some() || w.y.len() != w.r.n || w.x.len() != w.r.n { continue }
+            if w.r.y is .Some(v) { if v.kind == .Num { continue } }
+            let said: Vec<str> = if w.r.mark == .Bar && (figures || w.r.label.is_some()) && w.x2.len() == 0 { bar_figures(w, [i for i in 0..w.r.n]) } else { [] }
+            for i in 0..w.r.n {
+                if w.y[i] != a.at.to_f64() || !std.f64.is_finite(w.x[i]) { continue }
+                let p = ax.pos(w.x[i])
+                let q = if w.x2.len() > i && std.f64.is_finite(w.x2[i]) { ax.pos(w.x2[i]) } else if w.r.mark == .Bar { ax.pos(0.0) } else { p }
+                let word = if i < said.len() { width_of(said[i], "label") + 9.0 } else if w.r.label is .Some(l) { let t = label_at(l, i); if t == "" { 0.0 } else { width_of(t, "label") + 9.0 } } else { 0.0 }
+                let half = if w.r.mark == .Bar { 0.0 } else { 6.0 }
+                lo = std.f64.min(lo, std.f64.min(p, q) - half - (if w.r.mark != .Bar || p < q { word } else { 0.0 }))
+                hi = std.f64.max(hi, std.f64.max(p, q) + half + (if w.r.mark != .Bar || p >= q { word } else { 0.0 }))
+            }
+        }
+        if !(lo <= hi) { continue }
+        let need = width_of(a.head[0], "strong") + (if a.say.len() > 0 { 8.0 + width_of(a.say[0], "quiet") } else { 0.0 })
+        if hi + 10.0 + need <= wide { a.beside = .Some((hi + 10.0, false)) } else if lo - 10.0 - need >= 0.0 { a.beside = .Some((lo - 10.0 - need, true)) }
+    }
+}
