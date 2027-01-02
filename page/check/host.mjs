@@ -67,6 +67,9 @@ async function open(name, html, args, { theme = 'light', width = 728 } = {}) {
     return r.result.value
   }
   t.within = t.inside
+  // The host makes the frame as high as the page asks for, a moment later. A click before that would go to where something stood until then.
+  const hit = t.hit
+  t.hit = async (...what) => { await t.soon(() => t.inside('[document.body.scrollHeight, innerHeight]'), ([page, frame]) => page <= frame + 1, 'the frame is as high as its page'); return hit(...what) }
   /** Waits until nothing moves any more, since a click on a moving picture does nothing. */
   t.rest = () => t.soon(() => t.inside(`!document.querySelector('.stage[aria-busy]')`), v => v, 'the picture comes to rest')
   t.clean = () => ok(!t.errors.length, t.errors.join('\n'))

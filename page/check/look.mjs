@@ -18,6 +18,8 @@ const tidy = () => { try { rmSync(home, { recursive: true, force: true, maxRetri
 const nap = ms => new Promise(r => setTimeout(r, ms))
 const profiles = () => readdirSync(temp).filter(n => n.startsWith('etch-browser-'))
 async function until(is, what, ms = 12000) { for (const end = Date.now() + ms; Date.now() < end; await nap(100)) if (is()) return; await nap(250); if (is()) return; throw new Error('Never happened: ' + what) }
+/** True for longer than a dying browser takes to write its last files, which may bring back a folder that was just cleared away. */
+const stays = (is, what) => { let since = 0; return until(() => { if (!is()) since = 0; else since ||= Date.now(); return since && Date.now() - since > 2000 }, what, 20000) }
 
 /** One server, and an agent's app that talks to it. */
 async function app({ client = 'claude-code', browser, t3 = '' } = {}) {
@@ -133,7 +135,7 @@ for (const how of ['in use', 'starting', 'helper']) {
   for (const h of helper) try { process.kill(+h, 'SIGKILL') } catch { /* gone */ }
   await e.kill()
   const next = await app({ browser: process.argv[3] })
-  await until(() => !mine().length, `killed ${how}: nothing is left after the next start`)
+  await stays(() => !mine().length, `killed ${how}: nothing is left after the next start`)
   ok(!signs().includes(own), `killed ${how}: signs of ${own} are left in the registry`)
   await next.end()
 }
