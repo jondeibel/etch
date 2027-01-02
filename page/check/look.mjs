@@ -23,7 +23,7 @@ const stays = (is, what) => { let since = 0; return until(() => { if (!is()) sin
 
 /** One server, and an agent's app that talks to it. */
 async function app({ client = 'claude-code', browser, t3 = '' } = {}) {
-  const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: saved, XDG_CACHE_HOME: saved, ETCH_NO_UPDATE: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: t3 }
+  const env = { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp, LOCALAPPDATA: saved, XDG_CACHE_HOME: saved, ETCH_NO_UPDATE: '1', ETCH_NO_SWITCH: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: t3 }
   delete env.ETCH_BROWSER
   if (browser !== undefined) env.ETCH_BROWSER = browser
   const run = spawn(exe, ['mcp'], { cwd: work, env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true }), waiting = new Map(), gone = new Promise(r => run.on('exit', r))

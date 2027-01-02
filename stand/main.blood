@@ -1,0 +1,78 @@
+/// A server that a starter can talk to, see app/starter.blood. The version it is, the name of its tools and how it goes wrong stand at the end of its own file, so that two of them really are two files.
+namespace stand
+
+priv const SIGN: str = "\nSTAND "
+
+/// The words after STAND at the end of the running file.
+priv fn about_me() -> Vec<str> needs { std.sys.Process, std.sys.Fs } {
+    let plain: Vec<str> = ["2", "other", "well"]
+    let all = std.sys.Fs.read(std.sys.Process.self_path() catch { _ => return plain }) catch { _ => return plain }
+    let b = all.view_of()
+    let tail = std.text.from_utf8_lossy(b[b.len - 60..b.len])
+    let at = tail.find(SIGN) catch { _ => return plain }
+    [w.clone() for w in tail[at + SIGN.len()..tail.len()].trim().split(" ")]
+}
+
+priv fn say(t: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out_or_broken_pipe(t)? }
+
+pub fn main() -> u8 fails { std.sys.IoError } { provide { std.sys.Host } { serve()? } }
+
+priv fn serve() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    // A version that fails at its calls still has the process that looks after a browser, so that one is a real Etch's.
+    let args = std.os.args()
+    let real = std.sys.Env.var("STAND_KEEPER") ?? ""
+    if args.len() > 0 && args[0] == "keeper" {
+        if real == "" { return 3 }
+        let c = std.sys.command(real)
+        c.args = [a.clone() for a in args]
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { _ => return 3 }
+        while true {
+            let over = try { child.wait_within(1_000_000_000)?.is_some() } catch { _ => true }
+            if over { break }
+        }
+        child.abort()
+        return 0
+    }
+    let me = about_me()
+    let (version, tools, kind) = (me[0].clone(), me[1].clone(), me[2].clone())
+    if kind == "ends" { return 3 }
+    if kind == "silent" { std.sys.Clock.sleep(std.time.millis(20_000)); return 0 }
+    if !say("\u{1e}hello ${if kind == "foreign" { "2" } else { "1" }} $tools\n")? { return 0 }
+    let opened = ""
+    let calls: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let nl = std.bytes.find_byte(buf.view_of(), 0, buf.len(), '\n')
+        if nl >= buf.len() {
+            if std.sys.Stdio.read_in_max(mut buf, 1_048_576)? == 0 { return 0 }
+            continue
+        }
+        let line = std.text.from_utf8_lossy(buf.view_of()[0..nl])
+        let rest = buf.view_of()[nl + 1..buf.len()].to_vec()
+        buf.clear()
+        buf.push_bytes(rest)
+        let doc = std.json.Doc.parse(line) ?? std.json.Doc.new()
+        let none = std.json.Doc.parse("{}") ?? std.json.Doc.new()
+        let m = if doc.root().is_object() { doc.root() } else { none.root() }
+        let id = if m.get("id") is .Some(n) { (std.text.from_utf8_slice(n.raw_bytes()) ?? "").clone() } else { "" }
+        let what = if m.get("method") is .Some(n) { (n.as_str() ?? "").clone() } else { "" }
+        let start = "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":"
+        if id != "" && !say("\u{1e}busy $start{\"broken\":\"$version\"}}\n")? { return 0 }
+        let done = "done"
+        if what == "initialize" {
+            opened = if (m.get("params") ?? none.root()).get("clientInfo") is .Some(c) { if c.get("name") is .Some(n) { (n.as_str() ?? "").clone() } else { "" } } else { "" }
+            done = if kind == "refuses" { "done bad" } else { "done keep" }
+        } else if what == "notifications/initialized" { done = "done keep" } else if what == "tools/call" {
+            calls += 1
+            done = "done worked"
+            if kind == "breaks" || (kind == "later" && calls == 5) { return 3 }
+            if kind == "half" { let _ = say("$start{\"con")?; return 3 }
+            // For good, without a rest.
+            let n: u64 = 0
+            while kind == "stuck" && std.sys.Clock.now() > 0 { n = n % 7 + 1 }
+        }
+        if id != "" && !say("$start{\"stand\":\"$version\",\"opened\":\"$opened\",\"pid\":${std.sys.Process.pid()}}}\n")? { return 0 }
+        if !say("\u{1e}$done\n")? { return 0 }
+    }
+    0
+}

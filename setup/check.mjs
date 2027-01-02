@@ -46,9 +46,11 @@ try {
 
   // A session as an agent has it.
   const mcp = spawn(program, ['mcp'], { env, cwd: home })
-  let said = ''
+  let said = '', noted = ''
+  mcp.stderr.on('data', d => (noted += d))
   mcp.stdout.on('data', d => (said += d))
-  mcp.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"claude-code"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"draw","arguments":{"data":"n,v\\na,1\\nb,2\\n","spec":"bar x=n y=v"}}}\n')
+  const call = id => JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'draw', arguments: { data: 'n,v\na,1\nb,2\n', spec: 'bar x=n y=v' } } }) + '\n'
+  mcp.stdin.write('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"claude-code"}}}\n' + call(2))
   for (let k = 0; k < 100 && said.split('\n').length < 3; k++) await wait(50)
   const link = /file:\/\/[^\s"\\]+/.exec(said)?.[0]
   ok(link && readFileSync(fileURLToPath(link), 'utf8').includes('</html>'), 'a session draws, and links to the picture')
@@ -66,9 +68,20 @@ try {
   r = await run(program, 'update')
   ok(r.code === 0 && r.out.includes('9.0.0 is installed') && statSync(program).mtimeMs > was.getTime() + 1000, 'a newer version is put in place while the session still runs')
   ok((await run(program, '--version')).out.startsWith('etch '), 'and it runs')
+  const goesOver = async (id, times) => { mcp.stdin.write(call(id)); for (let k = 0; k < 200 && !said.includes(`"id":${id},`); k++) await wait(50); return said.split('\n').find(l => l.includes(`"id":${id},`))?.includes('"text":"OK') && noted.split('took over').length === times + 1 }
+  ok(await goesOver(3, 1), 'the session goes on with it at its next call')
+  // The first program still runs, so its file and its name are taken.
+  utimesSync(program, was, was)
+  r = await run(program, 'update')
+  ok(r.code === 0 && r.out.includes('9.0.0 is installed'), 'a second update works while the session is open')
+  await wait(2100)
+  ok(await goesOver(4, 2), 'and the session goes on with that one')
   mcp.stdin.end()
   await new Promise(done => (mcp.exitCode === null ? mcp.on('exit', done) : done()))
   ok(!readdirSync(at('.etch')).some(n => n.startsWith('new-')), 'nothing half done is left behind')
+  await wait(300)
+  await run(program, 'update')
+  ok(readdirSync(at('.etch')).filter(n => n.startsWith('old-')).length <= 1, 'the programs of earlier versions are cleared up once nobody runs them')
 
   r = await setup('remove')
   console.log(r.out)

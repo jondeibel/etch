@@ -11,27 +11,54 @@ priv const PARSE: i64 = -32700
 priv const REQUEST: i64 = -32600
 priv const METHOD: i64 = -32601
 priv const PARAMS: i64 = -32602
+priv const INTERNAL: i64 = -32603
 priv const NO_RESOURCE: i64 = -32002
+
+/// Behind a starter, see starter.blood, the answer to every line ends with a mark: a line that begins with this byte, which no message can.
+pub const ASIDE: u8 = 30
+/// What a starter and a server say to each other. A server that no longer speaks an older one isn't used by the starters that do.
+pub const PROTOCOL: str = "1"
+/// The number of the format that drawings come in, as in page.js. It goes up when a page on screen couldn't show a newer drawing, not when it would only miss something in it.
+priv const FORMAT: u64 = 1
+/// How often a server that goes on for days asks whether it is time to look for a new version.
+priv const ASKS_NS: u64 = 3_600_000_000_000
 
 /// Serves until stdin ends or stdout closes.
 /// `shows` when something else already tells that pictures are shown.
 /// `cam` takes pictures of finished pages for agents that can see them.
-pub fn serve(home: str, root: str, shows: bool, mut cam: Camera) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+/// `behind` when a starter passes the lines on.
+pub fn serve(home: str, root: str, shows: bool, mut cam: Camera, behind: bool = false) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let desk = Desk.new(home, root)
     desk.shows = shows
+    desk.behind = behind
+    if behind {
+        if !draws() { std.sys.Stdio.eprintln("etch: this version can't draw"); return }
+        if !mark("hello $PROTOCOL ${hash_of("${tools(false)}${tools(true)}")}")? { return }
+    }
+    let asked = std.sys.Clock.now()
     let buf = std.bytes.Bytes.new()
     let seen: u64 = 0
     let skipping = false
     while true {
         let nl = std.bytes.find_byte(buf.view_of(), seen, buf.len(), '\n')
         if nl < buf.len() {
-            let reply: Option<str> = if skipping { .Some(failure("null", REQUEST, "The message is too long.")) } else { answer(mut desk, buf.view_of()[0..nl]) }
+            let line = buf.view_of()[0..nl].to_vec()
+            let heard = if skipping { Heard.Reply { line: failure("null", REQUEST, "The message is too long.") } } else { hear(line.view_of()) }
             skipping = false
             let rest = buf.view_of()[nl + 1..buf.len()].to_vec()
             buf.clear()
             buf.push_bytes(rest)
             seen = 0
-            if reply is .Some(r) { if !say(with_look(mut desk, mut cam, r))? { return } }
+            if heard is .Rest {
+                cam.rest()
+                desk.wakes = false
+                if behind && !mark("done")? { return }
+                continue
+            }
+            if behind && heard is .Ask { id, what, .. } { if !mark("busy ${broken_off(id, what)}")? { return } }
+            if reply_to(mut desk, heard) is .Some(r) { if !say(with_look(mut desk, mut cam, r))? { return } }
+            if behind && !mark(desk.done_with(heard))? { return }
+            if behind && std.sys.Clock.now() - asked > ASKS_NS { asked = std.sys.Clock.now(); update_soon() }
             // The browser gets up while the agent thinks about what to draw.
             if desk.wakes { cam.ready() }
             continue
@@ -76,27 +103,75 @@ priv fn say(line: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError }
     std.sys.Stdio.write_out_or_broken_pipe(out.view_of())?
 }
 
+/// A line for the starter.
+priv fn mark(what: str) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } { say("\u{1e}$what")? }
+
+/// Whether this program can draw at all. It is asked before a chat goes over to a new version.
+priv fn draws() -> bool needs { std.sys.Fs } {
+    let d = Desk.new()
+    let a = try { d.ask("name,n\nx,1\ny,2", "bar x=n y=name")? } catch { _ => return false }
+    a.text.starts_with("OK") && d.drawn[a.at].payload.contains("\"wide\":[{")
+}
+
+/// The reply of the starter to a call that this server didn't live to answer.
+priv fn broken_off(id: str, what: str) -> str {
+    if what == "tools/call" { return "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${told("Etch broke off while it worked on this, so nothing came of it. It runs again. Draw it another way, or with less data.", true)}}" }
+    failure(id, INTERNAL, "Etch broke off while it worked on this. It runs again.")
+}
+
+/// What the starter is told about a line that is answered: whether a later version has to hear it as well, and whether it was a call that got its answer.
+pub fn Desk.done_with(mut d: Desk, h: Heard) -> str {
+    match h {
+        .Quiet { what } => if what == "notifications/initialized" { "done keep" } else { "done" }
+        .Ask { what, .. } => {
+            if what == "initialize" { return "done keep" }
+            if what == "tools/call" { return "done worked" }
+            // By this the server knows that the app shows pictures.
+            if what == "resources/read" && d.shows && !d.kept_shows { d.kept_shows = true; return "done keep" }
+            "done"
+        }
+        _ => "done"
+    }
+}
+
+/// A line as it was read: with a reply already, with nothing to say to, a wish of the starter, or a request.
+pub enum Heard { Reply { line: str }, Quiet { what: str }, Rest, Ask { id: str, what: str, doc: std.json.Doc } }
+
 /// The reply to one line, or nothing for notifications, replies and blank lines.
-pub fn answer(mut desk: Desk, line: [u8]) -> Option<str> needs { std.sys.Fs } {
+pub fn answer(mut desk: Desk, line: [u8]) -> Option<str> needs { std.sys.Fs } { reply_to(mut desk, hear(line)) }
+
+priv fn reply_to(mut desk: Desk, h: Heard) -> Option<str> needs { std.sys.Fs } {
+    match h {
+        .Reply { line } => .Some(line.clone())
+        .Ask { id, what, doc } => {
+            let none = std.json.Doc.parse("{}") ?? std.json.Doc.new()
+            let params = doc.root().get("params") ?? none.root()
+            let r = try { handle(mut desk, what, params)? } catch { Refused { code, why } => return .Some(failure(id, code, why)) }
+            .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$r}")
+        }
+        _ => .None
+    }
+}
+
+priv fn hear(line: [u8]) -> Heard {
+    if line.len > 0 && line[0] == ASIDE { return if (std.text.from_utf8_slice(line[1..line.len]) ?? "").trim() == "rest" { Heard.Rest } else { Heard.Quiet { what: "" } } }
     let blank = true
     for i in 0..line.len { if line[i] > 32 { blank = false; break } }
-    if blank { return .None }
-    let doc = try { std.json.Doc.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Some(failure("null", PARSE, "That isn't JSON.")) }
+    if blank { return .Quiet { what: "" } }
+    let doc = try { std.json.Doc.parse_bytes(line)? } catch { std.json.Bad { .. } => return .Reply { line: failure("null", PARSE, "That isn't JSON.") } }
     let m = doc.root()
-    if !m.is_object() { return .Some(failure("null", REQUEST, "Send one JSON-RPC object per line.")) }
+    if !m.is_object() { return .Reply { line: failure("null", REQUEST, "Send one JSON-RPC object per line.") } }
     let named = m.get("id")
     let method: Option<str> = if m.get("method") is .Some(n) { n.as_str() } else { .None }
-    let id = if named is .Some(n) { if n.is_str() || n.is_number() { std.text.from_utf8_slice(n.raw_bytes()) ?? "null" } else { "null" } } else { "" }
-    let .Some(what) = method else {
-        if m.get("result").is_some() || m.get("error").is_some() { return .None }
-        return .Some(failure(if id == "" { "null" } else { id }, REQUEST, "The message has no method."))
+    let id = if named is .Some(n) { if n.is_str() || n.is_number() { (std.text.from_utf8_slice(n.raw_bytes()) ?? "null").clone() } else { "null" } } else { "" }
+    let .Some(said) = method else {
+        if m.get("result").is_some() || m.get("error").is_some() { return .Quiet { what: "" } }
+        return .Reply { line: failure(if id == "" { "null" } else { id }, REQUEST, "The message has no method.") }
     }
-    if id == "" { return .None }
-    if id == "null" { return .Some(failure("null", REQUEST, "An id is a string or a number.")) }
-    let none = std.json.Doc.parse("{}") ?? std.json.Doc.new()
-    let params = m.get("params") ?? none.root()
-    let r = try { handle(mut desk, what, params)? } catch { Refused { code, why } => return .Some(failure(id, code, why)) }
-    .Some("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$r}")
+    let what = said.clone()
+    if id == "" { return .Quiet { what } }
+    if id == "null" { return .Reply { line: failure("null", REQUEST, "An id is a string or a number.") } }
+    .Ask { id, what, doc }
 }
 
 priv struct Refused { priv code: i64, priv why: str }
@@ -124,7 +199,7 @@ priv fn handle(mut desk: Desk, method: str, params: std.json.DocNode) -> str nee
             desk.drafts = desk.seer && desk.shows
             let asked = word(params, "protocolVersion") ?? NEWEST
             let version = match asked { "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => asked, _ => NEWEST }
-            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":\"etch\",\"version\":\"$VERSION\"},\"instructions\":\"${if desk.drafts { HELLO_DRAFTS } else { HELLO }}\"}"
+            "{\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{${if desk.behind { "\"listChanged\":true" } else { "" }}},\"resources\":{}},\"serverInfo\":{\"name\":\"etch\",\"version\":\"$VERSION\"},\"instructions\":\"${if desk.drafts { HELLO_DRAFTS } else { HELLO }}\"}"
         }
         "ping" => "{}"
         "tools/list" => tools(desk.drafts)
@@ -161,7 +236,7 @@ priv fn sees_pictures(params: std.json.DocNode) -> bool {
 /// An app shows a picture for every call of a tool that has the address of the page, so an agent that draws until it is right needs one without it.
 priv fn tools(drafts: bool) -> str {
     let input = r#"{"type":"object","properties":{"data":{"type":"string","description":"A file (CSV, JSON, YAML, TOML, XML, log, Markdown table, Mermaid, DOT): just its name if it's in the project, or else its whole path; several with commas between or as C:/runs/*.jsonl, or the data itself as text. Or the name of a picture you drew, such as #k3f9, to change it"},"spec":{"type":"string","description":"The picture, one layer per line; `facts` alone describes the data and shows nobody anything, empty shows the person a first picture. For a picture you drew: only what changes"}},"required":["data"]}"#
-    let more = input.replace("},\"required\"", ",\"only\":{\"type\":\"string\",\"description\":\"A filter over the whole drawing\"},\"since\":{\"type\":\"string\",\"description\":\"The state of the data the picture shows\"}},\"required\"")
+    let more = input.replace("},\"required\"", ",\"only\":{\"type\":\"string\",\"description\":\"A filter over the whole drawing\"},\"since\":{\"type\":\"string\",\"description\":\"The state of the data the picture shows\"},\"format\":{\"type\":\"integer\",\"description\":\"The number of the format that the page reads\"}},\"required\"")
     let safe = r#""annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#
     let page = "\"ui\":{\"resourceUri\":\"$VIEW\"}"
     let out = "{\"tools\":[{\"name\":\"draw\",\"title\":\"Draw\",\"description\":${quoted(if drafts { brief_for_drafts() } else { BRIEF })},\"inputSchema\":$input,$safe,\"_meta\":{\"anthropic/alwaysLoad\":true${if drafts { "" } else { ",$page" }}}},"
@@ -208,6 +283,13 @@ priv fn call(mut desk: Desk, params: std.json.DocNode) -> str needs { std.sys.Fs
         return told(a.text, false)
     }
     // The page asks in the words of the call it belongs to, which may name a picture and only say what changes.
+    // A page of another version can't show what this one draws, so it gets a page that can, with the picture in it. One from before the number can't put it in its place.
+    let sheet = if args.get("format") is .Some(v) { v.as_u64() ?? 0 } else { 1 }
+    if sheet != FORMAT {
+        if args.get("format").is_none() { return told("This picture was drawn by an older Etch. Ask for it again.", true) }
+        let at = try { let now = desk.wanted(data, spec)?.now.clone(); desk.draw(now.data, now.spec, word(args, "only") ?? "")? } catch { NoData { why } => return told(why, true) }
+        return "{\"content\":[],\"structuredContent\":{\"page\":${quoted(page_of(desk.drawn[at].payload))}}}"
+    }
     // A live picture asks every few seconds and says what it has, so that nothing is drawn or sent while nothing changes.
     let since = word(args, "since") ?? ""
     if since != "" {

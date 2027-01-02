@@ -3143,7 +3143,7 @@ async function look_again() {
   let p = null
   try {
     const r = await Promise.race([
-      ask('tools/call', { name: 'redraw', arguments: { data: shown.data, spec: shown.spec, only: only.map(o => o.text).join(' and '), since: shown.live.since } }),
+      ask('tools/call', { name: 'redraw', arguments: { data: shown.data, spec: shown.spec, only: only.map(o => o.text).join(' and '), since: shown.live.since, format: FORMAT } }),
       new Promise((_, fail) => setTimeout(() => fail(new Error('')), 30000)),
     ])
     if (r.isError || !r.structuredContent) throw new Error('data')
@@ -3152,6 +3152,7 @@ async function look_again() {
   } catch (e) { f.lost = /not running/.test(e.message) ? 'Stopped. Write a message in this thread to go on' : e.message === 'data' ? 'The data can’t be read right now' : 'Not connected right now' }
   f.asking = false
   if (feed !== f || picture !== shown) return
+  if (p && typeof p.page === 'string') { inherit(p.page); return }
   if (p && p.same) shown.live.at = p.at
   if (p && p.wide && p.wide.length && !f.paused) {
     if (working || held || playing || motion || typing()) { await_next(300); return }
@@ -3183,14 +3184,49 @@ function carry_on(p) {
 
 // ---- The host: JSON-RPC over postMessage (MCP Apps)
 
+/** The number of the format of drawings that this page reads, as in server.blood. */
+const FORMAT = 1
 const waiting = new Map()
 let calls = 0, greeted = false, working = false
 const post = m => window.parent.postMessage({ jsonrpc: '2.0', ...m }, '*')
+/**
+ * A server of another version sent its own page: it takes this one's place and speaks to the host through it, which answers its greeting.
+ * What a later page can count on: `ui/initialize` is answered with `etch: { only }`, the filters the picture was narrowed by.
+ */
+let heir = null, welcome = {}
+function inherit(html) {
+  const frame = el('iframe'), before = [...document.body.children]
+  frame.style.cssText = 'display:block;width:100%;height:0;border:0;color-scheme:' + getComputedStyle(root).colorScheme
+  frame.srcdoc = html
+  heir = { frame, up: false }
+  if (feed) { clearInterval(feed.clock); clearTimeout(feed.next); feed = null }
+  stop()
+  document.body.append(frame)
+  heir.greeted = () => { heir.up = true; for (const e of before) e.remove() }
+  // Where a page may not hold another one, this one stays.
+  setTimeout(() => { if (heir && !heir.up) { frame.remove(); heir = null; top.live.hidden = true; reply = 'This picture was drawn by another version of Etch. Ask for it again.'; draft = picture.spec; drawMore() } }, 4000)
+}
+function passOn(e, m) {
+  if (e.source === window.parent) {
+    // What the host answers to the page that took over goes to it under its own number.
+    if (m.method === undefined) { if (typeof m.id === 'string' && m.id.startsWith('heir ')) heir.frame.contentWindow.postMessage({ ...m, id: JSON.parse(m.id.slice(5)) }, '*'); return }
+    // The call that this page belongs to is known.
+    if (/^ui\/notifications\/tool-/.test(m.method)) return
+    if (m.method === 'ui/notifications/host-context-changed') welcome.hostContext = { ...welcome.hostContext, ...m.params }
+    heir.frame.contentWindow.postMessage(m, '*')
+    return
+  }
+  if (e.source !== heir.frame.contentWindow) return
+  if (m.method === 'ui/initialize') { heir.frame.contentWindow.postMessage({ jsonrpc: '2.0', id: m.id, result: { ...welcome, etch: { only } } }, '*'); heir.greeted(); return }
+  if (m.method === 'ui/notifications/initialized') return
+  if (m.method === 'ui/notifications/size-changed' && m.params) heir.frame.style.height = m.params.height + 'px'
+  window.parent.postMessage(m.method !== undefined && m.id !== undefined ? { ...m, id: 'heir ' + JSON.stringify(m.id) } : m, '*')
+}
 const ask = (method, params) => new Promise((done, fail) => { const id = ++calls; waiting.set(id, { done, fail }); post({ id, method, params }) })
 
 let sent = ''
 function report() {
-  if (!framed || !greeted) return
+  if (!framed || !greeted || heir) return
   const width = Math.ceil(root.clientWidth), height = Math.ceil(document.body.getBoundingClientRect().height) || (width && !views().length ? 1 : 0), k = width + ' ' + height
   if (!height || k === sent) return
   sent = k
@@ -3216,8 +3252,9 @@ async function redraw(data, spec, swap) {
   else { top.stage.classList.add('busy'); const b = top.more.querySelector('.go'); if (b) b.disabled = true }
   let p, trouble = ''
   try {
-    const r = await ask('tools/call', { name: 'redraw', arguments: { data, spec, only: only.map(o => o.text).join(' and ') } })
+    const r = await ask('tools/call', { name: 'redraw', arguments: { data, spec, only: only.map(o => o.text).join(' and '), format: FORMAT } })
     p = r.structuredContent
+    if (p && typeof p.page === 'string') { working = false; inherit(p.page); return true }
     if (r.isError || !p) trouble = (r.content || []).map(c => c.text).filter(Boolean).join('\n') || 'Nothing came back.'
   } catch (e) { trouble = e.message || 'Nothing came back.' }
   working = false
@@ -3233,6 +3270,7 @@ async function redraw(data, spec, swap) {
 }
 window.addEventListener('message', e => {
   const m = e.data
+  if (heir && m && m.jsonrpc === '2.0') { passOn(e, m); return }
   if (e.source !== window.parent || !framed || !m || m.jsonrpc !== '2.0') return
   if (m.method === undefined) {
     const w = waiting.get(m.id)
@@ -3274,6 +3312,8 @@ darkPage.addEventListener('change', rethemed)
 if (framed) {
   ask('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'etch', version: '1' }, appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] } }).then(r => {
     canCall = !!(r.hostCapabilities && r.hostCapabilities.serverTools)
+    welcome = r
+    if (r.etch && Array.isArray(r.etch.only)) only = r.etch.only
     context(r.hostContext)
     greeted = true
     post({ method: 'ui/notifications/initialized', params: {} })

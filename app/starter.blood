@@ -1,0 +1,366 @@
+/// The starter: `etch mcp` as a chat talks to it. It stays as long as the chat and passes every line on to the server, a second process, so that a chat goes on with a new version of Etch by itself.
+/// It knows no JSON and should rarely change, since an open chat keeps the one it began with. The server ends its answer to each line with a mark, a line that begins with ASIDE and never reaches the chat:
+///   hello PROTOCOL TOOLS   once at the start, when it is ready; TOOLS changes when the descriptions of the tools do
+///   busy REPLY             before it works on a request: what the chat gets should it not live to answer
+///   done                   the answer to the line is complete, even if there was none; and with it
+///        keep              a later server has to hear this line as well, such as the opening of the chat
+///        worked            it was a call, and it is answered
+///        bad               the line was refused; a new server that says so of a kept line isn't used
+/// The starter sends one line of its own, `rest`: the server is only kept in reserve and lets go of its browser.
+namespace app
+
+/// How long a new server may take to start, and to answer one of the kept lines.
+priv const PATIENCE: u64 = 5_000_000_000
+/// How long a new server may take over a call while the old one is still in reserve and could answer it.
+priv const LONGEST_CALL: u64 = 60_000_000_000
+/// A file that didn't start is tried again after this long, since something may only have been in its way.
+priv const AGAIN: u64 = 60_000_000_000
+priv const NEVER: u64 = 18_446_744_073_709_551_615
+/// The old server is let go when the new one has answered so many calls.
+priv const PROVEN: u64 = 3
+/// Longer lines are passed on, but not remembered.
+priv const LONGEST_KEPT: u64 = 1_048_576
+/// Two chats that change are at least so many milliseconds apart.
+priv const TURN_MS: i64 = 1000
+priv const TURN: str = "turn-"
+priv const CHANGED: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n"
+
+/// Which file it is: when it was written, its size and its number on the disk.
+@derive(Copy, Eq) priv struct Stamp { at: i64, len: u64, file: u64 }
+priv enum Said { Hello, Done { keep: bool, worked: bool, bad: bool }, Gone, Late, Shut }
+/// `told` when a part of the answer has reached the chat, `note` what the chat gets if nothing else comes, `knows` how many of the kept lines it has heard.
+priv struct Behind { child: std.sys.IoChild, stamp: Stamp, job: u64, tools: str = "", heard: std.bytes.Bytes, fresh: bool = true, told: bool = false, note: str = "", calls: u64 = 0, knows: u64 = 0, rests: bool = false }
+/// `line` is the one that is on its way, `long` when it is too long to be said again.
+priv struct Talk { exe: str, home: str, server: Behind, reserve: Option<Behind>, kept: Vec<std.bytes.Bytes>, whole: bool, line: std.bytes.Bytes, long: bool, failed: Option<Stamp>, again: u64 }
+
+shareable extern service Unix {
+    fn parent() -> i32 = "getppid"
+    fn leave(code: i32) = "_exit"
+}
+
+priv fn note_down(what: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("etch: $what") }
+
+priv fn stamp_of(exe: str) -> Option<Stamp> needs { std.sys.Fs } {
+    let s = std.sys.Fs.stat(exe) catch { _ => return .None }
+    .Some(Stamp { at: s.modified.ns, len: s.len, file: s.inode })
+}
+
+priv fn number_in(b: [u8], at: u64, len: u64) -> u64 { if at + len > b.len { return 0 }; let v: u64 = 0; for i in 0..len { v = v * 256 + b[at + len - 1 - i].to_u64() }; v }
+/// Whether a program has all the parts that it says it has. One that was cut off while it was copied may well start, and fail later.
+pub fn is_whole(b: [u8]) -> bool {
+    if b.len < 64 { return false }
+    if b[0] == 'M' && b[1] == 'Z' {
+        let pe = number_in(b, 60, 4)
+        if pe + 24 > b.len || number_in(b, pe, 4) != 0x4550 { return false }
+        let (parts, from) = (number_in(b, pe + 6, 2), pe + 24 + number_in(b, pe + 20, 2))
+        if parts == 0 || from + parts * 40 > b.len { return false }
+        for i in 0..parts { if number_in(b, from + i * 40 + 16, 4) + number_in(b, from + i * 40 + 20, 4) > b.len { return false } }
+        // The signature stands behind all parts.
+        return number_in(b, pe + 24 + 144, 4) + number_in(b, pe + 24 + 148, 4) <= b.len
+    }
+    if number_in(b, 0, 4) == 0x464c457f {
+        let (at, size, parts) = (number_in(b, 32, 8), number_in(b, 54, 2), number_in(b, 56, 2))
+        if parts == 0 || at + size * parts > b.len { return false }
+        for i in 0..parts { if number_in(b, at + i * size + 8, 8) + number_in(b, at + i * size + 32, 8) > b.len { return false } }
+        return number_in(b, 40, 8) + number_in(b, 58, 2) * number_in(b, 60, 2) <= b.len
+    }
+    if number_in(b, 0, 4) == 0xfeedfacf {
+        let at: u64 = 32
+        for _ in 0..number_in(b, 16, 4) {
+            let size = number_in(b, at + 4, 4)
+            if size < 8 || at + size > b.len { return false }
+            if number_in(b, at, 4) == 0x19 && number_in(b, at + 40, 8) + number_in(b, at + 48, 8) > b.len { return false }
+            at += size
+        }
+        return true
+    }
+    false
+}
+
+/// Whether it is this chat's turn to go over to a new version. The chats of one person do so one after the other, so that not all of them start servers and browsers at once.
+/// One that has to wait goes on with the version it has and asks again at its next line.
+priv fn my_turn(home: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if home == "" || (try std.sys.Fs.make_dir_all(home)) is .Err(_) { return true }
+    let now = std.sys.Clock.wall().ns / 1_000_000 / TURN_MS
+    // The next stretch as well, or two could follow each other over the edge between two.
+    for k in [now, now + 1] { if (try std.sys.Fs.create_dir_mode("$home/$TURN$k", 0o700)) is .Err(_) { return false } }
+    for e in std.sys.Fs.list(home) catch { _ => return true } {
+        if !e.name.starts_with(TURN) { continue }
+        let k = std.num.parse_i64(e.name[TURN.len()..e.name.len()]) catch { _ => continue }
+        if k < now { let _ = try std.sys.Fs.remove_tree("$home/${e.name}") }
+    }
+    true
+}
+
+/// Windows ends the server with the starter, even one that is stuck. What the server starts itself, such as the keeper of its browser, isn't held.
+priv fn held(pid: u32) -> u64 needs { Win } {
+    if !(std.os.target() is .Windows) { return 0 }
+    let limits: Vec<u8> = Vec.filled(144, 0)
+    // KILL_ON_JOB_CLOSE and SILENT_BREAKAWAY_OK
+    put(mut limits.view_of_mut(), 16, 4, 0x3000)
+    let job = Win.new_job(0, 0)
+    if job == 0 { return 0 }
+    let p = Win.server(0x101, 0, pid)
+    let well = p != 0 && Win.limit_job(job, 9, limits.view_of(), 144) != 0 && Win.into_job(job, p) != 0
+    if p != 0 { let _ = Win.shut(p) }
+    if !well { let _ = Win.shut(job); return 0 }
+    job
+}
+priv fn let_go(job: u64) needs { Win } {
+    if !(std.os.target() is .Windows) || job == 0 { return }
+    let _ = Win.shut(job)
+}
+/// Elsewhere the server looks itself whether its starter is still there, while it works or is stuck.
+priv fn watch(over: std.sync.WaitFlag) needs { Unix } {
+    if std.os.target() is .Windows { return }
+    let starter = Unix.parent()
+    while !over.wait_timeout(500_000_000) { if Unix.parent() != starter { Unix.leave(1) } }
+}
+/// Serves behind a starter.
+pub fn serve_behind(home: str, root: str, shows: bool, mut cam: Camera) needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, Unix, std.tasks.Tasks } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return serve(home, root, shows, mut cam, true)? }
+    let over = std.sync.WaitFlag.new()
+    let ran = scope {
+        let eye = fork { watch(over) }
+        let r = try serve(home, root, shows, mut cam, true)
+        over.notify_all()
+        std.tasks.Task.join_ok(move eye)
+        r
+    }
+    std.sync.WaitFlag.close(move over)
+    ran?
+}
+
+/// A server that is ready.
+priv fn Behind.start(exe: str, stamp: Stamp) -> Option<Behind> needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, Win } {
+    let c = std.sys.command(exe)
+    c.args = ["mcp", "behind", PROTOCOL]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { e => { note_down("$exe doesn't start: $e"); return .None } }
+    let job = held(child.pid())
+    let s = Behind { child: move child, stamp, job, heard: std.bytes.Bytes.new() }
+    let said = s.answer(false, .Some(PATIENCE))
+    if said is .Hello { return .Some(move s) }
+    note_down("$exe isn't ready: ${in_words(said)}")
+    s.kill()
+    .None
+}
+priv fn in_words(s: Said) -> str { match s { .Hello => "it began anew", .Done { .. } => "it speaks another way", .Gone => "it ended", .Late => "it took too long", .Shut => "nobody listens" } }
+
+/// Passes on what the server says up to its next mark that ends an answer. `tell` is false when the chat has nothing to do with it.
+priv fn Behind.answer(mut s: Behind, tell: bool, patience: Option<u64>) -> Said needs { std.sys.Stdio, std.sys.Clock } {
+    let until = std.sys.Clock.now() + (patience ?? 0)
+    while true {
+        let n = s.heard.len()
+        if n > 0 && s.fresh && s.heard.view_of()[0] == ASIDE {
+            let nl = std.bytes.find_byte(s.heard.view_of(), 0, n, '\n')
+            if nl < n {
+                let said = (std.text.from_utf8_slice(s.heard.view_of()[1..nl]) ?? "").clone()
+                let rest = s.heard.view_of()[nl + 1..n].to_vec()
+                s.heard.clear()
+                s.heard.push_bytes(rest)
+                if said.starts_with("busy ") { s.note = said[5..said.len()].clone(); continue }
+                let w: Vec<str> = [p.clone() for p in said.split(" ")]
+                if w[0] == "done" { return .Done { keep: w.contains("keep"), worked: w.contains("worked"), bad: w.contains("bad") } }
+                if w.len() == 3 && w[0] == "hello" && w[1] == PROTOCOL { s.tools = w[2].clone(); return .Hello }
+                return .Done { keep: false, worked: false, bad: true }
+            }
+        } else if n > 0 {
+            // Up to the end of the last whole line, or everything while a long one is still coming in.
+            let (to, at): (u64, u64) = (0, 0)
+            while at < n {
+                if (at > 0 || s.fresh) && s.heard.view_of()[at] == ASIDE { break }
+                let nl = std.bytes.find_byte(s.heard.view_of(), at, n, '\n')
+                if nl >= n { to = n; at = n; s.fresh = false; break }
+                to = nl + 1
+                at = to
+                s.fresh = true
+            }
+            s.told = true
+            if tell && !(std.sys.Stdio.write_out_or_broken_pipe(s.heard.view_of()[0..to]) catch { _ => false }) { return .Shut }
+            let rest = s.heard.view_of()[to..n].to_vec()
+            s.heard.clear()
+            s.heard.push_bytes(rest)
+            if s.heard.len() > 0 { continue }
+        }
+        // An answer that is on its way may take as long as it needs.
+        if patience.is_some() && !(tell && s.told) {
+            let now = std.sys.Clock.now()
+            if now >= until { return .Late }
+            let got = s.child.read_stdout_within(mut s.heard, until - now) catch { e => return if e.kind == .TimedOut { Said.Late } else { Said.Gone } }
+            if got == 0 { return .Gone }
+        } else {
+            let got = s.child.read_stdout_some(mut s.heard) catch { _ => return .Gone }
+            if got == 0 { return .Gone }
+        }
+    }
+    .Gone
+}
+priv fn Behind.send(mut s: Behind, line: [u8]) -> bool { (try s.child.write_all(line)) is .Ok(_) }
+/// Says the kept lines that it hasn't heard yet.
+priv fn Behind.catch_up(mut s: Behind, kept: [std.bytes.Bytes]) -> bool needs { std.sys.Stdio, std.sys.Clock } {
+    while s.knows < kept.len {
+        let said = if s.send(kept[s.knows].view_of()) { s.answer(false, .Some(PATIENCE)) } else { Said.Gone }
+        let well = if said is .Done { bad, .. } { !bad } else { false }
+        if !well { note_down("a version of Etch didn't take up the chat: ${if said is .Done { .. } { "it refused what the chat had said" } else { in_words(said) }}"); return false }
+        s.knows += 1
+    }
+    s.told = false
+    s.note = ""
+    true
+}
+priv fn Behind.kill(move s: Behind) needs { std.sys.Process, Win } {
+    let Behind { child, job, .. } = s
+    child.abort()
+    let_go(job)
+}
+/// Lets a server end by itself, as it does when a chat closes, and ends one that doesn't.
+priv fn Behind.leave(move s: Behind) needs { std.sys.Process, Win } {
+    let Behind { child, job, .. } = s
+    child.close_stdin()
+    let _ = child.wait_within(2_000_000_000) catch { _ => .None }
+    child.abort()
+    let_go(job)
+}
+
+/// The server of the file as it is now, once it has heard what a server has to know of this chat.
+priv fn newest(exe: str, kept: [std.bytes.Bytes]) -> Option<Behind> needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Win } {
+    let stamp = stamp_of(exe)?
+    if !is_whole(std.sys.Fs.read(exe) catch { _ => return .None }) { note_down("$exe isn't a whole program"); return .None }
+    let .Some(s) = Behind.start(exe, stamp) else { return .None }
+    // Changed again meanwhile, it isn't known which of the two this is.
+    if s.catch_up(kept) && stamp_of(exe) == .Some(stamp) { return .Some(move s) }
+    s.kill()
+    .None
+}
+
+/// The chat goes on with another server and hears of it if that one describes its tools in another way. Gives back the one before.
+priv fn Talk.now_served_by(mut t: Talk, move next: Behind) -> Behind needs { std.sys.Stdio } {
+    if next.tools != t.server.tools { let _ = std.sys.Stdio.write_out_or_broken_pipe(CHANGED) catch { _ => false } }
+    std.mem.replace(mut t.server, move next)
+}
+
+/// Goes over to a new version if there is one. Nothing is in progress when this is asked.
+priv fn Talk.look_for_newer(mut t: Talk) needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Win } {
+    if !t.whole { return }
+    let .Some(now) = stamp_of(t.exe) else { return }
+    if now == t.server.stamp || (t.failed == .Some(now) && std.sys.Clock.now() < t.again) || !my_turn(t.home) { return }
+    let .Some(next) = newest(t.exe, t.kept.view_of()) else {
+        t.failed = .Some(now)
+        t.again = std.sys.Clock.now() + AGAIN
+        note_down("the version that runs goes on")
+        return
+    }
+    t.failed = .None
+    note_down("a new version took over")
+    let old = t.now_served_by(move next)
+    // The one in reserve has proven itself, the one that just ran may not have.
+    if t.reserve.is_some() && old.calls < PROVEN { old.leave() } else { if std.mem.replace(mut t.reserve, .Some(move old)) is .Some(older) { older.leave() } }
+}
+
+/// The server in reserve, ready to answer in place of the new version, which isn't tried again.
+priv fn Talk.take_back(mut t: Talk, said: Said) -> Option<Behind> needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, Win } {
+    let .Some(old) = t.reserve.take() else { return .None }
+    note_down("the new version didn't answer a call: ${in_words(said)}. The one before it goes on")
+    t.failed = .Some(t.server.stamp)
+    t.again = NEVER
+    if old.catch_up(t.kept.view_of()) { return .Some(move old) }
+    old.kill()
+    .None
+}
+
+/// The server didn't answer the line. The one in reserve does it instead; or else a new one goes on, and the chat gets the note about this line. False when the chat can't go on.
+priv fn Talk.rescue(mut t: Talk, how: Said) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock, Win } {
+    let said = how
+    let note = ""
+    for _ in 0u64..3 {
+        // Half an answer can't be taken back.
+        if t.server.told || said is .Shut { return false }
+        if t.server.note != "" { note = t.server.note.clone() }
+        let spare = false
+        match t.take_back(said) {
+            .Some(old) => { spare = true; t.now_served_by(move old).kill() }
+            .None => {
+                note_down("the server didn't answer a line: ${in_words(said)}. It is started anew")
+                match newest(t.exe, t.kept.view_of()) { .Some(s) => t.now_served_by(move s).kill(), .None => return false }
+            }
+        }
+        // Without a note no server began on the line, so it may be said again.
+        if note != "" && (!spare || t.long) { return std.sys.Stdio.write_out_or_broken_pipe("$note\n") catch { _ => false } }
+        if t.long { return false }
+        said = if t.server.send(t.line.view_of()) { t.server.answer(true, .None) } else { Said.Gone }
+        if said is .Done { .. } { t.heard_out(said); return true }
+    }
+    false
+}
+
+/// After an answer: what has to be remembered of the line, and whether the server in reserve is still needed.
+priv fn Talk.heard_out(mut t: Talk, said: Said) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, Win } {
+    let .Done { keep, worked, .. } = said else { return }
+    if keep { if t.long { t.whole = false } else { t.kept.push(t.line.clone()); t.server.knows += 1 } }
+    if worked { t.server.calls += 1 }
+    if t.reserve.take() is .Some(old) {
+        if t.server.calls >= PROVEN { old.leave(); return }
+        if !old.rests {
+            old.rests = true
+            if !(old.send(std.bytes.of_str("\u{1e}rest\n")) && old.answer(false, .Some(PATIENCE)) is .Done { .. }) { old.kill(); return }
+        }
+        if std.mem.replace(mut t.reserve, .Some(move old)) is .Some(s) { s.kill() }
+    }
+}
+
+/// `home` is where the chats of one person take turns.
+pub fn start(home: str) -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, Win } {
+    // Asked once: the running file may be moved aside later.
+    let exe = std.sys.Process.self_path() catch { e => { note_down("$e"); return 1 } }
+    let .Some(stamp) = stamp_of(exe) else { note_down("$exe can't be read"); return 1 }
+    let .Some(first) = Behind.start(exe, stamp) else { return 1 }
+    let t = Talk { exe, home: home.clone(), server: move first, reserve: .None, kept: [], whole: true, line: std.bytes.Bytes.new(), long: false, failed: .None, again: 0 }
+    let well = t.goes_on()
+    let Talk { server, reserve, .. } = t
+    server.leave()
+    match reserve { .Some(s) => s.leave(), .None => {} }
+    if well { 0 } else { 1 }
+}
+
+/// Until the chat closes. False when it can't go on although the chat would.
+priv fn Talk.goes_on(mut t: Talk) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Fs, std.sys.Clock, Win } {
+    let come = std.bytes.Bytes.new()
+    // Whether a line is on its way, and whether the server took all of it so far.
+    let (begun, sent) = (false, true)
+    while true {
+        come.clear()
+        let ended = (std.sys.Stdio.read_in_max(mut come, 1_048_576) catch { _ => 0 }) == 0
+        if ended {
+            if !begun { return true }
+            // A last line without an end is one as well.
+            come.push_str("\n")
+        }
+        let at: u64 = 0
+        while at < come.len() {
+            if !begun {
+                t.look_for_newer()
+                t.line.clear()
+                t.long = false
+                t.server.told = false
+                t.server.note = ""
+                begun = true
+                sent = true
+            }
+            let nl = std.bytes.find_byte(come.view_of(), at, come.len(), '\n')
+            let to = if nl < come.len() { nl + 1 } else { come.len() }
+            if t.line.len() + to - at > LONGEST_KEPT { t.long = true; t.line.clear() }
+            if !t.long { t.line.push_bytes(come.view_of()[at..to]) }
+            if sent { sent = t.server.send(come.view_of()[at..to]) }
+            at = to
+            if nl >= come.len() { continue }
+            let said = if sent { t.server.answer(true, if t.reserve.is_some() { Option<u64>.Some(LONGEST_CALL) } else { Option<u64>.None }) } else { Said.Gone }
+            if said is .Done { .. } { t.heard_out(said) } else {
+                if said is .Shut { return true }
+                if !t.rescue(said) { return false }
+            }
+            begun = false
+        }
+        if ended { return true }
+    }
+    true
+}

@@ -8,7 +8,7 @@ export const at = p => fileURLToPath(new URL('../../' + p, import.meta.url)).rep
 
 /** The server, spoken to over its own stdin and stdout. */
 export function server(exe, home) {
-  const run = spawn(exe, ['mcp'], { env: { ...process.env, LOCALAPPDATA: home }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true }), waiting = new Map()
+  const run = spawn(exe, ['mcp'], { env: { ...process.env, LOCALAPPDATA: home, ETCH_NO_SWITCH: '1' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true }), waiting = new Map()
   let held = '', id = 0
   run.stdout.setEncoding('utf8')
   run.stdout.on('data', d => { held += d; const l = held.split('\n'); held = l.pop(); for (const s of l) { const m = JSON.parse(s); waiting.get(m.id)?.(m); waiting.delete(m.id) } })

@@ -23,11 +23,14 @@ pub fn main() -> u8 needs { std.sys.FsSys } fails { std.sys.IoError } {
         let named: Vec<str> = [std.sys.Env.var(n) ?? "" for n in ["LOCALAPPDATA", "XDG_CACHE_HOME", "HOME"]]
         let words = std.os.args()
         if words.len() == 1 && words[0] == "update" { let (well, said) = update(); std.sys.Stdio.write_out("$said\n")?; return if well { 0 } else { 1 } }
-        if words.len() == 1 && words[0] == "mcp" {
+        if words.len() == 1 && words[0] == "mcp" && (std.sys.Env.var("ETCH_NO_SWITCH") ?? "") == "" { return provide { Win } { start(home_of(named[0], named[1], named[2])) } }
+        let behind = words.len() == 3 && words[0] == "mcp" && words[1] == "behind" && words[2] == PROTOCOL
+        if behind || (words.len() == 1 && words[0] == "mcp") {
             update_soon()
             let inside = ["T3CODE_CLI_PATH", "T3CODE_DESKTOP_HOST_SCOPE", "T3CODE_THREAD_ID"].any({ n => (std.sys.Env.var(n) ?? "") != "" })
             let cam = Camera.new()
-            let ran = try { serve(home_of(named[0], named[1], named[2]), (std.sys.cwd() catch { _ => "" }), inside, mut cam)? }
+            let (home, root) = (home_of(named[0], named[1], named[2]), std.sys.cwd() catch { _ => "" })
+            let ran = if behind { provide { Unix, std.tasks.PoolTasks } { try serve_behind(home, root, inside, mut cam) } } else { try serve(home, root, inside, mut cam) }
             cam.done()
             ran?
             return 0

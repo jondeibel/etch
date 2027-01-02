@@ -14,7 +14,7 @@ if not GRADE: shutil.rmtree(OUT, ignore_errors=True); os.makedirs(OUT)
 ROUNDS, PY = int(sys.argv[1]) if len(sys.argv) > 1 and not GRADE else 3, T + "/py/Scripts/python.exe"
 FILES = sorted({f for f, _ in ASK})
 for f in FILES: shutil.copy(f"{ROOT}/gallery/data/{f}", OUT)
-ENV = {**os.environ, "LOCALAPPDATA": OUT + "/local", "PYTHONWARNINGS": "ignore", "MPLBACKEND": "agg", "PYTHONIOENCODING": "utf-8"}
+ENV = {**os.environ, "LOCALAPPDATA": OUT + "/local", "ETCH_NO_SWITCH": "1", "PYTHONWARNINGS": "ignore", "MPLBACKEND": "agg", "PYTHONIOENCODING": "utf-8"}
 enc = tiktoken.get_encoding("o200k_base"); count = lambda s: len(enc.encode(s))
 sh = lambda *a, **k: subprocess.run(a, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=OUT, env=ENV, timeout=240, **k)
 # What an agent sees of Etch is the description of its tool.

@@ -48,7 +48,7 @@ function job(task, file) {
 const run = j => new Promise(done => {
   rmSync(j.out, { force: true })
   const t = performance.now(); let said = ''
-  const p = spawn(j.cmd, j.args, { cwd: work, windowsHide: true, env: { ...process.env, LOCALAPPDATA: work + 'local', PYTHONWARNINGS: 'ignore' } })
+  const p = spawn(j.cmd, j.args, { cwd: work, windowsHide: true, env: { ...process.env, LOCALAPPDATA: work + 'local', PYTHONWARNINGS: 'ignore', ETCH_NO_SWITCH: '1' } })
   p.stdout.on('data', d => (said += d)); p.stderr.on('data', d => (said += d))
   p.on('error', e => (said += e))
   p.on('close', code => done({ ms: performance.now() - t, ok: code === 0 && existsSync(j.out), said }))

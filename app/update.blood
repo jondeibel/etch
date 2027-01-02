@@ -55,16 +55,23 @@ pub fn update() -> (bool, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env 
     if !ran(fresh, ["--version"]) { clear(fresh); return (false, "Etch $latest doesn't run here, so Etch $VERSION stays.") }
     // A program that runs can't be overwritten on Windows, but it can be moved out of the way.
     let old = "${me.folder}old-$VERSION${if windows { ".exe" } else { "" }}"
-    clear(old)
+    tidy(me.folder)
+    // A chat that is open may still run from it, and then it stays and the next one gets a name of its own.
+    if std.sys.Fs.exists(old) catch { _ => true } { old = "${me.folder}old-$VERSION-${std.sys.Process.pid()}${if windows { ".exe" } else { "" }}" }
     let done = try { if windows { std.sys.Fs.rename(me.exe, old)? }; std.sys.Fs.rename(fresh, me.exe)?; true } catch { _ => false }
     if !done {
         if windows && !(std.sys.Fs.exists(me.exe) catch { _ => false }) { let _ = try std.sys.Fs.rename(old, me.exe) }
         clear(fresh)
         return (false, "Etch $latest couldn't be put in place, so Etch $VERSION stays.")
     }
-    (true, "Etch $latest is installed. It starts with the next session.")
+    (true, "Etch $latest is installed. Chats go on with it by themselves; one that was open before Etch could do that has to be opened again.")
 }
 
+/// Takes away the programs of earlier versions. One that still runs can't be removed, and stays.
+priv fn tidy(folder: str) needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) { return }
+    for e in std.sys.Fs.list(folder) catch { _ => return } { if e.name.starts_with("old-") && e.name.ends_with(".exe") { clear("$folder${e.name}") } }
+}
 priv fn clear(path: str) needs { std.sys.Fs } { let _ = try std.sys.Fs.remove(path) }
 
 priv fn ran(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {

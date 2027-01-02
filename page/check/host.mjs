@@ -1,8 +1,9 @@
 // The real server behind a fake host page that speaks MCP Apps, under T3 Code's page policy: `bun page/check/host.mjs [etch.exe]`.
 // Every message between the page and the server goes over the server's own stdin and stdout.
 import { spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 import { browser } from './chrome.mjs'
 
 const at = p => fileURLToPath(new URL('../../' + p, import.meta.url)).replace(/\\/g, '/')
@@ -14,7 +15,7 @@ writeFileSync(at('out/host/b.csv'), 'name,n\nz,3\n')
 const ok = (v, what) => { if (!v) throw new Error(what) }
 const POLICY = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'"
 
-const run = spawn(exe, ['mcp'], { env: { ...process.env, LOCALAPPDATA: at('out/host') }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
+const run = spawn(exe, ['mcp'], { env: { ...process.env, LOCALAPPDATA: at('out/host'), ETCH_NO_SWITCH: '1' }, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true })
 const waiting = new Map()
 let held = '', id = 0
 run.stdout.setEncoding('utf8')
@@ -72,6 +73,15 @@ async function open(name, html, args, { theme = 'light', width = 728 } = {}) {
   t.hit = async (...what) => { await t.soon(() => t.inside('[document.body.scrollHeight, innerHeight]'), ([page, frame]) => page <= frame + 1, 'the frame is as high as its page'); return hit(...what) }
   /** Waits until nothing moves any more, since a click on a moving picture does nothing. */
   t.rest = () => t.soon(() => t.inside(`!document.querySelector('.stage[aria-busy]')`), v => v, 'the picture comes to rest')
+  // The same in the page that took the place of the first one, once there is one.
+  t.deeper = async code => {
+    const { frameTree } = await t.send('Page.getFrameTree'), second = frameTree.childFrames[0].childFrames?.[0]
+    if (!second) throw new Error('no page took over')
+    const { executionContextId } = await t.send('Page.createIsolatedWorld', { frameId: second.frame.id })
+    const r = await t.send('Runtime.evaluate', { expression: code, contextId: executionContextId, returnByValue: true, awaitPromise: true })
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description)
+    return r.result.value
+  }
   t.clean = () => ok(!t.errors.length, t.errors.join('\n'))
   return t
 }
@@ -298,6 +308,66 @@ await check('the theme changes live and the frame follows the width', async () =
   ok(await t.inside('document.documentElement.scrollWidth') <= 390, 'width')
   ok(await t.eval('f.clientHeight') === await t.inside('Math.ceil(document.body.getBoundingClientRect().height)'), 'height')
   t.clean()
+})
+/** A page as a later version of Etch would have it, from the point of view of this server. */
+const other = html => { const out = html.replace('const FORMAT = 1\n', 'const FORMAT = 2\n'); ok(out !== html, 'the page has its number'); return out }
+await check('a page of another format gives its place to the one the server sends, with its filter and its colours', async () => {
+  const C = at('out/host/c.csv'), spec = 'dot x=n y=m color=kind'
+  await draw(C, spec)
+  const t = await open('heir', other(await read()), { data: C, spec }, { theme: 'dark' }), dots = `document.querySelectorAll('.main circle, .main .shape').length`
+  await t.wait(200)
+  const before = await t.inside(dots)
+  await t.hit('.legend button')
+  await t.hit('.cuts button.only')
+  await t.serve(); await t.wait(800)
+  ok(t.calls[0].arguments.format === 2 && /`kind`=/.test(t.calls[0].arguments.only), JSON.stringify(t.calls))
+  ok(await t.inside(`document.body.children.length===1&&document.body.firstElementChild.tagName`) === 'IFRAME', 'only the new page is left')
+  const after = await t.deeper(dots)
+  ok(after > 0 && after < before, `${before} dots, then ${after}`)
+  ok(await t.deeper(`document.querySelectorAll('.cut').length`) === 1, 'the filter came along')
+  ok(await t.deeper(`getComputedStyle(document.documentElement).getPropertyValue('--surface')`) === 'rgb(16,20,24)', 'the colours of the host')
+  ok(await t.deeper(`getComputedStyle(document.documentElement).backgroundColor`) === 'rgba(0, 0, 0, 0)', 'transparent')
+  const [h, inner] = [await t.eval('f.clientHeight'), await t.deeper('Math.ceil(document.body.getBoundingClientRect().height)')]
+  ok(h === inner, `frame ${h}, page ${inner}`)
+  ok(await t.eval(`said('ui/initialize')===1&&said('ui/notifications/initialized')===1`), 'the host was greeted once')
+  await t.shot(at('out/shots/host-heir.png'))
+  // From here on it is a page like any other: the filter comes off, the theme changes, the spec is edited.
+  t.within = t.deeper
+  await t.hit('.cut')
+  await t.serve(); await t.wait(500)
+  ok(t.calls[1].arguments.format === 1 && !t.calls[1].arguments.only && await t.deeper(dots) === before, 'all of it again: ' + JSON.stringify(t.calls[1]))
+  await t.eval(`post({method:'ui/notifications/host-context-changed',params:{theme:'light'}})`)
+  await t.wait(80)
+  ok(await t.deeper(`getComputedStyle(document.documentElement).colorScheme`) === 'light', 'light')
+  await t.hit('.more button')
+  await t.deeper(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=m';a.dispatchEvent(new Event('input'))})()`)
+  await t.hit('.go')
+  await t.serve(); await t.wait(300)
+  ok(t.calls[2].arguments.spec === 'dot x=n y=m' && await t.deeper(`document.querySelector('.go').disabled`), 'edited')
+  t.clean()
+})
+await check('a page that can’t be replaced keeps its picture and says what to do', async () => {
+  const t = await open('no-heir', other(page), { data: A, spec: 'bar x=n y=name' })
+  await t.hit('.more button')
+  await t.inside(`(()=>{const a=document.querySelector('textarea');a.value='dot x=n y=name';a.dispatchEvent(new Event('input'))})()`)
+  await t.hit('.go')
+  await t.until('queue.length>0')
+  await t.eval(`post({id:queue.shift().id,result:{content:[],structuredContent:{page:'nothing that greets'}}})`)
+  await t.wait(4300)
+  ok(await t.inside(`document.querySelectorAll('iframe').length`) === 0 && await t.inside(`document.querySelectorAll('.main .shape').length`) >= 2, 'keeps the picture')
+  ok(/Ask for it again/.test(await t.inside('document.body.innerText')), 'says: ' + await t.inside('document.body.innerText'))
+  t.clean()
+})
+for (const version of ['0.1.0', '0.2.0']) await check(`the page of ${version} shows what this server draws`, async () => {
+  const old = gunzipSync(readFileSync(at(`page/fixtures/page-${version}.html.gz`))).toString(), D = at('out/host/c.csv')
+  for (const [i, spec] of ['bar x=n y=name', 'dot x=n y=m color=kind', 'line x=n y=m\npart "By kind"\nbar x=avg(n) y=kind', 'cell x=n y=kind color=m'].entries()) {
+    const t = await open('old' + version + i, old, { data: D, spec })
+    await t.serve(); await t.wait(400)
+    ok(t.calls[0].arguments.format === undefined, 'it has no number')
+    ok(await t.inside(`document.querySelectorAll('.main .shape, .main circle, .main path').length`) >= 1 && !(await t.inside(`document.querySelector('.stage').hidden`)), 'drawn: ' + spec)
+    await t.shot(at(`out/shots/host-old-${version}-${i}.png`))
+    t.clean()
+  }
 })
 await check('the server ends when its input does', async () => {
   const gone = new Promise(r => run.on('exit', r))

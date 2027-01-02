@@ -8,7 +8,7 @@ import { CHROME } from './chrome.mjs'
 const exe = process.argv[2]; if (!exe) { console.log('bun page/check/files.mjs EXE'); process.exit(2) }
 const win = process.platform === 'win32', work = mkdtempSync(join(tmpdir(), 'etch-files-')).replace(/\\/g, '/'), project = work + '/project', bad = []
 const ok = (well, why) => { if (!well) { bad.push(why); console.log('FAIL  ' + why) } }
-const env = { ...process.env, LOCALAPPDATA: work + '/home', XDG_CACHE_HOME: work + '/home', ETCH_NO_UPDATE: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: '' }
+const env = { ...process.env, LOCALAPPDATA: work + '/home', XDG_CACHE_HOME: work + '/home', ETCH_NO_UPDATE: '1', ETCH_NO_SWITCH: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: '' }
 mkdirSync(project)
 writeFileSync(project + '/a.csv', 'k,n\na,1\nb,3\nc,2\n')
 const BAR = 'bar y=k x=n'

@@ -10,7 +10,7 @@ def session(prompt, out, exe=None, skill=None, files=(), tools="Bash,Read,Write,
     room = ROOMS / secrets.token_hex(4); room.mkdir(parents=True)
     for f in files: shutil.copy(f, room)
     if skill: (room / ".claude/skills/etch").mkdir(parents=True); shutil.copy(skill, room / ".claude/skills/etch/SKILL.md")
-    etch = {"etch": {"command": Path(exe).resolve().as_posix(), "args": ["mcp"], "env": {"LOCALAPPDATA": str(room / "local"), "ETCH_NO_UPDATE": "1"}}} if exe else {}
+    etch = {"etch": {"command": Path(exe).resolve().as_posix(), "args": ["mcp"], "env": {"LOCALAPPDATA": str(room / "local"), "ETCH_NO_UPDATE": "1", "ETCH_NO_SWITCH": "1"}}} if exe else {}
     config = room.with_suffix(".json"); config.write_text(json.dumps({"mcpServers": etch}))
     cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--setting-sources", "project", "--strict-mcp-config", "--mcp-config", str(config),
            "--tools", tools, "--allowedTools", tools + (",mcp__etch__draw,mcp__etch__guide" if exe else ""), "--max-budget-usd", str(budget)]

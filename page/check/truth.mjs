@@ -260,7 +260,7 @@ function judge(p, scene, said = "") {
 const worse = [], bad = new Map(), refused = new Map(); let asked = 0, marks = 0, empty = 0
 const end = Date.now() + secs * 1000
 async function worker() {
-  const run = spawn(EXE, ['mcp'], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  const run = spawn(EXE, ['mcp'], { env: { ...process.env, ETCH_NO_SWITCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
   let held = '', done; run.stdout.setEncoding('utf8')
   run.stdout.on('data', d => { held += d; if (held.endsWith('\n')) { const h = held; held = ''; done(JSON.parse(h)) } })
   run.on('exit', () => done && done(null))

@@ -70,6 +70,7 @@ jobs:
           blood build app.main -o "out/${{ matrix.file }}"
           if [ "$RUNNER_OS" = Windows ]; then node setup/details.mjs "out/${{ matrix.file }}"; fi
           "out/${{ matrix.file }}" --version
+          blood build stand.main -o "out/stand-${{ matrix.file }}"
       - name: Test
         run: |
           # The first one alone, since it sets up the cache that they share.
@@ -80,7 +81,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.file }}
-          path: out/${{ matrix.file }}
+          path: |
+            out/${{ matrix.file }}
+            out/stand-${{ matrix.file }}
           if-no-files-found: error
 
   # The finished file, on a plain machine, installed the way a person does it.
@@ -109,10 +112,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - uses: actions/download-artifact@v8
         with: { name: '${{ matrix.file }}', path: out }
-      - run: chmod +x "out/${{ matrix.file }}"
+      - run: chmod +x "out/${{ matrix.file }}" "out/stand-${{ matrix.file }}"
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install, update and remove
         run: node setup/check.mjs "out/${{ matrix.file }}" "${{ matrix.file }}"
+      - name: Open chats go on with a new version
+        run: node page/check/switch.mjs "out/${{ matrix.file }}" "out/stand-${{ matrix.file }}"
       - name: Names in many writings
         run: node page/check/letters.mjs "out/${{ matrix.file }}" 1/12
       # Chrome is on all of these machines but the arm64 Linux one.
@@ -122,6 +127,7 @@ jobs:
           bad=0
           bun page/check/check.mjs || bad=1
           for c in host live silent hints; do bun page/check/$c.mjs "out/${{ matrix.file }}" || bad=1; done
+          node page/check/switch.mjs "out/${{ matrix.file }}" "out/stand-${{ matrix.file }}" browser || bad=1
           exit $bad
       - name: What a browser leaves in the registry
         if: runner.os == 'Windows' && !cancelled()

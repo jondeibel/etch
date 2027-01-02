@@ -9,7 +9,7 @@ const work = mkdtempSync(join(tmpdir(), 'etch-save-')).replace(/\\/g, '/'), proj
 mkdirSync(project)
 const ok = (well, why) => { if (!well) { bad.push(why); console.log('FAIL  ' + why) } }
 async function app(env = {}, client = 'claude-code') {
-  const p = spawn(exe, ['mcp'], { cwd: project, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, env: { ...process.env, LOCALAPPDATA: work + '/home', XDG_CACHE_HOME: work + '/home', ETCH_NO_UPDATE: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: '', ...env } })
+  const p = spawn(exe, ['mcp'], { cwd: project, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, env: { ...process.env, LOCALAPPDATA: work + '/home', XDG_CACHE_HOME: work + '/home', ETCH_NO_UPDATE: '1', ETCH_NO_SWITCH: '1', T3CODE_CLI_PATH: '', T3CODE_DESKTOP_HOST_SCOPE: '', T3CODE_THREAD_ID: '', ...env } })
   const wait = new Map(); let id = 0
   createInterface({ input: p.stdout }).on('line', l => { const m = JSON.parse(l); wait.get(m.id)?.(m); wait.delete(m.id) })
   const ask = (method, params = {}) => new Promise(r => { wait.set(++id, r); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })

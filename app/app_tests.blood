@@ -592,3 +592,42 @@ test "only the browser that was used has its signs taken away" {
     assert signs_of("D:/Apps/Chromium/Application/chrome.exe") == ["Software\\Chromium\\PreferenceMACs"]
     assert signs_of("D:/tools/chrome.exe").len() == 3 && signs_of("").len() == 3
 }
+
+priv fn bytes_with(len: u64, puts: [(u64, u64, u64)]) -> Vec<u8> {
+    let b: Vec<u8> = Vec.filled(len, 0)
+    for (at, n, x) in puts { put(mut b.view_of_mut(), at, n, x) }
+    b
+}
+priv fn mark_for(mut d: Desk, line: str) -> str needs { std.sys.Fs } {
+    let h = hear(std.bytes.of_str(line))
+    let _ = reply_to(mut d, h)
+    d.done_with(h)
+}
+
+test "a program that was cut off isn't whole" {
+    // Windows: one part, and a signature behind it.
+    let pe = bytes_with(512, [(0, 2, 0x5a4d), (60, 4, 64), (64, 4, 0x4550), (70, 2, 1), (84, 2, 240), (232, 4, 500), (236, 4, 12), (344, 4, 100), (348, 4, 400)])
+    assert is_whole(pe.view_of()) && !is_whole(pe.view_of()[0..511]) && !is_whole(pe.view_of()[0..499]) && !is_whole(pe.view_of()[0..200])
+    // Linux: one part, and the table of sections at the end.
+    let elf = bytes_with(428, [(0, 4, 0x464c457f), (32, 8, 64), (40, 8, 300), (54, 2, 56), (56, 2, 1), (58, 2, 64), (60, 2, 2), (96, 8, 200)])
+    assert is_whole(elf.view_of()) && !is_whole(elf.view_of()[0..427])
+    // Mac: one segment.
+    let mac = bytes_with(150, [(0, 4, 0xfeedfacf), (16, 4, 1), (32, 4, 0x19), (36, 4, 72), (72, 8, 100), (80, 8, 50)])
+    assert is_whole(mac.view_of()) && !is_whole(mac.view_of()[0..149])
+    assert !is_whole([]) && !is_whole(std.bytes.of_str("not a program, but some text that is long enough to be looked at for one"))
+}
+
+test "what a server tells its starter about a line" {
+    provide { std.sys.MemFs } {
+        let d = Desk.new()
+        assert mark_for(mut d, r#"{"id":1,"method":"initialize","params":{}}"#) == "done keep"
+        assert mark_for(mut d, r#"{"method":"notifications/initialized"}"#) == "done keep"
+        assert mark_for(mut d, r#"{"id":2,"method":"tools/list"}"#) == "done" && mark_for(mut d, "") == "done" && mark_for(mut d, "no") == "done"
+        assert mark_for(mut d, r#"{"id":3,"method":"tools/call","params":{"name":"guide","arguments":{}}}"#) == "done worked"
+        // That the app shows pictures is said once.
+        assert mark_for(mut d, r#"{"id":4,"method":"resources/read","params":{"uri":"ui://etch/view"}}"#) == "done keep"
+        assert mark_for(mut d, r#"{"id":5,"method":"resources/read","params":{"uri":"ui://etch/view"}}"#) == "done"
+    }
+    assert hear(std.bytes.of_str("\u{1e}rest\r")) is .Rest
+    assert broken_off("\"a\"", "tools/call").contains("\"id\":\"a\",\"result\"") && broken_off("7", "ping").contains("\"id\":7,\"error\"")
+}

@@ -36,7 +36,7 @@ For anything else, including T3 Code, add an MCP server with the command below, 
 
 Some agents can show the picture right in the chat. In a terminal you get a link that opens it in your browser.
 
-**Updates.** Etch looks for a new version about once a day when an agent starts it, and the new one is there the next time. To get it right away, run `~/.etch/etch update` on Mac and Linux or `& "$HOME\.etch\etch.exe" update` in PowerShell. Only `npx etch-viz` also updates the skill that tells your agents how to use Etch, so run it again after a big release such as 0.2.0. Set `ETCH_NO_UPDATE=1` if you'd rather update by hand.
+**Updates.** Etch looks for a new version about once a day when an agent starts it, and open chats go on with the new one by themselves at their next picture. To get it right away, run `~/.etch/etch update` on Mac and Linux or `& "$HOME\.etch\etch.exe" update` in PowerShell. Only `npx etch-viz` also updates the skill that tells your agents how to use Etch, so run it again after a big release such as 0.2.0. Set `ETCH_NO_UPDATE=1` if you'd rather update by hand, and `ETCH_NO_SWITCH=1` if a chat should keep the version it began with.
 
 **Removing it.** `npx etch-viz remove` takes it out of every agent and deletes it.
 
